@@ -310,7 +310,7 @@ internal fun EditView(file: File, editor: FileEditor) {
         val focus = remember { androidx.compose.ui.focus.FocusRequester() }
         val vScroll = rememberScrollState()
         val syntaxCache = remember { SyntaxHighlightCache() }
-        val textMeasurer = rememberTextMeasurer()
+        val textMeasurer = rememberTextMeasurer(cacheSize = 128)
         var layoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
         var viewportHeightPx by remember { mutableIntStateOf(0) }
         val ext = remember(file.path) { file.extension.lowercase() }

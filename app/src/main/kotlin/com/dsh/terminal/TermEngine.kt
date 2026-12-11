@@ -198,7 +198,7 @@ class TermModel(
     val live: TermBlock? get() = blocks.lastOrNull()?.takeIf { it.state == BlockState.Live }
 
     /** Нужно ли скрывать набираемый текст и отключать историю команд. */
-    val maskInput: Boolean get() = live != null && (!echoEnabled || passwordPrompt)
+    val maskInput: Boolean get() = !echoEnabled || (live != null && passwordPrompt)
 
     /** Строка настройки, которую приложение отправляет один раз (с пробелом в начале — мимо истории). */
     fun setupLine(): String {
@@ -312,6 +312,7 @@ class TermModel(
         b.durationMs = clock() - b.startedAt
         b.code = code
         b.progress = null
+        echoEnabled = true
         passwordPrompt = false
         b.state = when {
             code == null -> BlockState.Plain

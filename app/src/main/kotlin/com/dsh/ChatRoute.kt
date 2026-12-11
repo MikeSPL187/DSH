@@ -266,9 +266,9 @@ internal fun ChatRoute(d: ChatDeps) {
         selectedModel = model.name,
         selectedModelId = model.id,
         onNativeModelSelect = { provider, modelId, effort ->
-            runCatching {
+            com.dsh.core.model.runSuspendCatching {
                 val sid = ui.selectedSessionId ?: error(context.getString(R.string.no_active_session_fast))
-                repository.selectModel(hostId, sid, modelId, provider, effort)
+                repository.selectModel(hostId, sid, modelId, provider, effort).getOrThrow()
             }
         },
         availableModels = d.availableModels,

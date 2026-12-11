@@ -501,7 +501,8 @@ fun ModernChatScreen(
         if (messages.isNotEmpty()) services.refreshFeedback()
     }
     val listState = rememberLazyListState()
-    var stickyToBottom by rememberSaveable(draftKey) { mutableStateOf(true) }
+    var stickyToBottom by rememberSaveable { mutableStateOf(true) }
+    LaunchedEffect(draftKey) { stickyToBottom = true }
     val stickyScrollConnection = remember {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {

@@ -214,9 +214,19 @@ class TermEngineTest {
         model.echoEnabled = false
         assertTrue(model.maskInput)
         model.feed(done(0))
-        // После завершения живого блока maskInput сразу выключается:
+        // После завершения живого блока echoEnabled и maskInput сразу сбрасываются:
         assertEquals(BlockState.Ok, blk.state)
+        assertTrue(model.echoEnabled)
         assertFalse(model.maskInput)
+
+        // 3. Без shell integration (!integrated) echoEnabled = false всё равно маскирует ввод:
+        val plain = TermModel("sh", { now }, oscNonce = testNonce)
+        plain.submit("passwd")
+        assertNull(plain.live)
+        plain.echoEnabled = false
+        assertTrue(plain.maskInput)
+        plain.echoEnabled = true
+        assertFalse(plain.maskInput)
     }
 }
 
@@ -224,7 +234,7 @@ class TermEngineTest {
 class TermLimitsTest {
     @Test
     fun blocksPerTabAreCapped() {
-        val model = TermModel("t") { 0L }
+        val model = TermModel("t", { 0L })
         repeat(TermModel.MAX_BLOCKS + 50) { model.submit("echo $it") }
         assertEquals(TermModel.MAX_BLOCKS, model.blocks.size)
         assertEquals("echo ${TermModel.MAX_BLOCKS + 49}", model.blocks.last().cmd)

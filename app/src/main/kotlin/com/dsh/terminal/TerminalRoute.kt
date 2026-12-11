@@ -1,6 +1,5 @@
 package com.dsh.terminal
 
-import com.dsh.core.protocol.parseHostJson
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -331,6 +330,7 @@ object TermHistory {
     private val jsonCodec = Json { ignoreUnknownKeys = true }
     private val listSerializer = ListSerializer(String.serializer())
     private val writeLock = Any()
+    private val pendingSnapshot = java.util.concurrent.atomic.AtomicReference<List<String>?>(null)
 
     val items = mutableStateListOf<String>()
     @Volatile
@@ -413,7 +413,7 @@ object TermHistory {
         val restored = withContext(Dispatchers.IO) {
             loadFromPrefs(appContext)
         }
-        withContext(Dispatchers.Main) {
+        withContext(Dispatchers.Main.immediate) {
             if (!loaded) {
                 loaded = true
                 val existing = items.toList()
@@ -436,14 +436,27 @@ object TermHistory {
         if (items.lastOrNull() != cmd) items.add(cmd)
         while (items.size > MAX) items.removeAt(0)
         val snapshot = items.toList()
+        pendingSnapshot.set(snapshot)
         val appContext = context.applicationContext
         scope.launch(Dispatchers.IO) {
-            saveSnapshot(appContext, snapshot)
+            synchronized(writeLock) {
+                val latest = pendingSnapshot.get() ?: return@synchronized
+                saveSnapshotLocked(appContext, latest)
+            }
         }
+    }
+
+    private fun saveSnapshotLocked(context: Context, snapshot: List<String>) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_HISTORY_JSON, encodeJson(snapshot))
+            .remove(KEY_HISTORY_LEGACY)
+            .commit()
     }
 
     internal fun resetForTest() {
         loaded = false
+        pendingSnapshot.set(null)
         items.clear()
     }
 }

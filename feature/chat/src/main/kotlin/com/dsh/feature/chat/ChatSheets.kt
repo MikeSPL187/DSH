@@ -392,9 +392,7 @@ fun AgentQuestionSheet(
     val selection = androidx.compose.runtime.remember(questions) { androidx.compose.runtime.mutableStateMapOf<String, Set<String>>() }
     val custom = androidx.compose.runtime.remember(questions) { androidx.compose.runtime.mutableStateMapOf<String, String>() }
     val ready = questions.isNotEmpty() && questions.all { !selection[it.id].isNullOrEmpty() || !custom[it.id].isNullOrBlank() }
-    androidx.activity.compose.BackHandler(onBack = onDismiss)
     com.dsh.core.designsystem.DshHeadlessModal(onDismiss = onDismiss) {
-        androidx.activity.compose.BackHandler(onBack = onDismiss)
         Box(Modifier.padding(start = 4.dp, bottom = 10.dp)) { Tier(stringResource(R.string.ck_agent_question), com.dsh.core.designsystem.DshGlyphs.Msg) }
         questions.forEach { q ->
             Text(q.text, style = ckDisplay(17.sp, 22.sp), color = c.t1, modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 4.dp))

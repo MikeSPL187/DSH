@@ -1,6 +1,5 @@
 package com.dsh
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
@@ -34,7 +33,6 @@ fun UserQuestionDialog(
     onSubmit: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    BackHandler(onBack = onDismiss)
     val parsed = remember(questions) {
         questions.mapNotNull { element ->
             val obj = element as? JsonObject ?: return@mapNotNull null

@@ -85,10 +85,16 @@ internal object MarkdownParseCache {
 @Composable
 fun MarkdownMessageText(text: String, color: Color = com.dsh.core.designsystem.Dsh.colors.t1) {
     val c = com.dsh.core.designsystem.Dsh.colors
-    val cached = remember(text) { MarkdownParseCache.get(text) }
-    val blocks by produceState(initialValue = cached ?: emptyList(), text) {
-        if (cached != null) {
-            value = cached
+    val initialBlocks = remember(text) {
+        MarkdownParseCache.get(text) ?: if (text.length <= 2048) {
+            parseMarkdownBlocks(text).also { MarkdownParseCache.put(text, it) }
+        } else {
+            null
+        }
+    }
+    val blocks by produceState(initialValue = initialBlocks ?: emptyList(), text) {
+        if (initialBlocks != null) {
+            value = initialBlocks
             return@produceState
         }
         value = withContext(Dispatchers.Default) {

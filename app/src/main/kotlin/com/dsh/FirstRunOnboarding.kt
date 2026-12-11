@@ -95,7 +95,7 @@ internal fun FirstRunOnboarding(
         restoring = true
         scope.launch {
             withContext(Dispatchers.IO) {
-                runCatching { context.contentResolver.openInputStream(uri)!!.use { backup.prepareRestore(it).getOrThrow() } }
+                com.dsh.core.model.runSuspendCatching { context.contentResolver.openInputStream(uri)!!.use { backup.prepareRestore(it).getOrThrow() } }
             }.onSuccess { restorePlan = it }.onFailure { toast.show(context.getString(R.string.ob_restore_failed)) }
             restoring = false
         }
