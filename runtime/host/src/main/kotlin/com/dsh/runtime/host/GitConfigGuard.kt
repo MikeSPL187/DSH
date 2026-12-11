@@ -66,12 +66,28 @@ object GitConfigGuard {
         "vcs",
     )
 
+    private val SECTION_HEADER_RE = Regex("""\[\s*([A-Za-z0-9-]+)(?:\s+"(?:[^"\\]|\\.)*")?\s*]""")
+    private val SAME_LINE_MULTI_SECTION_RE = Regex("""]\s*\[""")
+
     /**
      * Проверить текст одного файла git-конфига через JGit [Config].
-     * При синтаксической ошибке или наличии опасных секций/ключей возвращает `false` (fail-closed).
+     * При синтаксической ошибке, контрабанде секций в одной строке (`[core][http]`) или наличии
+     * опасных секций/ключей возвращает `false` (fail-closed).
      */
     fun isConfigTextSafe(raw: String): Boolean {
         val cleaned = raw.removePrefix("\uFEFF")
+        // Запрещаем несколько секций на одной строке ([core][http]) и любые опасные заголовки,
+        // даже если JGit пропустил пустую или сдвоенную секцию.
+        for (line in cleaned.lineSequence()) {
+            val trimmed = line.trimStart()
+            if (trimmed.startsWith("#") || trimmed.startsWith(";")) continue
+            if (trimmed.startsWith("[")) {
+                if (SAME_LINE_MULTI_SECTION_RE.containsMatchIn(trimmed)) return false
+                for (m in SECTION_HEADER_RE.findAll(trimmed)) {
+                    if (m.groupValues[1].lowercase() in UNSAFE_SECTIONS) return false
+                }
+            }
+        }
         val cfg = Config()
         try {
             cfg.fromText(cleaned)
