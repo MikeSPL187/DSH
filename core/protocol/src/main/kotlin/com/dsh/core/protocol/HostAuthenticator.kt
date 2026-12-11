@@ -76,17 +76,23 @@ class HostAuthenticator(
             .get()
             .build()
 
+        // Редиректы отключены: `?token=` не должен уходить на сторонний Location, но 302 + Set-Cookie принимается.
+        val authClient = client.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+
         try {
-            client.newCall(request).await().use { response ->
+            authClient.newCall(request).await().use { response ->
                 if (response.code in 200..399) {
                     val cookies = client.cookieJar.loadForRequest(parsedUrl)
                     if (!token.isNullOrEmpty() && cookies.isEmpty()) {
-                        RemoteResult.Failure("dsh/auth/failed", "Host did not issue a session cookie")
+                        RemoteResult.Failure(ProtocolErrorCode.AUTH_REQUIRED, "Host did not issue a session cookie")
                     } else {
                         RemoteResult.Success(cookies)
                     }
                 } else if (response.code == 401 || response.code == 403) {
-                    RemoteResult.Failure("dsh/auth/failed", "Authentication rejected (HTTP ${response.code})")
+                    RemoteResult.Failure(ProtocolErrorCode.AUTH_REQUIRED, "Authentication rejected (HTTP ${response.code})")
                 } else {
                     RemoteResult.Failure("dsh/net/error", "Server returned HTTP ${response.code}")
                 }

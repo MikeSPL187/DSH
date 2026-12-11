@@ -1,11 +1,16 @@
 package com.dsh.feature.hosts
 
-import com.dsh.core.protocol.parseHostJson
 import com.dsh.core.model.HostDescriptor
 import com.dsh.core.model.PairPayload
+import com.dsh.core.model.runSuspendCatching
+import com.dsh.core.protocol.HostTransportFactory
+import com.dsh.core.protocol.HostUrls
+import com.dsh.core.protocol.parseHostJson
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -40,24 +45,32 @@ class RemotePairingManager(
     /**
      * Выполнить сопряжение.
      *
-     * Безопасность:
-     * - не loopback — только HTTPS, код сопряжения и токен устройства не идут открытым текстом;
-     * - если в QR есть отпечаток, доверяем только совпадающему сертификату, иначе отказ на рукопожатии (аудит N-07);
+     * Безопасность (fail-closed):
+     * - не loopback — только HTTPS И обязательный SHA-256 отпечаток сертификата (`fp`);
+     * - редиректы отключены (`followRedirects(false).followSslRedirects(false)`) — код сопряжения не уходит на сторонний хост;
      * - токен должен вернуть шлюз, сами мы его не придумываем (аудит N-06).
      */
     suspend fun executePairing(payload: PairPayload, deviceName: String): Result<HostDescriptor.Remote> = withContext(Dispatchers.IO) {
-        try {
+        runSuspendCatching {
             val baseUrl = payload.url.trim().trimEnd('/')
             val httpUrl = baseUrl.toHttpUrlOrNull()
-                ?: return@withContext Result.failure(IllegalArgumentException("Invalid gateway URL"))
-            val loopback = httpUrl.host == "127.0.0.1" || httpUrl.host == "localhost" || httpUrl.host == "::1"
+                ?: throw IllegalArgumentException("Invalid gateway URL")
+            val loopback = HostTransportFactory.isLoopbackHost(httpUrl.host)
             if (!httpUrl.isHttps && !loopback) {
-                return@withContext Result.failure(
-                    IllegalArgumentException("Remote pairing requires an HTTPS gateway URL")
-                )
+                throw IllegalArgumentException("Remote pairing requires an HTTPS gateway URL")
             }
             val pin = PairingFingerprint.parse(payload.fp)
-            val pairingClient = if (pin != null && httpUrl.isHttps) PairingTls.pinnedClient(client, pin) else client
+            if (!loopback && pin == null) {
+                throw IllegalArgumentException("Remote pairing requires a pinned SHA-256 TLS fingerprint")
+            }
+            val pairingClient = if (pin != null && httpUrl.isHttps) {
+                PairingTls.pinnedClient(client, pin)
+            } else {
+                client.newBuilder().followRedirects(false).followSslRedirects(false).build()
+            }
+
+            val pairUrl = HostUrls.pathUrl(baseUrl, "pair")
+                ?: throw IllegalArgumentException("Invalid gateway pair URL")
 
             val requestBody = buildJsonObject {
                 put("pairCode", payload.pair)
@@ -65,39 +78,31 @@ class RemotePairingManager(
             }.toString()
 
             val req = Request.Builder()
-                .url("$baseUrl/pair")
+                .url(pairUrl)
                 .post(requestBody.toRequestBody(mediaTypeJson))
                 .build()
 
             pairingClient.newCall(req).execute().use { response ->
                 if (!response.isSuccessful) {
-                    return@withContext Result.failure(
-                        IOException("Pairing rejected by gateway (HTTP ${response.code})")
-                    )
+                    throw IOException("Pairing rejected by gateway (HTTP ${response.code})")
                 }
 
                 val bodyStr = response.body?.string().orEmpty()
                 val jsonObject = runCatching { json.parseHostJson(bodyStr) }.getOrNull()
-                val token = ((jsonObject as? kotlinx.serialization.json.JsonObject)?.get("token")
-                    as? kotlinx.serialization.json.JsonPrimitive)
+                val token = ((jsonObject as? JsonObject)?.get("token") as? JsonPrimitive)
                     ?.takeIf { it.isString }
                     ?.content
                     ?.takeIf { isValidToken(it) }
-                    ?: return@withContext Result.failure(
-                        IOException("Gateway did not return a valid device token")
-                    )
+                    ?: throw IOException("Gateway did not return a valid device token")
 
-                val remoteHost = HostDescriptor.Remote(
+                HostDescriptor.Remote(
                     id = "host_" + sha256Hex(baseUrl).take(16),
                     name = payload.name,
                     baseUrl = baseUrl,
                     deviceToken = token,
-                    tlsFingerprint = payload.fp.takeIf { it.isNotBlank() }
+                    tlsFingerprint = pin?.canonicalHex() ?: payload.fp.takeIf { it.isNotBlank() }
                 )
-                Result.success(remoteHost)
             }
-        } catch (e: Exception) {
-            Result.failure(e)
         }
     }
 

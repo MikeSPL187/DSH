@@ -45,15 +45,18 @@ internal class AccountClient(private val conn: HostConnection) : AccountApi {
             put("method", method)
             put("payload", buildJsonObject { put("args", args) })
         }.toString()
+        val url = HostUrls.apiUrl(baseUrl, method)
+            ?: return@withContext RemoteResult.Failure("dsh/account/http", "Invalid baseUrl")
         val buildRequest = {
             Request.Builder()
-                .url("$baseUrl/api/$method")
+                .url(url)
                 .post(payload.toRequestBody(mediaTypeJson))
                 .build()
         }
         runSuspendCatching {
             conn.executeWithAuth(buildRequest, retryOnAuth = true).use { response ->
                 if (!response.isSuccessful) {
+                    if (conn.isAuthFailureCode(response.code)) return@use conn.authFailure(response.code)
                     return@use RemoteResult.Failure(
                         "dsh/account/http",
                         "Account request failed, HTTP ${response.code}",

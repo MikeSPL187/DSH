@@ -118,9 +118,11 @@ internal class SessionsClient(private val conn: HostConnection) : SessionsApi {
             })
         }.toString()
 
+        val url = HostUrls.apiUrl(baseUrl, "session", "list")
+            ?: return@withContext RemoteResult.Failure("dsh/remote/error", "Invalid baseUrl")
         val buildRequest = {
             Request.Builder()
-                .url("$baseUrl/api/session/list")
+                .url(url)
                 .post(payload.toRequestBody(mediaTypeJson))
                 .build()
         }
@@ -129,6 +131,7 @@ internal class SessionsClient(private val conn: HostConnection) : SessionsApi {
             conn.executeWithAuth(buildRequest, retryOnAuth = true).use { response ->
                 val bodyStr = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
+                    if (conn.isAuthFailureCode(response.code)) return@use conn.authFailure(response.code, extractRpcError(bodyStr))
                     return@use RemoteResult.Failure(
                         "dsh/remote/error",
                         extractRpcError(bodyStr) ?: "Failed to list sessions, HTTP ${response.code}",
@@ -167,9 +170,11 @@ internal class SessionsClient(private val conn: HostConnection) : SessionsApi {
             })
         }.toString()
 
+        val url = HostUrls.apiUrl(baseUrl, "session", "create")
+            ?: return@withContext RemoteResult.Failure("dsh/session/create-failed", "Invalid baseUrl")
         val buildRequest = {
             Request.Builder()
-                .url("$baseUrl/api/session/create")
+                .url(url)
                 .post(payload.toRequestBody(mediaTypeJson))
                 .build()
         }
@@ -178,6 +183,7 @@ internal class SessionsClient(private val conn: HostConnection) : SessionsApi {
             conn.executeWithAuth(buildRequest, retryOnAuth = true).use { response ->
                 val bodyStr = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
+                    if (conn.isAuthFailureCode(response.code)) return@use conn.authFailure(response.code, extractRpcError(bodyStr))
                     return@use RemoteResult.Failure(
                         "dsh/session/create-failed",
                         extractRpcError(bodyStr) ?: Tr.t("Host returned an error: HTTP ${response.code}", "Host вернул ошибку: HTTP ${response.code}"),
@@ -238,9 +244,11 @@ internal class SessionsClient(private val conn: HostConnection) : SessionsApi {
             })
         }.toString()
 
+        val url = HostUrls.apiUrl(baseUrl, "session", "selectModel")
+            ?: return@withContext RemoteResult.Failure("dsh/session/select-model", "Invalid baseUrl")
         val buildRequest = {
             Request.Builder()
-                .url("$baseUrl/api/session/selectModel")
+                .url(url)
                 .post(payload.toRequestBody(mediaTypeJson))
                 .build()
         }
@@ -249,6 +257,7 @@ internal class SessionsClient(private val conn: HostConnection) : SessionsApi {
             conn.executeWithAuth(buildRequest, retryOnAuth = true).use { response ->
                 val body = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
+                    if (conn.isAuthFailureCode(response.code)) return@use conn.authFailure(response.code, extractRpcError(body))
                     return@use RemoteResult.Failure(
                         "dsh/session/select-model",
                         extractRpcError(body) ?: "HTTP ${response.code}",
@@ -286,9 +295,11 @@ internal class SessionsClient(private val conn: HostConnection) : SessionsApi {
             })
         }.toString()
 
+        val url = HostUrls.apiUrl(baseUrl, "commands", "execute")
+            ?: return@withContext RemoteResult.Failure("dsh/session/select-permission", "Invalid baseUrl")
         val buildRequest = {
             Request.Builder()
-                .url("$baseUrl/api/commands/execute")
+                .url(url)
                 .post(payload.toRequestBody(mediaTypeJson))
                 .build()
         }
@@ -297,6 +308,7 @@ internal class SessionsClient(private val conn: HostConnection) : SessionsApi {
             conn.executeWithAuth(buildRequest, retryOnAuth = true).use { response ->
                 val body = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
+                    if (conn.isAuthFailureCode(response.code)) return@use conn.authFailure(response.code, extractRpcError(body))
                     return@use RemoteResult.Failure("dsh/session/select-permission", extractRpcError(body) ?: "HTTP ${response.code}")
                 }
                 val result = conn.confirmedResult(body)
@@ -325,9 +337,10 @@ internal class SessionsClient(private val conn: HostConnection) : SessionsApi {
                     put("args", buildJsonObject { put("request", buildJsonObject { put("sessionId", sessionId) }) })
                 })
             }.toString()
+            val url = HostUrls.apiUrl(baseUrl, "session", "cancel") ?: return@withContext false
             val buildRequest = {
                 Request.Builder()
-                    .url("$baseUrl/api/session/cancel")
+                    .url(url)
                     .post(payload.toRequestBody(mediaTypeJson))
                     .build()
             }
@@ -367,9 +380,10 @@ internal class SessionsClient(private val conn: HostConnection) : SessionsApi {
                 })
             })
         }.toString()
+        val url = HostUrls.apiUrl(baseUrl, "userQuestions", "answer") ?: return@withContext false
         val buildRequest = {
             Request.Builder()
-                .url("$baseUrl/api/userQuestions/answer")
+                .url(url)
                 .post(payload.toRequestBody(mediaTypeJson))
                 .build()
         }
@@ -398,9 +412,11 @@ internal class SessionsClient(private val conn: HostConnection) : SessionsApi {
             })
         }.toString()
 
+        val url = HostUrls.apiUrl(baseUrl, "session", "projections")
+            ?: return@withContext RemoteResult.Failure("dsh/session/stats-unavailable", "Invalid baseUrl")
         val buildRequest = {
             Request.Builder()
-                .url("$baseUrl/api/session/projections")
+                .url(url)
                 .post(payload.toRequestBody(mediaTypeJson))
                 .build()
         }
@@ -409,6 +425,7 @@ internal class SessionsClient(private val conn: HostConnection) : SessionsApi {
             conn.executeWithAuth(buildRequest, retryOnAuth = true).use { response ->
                 val bodyStr = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
+                    if (conn.isAuthFailureCode(response.code)) return@use conn.authFailure(response.code, extractRpcError(bodyStr))
                     return@use RemoteResult.Failure("dsh/session/stats-unavailable", "HTTP ${response.code}")
                 }
                 val result = conn.confirmedResult(bodyStr)
@@ -462,9 +479,11 @@ internal class SessionsClient(private val conn: HostConnection) : SessionsApi {
         }.toString()
 
         startSessionFollow(sessionId, hostId)
+        val promptUrl = HostUrls.apiUrl(baseUrl, "session", "prompt")
+            ?: return@withContext RemoteResult.Failure("dsh/remote/error", "Invalid baseUrl")
         val buildRequest = {
             Request.Builder()
-                .url("$baseUrl/api/session/prompt")
+                .url(promptUrl)
                 .post(payload.toRequestBody(mediaTypeJson))
                 .build()
         }
@@ -1014,9 +1033,10 @@ internal class SessionsClient(private val conn: HostConnection) : SessionsApi {
                 })
             })
         }.toString()
+        val url = HostUrls.apiUrl(baseUrl, "session", "page") ?: return@withContext null
         val buildRequest = {
             Request.Builder()
-                .url("$baseUrl/api/session/page")
+                .url(url)
                 .post(payload.toRequestBody(mediaTypeJson))
                 .build()
         }
@@ -1066,9 +1086,11 @@ internal class SessionsClient(private val conn: HostConnection) : SessionsApi {
                 })
             })
         }.toString()
+        val url = HostUrls.apiUrl(baseUrl, "session", "search")
+            ?: return@withContext RemoteResult.Failure("dsh/search-failed", "Invalid baseUrl")
         val buildRequest = {
             Request.Builder()
-                .url("$baseUrl/api/session/search")
+                .url(url)
                 .post(payload.toRequestBody(mediaTypeJson))
                 .build()
         }
@@ -1076,6 +1098,7 @@ internal class SessionsClient(private val conn: HostConnection) : SessionsApi {
             conn.executeWithAuth(buildRequest, retryOnAuth = true).use { response ->
                 val body = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
+                    if (conn.isAuthFailureCode(response.code)) return@use conn.authFailure(response.code, extractRpcError(body))
                     return@use RemoteResult.Failure("dsh/search-failed", "HTTP ${response.code}")
                 }
                 val result = conn.confirmedResult(body)

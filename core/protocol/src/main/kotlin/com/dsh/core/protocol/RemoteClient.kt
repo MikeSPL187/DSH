@@ -33,6 +33,16 @@ class RemoteClient private constructor(private val conn: HostConnection) :
         conn.updateBaseUrl(newBaseUrl)
     }
 
+    /** Переключить рабочий адрес и HTTP/WS-клиент (с TLS-пиннингом для удалённого Host). */
+    fun rebind(newBaseUrl: String, newClient: OkHttpClient, hostId: String = "local-host") {
+        conn.rebind(newBaseUrl, newClient, hostId)
+    }
+
+    /** Сбросить сохранённое состояние авторизации. */
+    fun clearAuthState() {
+        conn.clearAuthState()
+    }
+
     /** Текущий адрес Host — для диагностики. */
     fun currentBaseUrl(): String = conn.baseUrl
 }

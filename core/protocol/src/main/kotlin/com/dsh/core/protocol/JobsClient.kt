@@ -98,9 +98,11 @@ internal class JobsClient(private val conn: HostConnection) : JobsApi {
                 })
             })
         }.toString()
+        val url = HostUrls.apiUrl(baseUrl, "job", "kill")
+            ?: return@withContext RemoteResult.Failure("dsh/job-kill-failed", "Invalid baseUrl")
         val buildRequest = {
             Request.Builder()
-                .url("$baseUrl/api/job/kill")
+                .url(url)
                 .post(payload.toRequestBody(mediaTypeJson))
                 .build()
         }
@@ -108,6 +110,7 @@ internal class JobsClient(private val conn: HostConnection) : JobsApi {
             conn.executeWithAuth(buildRequest, retryOnAuth = true).use { response ->
                 val body = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
+                    if (conn.isAuthFailureCode(response.code)) return@use conn.authFailure(response.code)
                     return@use RemoteResult.Failure("dsh/job-kill-failed", "HTTP ${response.code}")
                 }
                 val result = conn.confirmedResult(body)

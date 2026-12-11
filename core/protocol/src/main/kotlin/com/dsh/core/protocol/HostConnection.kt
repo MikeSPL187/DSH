@@ -24,7 +24,7 @@ import java.util.concurrent.atomic.AtomicLong
  */
 internal class HostConnection(
     @Volatile var baseUrl: String,
-    val client: OkHttpClient,
+    @Volatile var client: OkHttpClient,
     val json: Json = Json { ignoreUnknownKeys = true },
     wsPingIntervalMs: Long = RemoteStreamMux.DEFAULT_PING_INTERVAL_MS,
 ) : HostRpcApi {
@@ -34,6 +34,8 @@ internal class HostConnection(
 
     @Volatile
     private var credentials: Pair<String, String?>? = null
+    @Volatile
+    private var activeHostId: String = "local-host"
     private val authMutex = Mutex()
     private val authEpoch = AtomicLong(0L)
     private val resetListeners = CopyOnWriteArrayList<() -> Unit>()
@@ -57,6 +59,40 @@ internal class HostConnection(
         }
     }
 
+    /** Переключить рабочий адрес и HTTP/WS-клиент (например, на pinned TLS-клиент удалённого Host). */
+    fun rebind(newBaseUrl: String, newClient: OkHttpClient, hostId: String = activeHostId) {
+        val normalized = newBaseUrl.trimEnd('/')
+        val changed = baseUrl != normalized || client !== newClient || activeHostId != hostId
+        activeHostId = hostId
+        baseUrl = normalized
+        client = newClient
+        if (changed) {
+            if (credentials?.first != normalized) {
+                credentials = null
+            }
+            mux.reset("host rebound")
+            resetListeners.forEach { runCatching { it() } }
+        }
+    }
+
+    fun clearAuthState() {
+        credentials = null
+        mux.clearAuthBlock()
+        stateMachine.transitionTo(ConnectionState.Idle)
+    }
+
+    fun isAuthFailureCode(httpCode: Int): Boolean = httpCode == 401 || httpCode == 403
+
+    fun authFailure(httpCode: Int, detail: String? = null): RemoteResult.Failure =
+        RemoteResult.Failure(
+            ProtocolErrorCode.AUTH_REQUIRED,
+            detail?.takeIf { it.isNotBlank() } ?: "Authentication required (HTTP $httpCode)",
+        )
+
+    private fun markFatalAuth(reason: String) {
+        stateMachine.transitionTo(ConnectionState.FatalAuth(activeHostId, stateMachine.currentGeneration(), reason))
+    }
+
     override suspend fun authenticate(baseUrl: String, token: String?): RemoteResult<String> {
         val normalized = baseUrl.trimEnd('/')
         val auth = HostAuthenticator(client = client)
@@ -65,9 +101,15 @@ internal class HostConnection(
                 credentials = normalized to token
                 authEpoch.incrementAndGet()
                 mux.clearAuthBlock()
+                if (stateMachine.state.value is ConnectionState.FatalAuth) {
+                    stateMachine.transitionTo(ConnectionState.Idle)
+                }
                 RemoteResult.Success("Authenticated, ${res.data.size} cookies acquired")
             }
-            is RemoteResult.Failure -> res
+            is RemoteResult.Failure -> {
+                if (res.isAuthRequired) markFatalAuth(res.message)
+                res
+            }
         }
     }
 
@@ -111,11 +153,19 @@ internal class HostConnection(
             runCatching { first.close() }
             throw e
         }
-        if (!retryOnAuth || !renewed) {
+        if (!renewed) {
+            markFatalAuth("HTTP ${first.code}")
+            return first
+        }
+        if (!retryOnAuth) {
             return first
         }
         runCatching { first.close() }
-        return client.newCall(requestBuilder()).await()
+        val second = client.newCall(requestBuilder()).await()
+        if (second.code == 401 || second.code == 403) {
+            markFatalAuth("HTTP ${second.code}")
+        }
+        return second
     }
 
     /**
@@ -149,19 +199,21 @@ internal class HostConnection(
                 put("method", method)
                 put("payload", buildJsonObject { put("args", args) })
             }.toString()
+            val url = HostUrls.apiUrl(baseUrl, method)
+                ?: return@withContext RemoteResult.Failure("dsh/rpc-failed", "Invalid baseUrl or method")
             val buildRequest = {
                 Request.Builder()
-                    .url("$baseUrl/api/$method")
+                    .url(url)
                     .post(payload.toRequestBody(mediaTypeJson))
                     .build()
             }
             runSuspendCatching {
                 executeWithAuth(buildRequest, retryOnAuth = true).use { response ->
                     val text = response.body?.string().orEmpty()
-                    if (response.isSuccessful) {
-                        RemoteResult.Success(text)
-                    } else {
-                        RemoteResult.Failure("dsh/rpc-failed", "HTTP ${response.code}: ${text.take(200)}")
+                    when {
+                        response.isSuccessful -> RemoteResult.Success(text)
+                        isAuthFailureCode(response.code) -> authFailure(response.code, extractRpcError(text))
+                        else -> RemoteResult.Failure("dsh/rpc-failed", "HTTP ${response.code}: ${text.take(200)}")
                     }
                 }
             }.getOrElse { e ->

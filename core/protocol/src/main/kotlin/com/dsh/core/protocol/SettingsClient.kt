@@ -28,9 +28,11 @@ internal class SettingsClient(private val conn: HostConnection) : SettingsApi {
             put("method", "session/modelCatalog")
             put("payload", buildJsonObject { put("args", buildJsonObject {}) })
         }.toString()
+        val url = HostUrls.apiUrl(baseUrl, "session", "modelCatalog")
+            ?: return@withContext RemoteResult.Failure("dsh/model/catalog-http", "Invalid baseUrl")
         val buildRequest = {
             Request.Builder()
-                .url("$baseUrl/api/session/modelCatalog")
+                .url(url)
                 .post(payload.toRequestBody(mediaTypeJson))
                 .build()
         }
@@ -38,6 +40,7 @@ internal class SettingsClient(private val conn: HostConnection) : SettingsApi {
             conn.executeWithAuth(buildRequest, retryOnAuth = true).use { response ->
                 val bodyStr = response.body?.string() ?: "{}"
                 if (!response.isSuccessful) {
+                    if (conn.isAuthFailureCode(response.code)) return@use conn.authFailure(response.code)
                     return@use RemoteResult.Failure("dsh/model/catalog-http", "HTTP ${response.code}")
                 }
                 val result = conn.confirmedResult(bodyStr)

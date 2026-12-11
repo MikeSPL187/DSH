@@ -117,12 +117,17 @@ class BridgeClient(
         cachedManifest = null
     }
 
-    /** Добавить маршрут к base; null — сам base не разбирается. */
-    private fun urlFor(path: String): HttpUrl? {
+    /** Добавить маршрут к base; null — сам base не разбирается или путь небезопасен. */
+    internal fun urlFor(path: String): HttpUrl? {
         val base = origin ?: return null
-        // У base может быть префикс пути (удалённый шлюз) — склеиваем по сегментам, а не строкой.
+        if (path.contains('?') || path.contains('#') || path.contains('\\')) return null
+        val trimmed = path.trimStart('/')
+        if (trimmed.isEmpty()) return null
+        val segments = trimmed.split('/')
+        if (segments.any { it.isEmpty() || it == "." || it == ".." }) return null
+        // У base может быть префикс пути (удалённый шлюз) — добавляем сегменты поверх него, а не затираем encodedPath.
         return base.newBuilder()
-            .encodedPath(path)
+            .addEncodedPathSegments(trimmed)
             .query(null)
             .fragment(null)
             .build()
@@ -164,6 +169,12 @@ class BridgeClient(
                     // Не-2xx тоже несёт тело ошибки JSON; разобралось — код Host, иначе ошибка транспорта.
                     val decoded = runCatching { decode(body) }.getOrNull()
                     if (decoded is BridgeResult.Failure) return@use decoded
+                    if (response.code == 401 || response.code == 403) {
+                        return@use BridgeResult.Failure(
+                            BridgeErrorCode.AUTH_REQUIRED,
+                            "bridge authentication required (HTTP ${response.code})",
+                        )
+                    }
                     // 404 и «нет связи» — разное: Host отвечает, просто такого маршрута нет,
                     // то есть bridge-плагин не установлен. Раздельно — чтобы интерфейс дал понятный совет.
                     if (response.code == 404) {

@@ -40,6 +40,44 @@ sealed interface HostDescriptor {
     }
 }
 
+/** Тип подключения удалённого хоста: HTTPS-шлюз, облачный инстанс или SSH-воркспейс (`@deepseek-ai/dsh-ssh`). */
+@Serializable
+enum class RemoteHostTransport {
+    GATEWAY_HTTPS,
+    CLOUD,
+    SSH,
+}
+
+/**
+ * Метаданные удалённого хоста, сохраняемые на диске.
+ * Токен устройства НИКОГДА не хранится в этой записи — только ссылка [tokenVaultRef] в Keystore `ApiKeyVault`.
+ */
+@Serializable
+data class RemoteHostRecord(
+    val id: String,
+    val name: String,
+    val transport: RemoteHostTransport = RemoteHostTransport.GATEWAY_HTTPS,
+    val baseUrl: String = "",
+    val tlsFingerprint: String? = null,
+    val sshHost: String = "",
+    val sshWorkspace: String = "",
+    val sshHelperPath: String = "",
+    val sshHelperHash: String = "",
+    val sshLaunchKind: String = "node-script",
+    val sshNodePath: String = "/usr/bin/node",
+    val addedAt: Long = 0L,
+    val lastConnectedAt: Long = 0L,
+) {
+    val tokenVaultRef: String get() = "remote_host_$id"
+}
+
+/** Атомарный снимок реестра удалённых хостов (`remote-hosts.json`, без секретов). */
+@Serializable
+data class RemoteHostRegistrySnapshot(
+    val activeHostId: String = "local-host",
+    val hosts: List<RemoteHostRecord> = emptyList(),
+)
+
 /**
  * Данные QR-кода сопряжения.
  * Формат: {v, name, url, fp, pair, exp}

@@ -31,6 +31,7 @@ internal class ChangesClient(private val conn: HostConnection) : ChangesApi {
         runSuspendCatching {
             conn.executeWithAuth(buildRequest, retryOnAuth = true).use { response ->
                 if (!response.isSuccessful) {
+                    if (conn.isAuthFailureCode(response.code)) return@use conn.authFailure(response.code)
                     return@use RemoteResult.Failure("dsh/session-export", "HTTP ${response.code}")
                 }
                 RemoteResult.Success(response.body?.bytes() ?: ByteArray(0))
@@ -57,6 +58,7 @@ internal class ChangesClient(private val conn: HostConnection) : ChangesApi {
         runSuspendCatching {
             conn.executeWithAuth(buildRequest, retryOnAuth = true).use { response ->
                 if (!response.isSuccessful) {
+                    if (conn.isAuthFailureCode(response.code)) return@use conn.authFailure(response.code)
                     return@use RemoteResult.Failure("dsh/changes-summary", "HTTP ${response.code}")
                 }
                 val value = json.parseHostJson(response.body?.string().orEmpty()) as? JsonObject
@@ -109,6 +111,7 @@ internal class ChangesClient(private val conn: HostConnection) : ChangesApi {
         runSuspendCatching {
             conn.executeWithAuth(buildRequest, retryOnAuth = true).use { response ->
                 if (!response.isSuccessful) {
+                    if (conn.isAuthFailureCode(response.code)) return@use conn.authFailure(response.code)
                     return@use RemoteResult.Failure("dsh/changes-diff", "HTTP ${response.code}")
                 }
                 val value = json.parseHostJson(response.body?.string().orEmpty()) as? JsonObject

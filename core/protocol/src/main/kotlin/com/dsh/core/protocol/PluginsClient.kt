@@ -42,9 +42,11 @@ internal class PluginsClient(private val conn: HostConnection) : PluginsApi {
             })
         }.toString()
 
+        val url = HostUrls.apiUrl(baseUrl, "pluginInventory", "list")
+            ?: return@withContext RemoteResult.Failure("dsh/plugin/inventory", "Invalid baseUrl")
         val buildRequest = {
             Request.Builder()
-                .url("$baseUrl/api/pluginInventory/list")
+                .url(url)
                 .post(payload.toRequestBody(mediaTypeJson))
                 .build()
         }
@@ -53,6 +55,7 @@ internal class PluginsClient(private val conn: HostConnection) : PluginsApi {
             conn.executeWithAuth(buildRequest, retryOnAuth = true).use { response ->
                 val bodyStr = response.body?.string() ?: "{}"
                 if (!response.isSuccessful) {
+                    if (conn.isAuthFailureCode(response.code)) return@use conn.authFailure(response.code)
                     return@use RemoteResult.Failure("dsh/plugin/inventory", "HTTP ${response.code}")
                 }
                 val result = conn.confirmedResult(bodyStr)
@@ -143,9 +146,11 @@ internal class PluginsClient(private val conn: HostConnection) : PluginsApi {
             })
         }.toString()
 
+        val url = HostUrls.apiUrl(baseUrl, "pluginManager", "listBundles")
+            ?: return@withContext RemoteResult.Failure("dsh/plugin/bundles", "Invalid baseUrl")
         val buildRequest = {
             Request.Builder()
-                .url("$baseUrl/api/pluginManager/listBundles")
+                .url(url)
                 .post(payload.toRequestBody(mediaTypeJson))
                 .build()
         }
@@ -156,6 +161,7 @@ internal class PluginsClient(private val conn: HostConnection) : PluginsApi {
             conn.executeWithAuth(buildRequest, retryOnAuth = true).use { response ->
                 val bodyStr = response.body?.string() ?: "{}"
                 if (!response.isSuccessful) {
+                    if (conn.isAuthFailureCode(response.code)) return@use conn.authFailure(response.code)
                     return@use RemoteResult.Failure("dsh/plugin/bundles", "HTTP ${response.code}")
                 }
                 val result = conn.confirmedResult(bodyStr)
@@ -258,16 +264,21 @@ internal class PluginsClient(private val conn: HostConnection) : PluginsApi {
                 put("method", "pluginManager/listPlugins")
                 put("payload", buildJsonObject { put("args", buildJsonObject {}) })
             }.toString()
+            val url = HostUrls.apiUrl(baseUrl, "pluginManager", "listPlugins")
+                ?: return@withContext RemoteResult.Failure("dsh/plugin/list", "Invalid baseUrl")
             val buildRequest = {
                 Request.Builder()
-                    .url("$baseUrl/api/pluginManager/listPlugins")
+                    .url(url)
                     .post(payload.toRequestBody(mediaTypeJson))
                     .build()
             }
             runSuspendCatching {
                 conn.executeWithAuth(buildRequest, retryOnAuth = true).use { response ->
                     val body = response.body?.string().orEmpty()
-                    if (!response.isSuccessful) return@use RemoteResult.Failure("dsh/plugin/list", "HTTP ${response.code}")
+                    if (!response.isSuccessful) {
+                        if (conn.isAuthFailureCode(response.code)) return@use conn.authFailure(response.code)
+                        return@use RemoteResult.Failure("dsh/plugin/list", "HTTP ${response.code}")
+                    }
                     val result = conn.confirmedResult(body)
                         ?: return@use RemoteResult.Failure(
                             "dsh/plugin/list-rejected",
@@ -317,9 +328,11 @@ internal class PluginsClient(private val conn: HostConnection) : PluginsApi {
             })
         }.toString()
 
+        val url = HostUrls.apiUrl(baseUrl, "pluginManager", "installBundle")
+            ?: return@withContext RemoteResult.Failure("dsh/plugin/install-failed", "Invalid baseUrl")
         val buildRequest = {
             Request.Builder()
-                .url("$baseUrl/api/pluginManager/installBundle")
+                .url(url)
                 .post(payload.toRequestBody(mediaTypeJson))
                 .build()
         }
@@ -328,6 +341,7 @@ internal class PluginsClient(private val conn: HostConnection) : PluginsApi {
             conn.executeWithAuth(buildRequest, retryOnAuth = true).use { response ->
                 val bodyStr = response.body?.string() ?: "{}"
                 if (!response.isSuccessful) {
+                    if (conn.isAuthFailureCode(response.code)) return@use conn.authFailure(response.code)
                     return@use RemoteResult.Failure("dsh/plugin/install-failed", "HTTP ${response.code}")
                 }
                 val resultObj = conn.confirmedResult(bodyStr)
@@ -369,9 +383,11 @@ internal class PluginsClient(private val conn: HostConnection) : PluginsApi {
             })
         }.toString()
 
+        val url = HostUrls.apiUrl(baseUrl, "pluginManager", "removeBundle")
+            ?: return@withContext RemoteResult.Failure("dsh/plugin/uninstall-failed", "Invalid baseUrl")
         val buildRequest = {
             Request.Builder()
-                .url("$baseUrl/api/pluginManager/removeBundle")
+                .url(url)
                 .post(payload.toRequestBody(mediaTypeJson))
                 .build()
         }
@@ -380,6 +396,7 @@ internal class PluginsClient(private val conn: HostConnection) : PluginsApi {
             conn.executeWithAuth(buildRequest, retryOnAuth = true).use { response ->
                 val bodyStr = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
+                    if (conn.isAuthFailureCode(response.code)) return@use conn.authFailure(response.code)
                     return@use RemoteResult.Failure("dsh/plugin/uninstall-failed", "HTTP ${response.code}")
                 }
                 val resultObj = conn.confirmedResult(bodyStr)
@@ -421,9 +438,11 @@ internal class PluginsClient(private val conn: HostConnection) : PluginsApi {
             })
         }.toString()
 
+        val url = HostUrls.apiUrl(baseUrl, "pluginManager", "setBundleEnabled")
+            ?: return@withContext RemoteResult.Failure("dsh/plugin/set-bundle-enabled", "Invalid baseUrl")
         val buildRequest = {
             Request.Builder()
-                .url("$baseUrl/api/pluginManager/setBundleEnabled")
+                .url(url)
                 .post(payload.toRequestBody(mediaTypeJson))
                 .build()
         }
@@ -432,6 +451,7 @@ internal class PluginsClient(private val conn: HostConnection) : PluginsApi {
             conn.executeWithAuth(buildRequest, retryOnAuth = true).use { response ->
                 val body = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
+                    if (conn.isAuthFailureCode(response.code)) return@use conn.authFailure(response.code)
                     return@use RemoteResult.Failure("dsh/plugin/set-bundle-enabled", "HTTP ${response.code}")
                 }
                 val result = conn.confirmedResult(body)
@@ -469,9 +489,11 @@ internal class PluginsClient(private val conn: HostConnection) : PluginsApi {
             })
         }.toString()
 
+        val url = HostUrls.apiUrl(baseUrl, "pluginManager", "setPluginEnabled")
+            ?: return@withContext RemoteResult.Failure("dsh/plugin/set-enabled-failed", "Invalid baseUrl")
         val buildRequest = {
             Request.Builder()
-                .url("$baseUrl/api/pluginManager/setPluginEnabled")
+                .url(url)
                 .post(payload.toRequestBody(mediaTypeJson))
                 .build()
         }
@@ -480,6 +502,7 @@ internal class PluginsClient(private val conn: HostConnection) : PluginsApi {
             conn.executeWithAuth(buildRequest, retryOnAuth = true).use { response ->
                 val body = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
+                    if (conn.isAuthFailureCode(response.code)) return@use conn.authFailure(response.code)
                     return@use RemoteResult.Failure("dsh/plugin/set-enabled-failed", "HTTP ${response.code}")
                 }
                 val result = conn.confirmedResult(body)
@@ -514,17 +537,22 @@ internal class PluginsClient(private val conn: HostConnection) : PluginsApi {
                 runCatching { json.parseHostJson(payloadJson) }.getOrNull() ?: buildJsonObject {},
             )
         }.toString()
+        val url = HostUrls.apiUrl(baseUrl, method)
+            ?: return@withContext RemoteResult.Failure("dsh/rpc-failed", "Invalid baseUrl or method")
         val buildRequest = {
             Request.Builder()
-                .url("$baseUrl/api/$method")
+                .url(url)
                 .post(body.toRequestBody(mediaTypeJson))
                 .build()
         }
         runSuspendCatching {
             conn.executeWithAuth(buildRequest, retryOnAuth = true).use { response ->
                 val text = response.body?.string().orEmpty()
-                if (response.isSuccessful) RemoteResult.Success(text)
-                else RemoteResult.Failure("dsh/rpc-failed", "HTTP ${response.code}: ${text.take(200)}")
+                when {
+                    response.isSuccessful -> RemoteResult.Success(text)
+                    conn.isAuthFailureCode(response.code) -> conn.authFailure(response.code, conn.extractRpcError(text))
+                    else -> RemoteResult.Failure("dsh/rpc-failed", "HTTP ${response.code}: ${text.take(200)}")
+                }
             }
         }.getOrElse { e ->
             RemoteResult.Failure("dsh/rpc-network", e.message ?: "plugin rpc failed")

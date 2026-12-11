@@ -1,6 +1,7 @@
 package com.dsh.feature.settings.logic
 
 import com.dsh.core.designsystem.kit.*
+import com.dsh.core.model.SecretTokenStore
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
@@ -18,7 +19,7 @@ import javax.crypto.spec.GCMParameterSpec
  * провайдера. Сам ключ наружу не отдаётся: [last4] и [addedAt] — для показа, [use] —
  * только для запроса баланса внутри приложения. Копировать или показать ключ целиком нельзя.
  */
-object ApiKeyVault {
+object ApiKeyVault : SecretTokenStore {
     private const val PREFS = "dsh_key_vault"
     private const val ALIAS = "dsh_api_key_vault"
 
@@ -46,7 +47,7 @@ object ApiKeyVault {
      * @return false — Keystore не зашифровал ключ (G-36): тогда ничего не сохраняется, и «Настройки» не покажут
      *   «ключ …abcd сохранён», который нельзя использовать.
      */
-    fun save(ref: String, key: String): Boolean {
+    override fun save(ref: String, key: String): Boolean {
         val p = prefs() ?: return false
         val enc = runCatching {
             val c = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, secret()) }
@@ -83,16 +84,16 @@ object ApiKeyVault {
     }
 
     /** Сохранённый ключ больше не расшифровывается (ключ Keystore потерян): его нужно ввести заново. */
-    fun lost(ref: String): Boolean = prefs()?.getBoolean("$ref.lost", false) == true
+    override fun lost(ref: String): Boolean = prefs()?.getBoolean("$ref.lost", false) == true
 
-    fun last4(ref: String): String? = prefs()?.getString("$ref.last4", null)
+    override fun last4(ref: String): String? = prefs()?.getString("$ref.last4", null)
 
     fun addedAt(ref: String): Long? = prefs()?.getLong("$ref.added", 0L)?.takeIf { it > 0 }
 
-    fun has(ref: String): Boolean = last4(ref) != null
+    override fun has(ref: String): Boolean = last4(ref) != null
 
     /** Расшифровать ключ на время [block] — только для запросов к провайдеру из приложения. */
-    suspend fun <T> use(ref: String, block: suspend (String) -> T): T? {
+    override suspend fun <T> use(ref: String, block: suspend (String) -> T): T? {
         val enc = prefs()?.getString("$ref.enc", null) ?: return null
         val key = runCatching {
             val (iv, data) = enc.split(":").let { Base64.decode(it[0], Base64.NO_WRAP) to Base64.decode(it[1], Base64.NO_WRAP) }
@@ -109,7 +110,7 @@ object ApiKeyVault {
         return block(key)
     }
 
-    fun delete(ref: String) {
+    override fun delete(ref: String) {
         prefs()?.edit()?.remove("$ref.last4")?.remove("$ref.added")?.remove("$ref.enc")?.apply()
     }
 

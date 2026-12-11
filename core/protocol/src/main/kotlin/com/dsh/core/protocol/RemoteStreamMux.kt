@@ -69,14 +69,20 @@ internal class RemoteStreamMux(
     private var lastHostId: String = "local"
     private var fatalAuthForUrl: String? = null
 
-    private val wsClient: OkHttpClient by lazy {
-        if (conn.client.pingIntervalMillis > 0 || wsPingIntervalMs <= 0L) {
-            conn.client
+    @Volatile
+    private var cachedWsClient: Pair<OkHttpClient, OkHttpClient>? = null
+
+    private fun wsClientFor(base: OkHttpClient): OkHttpClient {
+        cachedWsClient?.let { (source, ws) -> if (source === base) return ws }
+        val built = if (base.pingIntervalMillis > 0 || wsPingIntervalMs <= 0L) {
+            base
         } else {
-            conn.client.newBuilder()
+            base.newBuilder()
                 .pingInterval(wsPingIntervalMs, TimeUnit.MILLISECONDS)
                 .build()
         }
+        cachedWsClient = base to built
+        return built
     }
 
     fun clearAuthBlock() {
@@ -222,14 +228,28 @@ internal class RemoteStreamMux(
             }
             return
         }
+        val muxUrl = HostUrls.apiUrl(currentBase, "remote.mux")
+        if (muxUrl == null) {
+            stateMachine.transitionTo(ConnectionState.Degraded(hostId, gen, "invalid baseUrl"))
+            val pending = streams.values.toList()
+            streams.clear()
+            muxScope.launch {
+                val err = IllegalStateException("Host baseUrl is invalid")
+                pending.forEach { s ->
+                    if (s.cancelled.compareAndSet(false, true)) {
+                        runCatching { s.callbacks.onTransportClosed(err) }
+                    }
+                }
+            }
+            return
+        }
         connecting = true
         opened = false
-        val wsUrl = currentBase.replaceFirst("^http".toRegex(), "ws") + REMOTE_MUX_PATH
         val authEpochAtConnect = conn.currentAuthEpoch()
         stateMachine.transitionTo(ConnectionState.Resolving(hostId, gen))
         stateMachine.transitionTo(ConnectionState.Handshaking(hostId, gen))
-        val ws = wsClient.newWebSocket(
-            Request.Builder().url(wsUrl).build(),
+        val ws = wsClientFor(conn.client).newWebSocket(
+            Request.Builder().url(muxUrl).build(),
             object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     val toOpen: List<ActiveStream>
