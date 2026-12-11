@@ -320,6 +320,10 @@
     <string name="st_clip_short">Буфер обмена</string>
     <string name="st_clip_open">доступен агенту</string>
     <string name="st_clip_closed">закрыт</string>
+    <string name="st_linux_uid_title">Локальный Linux</string>
+    <string name="st_linux_uid_val">UID приложения</string>
+    <string name="st_linux_uid_sub">Единый APK (PRoot) без контейнера ядра</string>
+    <string name="st_linux_uid_note">Локальный Linux работает внутри одного APK под UID приложения без ядерного bwrap/Landlock. Режимы прав, запросы согласия и сетевой прокси — программная защита уровня приложения; чужие репозитории открывайте в режиме «Только чтение».</string>
     <string name="st_wipe">Удалить все данные DSH</string>
     <string name="st_wipe_arm">Нажмите ещё раз — удалятся сессии, ключи и Linux</string>
 

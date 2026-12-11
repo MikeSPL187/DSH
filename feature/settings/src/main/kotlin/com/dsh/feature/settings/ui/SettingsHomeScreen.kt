@@ -917,6 +917,7 @@ private fun AgentPage(
             row { RadNever(stringResource(R.string.st_appr_never), stringResource(R.string.st_appr_never_sub)) }
         }
         if (ui.autoApprove == null) SubNote(stringResource(R.string.st_appr_unavailable))
+        SubNote(stringResource(R.string.st_linux_uid_note))
         GLabel(stringResource(R.string.st_phone_access))
         Gl {
             row {
@@ -1183,7 +1184,9 @@ private fun SecurityPage(ui: SettingsUi, a: SettingsActions, toast: ToastState, 
             row { StRow(stringResource(R.string.st_api_keys), icon = DshGlyphs.Key, tile = Si.c3, value = stringResource(R.string.st_in_keystore)) }
             if (ui.remoteHostsSupported) row { StRow(stringResource(R.string.st_remotes_short), icon = DshGlyphs.Server, tile = Si.c2, value = stringResource(R.string.st_https_only)) }
             row { StRow(stringResource(R.string.st_clip_short), icon = DshGlyphs.Copy, tile = Si.c4, value = stringResource(if (ui.clipboard) R.string.st_clip_open else R.string.st_clip_closed), chevron = true, onClick = { go(StPage.Agent) }) }
+            row { StRow(stringResource(R.string.st_linux_uid_title), icon = DshGlyphs.Shield, tile = Si.c1, value = stringResource(R.string.st_linux_uid_val), sub = stringResource(R.string.st_linux_uid_sub)) }
         }
+        SubNote(stringResource(R.string.st_linux_uid_note))
         Gl(Modifier.padding(top = 12.dp)) {
             row {
                 StRow(

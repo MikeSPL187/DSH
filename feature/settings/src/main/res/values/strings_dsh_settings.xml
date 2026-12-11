@@ -314,6 +314,10 @@
     <string name="st_clip_short">Clipboard</string>
     <string name="st_clip_open">open to the agent</string>
     <string name="st_clip_closed">closed</string>
+    <string name="st_linux_uid_title">Local Linux</string>
+    <string name="st_linux_uid_val">App UID</string>
+    <string name="st_linux_uid_sub">Single APK (PRoot) without kernel container</string>
+    <string name="st_linux_uid_note">Local Linux runs inside this single APK under the app UID without kernel bwrap/Landlock. Permission modes, consent prompts, and the network proxy are app-level safeguards; keep untrusted repositories in Read-only mode.</string>
     <string name="st_wipe">Delete all DSH data</string>
     <string name="st_wipe_arm">Tap again — sessions, keys and Linux will be deleted</string>
 

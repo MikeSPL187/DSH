@@ -32,16 +32,23 @@ internal fun ToolPolicyEffect(repository: DshRepository) {
 internal fun toolApprovalPolicy(w: com.dsh.core.protocol.ForwardedWaterfall): Boolean? {
     val tool = (w.request["toolName"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: return null
     val reason = (w.request["reason"] as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty()
-    if (reason.startsWith("[android-consent-required]")) {
-        return if (AutomationRunner.ownsSession(w.agentId)) false else null
-    }
     val args = toolArgsText(w.request["args"] ?: w.request["arguments"])
+    if (AutomationRunner.ownsSession(w.hostId, w.agentId)) {
+        val perm = AutomationRunner.permissionOf(w.hostId, w.agentId)
+        if (perm != "edit") return false
+        if (reason.startsWith("[android-consent-required]")) return false
+        if (com.dsh.feature.chat.approvalTier(tool, args) == com.dsh.feature.chat.ApprovalTier.DESTRUCTIVE) return false
+        return tool.lowercase() in AUTOMATION_EDIT_ALLOWED_TOOLS
+    }
+    if (reason.startsWith("[android-consent-required]")) return null
     return when {
         // Удаление и опасные команды всегда спрашиваются, какой бы ни был режим.
         com.dsh.feature.chat.approvalTier(tool, args) == com.dsh.feature.chat.ApprovalTier.DESTRUCTIVE -> null
         else -> when (com.dsh.feature.settings.logic.ToolPolicy.mode(tool)) { "auto" -> true; "off" -> false; else -> null }
     }
 }
+
+private val AUTOMATION_EDIT_ALLOWED_TOOLS = setOf("write", "edit", "write_file", "edit_file", "create")
 
 /** Аргументы вызова как JSON-текст; если Host прислал их строкой — сама строка, без экранирования. */
 internal fun toolArgsText(element: kotlinx.serialization.json.JsonElement?): String? = when {
@@ -59,3 +66,6 @@ internal fun clonedProjectPreset(cloned: Boolean, sessionId: String?, pending: S
 
 /** Пресет прав Host «Только чтение». */
 internal const val READ_ONLY_PRESET = "read-only"
+
+/** Безопасный пресет прав новой сессии по умолчанию. */
+internal const val DEFAULT_PERMISSION_PRESET = "workspace-write"

@@ -198,8 +198,21 @@ class ChatSender(
                 journal.modelSelected(outgoing.hostId, targetSession)
             }
         }
-        // Права не применились — prompt не уходит: иначе агент работал бы с правами по умолчанию.
-        outgoing.permission?.let { preset ->
+        // Права новой сессии применяются всегда явно: без подтверждённого пресета prompt не уходит.
+        val effectivePreset = outgoing.permission ?: if (createdSession) {
+            val layout = (context.applicationContext as DshApplication).runtimeLayout
+            val cloned = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                com.dsh.runtime.host.ClonedProjects.contains(layout, outgoing.workspaceName)
+            }
+            val resolved = clonedProjectPreset(cloned, sessionId = null, pending = null)
+                ?: com.dsh.feature.settings.HostPermissionPreset.current?.takeIf { it.isNotBlank() }
+                ?: DEFAULT_PERMISSION_PRESET
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                journal.update(localId) { it.copy(permission = resolved) }
+            }
+            resolved
+        } else null
+        effectivePreset?.let { preset ->
             if (!repository.selectPermissionPreset(outgoing.hostId, sid, preset)) return context.getString(R.string.perm_switch_failed)
             if (ui.pendingPermissionPreset == preset) ui.pendingPermissionPreset = null
         }

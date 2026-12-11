@@ -1,13 +1,43 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { apply, needsConsent } from '../../app/src/main/assets/rootfs-patches/android-consent-policy.mjs';
+import { apply, isSafeReadOnlyShellCommand, isSensitivePath, needsConsent, policyAction } from '../../app/src/main/assets/rootfs-patches/android-consent-policy.mjs';
 
 test('arbitrary code needs consent even when the command hides deletion in Python', () => {
-  for (const tool of ['bash', 'python', 'run_code', 'terminal_send']) {
+  for (const tool of ['bash', 'python', 'node', 'run_code', 'terminal_send']) {
     assert.equal(needsConsent(tool, { command: "python3 -c 'import os; os.unlink(\"fib.py\")'" }, 'workspace-write'), true);
+    assert.equal(policyAction(tool, { command: "python3 -c 'import os; os.unlink(\"fib.py\")'" }, 'workspace-write'), 'ask');
   }
   assert.equal(needsConsent('read_file', { path: 'fib.py' }, 'workspace-write'), false);
-  assert.equal(needsConsent('bash', {}, 'read-only'), false);
+});
+
+test('read-only mode allows safe read tools/commands and hard-denies mutating or chained commands', () => {
+  assert.equal(policyAction('read_file', { path: 'src/a.kt' }, 'read-only'), 'allow');
+  assert.equal(policyAction('bash', { command: 'git status' }, 'read-only'), 'allow');
+  assert.equal(policyAction('bash', { command: 'ls -la src' }, 'read-only'), 'allow');
+  assert.equal(policyAction('bash', { command: 'find src -name "*.kt"' }, 'read-only'), 'allow');
+
+  assert.equal(policyAction('write', { path: 'src/a.kt' }, 'read-only'), 'deny');
+  assert.equal(policyAction('edit', { path: 'src/a.kt' }, 'read-only'), 'deny');
+  assert.equal(policyAction('bash', { command: 'git status && rm -rf src' }, 'read-only'), 'deny');
+  assert.equal(policyAction('bash', { command: 'find . -delete' }, 'read-only'), 'deny');
+  assert.equal(policyAction('bash', { command: 'cat a > b' }, 'read-only'), 'deny');
+  assert.equal(policyAction('bash', {}, 'read-only'), 'deny');
+  assert.equal(isSafeReadOnlyShellCommand({ command: 'echo hi > out.txt' }), false);
+});
+
+test('workspace-write asks consent for sensitive paths and destructive patches (Move to / +++ /dev/null)', () => {
+  assert.equal(policyAction('write', { path: 'src/Main.kt' }, 'workspace-write'), 'allow');
+  for (const sensitive of ['.git/config', 'sub/.git/hooks/pre-commit', 'app/build.gradle.kts', 'Makefile', 'package.json', 'deploy.sh', '.env.production', '.github/workflows/ci.yml']) {
+    assert.equal(isSensitivePath(sensitive), true, `expected sensitive: ${sensitive}`);
+    assert.equal(policyAction('write', { path: sensitive }, 'workspace-write'), 'ask', `write ${sensitive}`);
+    assert.equal(policyAction('edit', { file_path: sensitive }, 'workspace-write'), 'ask', `edit ${sensitive}`);
+  }
+  assert.equal(policyAction('write', {}, 'workspace-write'), 'ask');
+  assert.equal(policyAction('apply_patch', { patch: '*** Update File: src/A.kt\n@@ -1 +1 @@\n-a\n+b' }, 'workspace-write'), 'allow');
+  assert.equal(policyAction('apply_patch', { patch: '*** Update File: src/A.kt\n*** Move to: src/B.kt\n@@ -1 +1 @@' }, 'workspace-write'), 'ask');
+  assert.equal(policyAction('apply_patch', { patch: '--- a/foo.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-old' }, 'workspace-write'), 'ask');
+  assert.equal(policyAction('apply_patch', { patch: '*** Delete File: src/A.kt' }, 'workspace-write'), 'ask');
+  assert.equal(policyAction('apply_patch', { patch: '*** Update File: .git/config\n@@ -1 +1 @@' }, 'workspace-write'), 'ask');
 });
 
 for (const outcome of ['allowed-once', 'rejected', 'unavailable', 'cancelled']) {
@@ -28,3 +58,18 @@ for (const outcome of ['allowed-once', 'rejected', 'unavailable', 'cancelled']) 
     assert.match(guard(exec), /android-consent-required/);
   });
 }
+
+test('read-only mode denies mutating tool without prompting approval', async () => {
+  let guard, listener, asks = 0;
+  const services = {
+    sandboxPolicy: { resolve: () => ({ mode: 'read-only' }) },
+    approval: { request: async () => { asks++; return 'allowed-once'; } },
+  };
+  const ctx = { tools: { guard: fn => { guard = fn; } }, on: (_, fn) => { listener = fn; } };
+  apply(ctx);
+  const exec = { name: 'write', args: { path: 'a.txt' }, callId: 'c2', agent: { ctx: { get: name => services[name] }, session: {} } };
+  assert.match(guard(exec), /Read-only mode blocks/);
+  const decision = await listener(exec, async () => ({ kind: 'allow' }));
+  assert.equal(asks, 0);
+  assert.equal(decision.kind, 'deny');
+});
