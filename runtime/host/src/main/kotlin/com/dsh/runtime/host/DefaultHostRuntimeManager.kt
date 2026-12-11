@@ -276,50 +276,43 @@ class DefaultHostRuntimeManager(
         val profileModules = File(layout.rootfsDir, "root/.dsh/profiles/web/node_modules")
         val packages = profileModules.listFiles()?.filter { it.isDirectory } ?: return
         runCatching {
-            var current = webAppPatch.readText()
-            // 1. Сначала убрать отдельные строки подключения, которые этот класс добавлял раньше (вид — в prunePluginRows).
-            //
-            // Без этого два вида сбоев:
-            // - строка есть, а пакета нет — Loader создаёт сбойную запись, и весь веб-клиент
-            //   застревает на странице ошибки запуска;
-            // - один пакет подключён дважды (кавычки scoped-пакета, блок маркера установщика) —
-            //   плагин применяется дважды; например, genui второй раз регистрирует одноимённый prompt section,
-            //   выбрасывает ошибку, и плагин выключается.
-            // Удаляются только «свои» строки: патч, который автор плагина выпустил с пакетом (установщик пишет его
-            // по маркеру как есть), выглядит так же — его надо беречь, иначе удалятся строки самого плагина.
-            val protectedPatches = readInstalledBundlePatches(profileModules)
-            val (pruned, removed) = prunePluginRows(current, protectedPatches)
-            if (removed.isNotEmpty()) {
-                current = pruned
-                webAppPatch.writeText(current)
-            }
-            // 2. Затем добавить строки установленным плагинам (повтор безопасен). Пакеты, уже подключённые
-            // в блоке маркера установщика (с любыми кавычками), пропускаются.
-            val appended = StringBuilder()
-            for (dir in packages) {
-                val name = dir.name
-                // Официальные пакеты подключает слой bundle профиля — лишняя строка загрузила бы их дважды;
-                // сторонние scoped-пакеты (@scope/name) подключаются, исключён только официальный scope.
-                if (name == "@deepseek-ai" || name.startsWith(".")) continue
-                if (name.startsWith("@")) {
-                    val scopeDir = dir
-                    scopeDir.listFiles()?.forEach { scoped ->
-                        if (!scoped.isDirectory) return@forEach
-                        val scopedName = "${name}/${scoped.name}"
-                        if (!declaresClientHalf(scoped)) return@forEach
-                        if (rowMounted(current, scopedName) || appended.contains(scopedName)) return@forEach
-                        appended.appendLine().append("- insert:").appendLine().append("    - id: \"").append(scopedName).append("\"")
-                            .appendLine().append("      name: \"").append(scopedName).append("\"").appendLine()
-                    }
-                    continue
+            WebAppPatchStore.withPatchLock {
+                var current = webAppPatch.readText()
+                val protectedPatches = readInstalledBundlePatches(profileModules)
+                val (pruned, removed) = prunePluginRows(current, protectedPatches)
+                var changed = false
+                if (removed.isNotEmpty()) {
+                    current = pruned
+                    changed = true
                 }
-                if (name == "dsh-mobile-bridge-plugin") continue
-                if (rowMounted(current, name) || appended.contains(name)) continue
-                if (!declaresClientHalf(dir)) continue
-                appended.appendLine().append("- insert:").appendLine().append("    - id: ").append(name)
-                    .appendLine().append("      name: ").append(name).appendLine()
+                val appended = StringBuilder()
+                for (dir in packages) {
+                    val name = dir.name
+                    if (name == "@deepseek-ai" || name.startsWith(".")) continue
+                    if (name.startsWith("@")) {
+                        val scopeDir = dir
+                        scopeDir.listFiles()?.forEach { scoped ->
+                            if (!scoped.isDirectory) return@forEach
+                            val scopedName = "${name}/${scoped.name}"
+                            if (!declaresClientHalf(scoped)) return@forEach
+                            if (rowMounted(current, scopedName) || appended.contains(scopedName)) return@forEach
+                            appended.appendLine().append("- insert:").appendLine().append("    - id: \"").append(scopedName).append("\"")
+                                .appendLine().append("      name: \"").append(scopedName).append("\"").appendLine()
+                        }
+                        continue
+                    }
+                    if (name == "dsh-mobile-bridge-plugin") continue
+                    if (rowMounted(current, name) || appended.contains(name)) continue
+                    if (!declaresClientHalf(dir)) continue
+                    appended.appendLine().append("- insert:").appendLine().append("    - id: ").append(name)
+                        .appendLine().append("      name: ").append(name).appendLine()
+                }
+                if (appended.isNotEmpty()) {
+                    current += appended.toString()
+                    changed = true
+                }
+                if (changed) WebAppPatchStore.atomicWrite(webAppPatch, current)
             }
-            if (appended.isNotEmpty()) webAppPatch.appendText(appended.toString())
         }
     }
 
@@ -343,7 +336,7 @@ class DefaultHostRuntimeManager(
                     ?.optString("patch")
                     ?.takeIf { it.isNotBlank() }
             }.getOrNull() ?: return
-            val file = File(dir, patchPath)
+            val file = com.dsh.core.model.WorkspacePathGuard.resolveInside(dir, patchPath) ?: return
             runCatching { file.readText() }.getOrNull()?.let { texts += it }
         }
         for (dir in profileModules.listFiles() ?: emptyArray()) {
@@ -501,23 +494,21 @@ class DefaultHostRuntimeManager(
         val webAppPatch = webAppPatchFile()
         if (!webAppPatch.isFile) return
         try {
-            val original = webAppPatch.readText()
-            val profileModules = File(layout.rootfsDir, "root/.dsh/profiles/web/node_modules")
-            // Патч, выпущенный с плагином, может выглядеть точно как «своя» строка этого класса —
-            // защищаем по содержимому, иначе строки самого плагина удалились бы как остатки.
-            val protectedPatches = readInstalledBundlePatches(profileModules)
-            // Строка моста идёт с блоком `config:`, не в «своём» виде; если пакета нет, весь блок
-            // удаляется — одной записи без import хватает, чтобы веб-клиент не запустился.
-            val bridgeInstalled = pluginPackageInstalled(BridgePluginManifest.DEFAULT_PACKAGE)
-            val (sanitized, dropped) = dropDanglingMountRows(
-                text = original,
-                protectedPatches = protectedPatches,
-                dropBridgeRow = !bridgeInstalled,
-            )
-            if (dropped.isEmpty() || sanitized == original) return
-            writeTextAtomically(webAppPatch, sanitized)
-            dropped.forEach { name ->
-                android.util.Log.w(TAG, "web-app patch: removed stale plugin mount line: $name")
+            WebAppPatchStore.withPatchLock {
+                val original = webAppPatch.readText()
+                val profileModules = File(layout.rootfsDir, "root/.dsh/profiles/web/node_modules")
+                val protectedPatches = readInstalledBundlePatches(profileModules)
+                val bridgeInstalled = pluginPackageInstalled(BridgePluginManifest.DEFAULT_PACKAGE)
+                val (sanitized, dropped) = dropDanglingMountRows(
+                    text = original,
+                    protectedPatches = protectedPatches,
+                    dropBridgeRow = !bridgeInstalled,
+                )
+                if (dropped.isEmpty() || sanitized == original) return@withPatchLock
+                WebAppPatchStore.atomicWrite(webAppPatch, sanitized)
+                dropped.forEach { name ->
+                    android.util.Log.w(TAG, "web-app patch: removed stale plugin mount line: $name")
+                }
             }
         } catch (e: Exception) {
             android.util.Log.w(TAG, "web-app patch: failed to check mount lines", e)
@@ -643,9 +634,11 @@ class DefaultHostRuntimeManager(
             context.assets.open("rootfs-patches/bridge-bundle-row.yml").bufferedReader().use { it.readText() }
         }.getOrNull() ?: return
         runCatching {
-            val current = webAppPatch.readText()
-            if (current.contains(BRIDGE_BUNDLE_ID)) return
-            webAppPatch.appendText("\n$row\n")
+            WebAppPatchStore.withPatchLock {
+                val current = webAppPatch.readText()
+                if (current.contains(BRIDGE_BUNDLE_ID)) return@withPatchLock
+                WebAppPatchStore.upsertBlock(webAppPatch, WebAppPatchStore.KIND_BRIDGE, "dsh-mobile-bridge-plugin", row)
+            }
         }
     }
 
@@ -782,9 +775,13 @@ class DefaultHostRuntimeManager(
         // постоянный — без починки так и останется сломанным. Сверка безопасна при повторе и стоит одного чтения.
         applyBridgeBundleRow()
         val consentPatch = webAppPatchFile()
-        if (consentPatch.isFile && !consentPatch.readText().contains("id: android-consent-policy")) {
-            val previous = consentPatch.readText().trim().takeUnless { it == "[]" }.orEmpty()
-            writeTextAtomically(consentPatch, previous + "\n# android-consent\n- insert:\n    - id: android-consent-policy\n      name: /root/.dsh/android-consent-policy.mjs\n")
+        if (consentPatch.isFile) {
+            WebAppPatchStore.upsertBlock(
+                consentPatch,
+                WebAppPatchStore.KIND_CONSENT,
+                "android-consent-policy",
+                "- insert:\n    - id: android-consent-policy\n      name: /root/.dsh/android-consent-policy.mjs",
+            )
         }
         val mcpConfiguration = McpServers(layout).applyToProfile()
         applyInstalledPluginRows()

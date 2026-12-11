@@ -1,5 +1,6 @@
 package com.dsh.feature.settings.logic
 
+import com.dsh.core.model.WorkspacePathGuard
 import java.io.File
 
 /** Где лежит файл инструкций: общий для всех проектов, проектный или личный (вне git). */
@@ -32,37 +33,49 @@ object AgentInstructions {
     fun files(dshHome: File, workspace: File): List<InstructionFile> = InstructionScope.entries.map { scope ->
         val dir = if (scope == InstructionScope.GLOBAL) dshHome else workspace
         val names = NAMES.getValue(scope)
-        val file = names.map { File(dir, it) }.firstOrNull { it.isFile } ?: File(dir, names.first())
-        InstructionFile(scope, file, file.takeIf { it.isFile }?.length())
+        val file = names.map { File(dir, it) }.firstOrNull { WorkspacePathGuard.isSafeTarget(it, dir) && it.isFile }
+            ?: File(dir, names.first())
+        val bytes = file.takeIf { WorkspacePathGuard.isSafeTarget(it, dir) && it.isFile }?.length()
+        InstructionFile(scope, file, bytes)
     }
 
     /** Сумма весов существующих файлов — для «12 КБ из 64 КБ». */
     fun total(files: List<InstructionFile>): Long = files.sumOf { it.bytes ?: 0L }
 
-    /** Текст файла; null — файла нет. Слишком большой файл — ошибка: Host его всё равно не прочитает. */
-    fun read(file: File): Result<String?> = runCatching {
+    /** Текст файла; null — файла нет. Симлинки и слишком большие файлы отклоняются. */
+    fun read(file: File, root: File? = null): Result<String?> = runCatching {
+        if (!WorkspacePathGuard.isSafeTarget(file, root)) error("unsafe instruction path")
         if (!file.isFile) return@runCatching null
         require(file.length() <= MAX_SOURCE) { "too large" }
         // Блок памяти проекта ведёт приложение («Настройки → Память») — в редакторе его нет.
         com.dsh.core.data.AgentMemory.withoutBlock(file.readText())
     }
 
-    /** Записать целиком через временный файл рядом: агент не увидит половину файла. */
-    fun write(file: File, text: String): Boolean = runCatching {
+    /** Записать целиком через временный файл рядом + fsync: агент не увидит половину файла; симлинки отклоняются. */
+    fun write(file: File, text: String, root: File? = null): Boolean = runCatching {
+        if (!WorkspacePathGuard.isSafeTarget(file, root)) return@runCatching false
         file.parentFile?.mkdirs()
         // Блок памяти, если он был в файле, остаётся на месте.
         val memory = com.dsh.core.data.AgentMemory.blockOf(file.takeIf { it.isFile }?.readText())
         @Suppress("NAME_SHADOWING")
         val text = if (memory.isEmpty()) text else com.dsh.core.data.AgentMemory.merge(text, memory).orEmpty()
-        val tmp = File(file.parentFile, ".${file.name}.dsh-tmp")
-        tmp.writeText(text)
-        if (!tmp.renameTo(file)) { file.writeText(text); tmp.delete() }
+        val tmp = File(file.parentFile, ".${file.name}.dsh-tmp-${System.nanoTime()}")
+        try {
+            java.io.FileOutputStream(tmp).use { out ->
+                out.write(text.toByteArray(Charsets.UTF_8))
+                out.fd.sync()
+            }
+            if (!tmp.renameTo(file)) error("cannot replace ${file.name}")
+        } finally {
+            if (tmp.exists()) tmp.delete()
+        }
         true
     }.getOrDefault(false)
 
-    /** Удалить файл; блок памяти проекта, если был, остаётся в файле один. */
-    fun delete(file: File): Boolean {
+    /** Удалить файл; блок памяти проекта, если был, остаётся в файле один; симлинки отклоняются. */
+    fun delete(file: File, root: File? = null): Boolean {
+        if (!WorkspacePathGuard.isSafeTarget(file, root)) return false
         val memory = com.dsh.core.data.AgentMemory.blockOf(file.takeIf { it.isFile }?.readText())
-        return if (memory.isNotEmpty()) write(file, "") else !file.exists() || file.delete()
+        return if (memory.isNotEmpty()) write(file, "", root) else !file.exists() || file.delete()
     }
 }

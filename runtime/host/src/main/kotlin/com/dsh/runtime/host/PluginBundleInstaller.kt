@@ -122,6 +122,11 @@ class PluginBundleInstaller(
                         IllegalStateException(HostStrings.get(R.string.pi_patch_unreadable, "The bundle patch of %1\$s cannot be read", name))
                     )
                 }
+                if (runCatching { WebAppPatchStore.validateBody(patchText) }.isFailure) {
+                    return@withContext Result.failure(
+                        IllegalStateException(HostStrings.get(R.string.pi_patch_unreadable, "The bundle patch of %1\$s contains reserved markers", name))
+                    )
+                }
                 onProgress(0.55f, HostStrings.get(R.string.pi_deps, "Installing runtime dependencies…"))
                 val plan = DependencyPlan(File(packageDir.dir, "node_modules"), budget)
                 val missing = runCatching {
@@ -190,49 +195,19 @@ class PluginBundleInstaller(
      *
      * @returns имена пакетов; без меток — пусто.
      */
-    fun managedPackages(): Set<String> {
-        val patchFile = webAppPatchFile()
-        if (!patchFile.isFile) return emptySet()
-        val marker = "# android-installed: "
-        return patchFile.readLines()
-            .mapNotNull { line ->
-                line.trim().takeIf { it.startsWith(marker) }?.removePrefix(marker)?.trim()
-                    ?.takeIf { it.isNotEmpty() }
-            }
-            .toSet()
-    }
+    fun managedPackages(): Set<String> =
+        WebAppPatchStore.managedIds(webAppPatchFile(), WebAppPatchStore.KIND_INSTALLED)
 
     /**
-     * Убрать весь блок подключения `# android-installed: <пакет>` из патча web-app.
-     *
-     * Раньше удалялась только строка `name:`, а заглушка `- id:` оставалась; Loader всё равно создавал строку,
-     * а пакета уже нет → при запуске веб-клиента запись не активируется, и весь интерфейс браузера застревает на
-     * «Failed to load plugins». Именно так шло удаление строковых плагинов (без записи bundle).
-     * Теперь блок убирается целиком: ни id, ни заглушки — Loader его не создаст.
+     * Убрать весь блок подключения плагина (`# begin-android-installed:` / legacy `# android-installed:`) из патча web-app.
      *
      * @param packageName имя пакета, записанное при установке.
-     * @returns изменился ли патч (убран блок или его строка name).
+     * @returns изменился ли патч.
      */
     suspend fun stripRowMountName(packageName: String): Boolean = withContext(Dispatchers.IO) {
-        val patchFile = webAppPatchFile()
-        if (!patchFile.isFile) return@withContext false
-        val marker = "# android-installed: $packageName"
-        var changed = false
         runCatching {
-            val text = patchFile.readText()
-            if (!text.contains(marker)) return@runCatching
-            val lines = text.lines()
-            val start = lines.indexOfFirst { it.trim() == marker }
-            if (start < 0) return@runCatching
-            val end = lines.withIndex()
-                .firstOrNull { (index, line) -> index > start && line.startsWith("# android-") }
-                ?.index ?: lines.size
-            val next = (lines.subList(0, start) + lines.subList(end, lines.size)).toMutableList()
-            while (next.isNotEmpty() && next.last().isBlank()) next.removeAt(next.lastIndex)
-            writeTextAtomically(patchFile, next.joinToString("\n") + "\n")
-            changed = true
-        }
-        changed
+            WebAppPatchStore.removeBlock(webAppPatchFile(), WebAppPatchStore.KIND_INSTALLED, packageName)
+        }.getOrDefault(false)
     }
 
     /**
@@ -252,29 +227,9 @@ class PluginBundleInstaller(
             if (target.exists() && !SafeFiles.deleteTree(target)) {
                 error(com.dsh.core.model.Tr.t("Failed to delete plugin directory: $packageName", "Не удалось удалить папку плагина: $packageName"))
             }
-            val patchFile = webAppPatchFile()
-            if (patchFile.isFile) {
-                val marker = "# android-installed: $packageName"
-                val text = patchFile.readText()
-                if (text.contains(marker)) {
-                    writeTextAtomically(patchFile, removeMarkerBlock(text, marker))
-                }
-            }
+            WebAppPatchStore.removeBlock(webAppPatchFile(), WebAppPatchStore.KIND_INSTALLED, packageName)
+            Unit
         }
-    }
-
-    /** Снять заголовок блока для [removeMarkerBlock]: от строки метки до следующей метки (или конца файла). */
-    private fun removeMarkerBlock(text: String, marker: String): String {
-        val lines = text.lines()
-        val start = lines.indexOfFirst { it.trim() == marker }
-        if (start < 0) return text
-        val end = lines.withIndex()
-            .firstOrNull { (index, line) -> index > start && line.startsWith("# android-") }
-            ?.index ?: lines.size
-        val kept = (lines.subList(0, start) + lines.subList(end, lines.size))
-            .toMutableList()
-        while (kept.isNotEmpty() && kept.last().isBlank()) kept.removeAt(kept.lastIndex)
-        return kept.joinToString("\n") + "\n"
     }
 
     // ── Источники пакетов ──────────────────────────────────────────────
@@ -535,32 +490,7 @@ class PluginBundleInstaller(
     private fun mountWebAppPatch(packageName: String, patchText: String) {
         val patchFile = webAppPatchFile()
         if (!patchFile.isFile) error(HostStrings.get(R.string.pi_no_patch_layer, "The dsh-web-app patch layer is missing; cannot mount %1\$s", packageName))
-        val marker = "# android-installed: $packageName"
-        val body = patchText.trimEnd()
-        // При переустановке или обновлении блок заменяется новым патчем (раньше устаревший оставался).
-        val current = patchFile.readText().let { text ->
-            if (text.contains(marker)) removeMarkerBlock(text, marker) else text
-        }
-        val next = if (current.trim() == "[]" || current.isBlank()) {
-            "$marker\n$body\n"
-        } else {
-            current.trimEnd() + "\n\n$marker\n" + body + "\n"
-        }
-        writeTextAtomically(patchFile, next)
-    }
-
-    /** Сначала временный файл в той же папке и fsync, затем rename поверх: сбой питания или падение не оставят половину патча. */
-    private fun writeTextAtomically(file: File, text: String) {
-        val tmp = File(file.parentFile, ".${file.name}.tmp-${System.nanoTime()}")
-        try {
-            java.io.FileOutputStream(tmp).use { output ->
-                output.write(text.toByteArray())
-                output.fd.sync()
-            }
-            if (!tmp.renameTo(file)) error(com.dsh.core.model.Tr.t("Cannot write ${file.name}", "Не удалось записать ${file.name}"))
-        } finally {
-            tmp.delete()
-        }
+        WebAppPatchStore.upsertBlock(patchFile, WebAppPatchStore.KIND_INSTALLED, packageName, patchText)
     }
 
     /** Файл патча `dsh-web-app`: слой подключения сторонних плагинов. */

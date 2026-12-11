@@ -18,6 +18,7 @@ internal class WorkspaceFilesGit(private val git: WorkspaceGit, private val proj
         when (it) {
             is WorkspaceGit.DiffLine.Hunk -> DiffRow.Hunk(it.text)
             is WorkspaceGit.DiffLine.Line -> DiffRow.Line(it.sign, it.number, it.text)
+            is WorkspaceGit.DiffLine.NoNewline -> DiffRow.NoNewline(it.side)
         }
     }
 
@@ -119,6 +120,7 @@ internal class WorkspaceFilesGit(private val git: WorkspaceGit, private val proj
             when (it) {
                 is WorkspaceGit.DiffLine.Hunk -> DiffRow.Hunk(it.text)
                 is WorkspaceGit.DiffLine.Line -> DiffRow.Line(it.sign, it.number, it.text)
+                is WorkspaceGit.DiffLine.NoNewline -> DiffRow.NoNewline(it.side)
             }
         }
 
@@ -143,9 +145,9 @@ internal class WorkspaceFilesGit(private val git: WorkspaceGit, private val proj
  *   говорит об этом, а не молчит (G-29).
  */
 internal fun shareWorkspaceFile(context: android.content.Context, file: java.io.File): Boolean = runCatching {
-    // Наружу — только файлы рабочей папки: ссылка из неё на личные файлы DSH (копии, журналы) не отдаётся.
-    val root = StorageAccess.workspaceRoot(context).canonicalFile.toPath()
-    if (!file.canonicalFile.toPath().startsWith(root)) return false
+    // Наружу — только обычные файлы внутри рабочей папки: ссылки и выход за корень отклоняются.
+    val root = StorageAccess.workspaceRoot(context)
+    if (!com.dsh.core.model.WorkspacePathGuard.contains(root, file)) return false
     val uri = androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file)
     val type = android.webkit.MimeTypeMap.getSingleton()
         .getMimeTypeFromExtension(file.extension.lowercase()) ?: "application/octet-stream"

@@ -275,6 +275,8 @@ class RuntimeBackupAndDiagnostics(
         const val SIGNATURE_FILE = "signature"
 
         /** Имена файлов с ключами и токенами — их не архивируем и не восстанавливаем. */
-        val SECRET_FILE = Regex("""(?i)(credential|secret|token|\.env$|auth\.json$|\.key$|\.pem$)""")
+        val SECRET_FILE = Regex(
+            """(?i)(credential|secret|token|auth\.json$|\.env(?:\..+)?$|\.npmrc$|\.netrc$|\.pypirc$|^id_(?:ed25519|rsa|ecdsa|dsa)$|\.(?:key|pem|p12|jks|pfx|keystore|kdbx)$|^keystore\.properties$)""",
+        )
     }
 }

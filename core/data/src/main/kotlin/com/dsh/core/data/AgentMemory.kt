@@ -139,10 +139,18 @@ object AgentMemory {
         _state.value = next
         stateFile?.let { f ->
             runCatching {
+                if (com.dsh.core.model.WorkspacePathGuard.isSymlink(f)) return@runCatching
                 f.parentFile?.mkdirs()
-                val tmp = File(f.parentFile, ".${f.name}.tmp")
-                tmp.writeText(json.encodeToString(MemoryState.serializer(), next))
-                if (!tmp.renameTo(f)) { f.writeText(tmp.readText()); tmp.delete() }
+                val tmp = File(f.parentFile, ".${f.name}.tmp-${System.nanoTime()}")
+                try {
+                    java.io.FileOutputStream(tmp).use { out ->
+                        out.write(json.encodeToString(MemoryState.serializer(), next).toByteArray(Charsets.UTF_8))
+                        out.fd.sync()
+                    }
+                    if (!tmp.renameTo(f)) error("cannot replace ${f.name}")
+                } finally {
+                    if (tmp.exists()) tmp.delete()
+                }
             }
         }
         // Блоки, которые могли измениться: общий и проекты до и после (факт переехал или удалён последний).
@@ -156,7 +164,16 @@ object AgentMemory {
 
     // ── Чистые функции (тесты) ──
 
-    fun normalize(text: String): String = text.trim().replace(Regex("\\s+"), " ")
+    /**
+     * Нормализация факта: схлопывает пробелы и вырезает HTML-комментарии (`<!--`, `-->`) и
+     * вложенные теги `<dsh-memory>` / `</dsh-memory>`, чтобы факт не мог досрочно закрыть маркер [END].
+     */
+    fun normalize(text: String): String = text
+        .replace("<!--", "")
+        .replace("-->", "")
+        .replace(Regex("(?i)</?dsh-memory[^>]*>"), "")
+        .trim()
+        .replace(Regex("\\s+"), " ")
 
     private val SECRET = listOf(
         Regex("""\bsk-[A-Za-z0-9_\-]{12,}"""),
@@ -284,18 +301,46 @@ object AgentMemory {
         if (block.isNotEmpty()) excludeFromGit(dir)
     }
 
-    /** `AGENTS.local.md` — личный файл: в репозитории проекта он вносится в `.git/info/exclude`. */
-    private fun excludeFromGit(dir: File) {
-        val git = File(dir, ".git")
-        if (!git.isDirectory) return
-        val exclude = File(git, "info/exclude")
+    /**
+     * `AGENTS.local.md` — личный файл: в репозитории проекта он вносится в `.git/info/exclude`.
+     * Поддерживает как обычную папку `.git/`, так и `.git`-файл Git worktrees (`gitdir:` + `commondir`).
+     */
+    internal fun excludeFromGit(dir: File) {
+        val gitDir = resolveGitCommonDir(dir) ?: return
+        val exclude = File(gitDir, "info/exclude")
+        if (com.dsh.core.model.WorkspacePathGuard.isSymlink(exclude)) return
         val lines = exclude.takeIf { it.isFile }?.readLines().orEmpty()
         if (lines.any { it.trim() == PROJECT_FILE || it.trim() == "/$PROJECT_FILE" }) return
         exclude.parentFile?.mkdirs()
+        if (exclude.parentFile?.let { com.dsh.core.model.WorkspacePathGuard.isSymlink(it) } == true) return
         exclude.appendText((if (lines.isNotEmpty() && exclude.readText().endsWith("\n").not()) "\n" else "") + "/$PROJECT_FILE\n")
     }
 
+    /** Разрешить общую папку `.git` (для worktree — через `gitdir:` и `commondir`), отклоняя симлинки. */
+    private fun resolveGitCommonDir(dir: File): File? {
+        val dotGit = File(dir, ".git")
+        if (com.dsh.core.model.WorkspacePathGuard.isSymlink(dotGit)) return null
+        if (dotGit.isDirectory) return dotGit
+        if (!dotGit.isFile || dotGit.length() > 4096) return null
+        val line = runCatching { dotGit.readText() }.getOrNull()?.lines()?.firstOrNull()?.trim() ?: return null
+        if (!line.startsWith("gitdir:", ignoreCase = true)) return null
+        val rawPath = line.substringAfter(':').trim()
+        if (rawPath.isEmpty()) return null
+        val gitDir = File(rawPath).let { if (it.isAbsolute) it else File(dir, rawPath) }.canonicalFile
+        if (com.dsh.core.model.WorkspacePathGuard.isSymlink(gitDir) || !gitDir.isDirectory) return null
+        val commonFile = File(gitDir, "commondir")
+        if (commonFile.isFile && !com.dsh.core.model.WorkspacePathGuard.isSymlink(commonFile) && commonFile.length() <= 4096) {
+            val commonRel = runCatching { commonFile.readText().trim() }.getOrNull().orEmpty()
+            if (commonRel.isNotEmpty()) {
+                val common = File(commonRel).let { if (it.isAbsolute) it else File(gitDir, commonRel) }.canonicalFile
+                if (!com.dsh.core.model.WorkspacePathGuard.isSymlink(common) && common.isDirectory) return common
+            }
+        }
+        return gitDir
+    }
+
     private fun writeBlock(file: File, block: String) {
+        if (com.dsh.core.model.WorkspacePathGuard.isSymlink(file)) return
         val existing = file.takeIf { it.isFile }?.readText()
         // Блока не было и не нужно — файл не трогаем (даже пробелы в чужом тексте).
         if (block.isEmpty() && existing?.contains(BEGIN) != true) return
@@ -303,8 +348,15 @@ object AgentMemory {
         if (next == existing) return
         if (next == null) { file.delete(); return }
         file.parentFile?.mkdirs()
-        val tmp = File(file.parentFile, ".${file.name}.dsh-tmp")
-        tmp.writeText(next)
-        if (!tmp.renameTo(file)) { file.writeText(next); tmp.delete() }
+        val tmp = File(file.parentFile, ".${file.name}.dsh-tmp-${System.nanoTime()}")
+        try {
+            java.io.FileOutputStream(tmp).use { out ->
+                out.write(next.toByteArray(Charsets.UTF_8))
+                out.fd.sync()
+            }
+            if (!tmp.renameTo(file)) error("cannot replace ${file.name}")
+        } finally {
+            if (tmp.exists()) tmp.delete()
+        }
     }
 }

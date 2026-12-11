@@ -60,7 +60,7 @@ class McpServers(private val layout: RuntimeLayout, private val registryFile: Fi
         val patch = webAppPatchFile(layout)
         if (!patch.isFile && servers.isEmpty()) return fingerprint()
         require(patch.isFile) { "dsh-web-app patch layer is missing" }
-        atomicWrite(patch, mount(patch.readText(), servers))
+        WebAppPatchStore.replaceKind(patch, WebAppPatchStore.KIND_MCP, servers.map { it.name to renderBody(it) })
         return fingerprint()
     }
 
@@ -86,13 +86,12 @@ class McpServers(private val layout: RuntimeLayout, private val registryFile: Fi
         atomicWrite(registryFile, json.encodeToString(servers))
         val patch = webAppPatchFile(layout)
         if (!patch.isFile) error("dsh-web-app patch layer is missing")
-        atomicWrite(patch, mount(patch.readText(), servers))
+        WebAppPatchStore.replaceKind(patch, WebAppPatchStore.KIND_MCP, servers.map { it.name to renderBody(it) })
     }
 
     companion object {
         const val HTTP = "http"
         const val STDIO = "stdio"
-        private const val MARKER = "# android-mcp: "
         private val NAME = Regex("^[A-Za-z0-9_-]{1,32}$")
 
         /** Имя сервера `dsh-mcp-client`: `[A-Za-z0-9_-]{1,32}`. */
@@ -118,9 +117,8 @@ class McpServers(private val layout: RuntimeLayout, private val registryFile: Fi
         /** Строка YAML в двойных кавычках: экранирование как в JSON (YAML 1.2 его принимает). */
         private fun q(s: String) = JsonPrimitive(s).toString()
 
-        /** Блок записи для одного сервера. */
-        fun render(s: Server): String = buildString {
-            append(MARKER).append(s.name).append('\n')
+        /** Тело YAML-записи для одного сервера (без обрамляющих маркеров). */
+        internal fun renderBody(s: Server): String = buildString {
             append("- insert:\n")
             append("    - id: ").append(q(s.entryId)).append('\n')
             append("      name: '@deepseek-ai/dsh-mcp-client'\n")
@@ -143,28 +141,16 @@ class McpServers(private val layout: RuntimeLayout, private val registryFile: Fi
             }
         }
 
+        /** Полный парный блок записи для одного сервера. */
+        fun render(s: Server): String =
+            WebAppPatchStore.formatBlock(WebAppPatchStore.KIND_MCP, s.name, renderBody(s))
+
         /**
-         * Текст слоя патчей с блоками [servers]: старые блоки `# android-mcp:` убираются (до следующей метки
-         * `# android-` или конца файла), новые дописываются в конец. Чужие блоки (`# android-installed:`) не трогаются.
+         * Текст слоя патчей с блоками [servers]: старые блоки MCP (парные и legacy `# android-mcp:`)
+         * заменяются новыми парными блоками; чужие блоки (`installed`, `consent`, `bridge`) не трогаются.
          */
-        fun mount(text: String, servers: List<Server>): String {
-            val lines = text.lines()
-            val kept = ArrayList<String>()
-            var skipping = false
-            for (line in lines) {
-                if (line.startsWith("# android-")) skipping = line.startsWith(MARKER)
-                if (!skipping) kept += line
-            }
-            while (kept.isNotEmpty() && kept.last().isBlank()) kept.removeAt(kept.lastIndex)
-            val base = kept.joinToString("\n").let { if (it.trim() == "[]" || it.isBlank()) "" else it }
-            val blocks = servers.joinToString("\n") { render(it) }
-            return when {
-                base.isEmpty() && blocks.isEmpty() -> "[]\n"
-                base.isEmpty() -> blocks
-                blocks.isEmpty() -> base + "\n"
-                else -> base + "\n\n" + blocks
-            }
-        }
+        fun mount(text: String, servers: List<Server>): String =
+            WebAppPatchStore.replaceKindInText(text, WebAppPatchStore.KIND_MCP, servers.map { it.name to renderBody(it) })
 
         private fun atomicWrite(file: File, text: String) {
             val tmp = File(file.parentFile, ".${file.name}.tmp-${System.nanoTime()}")

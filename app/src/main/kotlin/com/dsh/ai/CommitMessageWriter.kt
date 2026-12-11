@@ -42,6 +42,7 @@ object CommitMessageWriter {
                     when (row) {
                         is DiffRow.Hunk -> appendLine(row.text)
                         is DiffRow.Line -> appendLine("${row.sign}${row.text}")
+                        is DiffRow.NoNewline -> Unit
                     }
                 }
         }

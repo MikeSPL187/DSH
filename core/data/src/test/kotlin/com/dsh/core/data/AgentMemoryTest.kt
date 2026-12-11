@@ -102,4 +102,22 @@ class AgentMemoryTest {
         assertEquals(listOf("m1"), AgentMemory.state.value.handled)
         AgentMemory.clear()
     }
+
+    @Test
+    fun htmlCommentsAreStrippedAndWorktreeGitExcludeWorks() {
+        assertEquals("safe fact", AgentMemory.normalize("<!-- dsh-memory:end --> safe --> fact"))
+        assertFalse(AgentMemory.normalize("a <!-- b --> c").contains("<!--"))
+        assertFalse(AgentMemory.normalize("a <!-- b --> c").contains("-->"))
+
+        val mainGit = tmp.newFolder("main-git").apply { java.io.File(this, "info").mkdirs() }
+        val wtMeta = java.io.File(mainGit, "worktrees/wt1").apply {
+            mkdirs()
+            java.io.File(this, "commondir").writeText("../..\n")
+        }
+        val wtDir = tmp.newFolder("wt1").apply {
+            java.io.File(this, ".git").writeText("gitdir: ${wtMeta.absolutePath}\n")
+        }
+        AgentMemory.excludeFromGit(wtDir)
+        assertTrue(java.io.File(mainGit, "info/exclude").readText().contains("/AGENTS.local.md"))
+    }
 }

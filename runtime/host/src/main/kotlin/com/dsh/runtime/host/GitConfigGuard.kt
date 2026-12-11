@@ -1,0 +1,195 @@
+package com.dsh.runtime.host
+
+import com.dsh.core.model.WorkspacePathGuard
+import org.eclipse.jgit.errors.ConfigInvalidException
+import org.eclipse.jgit.lib.Config
+import java.io.File
+import java.net.URI
+import java.nio.file.Files
+
+/**
+ * Единая проверка безопасности конфигурации и структуры git-репозитория перед запуском `git` или JGit.
+ *
+ * Вместо обходимых построчных regex (`[core][http]`, UTF-8 BOM `\uFEFF`, пробелы и переносы строк)
+ * разбирает конфиг парсером JGit [Config.fromText] в режиме fail-closed, а также проверяет
+ * `.git/config.worktree`, `.git/modules/**/config` и отклоняет символические ссылки `.git`.
+ */
+object GitConfigGuard {
+
+    private const val MAX_CONFIG_BYTES = 512L * 1024
+    private const val MAX_MODULE_DEPTH = 8
+    private const val MAX_MODULE_CONFIGS = 200
+
+    /** Секции git-конфига, способные запускать команды, подключать внешние файлы или перенаправлять/ослаблять HTTP/TLS. */
+    private val UNSAFE_SECTIONS = setOf(
+        "filter",
+        "include",
+        "includeif",
+        "url",
+        "http",
+        "credential",
+        "alias",
+        "diff",
+        "merge",
+        "gpg",
+        "ssh",
+        "fsmonitor",
+        "uploadpack",
+        "receive",
+        "protocol",
+        "pager",
+        "sequence",
+        "sendemail",
+    )
+
+    /** Ключи в `[core]`, способные запустить внешнюю программу или подменить пути репозитория. */
+    private val UNSAFE_CORE_KEYS = setOf(
+        "hookspath",
+        "fsmonitor",
+        "sshcommand",
+        "pager",
+        "editor",
+        "askpass",
+        "gitproxy",
+        "attributesfile",
+        "excludesfile",
+        "alternates",
+        "worktree",
+    )
+
+    /** Ключи в `[remote "<name>"]`, способные перенаправить push/fetch или запустить команду. */
+    private val UNSAFE_REMOTE_KEYS = setOf(
+        "proxy",
+        "pushurl",
+        "uploadpack",
+        "receivepack",
+        "vcs",
+    )
+
+    /**
+     * Проверить текст одного файла git-конфига через JGit [Config].
+     * При синтаксической ошибке или наличии опасных секций/ключей возвращает `false` (fail-closed).
+     */
+    fun isConfigTextSafe(raw: String): Boolean {
+        val cleaned = raw.removePrefix("\uFEFF")
+        val cfg = Config()
+        try {
+            cfg.fromText(cleaned)
+        } catch (_: ConfigInvalidException) {
+            return false
+        } catch (_: Exception) {
+            return false
+        }
+        for (section in cfg.sections) {
+            val sectionLower = section.lowercase()
+            if (sectionLower in UNSAFE_SECTIONS) return false
+            if (sectionLower == "core") {
+                if (hasUnsafeKey(cfg, section, null, UNSAFE_CORE_KEYS)) return false
+                for (sub in cfg.getSubsections(section)) {
+                    if (hasUnsafeKey(cfg, section, sub, UNSAFE_CORE_KEYS)) return false
+                }
+            } else if (sectionLower == "remote") {
+                if (hasUnsafeKey(cfg, section, null, UNSAFE_REMOTE_KEYS)) return false
+                for (sub in cfg.getSubsections(section)) {
+                    if (hasUnsafeKey(cfg, section, sub, UNSAFE_REMOTE_KEYS)) return false
+                }
+            }
+        }
+        return true
+    }
+
+    private fun hasUnsafeKey(cfg: Config, section: String, subsection: String?, blocked: Set<String>): Boolean =
+        cfg.getNames(section, subsection).any { it.lowercase() in blocked }
+
+    /** Проверить файл конфига: не симлинк, разумный размер, безопасное содержимое. */
+    fun isConfigFileSafe(file: File): Boolean {
+        if (WorkspacePathGuard.isSymlink(file)) return false
+        if (!file.isFile) return true
+        if (file.length() > MAX_CONFIG_BYTES) return false
+        val raw = runCatching { file.readText(Charsets.UTF_8) }.getOrNull() ?: return false
+        return isConfigTextSafe(raw)
+    }
+
+    /**
+     * Проверить ближайший вверх по дереву git-репозиторий для [dir].
+     *
+     * - Символическая ссылка `.git` или `.git`-файл (gitlink/worktree/submodule) отклоняются.
+     * - Проверяются `.git/config`, `.git/config.worktree` и все `.git/modules/**/config`.
+     * - Если `.git` отсутствует вверх по дереву, возвращает `true` (папка вне репозитория).
+     */
+    fun isRepoSafe(dir: File): Boolean {
+        if (WorkspacePathGuard.isSymlink(dir)) return false
+        var current: File? = dir.absoluteFile
+        while (current != null) {
+            val dotGit = File(current, ".git")
+            val exists = Files.exists(dotGit.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)
+            if (exists) {
+                if (WorkspacePathGuard.isSymlink(dotGit)) return false
+                if (!dotGit.isDirectory) return false
+                return isDotGitDirSafe(dotGit)
+            }
+            current = current.parentFile
+        }
+        return true
+    }
+
+    /** Проверить непосредственно папку `.git` внутри [dir] (требует, чтобы `.git` существовала и была папкой). */
+    fun isDirectRepoSafe(dir: File): Boolean {
+        if (WorkspacePathGuard.isSymlink(dir)) return false
+        val dotGit = File(dir, ".git")
+        if (WorkspacePathGuard.isSymlink(dotGit) || !dotGit.isDirectory) return false
+        return isDotGitDirSafe(dotGit)
+    }
+
+    private fun isDotGitDirSafe(dotGit: File): Boolean {
+        if (!isConfigFileSafe(File(dotGit, "config"))) return false
+        if (!isConfigFileSafe(File(dotGit, "config.worktree"))) return false
+        val modulesDir = File(dotGit, "modules")
+        if (Files.exists(modulesDir.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            if (WorkspacePathGuard.isSymlink(modulesDir) || !modulesDir.isDirectory) return false
+            if (!checkModulesConfigs(modulesDir)) return false
+        }
+        return true
+    }
+
+    private fun checkModulesConfigs(modulesDir: File): Boolean {
+        val stack = ArrayDeque<Pair<File, Int>>().apply { add(modulesDir to 0) }
+        var checked = 0
+        while (stack.isNotEmpty()) {
+            val (dir, depth) = stack.removeLast()
+            if (depth > MAX_MODULE_DEPTH) return false
+            val kids = dir.listFiles() ?: continue
+            for (kid in kids) {
+                if (WorkspacePathGuard.isSymlink(kid)) return false
+                when {
+                    kid.isDirectory -> stack.add(kid to (depth + 1))
+                    kid.name == "config" || kid.name == "config.worktree" -> {
+                        if (++checked > MAX_MODULE_CONFIGS) return false
+                        if (!isConfigFileSafe(kid)) return false
+                    }
+                }
+            }
+        }
+        return true
+    }
+
+    /**
+     * Допустимый адрес для `git clone`: только `https://`, непустой хост, без учётных данных в URL,
+     * без пробелов/управляющих символов и не похожий на флаг командной строки.
+     */
+    fun isValidCloneUrl(url: String): Boolean {
+        val trimmed = url.trim()
+        if (trimmed.isEmpty() || trimmed.startsWith("-")) return false
+        if (trimmed.any { it.isWhitespace() || it.code < 0x20 }) return false
+        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return false
+        if (!uri.scheme.equals("https", ignoreCase = true)) return false
+        val host = uri.host ?: return false
+        if (host.isBlank() || uri.userInfo != null) return false
+        if (uri.port != -1 && uri.port !in 1..65535) return false
+        return true
+    }
+
+    /** Безопасное имя папки назначения для `git clone`: один сегмент, не флаг `-...`. */
+    fun isValidCloneDirName(dirName: String): Boolean =
+        WorkspacePathGuard.isSafeSegment(dirName) && !dirName.startsWith("-")
+}

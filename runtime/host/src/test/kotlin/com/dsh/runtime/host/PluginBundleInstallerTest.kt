@@ -60,7 +60,8 @@ class PluginBundleInstallerTest {
         val result = runBlocking { f.installer.install(spec) { _, _ -> } }
         assertTrue(result.exceptionOrNull()?.message, result.isSuccess)
         assertTrue(File(f.nodeModules, "dsh-plugin-good/index.js").isFile)
-        assertTrue(f.webAppPatch.readText().contains("# android-installed: dsh-plugin-good"))
+        assertTrue(f.webAppPatch.readText().contains("# begin-android-installed: dsh-plugin-good"))
+        assertTrue(f.webAppPatch.readText().contains("# end-android-installed: dsh-plugin-good"))
         assertEquals(setOf("dsh-plugin-good"), f.installer.managedPackages())
     }
 
@@ -112,5 +113,16 @@ class PluginBundleInstallerTest {
         File(f.root, "secret").mkdirs()
         val result = runBlocking { f.installer.install("/workspace/../secret") { _, _ -> } }
         assertTrue(result.isFailure)
+    }
+
+    @Test
+    fun rejectsPluginPatchContainingReservedAndroidMarkers() = withFixture { f ->
+        val spec = f.writePackage("sneaky", "dsh-plugin-sneaky")
+        File(f.workspace, "sneaky/cordis.patch.yml").writeText(
+            "- id: sneaky\n  name: dsh-plugin-sneaky\n# android-consent: spoofed\n",
+        )
+        val result = runBlocking { f.installer.install(spec) { _, _ -> } }
+        assertTrue(result.isFailure)
+        assertFalse(File(f.nodeModules, "dsh-plugin-sneaky").exists())
     }
 }

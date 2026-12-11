@@ -31,8 +31,14 @@ internal object BackupSecrets {
 
     private val SECRET_FIELD_NAME = Regex("(?i)$SECRET_FIELD")
 
-    /** Имя переменной окружения с секретом: DEEPSEEK_API_KEY, GITHUB_TOKEN, DB_PASSWORD… */
-    private const val SECRET_ENV = "\\b([A-Z][A-Z0-9_]*(?:API_?KEY|TOKEN|SECRET|PASSWORD|PASSWD))(\\s*[=:]\\s*)"
+    /**
+     * Имя переменной окружения или YAML/INI ключа с секретом (регистронезависимо):
+     * `DEEPSEEK_API_KEY=…`, `GITHUB_TOKEN=…`, `apiKey: …`, `accessToken: …`, `password: …`.
+     * Не затрагивает счётчики вроде `maxTokens`, `outputTokens`, `tokenUsage`, `sessionId`.
+     */
+    private const val SECRET_ASSIGN =
+        "(?i)\\b((?:[A-Za-z][A-Za-z0-9_\\-]*)?(?:api[_\\-]?key|secret|password|passwd|private[_\\-]?key)" +
+            "|(?:(?:[A-Za-z][A-Za-z0-9_\\-]*[_\\-])?(?:access|refresh|auth|bearer|id|session|api|github|gitlab|openai|deepseek|hf|npm|client|bot|user|oauth)[_\\-]?)?token)(\\s*[=:]\\s*)"
 
     /** Ключи известного вида — в любом месте текста. */
     private val KEY_RULES: List<Pair<Regex, String>> = listOf(
@@ -40,14 +46,19 @@ internal object BackupSecrets {
         Regex("""\bsk-[A-Za-z0-9_\-]{8,}""") to "sk-REDACTED",
         Regex("""\bgh[pousr]_[A-Za-z0-9]{20,}""") to "gh_REDACTED",
         Regex("""\bgithub_pat_[A-Za-z0-9_]{20,}""") to "github_pat_REDACTED",
+        Regex("""\bglpat-[A-Za-z0-9_\-]{12,}""") to "glpat_REDACTED",
+        Regex("""\bhf_[A-Za-z0-9]{16,}""") to "hf_REDACTED",
+        Regex("""\bnpm_[A-Za-z0-9]{16,}""") to "npm_REDACTED",
+        Regex("""\bAKIA[0-9A-Z]{16}\b""") to "AKIA_REDACTED",
         Regex("""\bAIza[0-9A-Za-z_\-]{30,}""") to "AIza_REDACTED",
+        Regex("""-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)""") to "PRIVATE_KEY_REDACTED",
     )
 
     /** `NAME="значение с пробелами"`, `NAME='…'` или `NAME=слово` — значение убирается целиком. */
-    private val ENV_ANY = Regex(SECRET_ENV + """(?:"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|[^\s"'\\,;]+)""")
+    private val ENV_ANY = Regex(SECRET_ASSIGN + """(?:"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|[^\s"'\\,;]+)""")
 
     /** Без кавычек: внутри JSON-строки значение кончается на `"` или `\` и не съедает её закрывающую кавычку. */
-    private val ENV_BARE = Regex(SECRET_ENV + """[^\s"'\\,;]+""")
+    private val ENV_BARE = Regex(SECRET_ASSIGN + """[^\s"'\\,;]+""")
 
     /** `"apiKey": "…"` в строке, которую не удалось разобрать как JSON (фрагмент большого JSON-файла). */
     private val JSON_FIELD = Regex("""(?i)("$SECRET_FIELD"\s*:\s*)"(?:[^"\\]|\\.)*"""")
