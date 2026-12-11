@@ -169,8 +169,9 @@ internal fun DshPluginsRoute(d: PluginDeps) {
         val m = market.firstOrNull { it.name == b.name }
         val update = m?.takeIf { it.installationStatus == "update-available" }?.presentedVersion
         val dir = bundleDir(d.rootfsDir, b.name)
+        val display = pluginDisplayName(b.title, b.name)
         PluginUi(
-            id = b.name, name = b.title.ifBlank { b.name.substringAfterLast('/') }, letter = pluginLetter(b.title.ifBlank { b.name.substringAfterLast('/') }),
+            id = b.name, name = display, letter = pluginLetter(display),
             hue = pluginHue(b.name), native = false, version = b.version ?: "—", on = b.enabled,
             update = update?.version, changelog = null,
             by = if (b.official) "DSH Team" else (m?.author ?: b.name.substringBefore('/').removePrefix("@").takeIf { b.name.startsWith("@") }),
@@ -219,7 +220,8 @@ internal fun DshPluginsRoute(d: PluginDeps) {
     val plugins = (hosts + natives).sortedBy { it.blocked }
 
     val catalog = market.filter { e -> e.installationStatus == "not-installed" && d.bundles.none { it.name == e.name } }.take(6).map { e ->
-        CatalogUi(e.name, e.title.ifBlank { e.name }, pluginLetter(e.title.ifBlank { e.name }), pluginHue(e.name), e.description.orEmpty())
+        val display = pluginDisplayName(e.title, e.name)
+        CatalogUi(e.name, display, pluginLetter(display), pluginHue(e.name), e.description.orEmpty())
     }
 
     val fileLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -509,3 +511,23 @@ internal fun PluginUiPage(
 @Composable
 private fun androidx.compose.ui.Modifier.fillMaxSizeBg() =
     this.then(androidx.compose.ui.Modifier.fillMaxSize().background(com.dsh.core.designsystem.Dsh.colors.bg))
+
+/**
+ * Название плагина для списка. Если Host не прислал названия (или прислал имя пакета —
+ * «@deepseek-ai/dsh-base», «web-app»), оно делается из имени пакета: без области и приставок
+ * dsh-/plugin, через пробел, с большой буквы — «Base», «Web app», «Mobile bridge».
+ * Аббревиатуры — заглавными: «ACP app», «SDK minimal», «MCP».
+ */
+internal fun pluginDisplayName(title: String?, packageName: String): String {
+    val t = title?.trim().orEmpty()
+    val last = packageName.substringAfterLast('/')
+    val looksRaw = t.isEmpty() || t == packageName || t == last || (t.contains('-') && !t.contains(' ') && t == t.lowercase())
+    if (!looksRaw) return t
+    val base = (t.ifEmpty { last }).substringAfterLast('/')
+        .removePrefix("dsh-").removeSuffix("-plugin").removeSuffix("-bundle").removeSuffix("-profile")
+        .replace('-', ' ').replace('_', ' ').trim()
+    val words = base.split(' ').filter { it.isNotEmpty() }.map { w -> if (w.lowercase() in PLUGIN_ACRONYMS) w.uppercase() else w }
+    return words.joinToString(" ").replaceFirstChar { it.uppercase() }.ifEmpty { last }
+}
+
+private val PLUGIN_ACRONYMS = setOf("acp", "sdk", "mcp", "api", "ui", "cli", "lsp", "ai", "pr", "ci", "ssh", "http", "url", "json", "yaml", "sql")

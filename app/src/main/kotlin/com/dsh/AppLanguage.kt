@@ -20,7 +20,30 @@ import android.os.LocaleList
 object AppLanguage {
     private const val PREFS = "app_locale"
     private const val KEY = "selection"
+    /** Хватает, чтобы закрылось меню или лист выбора языка (анимация выхода Compose короче). */
+    private const val LEGACY_RECREATE_DELAY_MS = 250L
+    private const val KEY_RETURN = "return_to_look_at"
+    /** Отметка старше этого — смена языка не пересоздала экран (тот же язык); не открывать Настройки потом. */
+    private const val RETURN_WINDOW_MS = 120_000L
     private val SUPPORTED = setOf("system", "en", "ru")
+
+    /**
+     * Смена языка в «Настройки → Оформление» пересоздаёт Activity (Android 8–12 — сами, 13+ — система),
+     * и навигация терялась: человек оказывался в чате. Перед сменой — отметка, после — [consumeReturnToLook].
+     */
+    fun markReturnToLook(context: Context) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putLong(KEY_RETURN, System.currentTimeMillis()).apply()
+    }
+
+    /** Вернуться ли в «Оформление» после пересоздания; отметка снимается. */
+    fun consumeReturnToLook(context: Context, now: Long = System.currentTimeMillis()): Boolean {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val at = prefs.getLong(KEY_RETURN, 0L)
+        if (at == 0L) return false
+        prefs.edit().remove(KEY_RETURN).apply()
+        return now - at in 0..RETURN_WINDOW_MS
+    }
 
     /** Выбор пользователя: `system` / `en` / `ru`. */
     fun selection(context: Context): String =
@@ -99,6 +122,12 @@ object AppLanguage {
         while (current is android.content.ContextWrapper && current !is android.app.Activity) {
             current = current.baseContext
         }
-        (current as? android.app.Activity)?.recreate()
+        // QA F021: recreate() прямо из нажатия в меню языка пересоздавал Activity, пока окно меню
+        // (Popup) ещё открыто: окно «утекало», забирало фокус, и экран переставал отвечать на касания.
+        // Сначала меню/лист закрываются (следующий кадр Compose), потом — пересоздание.
+        val activity = current as? android.app.Activity ?: return
+        activity.window.decorView.postDelayed({
+            if (!activity.isFinishing && !activity.isDestroyed) activity.recreate()
+        }, LEGACY_RECREATE_DELAY_MS)
     }
 }

@@ -505,9 +505,9 @@ class DshRepository(
      * Оценить ответ: берём у Host текущую версию записи, затем put или delete,
      * обновлённый список — в [messageFeedbackFlow]. [rating] null — снять оценку.
      */
-    suspend fun rateMessage(hostId: String, sessionId: String, messageId: String, rating: String?, note: String?) {
+    suspend fun rateMessage(hostId: String, sessionId: String, messageId: String, rating: String?, note: String?): Boolean {
         val version = listMessageFeedback(hostId, sessionId)[messageId]?.version
-        runCatching {
+        val saved = try {
             if (rating != null) {
                 calls.ok(hostId, "messageFeedback/put", requestOf(buildJsonObject {
                     put("sessionId", sessionId)
@@ -523,9 +523,14 @@ class DshRepository(
                     put("messageId", messageId)
                     put("ifVersion", version)
                 }))
-            }
+            } else true
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
         }
         refreshMessageFeedback(hostId, sessionId)
+        return saved
     }
 
     suspend fun refreshMessageFeedback(hostId: String, sessionId: String) {
@@ -740,7 +745,8 @@ class DshRepository(
 
     private companion object {
         val MARKDOWN_MARKS = Regex("[*_`#>]+")
-        val MARKDOWN_LINK = Regex("\\[([^\\]]*)]\\([^)]*\\)")
+        // Адрес со сбалансированными скобками (`[f](f.py#print("hi"))`) — как в чате; иначе в превью оставалась «)».
+        val MARKDOWN_LINK = Regex("\\[([^\\]]*)]\\((?:[^()]|\\([^()]*\\))*\\)")
     }
 }
 
