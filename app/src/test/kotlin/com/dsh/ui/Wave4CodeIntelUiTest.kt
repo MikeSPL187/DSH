@@ -15,6 +15,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.dsh.core.designsystem.DshTheme
 import com.dsh.feature.files.DefinitionTarget
+import com.dsh.feature.files.DefinitionsSheet
 import com.dsh.feature.files.DiagnosticSeverity
 import com.dsh.feature.files.DiagnosticsBadge
 import com.dsh.feature.files.DiagnosticsSheet
@@ -117,7 +118,7 @@ class Wave4CodeIntelUiTest {
                     DiagnosticsBadge(diags) { openedDiag = true }
                     DiagnosticsSheet(diags) { jumpedDiagLine = it.line }
                     OutlineSheet(symbols, loading = false) { jumpedSymLine = it.line }
-                    com.dsh.feature.files.DefinitionsSheet(
+                    DefinitionsSheet(
                         listOf(DefinitionTarget("src/App.kt", 42, 7, "fun target() {}")),
                     ) {}
                 }
