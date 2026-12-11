@@ -43,7 +43,7 @@ class ApprovalRiskTest {
 
     @Test
     fun `deletion targets come from every part of the command`() {
-        assertEquals(listOf("x.txt", "y"), deletionTargets("bash", """{"command":"cd a && rm x.txt; sudo /bin/rm -rf \"y\""}"""))
+        assertEquals(listOf("a/x.txt", "a/y"), deletionTargets("bash", """{"command":"cd a && rm x.txt; sudo /bin/rm -rf \"y\""}"""))
         assertEquals(listOf("tmp/a.log"), deletionTargets("delete_file", """{"path":"tmp/a.log"}"""))
         assertEquals(emptyList<String>(), deletionTargets("bash", """{"command":"ls -la"}"""))
     }
