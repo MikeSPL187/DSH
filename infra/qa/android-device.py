@@ -99,14 +99,38 @@ class Device:
         return any(self.label(n) == label for n in nodes)
 
     def click(self, label, scroll=False):
+        prev_bounds = None
         for direction in ([1] if not scroll else [1, -1]):
-            for _ in range(1 if not scroll else 8):
+            for _ in range(1 if not scroll else 10):
                 nodes = self.dump()
                 found = [n for n in nodes if self.label(n) == label]
                 if found:
-                    self.tap(next((n for n in found if n.get('clickable') == 'true'), found[0]))
+                    target = next((n for n in found if n.get('clickable') == 'true'), found[0])
+                    if scroll and nodes:
+                        root_bounds = list(map(int, re.findall(r'-?\d+', nodes[0].get('bounds') or '')))
+                        t_bounds = list(map(int, re.findall(r'-?\d+', target.get('bounds') or '')))
+                        if len(root_bounds) == 4 and len(t_bounds) == 4:
+                            height = root_bounds[3] - root_bounds[1]
+                            cy = (t_bounds[1] + t_bounds[3]) // 2
+                            cx = (root_bounds[0] + root_bounds[2]) // 2
+                            mid_hi = root_bounds[1] + int(height * 0.72)
+                            mid_lo = root_bounds[1] + int(height * 0.35)
+                            # On Android 15 edge-to-edge, items near top/bottom system bars can have
+                            # their tap center inside navigation/gesture insets (e.g. y=1412/1440).
+                            # Nudge them into the unobstructed viewport unless scrolling stops moving them.
+                            if height > 400 and tuple(t_bounds) != prev_bounds:
+                                if cy > root_bounds[3] - 112:
+                                    prev_bounds = tuple(t_bounds)
+                                    self.adb('shell', 'input', 'swipe', str(cx), str(mid_hi), str(cx), str(mid_lo), '300')
+                                    continue
+                                if cy < root_bounds[1] + 180:
+                                    prev_bounds = tuple(t_bounds)
+                                    self.adb('shell', 'input', 'swipe', str(cx), str(mid_lo), str(cx), str(mid_hi), '300')
+                                    continue
+                    self.tap(target)
                     return
                 if scroll:
+                    prev_bounds = None
                     y1, y2 = (1150, 350) if direction == 1 else (350, 1150)
                     self.adb('shell', 'input', 'swipe', '360', str(y1), '360', str(y2), '300')
         raise AssertionError('Action unavailable: ' + label + '; visible: ' + repr([self.label(n) for n in nodes if self.label(n)]))
