@@ -233,8 +233,8 @@ class DefaultHostRuntimeManager(
     }
 
     /**
-     * Патчи приложения: исправляют в DSH пути, которые под proot/Android дают ENOSYS, — разбор путей,
-     * снятие файловых блокировок и временные папки spill — без повторной загрузки всего rootfs.
+     * Установить политику согласия Android и рабочую временную папку Host.
+     * Все Android-патчи движка агента вшиты в исходники MikeSPL187/DSH-agent (`DSH_ANDROID=1`).
      */
     private fun applyBundledRuntimePatches() {
         // Deployment policy belongs to the App, including images with engine patches baked in.
@@ -242,82 +242,7 @@ class DefaultHostRuntimeManager(
         val policyFile = File(layout.rootfsDir, "root/.dsh/android-consent-policy.mjs")
         policyFile.parentFile?.mkdirs()
         if (!policyFile.isFile || policyFile.readText() != policy) writeTextAtomically(policyFile, policy)
-        // Образ со вшитыми патчами: файлы DSH уже «исходник + патч», замена целыми файлами из APK
-        // вернула бы старый движок. Остаётся только Node preload в /root/.dsh.
-        if (installedAndroidPatched()) return
-        // Патчи копируются только при смене версии — иначе каждый запуск переписывал бы ~1 МБ JS и тормозил Host.
-        val patchMarker = File(layout.rootfsDir, "root/.dsh/.runtime-patch-revision")
-        // 34: внутренние модули app-boot — через --expose-internals, в обход
-        // node-addon-require-builtin без двоичного файла платформы (прямая причина Cannot find module при запуске Host).
-        // 35: таймаут сокета моста у bash / fs-search — с 15 с до 30 мин, долгие команды
-        // больше не обрываются android bridge timeout.
-        // 36: запасной fs.link только копирует, не удаляя исходник, — исправляет ATTACHMENT_WRITE_FAILED
-        // хранилища вложений (после успешного link оно само делает unlink staging).
-        // 37: канал управления fd7 подпроцесса снова настоящий pipe (раньше "ignore",
-        // и PTC worker workflow получал null control и падал на reading 'on' of null).
-        // 38: запросы bash / fs-search к мосту устройства несут локальный токен; мост проверяет его fail-closed —
-        // другие приложения на телефоне не выполнят команды через порт loopback.
-        // 39: инструмент bash снова выполняется в контейнере Host (не через android_exec_shell); параметры
-        // proot Host совпадают с DSHA (-0 / --kill-on-exit / -L / привязки system, apex, fd).
-        // fs-search по-прежнему через мост устройства: он делает find/grep в proot на стороне Android.
-        // 40: fs-search под Android экранирует шаблон и путь одинарными кавычками (раньше JSON.stringify — `$(…)` в шаблоне
-        // выполнялся через android_exec_shell), путь «-…» не становится опцией find (G-52).
-        // 41: Android consent deployment policy is installed independently of engine patches.
-        val patchRevision = "41"
-        if (patchMarker.isFile && patchMarker.readText().trim() == patchRevision) return
-        val patches = mapOf(
-            "rootfs-patches/dsh-app-boot-index.js" to
-                "usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-app-boot/lib/index.js",
-            "rootfs-patches/dsh-spill-local-index.js" to
-                "usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-spill-local/lib/index.js",
-            "rootfs-patches/dsh-atomic-write-index.js" to
-                "usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-atomic-write/lib/index.js",
-            "rootfs-patches/dsh-plugin-package-inventory-index.js" to
-                "usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-plugin-package-inventory-deepseek/lib/index.js",
-            "rootfs-patches/dsh-subprocess-output.js" to
-                "usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-subprocess-local/lib/output.js",
-            "rootfs-patches/dsh-subprocess-index.js" to
-                "usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-subprocess-local/lib/index.js",
-            "rootfs-patches/dsh-subprocess-runner-launch.js" to
-                "usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-subprocess-local/lib/runner-launch-B2zsQ1Dz.js",
-            "rootfs-patches/dsh-fs-local-index.js" to
-                "usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-fs-local/lib/index.js",
-            "rootfs-patches/dsh-tool-bash-index.js" to
-                "usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-tool-bash/lib/index.js",
-            "rootfs-patches/dsh-tool-fs-search-index.js" to
-                "usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-tool-fs-search/lib/index.js",
-            "rootfs-patches/dsh-storage-json-index.js" to
-                "usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-storage-json/lib/index.js",
-            // Разбор пакетов клиентских модулей через Loader под Android/proot ничего не находит,
-            // манифест запуска пуст и оболочка браузера не стартует; патч читает манифест
-            // прямо из node_modules дерева.
-            "rootfs-patches/dsh-client-modules-index.js" to
-                "usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-modules/lib/index.js",
-            // Проверка модели SenseVoice через fs.access; proot возвращает ENOSYS — проверяем
-            // существование через stat, проверки размера и SHA-256 остаются.
-            "rootfs-patches/dsh-speech-sensevoice-index.js" to
-                "usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/" +
-                "@deepseek-ai/dsh-experimental-speech-to-text-sensevoice/lib/index.js",
-            // Под proot и при удалённом вызове spec.workdir у bash может быть пуст, а схема вывода
-            // требует cwd; подставляем result.cwd/process.cwd, чтобы результат инструмента не считался invalid.
-            "rootfs-patches/dsh-tool-bash-index.js" to
-                "usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/" +
-                "@deepseek-ai/dsh-tool-bash/lib/index.js",
-        )
-        patches.forEach { (asset, relative) ->
-            val target = File(layout.rootfsDir, relative)
-            runCatching {
-                target.parentFile?.mkdirs()
-                context.assets.open(asset).use { input ->
-                    target.outputStream().use { output -> input.copyTo(output) }
-                }
-            }
-        }
         File(layout.rootfsDir, "root/.dsh/tmp").mkdirs()
-        runCatching {
-            patchMarker.parentFile?.mkdirs()
-            patchMarker.writeText(patchRevision)
-        }
     }
 
     /**
@@ -1000,7 +925,6 @@ class DefaultHostRuntimeManager(
         layout.ensureIdentityOverlays()
         layout.repairProfilePatch()
         layout.ensureNodePatches()
-        layout.ensureHostRuntimePatches()
         // Базовая точка git для workspace/changes ставится в фоне после запуска Host: для каждой
         // рабочей папки нужен отдельный proot+git, на критическом пути это заметно замедлило бы запуск.
         // Сделанное после первого хода записывающий тоже использует.
