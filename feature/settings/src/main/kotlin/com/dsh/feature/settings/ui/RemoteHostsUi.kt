@@ -109,17 +109,6 @@ internal fun RemoteHostsSection(
             )
         }
         ui.remotes.forEach { r ->
-            val statusLabel = when {
-                r.authRequired -> stringResource(R.string.st_host_auth_req)
-                r.active -> stringResource(R.string.st_host_active)
-                r.online -> stringResource(R.string.st_online)
-                else -> stringResource(R.string.st_offline)
-            }
-            val statusColor = when {
-                r.authRequired -> Dsh.colors.danger
-                r.active || r.online -> Dsh.colors.ok
-                else -> Dsh.colors.t3
-            }
             val sub = r.subtitle.ifBlank {
                 when (r.transport) {
                     RemoteHostTransport.SSH -> "SSH · ${r.sshHost}"
@@ -128,6 +117,17 @@ internal fun RemoteHostsSection(
                 }
             }
             row {
+                val statusLabel = when {
+                    r.authRequired -> stringResource(R.string.st_host_auth_req)
+                    r.active -> stringResource(R.string.st_host_active)
+                    r.online -> stringResource(R.string.st_online)
+                    else -> stringResource(R.string.st_offline)
+                }
+                val statusColor = when {
+                    r.authRequired -> Dsh.colors.danger
+                    r.active || r.online -> Dsh.colors.ok
+                    else -> Dsh.colors.t3
+                }
                 StRow(
                     r.name,
                     icon = hostTransportGlyph(r.transport),
