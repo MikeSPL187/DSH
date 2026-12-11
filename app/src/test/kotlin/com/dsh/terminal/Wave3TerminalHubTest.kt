@@ -1,0 +1,228 @@
+package com.dsh.terminal
+
+import androidx.test.core.app.ApplicationProvider
+import com.dsh.DshApplication
+import com.dsh.core.data.DshDao
+import com.dsh.core.data.DshRepository
+import com.dsh.core.protocol.DshClientProtocol
+import com.dsh.core.protocol.RemoteResult
+import com.dsh.core.protocol.TerminalConnection
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
+import org.robolectric.annotation.Config
+import java.lang.reflect.Proxy
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+
+/** Регрессионные тесты Wave 3.4: process-scoped TerminalHub, JSON TermHistory и фильтр секретов. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = DshApplication::class)
+class Wave3TerminalHubTest {
+
+    private lateinit var app: DshApplication
+    private lateinit var appScope: CoroutineScope
+
+    private class FakeTerminalConnection : TerminalConnection {
+        val stream = MutableSharedFlow<String>(replay = 8, extraBufferCapacity = 64)
+        val written = CopyOnWriteArrayList<String>()
+        val resizes = CopyOnWriteArrayList<Pair<Int, Int>>()
+        val closed = AtomicBoolean(false)
+
+        override val frames: Flow<String> = stream
+        override fun write(data: String) { written += data }
+        override fun resize(cols: Int, rows: Int) { resizes += cols to rows }
+        override fun close() { closed.set(true) }
+    }
+
+    @Before
+    fun setUp() {
+        app = ApplicationProvider.getApplicationContext()
+        appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        app.getSharedPreferences("dsh_terminal", android.content.Context.MODE_PRIVATE).edit().clear().commit()
+        TermHistory.resetForTest()
+        TerminalHub.dropSession("local-host", "s-term-1")
+        TerminalHub.dropSession("local-host", "s-term-2")
+    }
+
+    @After
+    fun tearDown() {
+        TerminalHub.dropSession("local-host", "s-term-1")
+        TerminalHub.dropSession("local-host", "s-term-2")
+        TermHistory.resetForTest()
+        appScope.cancel()
+    }
+
+    private suspend fun pumpUntil(done: () -> Boolean) = withTimeout(5_000) {
+        while (!done()) {
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            delay(10)
+        }
+    }
+
+    private fun fakeRepo(openBlock: () -> RemoteResult<TerminalConnection>): DshRepository {
+        val client = Proxy.newProxyInstance(
+            DshClientProtocol::class.java.classLoader,
+            arrayOf(DshClientProtocol::class.java),
+        ) { _, method, _ ->
+            when (method.name) {
+                "openTerminal" -> openBlock()
+                "closeTerminal" -> RemoteResult.Success(true)
+                else -> error("Unexpected call ${method.name}")
+            }
+        } as DshClientProtocol
+        val dao = Proxy.newProxyInstance(
+            DshDao::class.java.classLoader,
+            arrayOf(DshDao::class.java),
+        ) { _, _, _ -> Unit } as DshDao
+        return DshRepository(dao, client, appScope)
+    }
+
+    @Test
+    fun `terminal hub keeps collecting on appScope after UI leaves and updates anyLive and echoEnabled`() = runBlocking {
+        val openCount = AtomicInteger(0)
+        val conn = FakeTerminalConnection()
+        val repo = fakeRepo {
+            openCount.incrementAndGet()
+            RemoteResult.Success(conn)
+        }
+
+        val stateFlow = TerminalHub.stateFlow("local-host", "s-term-1", "main")
+        TerminalHub.attach(appScope, repo, "local-host", "s-term-1", "main", 80, 24)
+        pumpUntil { stateFlow.value.connected }
+
+        // Повторный attach (возврат на экран) при активном collectJob не переподключается:
+        TerminalHub.attach(appScope, repo, "local-host", "s-term-1", "main", 80, 24, forceReconnect = false)
+        assertEquals(1, openCount.get())
+
+        val model = TerminalHub.model("local-host", "s-term-1", "main")
+        conn.stream.emit("""{"type":"snapshot","writable":true,"echo":true,"screen":"user@phone:~# "}""")
+        pumpUntil { stateFlow.value.writable && model.setupSent }
+        assertTrue(conn.written.any { it.contains(model.oscNonce) })
+
+        // Завершаем setup с валидным nonce:
+        conn.stream.emit("""{"type":"output","data":"\u001b]133;D;${model.oscNonce};0;/root;/root\u0007"}""")
+        pumpUntil { model.integrated }
+
+        // Запускаем команду — anyLive() становится true:
+        model.submit("sudo id")
+        assertTrue(TerminalHub.anyLive())
+
+        // Передаём состояние echo=false через фрейм state — maskInput включается:
+        conn.stream.emit("""{"type":"state","writable":true,"echo":false}""")
+        pumpUntil { !model.echoEnabled }
+        assertTrue(model.maskInput)
+
+        // Даже без активного экрана поток на appScope принимает вывод и завершает anyLive():
+        conn.stream.emit("""{"type":"output","data":"sudo id\r\nuid=0(root)\r\n\u001b]133;D;${model.oscNonce};0;/root;/root\u0007"}""")
+        pumpUntil { !TerminalHub.anyLive() }
+        assertEquals(BlockState.Ok, model.blocks.last().state)
+        assertEquals("uid=0(root)", model.blocks.last().out.plain())
+
+        // resize и dropSession:
+        TerminalHub.resizeSession("local-host", "s-term-1", 100, 40)
+        assertEquals(listOf(100 to 40), conn.resizes)
+
+        TerminalHub.dropSession("local-host", "s-term-1")
+        assertTrue(conn.closed.get())
+        assertFalse(TerminalHub.isConnected("local-host", "s-term-1", "main"))
+    }
+
+    @Test
+    fun `terminal hub reports failed state when openTerminal fails and reconnects on forceReconnect`() = runBlocking {
+        val openCount = AtomicInteger(0)
+        val conn = FakeTerminalConnection()
+        val repo = fakeRepo {
+            if (openCount.incrementAndGet() == 1) {
+                RemoteResult.Failure("dsh/err", "offline")
+            } else {
+                RemoteResult.Success(conn)
+            }
+        }
+        val stateFlow = TerminalHub.stateFlow("local-host", "s-term-2", "tab1")
+        TerminalHub.attach(appScope, repo, "local-host", "s-term-2", "tab1", 80, 24)
+        pumpUntil { stateFlow.value.failed }
+        assertFalse(stateFlow.value.connected)
+
+        TerminalHub.attach(appScope, repo, "local-host", "s-term-2", "tab1", 80, 24, forceReconnect = true)
+        pumpUntil { stateFlow.value.connected && !stateFlow.value.failed }
+        assertEquals(2, openCount.get())
+    }
+
+    @Test
+    fun `term history stores multiline commands as bounded JSON and migrates legacy key while scrubbing secrets`() = runBlocking {
+        val prefs = app.getSharedPreferences("dsh_terminal", android.content.Context.MODE_PRIVATE)
+        prefs.edit()
+            .putString(
+                "history",
+                listOf(
+                    "git status",
+                    "export OPENAI_API_KEY=sk-1234567890abcdef",
+                    " leading-space-secret",
+                    "curl https://alice:secret@example.com/api",
+                    "ls -la",
+                ).joinToString("\n"),
+            )
+            .commit()
+
+        TermHistory.load(app)
+        assertEquals(listOf("git status", "ls -la"), TermHistory.items.toList())
+        // Старый ключ удалён, новый JSON записан:
+        assertNull(prefs.getString("history", null))
+        val savedJson = prefs.getString("history_json", null)
+        assertTrue(savedJson != null && savedJson.startsWith("["))
+
+        // Многострочная команда сохраняется целиком и восстанавливается без разрыва по '\n':
+        val multiline = "echo line1\necho line2"
+        TermHistory.add(app, multiline, scope = appScope)
+        // Запрещённые команды не попадают в историю:
+        TermHistory.add(app, " secret_cmd", scope = appScope)
+        TermHistory.add(app, "my-secret-pass", scope = appScope, isStdin = true)
+        TermHistory.add(app, "hidden-echo", scope = appScope, echoEnabled = false)
+        TermHistory.add(app, "export TOKEN=ghp_1234567890abcdef", scope = appScope)
+        pumpUntil { TermHistory.loadFromPrefs(app).contains(multiline) }
+
+        TermHistory.resetForTest()
+        TermHistory.load(app)
+        assertEquals(listOf("git status", "ls -la", multiline), TermHistory.items.toList())
+    }
+
+    @Test
+    fun `term history secret filter blocks credentials while allowing safe commands`() {
+        assertFalse(TermHistory.shouldRecord("", isStdin = false, echoEnabled = true))
+        assertFalse(TermHistory.shouldRecord("   ", isStdin = false, echoEnabled = true))
+        assertFalse(TermHistory.shouldRecord(" echo hi", isStdin = false, echoEnabled = true))
+        assertFalse(TermHistory.shouldRecord("ls", isStdin = true, echoEnabled = true))
+        assertFalse(TermHistory.shouldRecord("ls", isStdin = false, echoEnabled = false))
+        assertFalse(TermHistory.shouldRecord("export DEEPSEEK_KEY=sk-live123456"))
+        assertFalse(TermHistory.shouldRecord("git clone https://user:pass123@github.com/org/repo.git"))
+        assertFalse(TermHistory.shouldRecord("curl -H 'Authorization: Bearer mytoken1234' https://api.test"))
+        assertFalse(TermHistory.shouldRecord("cli --password=hunter2"))
+        assertFalse(TermHistory.shouldRecord("cli --token secret_val"))
+        assertFalse(TermHistory.shouldRecord("echo mypass | sudo -S apt update"))
+        assertFalse(TermHistory.shouldRecord("mysql -u root -pMySecret"))
+        assertFalse(TermHistory.shouldRecord("password=12345 ./run.sh"))
+
+        assertTrue(TermHistory.shouldRecord("git status"))
+        assertTrue(TermHistory.shouldRecord("mkdir -p build/output"))
+        assertTrue(TermHistory.shouldRecord("ssh -p 2222 user@host"))
+        assertTrue(TermHistory.shouldRecord("echo 'disk-info'"))
+    }
+}

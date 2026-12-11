@@ -1,6 +1,9 @@
 package com.dsh.ui
 
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -80,6 +83,52 @@ class TerminalPasteTest {
         show()
         type("ls \u001b[31m-la\u0003")
         assertEquals(listOf("ls [31m-la"), runs)
+    }
+
+    @Test
+    fun secretPasswordPromptMasksFieldHidesSuggestionsAndRedactsPastePreview() {
+        val m = TermModel("bash", oscNonce = "a1b2c3d4e5f60708")
+        m.setupLine()
+        m.feed("\u001b]133;D;a1b2c3d4e5f60708;0;/root;/root\u0007")
+        m.submit("sudo id")
+        m.feed("sudo id\r\n[sudo] password for root: ")
+        val stdinSent = mutableListOf<String>()
+        compose.setContent {
+            DshTheme {
+                TerminalScreen(
+                    tabs = listOf(TermTab("bash", "bash", true)),
+                    activeId = "bash",
+                    model = m,
+                    status = TermStatus.Ready,
+                    subtitle = null,
+                    connected = true,
+                    writable = true,
+                    history = listOf("git status", "ls -la"),
+                    fontSize = 12.5f,
+                    toast = rememberToast(),
+                    onBack = {}, onFont = {}, onClear = {}, onSelectTab = {}, onAddTab = {}, onCloseTab = {},
+                    onRun = {}, onStdin = { stdinSent += it }, onRaw = {}, onExplain = {}, onCopy = {},
+                    onRetryStatus = {}, onResize = { _, _ -> },
+                )
+            }
+        }
+        compose.waitForIdle()
+        // Подсказки истории скрыты в режиме пароля:
+        compose.onNode(hasText("git status")).assertDoesNotExist()
+        compose.onNode(hasText("help")).assertDoesNotExist()
+        // Поле ввода помечено Password-семантикой и плейсхолдером секрета:
+        compose.onNode(hasText("Пароль (скрыт)")).assertExists()
+        val field = compose.onNode(hasSetTextAction())
+        field.assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Password))
+        // Многострочная вставка в режиме пароля не раскрывает текст в превью:
+        field.performTextInput("secret-line-1\nsecret-line-2")
+        field.performImeAction()
+        compose.waitForIdle()
+        compose.onNode(hasText("secret-line-1")).assertDoesNotExist()
+        compose.onNode(hasText("secret-line-2")).assertDoesNotExist()
+        compose.onNode(hasText("Выполнить все")).performClick()
+        compose.waitForIdle()
+        assertEquals(listOf("secret-line-1\nsecret-line-2"), stdinSent)
     }
 
     /** Снимки листа подтверждения: 360/390/412, обе темы → `app/build/ui-sweep/term-paste-*.png`. */

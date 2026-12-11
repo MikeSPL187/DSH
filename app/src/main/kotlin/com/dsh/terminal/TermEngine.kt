@@ -7,6 +7,8 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import java.security.MessageDigest
+import java.security.SecureRandom
 
 /** Цвет отрезка вывода — классы `.blk-o .d/.g/.r/.y/.b` прототипа. */
 enum class Tone { Plain, Dim, Ok, Err, Warn, Pr }
@@ -46,6 +48,9 @@ class TermLines(private val maxLines: Int = 3000) {
 
     /** Последняя непустая строка: проход с конца, а не копия всех строк. */
     fun lastNonBlank(): String? = text.lastOrNull { it.isNotBlank() }?.toString()
+
+    /** Текущая строка (где находится курсор), без завершающего перевода строки. */
+    internal fun currentLine(): String = text.getOrNull(row)?.toString().orEmpty()
 
     fun plain(): String = text.joinToString("\n") { it.toString().trimEnd() }.trimEnd('\n', ' ')
 
@@ -161,13 +166,28 @@ class TermBlock(val id: Long, val cmd: String, val startedAt: Long) {
  * Пока меток нет, всё, что печатает оболочка вне команды (приглашение, эхо ввода), не показывается.
  */
 @Stable
-class TermModel(val id: String, private val clock: () -> Long = System::currentTimeMillis) {
+class TermModel(
+    val id: String,
+    private val clock: () -> Long = System::currentTimeMillis,
+    internal val oscNonce: String = generateOscNonce(),
+) {
+    init {
+        require(oscNonce.isNotEmpty() && oscNonce.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
+            "oscNonce must be a non-empty hexadecimal string"
+        }
+    }
+
     val blocks = mutableStateListOf<TermBlock>()
     var cwd by mutableStateOf<String?>(null)
     /** Метки работают: есть код выхода и время. */
     var integrated by mutableStateOf(false)
         private set
     var setupSent = false
+        private set
+    /** Флаг эха PTY (`termios.ECHO`), передаётся Host-фреймами `snapshot`/`state`. */
+    var echoEnabled by mutableStateOf(true)
+    /** Эвристический детектор незавершённого запроса пароля в живом блоке. */
+    var passwordPrompt by mutableStateOf(false)
         private set
     private var discarding = false
     private var setupAt = 0L
@@ -177,12 +197,20 @@ class TermModel(val id: String, private val clock: () -> Long = System::currentT
 
     val live: TermBlock? get() = blocks.lastOrNull()?.takeIf { it.state == BlockState.Live }
 
+    /** Нужно ли скрывать набираемый текст и отключать историю команд. */
+    val maskInput: Boolean get() = live != null && (!echoEnabled || passwordPrompt)
+
     /** Строка настройки, которую приложение отправляет один раз (с пробелом в начале — мимо истории). */
     fun setupLine(): String {
         setupSent = true
         discarding = true
         setupAt = clock()
-        return SETUP
+        return setupLineFor(oscNonce)
+    }
+
+    /** Сбросить эвристику запроса пароля после отправки строки на `stdin` работающей программе. */
+    fun markStdinSubmitted() {
+        passwordPrompt = false
     }
 
     /** Если метка после настройки так и не пришла (не bash) — работаем без неё. */
@@ -193,6 +221,7 @@ class TermModel(val id: String, private val clock: () -> Long = System::currentT
     /** Пользователь отправил команду: новый блок, эхо команды от оболочки пропускается. */
     fun submit(cmd: String): TermBlock {
         live?.let { finish(it, null) }
+        passwordPrompt = false
         val b = TermBlock(nextId++, cmd, clock())
         if (!integrated) b.state = BlockState.Plain
         blocks.add(b)
@@ -220,6 +249,7 @@ class TermModel(val id: String, private val clock: () -> Long = System::currentT
         pending = ""
         var i = 0
         var touched: TermBlock? = null
+        var textOutputChanged = false
         while (i < s.length) {
             val ch = s[i]
             if (ch == '\u001b') {
@@ -232,7 +262,9 @@ class TermModel(val id: String, private val clock: () -> Long = System::currentT
                     continue
                 }
                 val b = sink()
-                handleEscape(s.substring(i, end), b?.out)
+                if (handleEscape(s.substring(i, end), b?.out) && b != null) {
+                    textOutputChanged = true
+                }
                 if (b != null) touched = b
                 i = end
                 continue
@@ -246,12 +278,12 @@ class TermModel(val id: String, private val clock: () -> Long = System::currentT
             if (b != null) {
                 val out = b.out
                 when {
-                    ch == '\r' -> out.cr()
-                    ch == '\n' -> out.lf()
-                    ch == '\b' -> out.backspace()
-                    ch == '\t' -> out.tab()
+                    ch == '\r' -> { out.cr(); textOutputChanged = true }
+                    ch == '\n' -> { out.lf(); textOutputChanged = true }
+                    ch == '\b' -> { out.backspace(); textOutputChanged = true }
+                    ch == '\t' -> { out.tab(); textOutputChanged = true }
                     ch.code < 0x20 -> Unit
-                    else -> out.put(ch)
+                    else -> { out.put(ch); textOutputChanged = true }
                 }
                 touched = b
             }
@@ -260,6 +292,9 @@ class TermModel(val id: String, private val clock: () -> Long = System::currentT
         touched?.let { b ->
             b.version++
             b.progress = if (b.state == BlockState.Live) lastPercent(b.out) else null
+            if (b.state == BlockState.Live && textOutputChanged) {
+                passwordPrompt = PASSWORD_PROMPT_REGEX.containsMatchIn(b.out.currentLine())
+            }
         }
     }
 
@@ -267,6 +302,7 @@ class TermModel(val id: String, private val clock: () -> Long = System::currentT
     fun reset() {
         closed()
         setupSent = false; integrated = false; discarding = false; echoPending = false; pending = ""
+        echoEnabled = true; passwordPrompt = false
     }
 
     /** Оболочка закрылась: живой блок завершается без кода. */
@@ -276,6 +312,7 @@ class TermModel(val id: String, private val clock: () -> Long = System::currentT
         b.durationMs = clock() - b.startedAt
         b.code = code
         b.progress = null
+        passwordPrompt = false
         b.state = when {
             code == null -> BlockState.Plain
             code == 0 -> BlockState.Ok
@@ -284,39 +321,51 @@ class TermModel(val id: String, private val clock: () -> Long = System::currentT
         if (b.state == BlockState.Ok && b.out.isBlank()) b.folded = false
     }
 
-    private fun handleEscape(seq: String, out: TermLines?) {
+    private fun handleEscape(seq: String, out: TermLines?): Boolean {
         if (seq.startsWith("\u001b]")) {
-            val body = seq.removePrefix("\u001b]").removeSuffix("\u0007").removeSuffix("\u001b\\")
-            if (body.startsWith("133;D")) {
-                val parts = body.split(';', limit = 5)
-                val code = parts.getOrNull(2)?.toIntOrNull()
-                val home = parts.getOrNull(4).orEmpty()
-                parts.getOrNull(3)?.takeIf { it.isNotBlank() }?.let { pwd ->
+            val terminated = seq.endsWith("\u0007") || seq.endsWith("\u001b\\")
+            if (!terminated) return false
+            val body = seq.removePrefix("\u001b]")
+                .let { if (it.endsWith("\u0007")) it.dropLast(1) else it.dropLast(2) }
+            if (body.startsWith("133;D;")) {
+                val parts = body.split(';', limit = 6)
+                if (parts.size < 4) return false
+                val token = parts[2]
+                if (!MessageDigest.isEqual(
+                        token.toByteArray(Charsets.UTF_8),
+                        oscNonce.toByteArray(Charsets.UTF_8),
+                    )
+                ) {
+                    return false
+                }
+                val code = parts.getOrNull(3)?.toIntOrNull()
+                val home = parts.getOrNull(5).orEmpty()
+                parts.getOrNull(4)?.takeIf { it.isNotBlank() }?.let { pwd ->
                     cwd = if (home.length > 1 && (pwd == home || pwd.startsWith("$home/"))) "~" + pwd.removePrefix(home) else pwd
                 }
                 integrated = true
-                if (discarding) { discarding = false; echoPending = false; return }
+                if (discarding) { discarding = false; echoPending = false; return false }
                 live?.let { finish(it, code) }
                 echoPending = false
             }
-            return
+            return false
         }
-        if (out == null || !seq.startsWith("\u001b[")) return
+        if (out == null || !seq.startsWith("\u001b[")) return false
         val final = seq.last()
         val raw = seq.substring(2, seq.length - 1)
-        if (raw.startsWith("?") || raw.startsWith(">")) return
+        if (raw.startsWith("?") || raw.startsWith(">")) return false
         val ps = raw.split(';').map { it.toIntOrNull() ?: 0 }.let { if (raw.isEmpty()) emptyList() else it }
         val n = ps.firstOrNull()?.takeIf { it > 0 } ?: 1
-        when (final) {
-            'm' -> out.sgr(ps)
-            'K' -> out.eraseLine(ps.firstOrNull() ?: 0)
-            'J' -> out.eraseDisplay(ps.firstOrNull() ?: 0)
-            'A' -> out.moveRow(-n)
-            'B' -> out.moveRow(n)
-            'C' -> out.moveCol(n)
-            'D' -> out.moveCol(-n)
-            'G' -> out.setCol(n - 1)
-            else -> Unit
+        return when (final) {
+            'm' -> { out.sgr(ps); false }
+            'K' -> { out.eraseLine(ps.firstOrNull() ?: 0); true }
+            'J' -> { out.eraseDisplay(ps.firstOrNull() ?: 0); true }
+            'A' -> { out.moveRow(-n); true }
+            'B' -> { out.moveRow(n); true }
+            'C' -> { out.moveCol(n); false }
+            'D' -> { out.moveCol(-n); false }
+            'G' -> { out.setCol(n - 1); false }
+            else -> false
         }
     }
 
@@ -329,9 +378,29 @@ class TermModel(val id: String, private val clock: () -> Long = System::currentT
         internal const val MAX_BLOCKS = 200
         /** Пока команда идёт, рисуется хвост вывода: весь блок пересобирается только по её завершении. */
         const val LIVE_TAIL_LINES = 400
-        const val SETUP = " [ -n \"\$BASH_VERSION\" ] && [ -z \"\$DSH_BLK\" ] && DSH_BLK=1 && " +
-            "PROMPT_COMMAND='printf \"\\033]133;D;%s;%s;%s\\007\" \"\$?\" \"\$PWD\" \"\$HOME\"'" +
-            "\"\${PROMPT_COMMAND:+;\$PROMPT_COMMAND}\"\r"
+        private const val NONCE_BYTES = 12
+        private val HEX = charArrayOf('0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f')
+        private val SECURE_RANDOM = SecureRandom()
+        private val PASSWORD_PROMPT_REGEX = Regex(
+            """(?i)(?:password|passphrase|pin|secret|token|passcode|пароль|кодовая фраза)[^\n]{0,60}:\s*$""",
+        )
+
+        internal fun generateOscNonce(): String {
+            val bytes = ByteArray(NONCE_BYTES)
+            SECURE_RANDOM.nextBytes(bytes)
+            val chars = CharArray(NONCE_BYTES * 2)
+            for (idx in bytes.indices) {
+                val b = bytes[idx].toInt() and 0xFF
+                chars[idx * 2] = HEX[b ushr 4]
+                chars[idx * 2 + 1] = HEX[b and 0x0F]
+            }
+            return String(chars)
+        }
+
+        fun setupLineFor(nonce: String): String =
+            " [ -n \"\$BASH_VERSION\" ] && [ -z \"\$DSH_BLK\" ] && DSH_BLK=1 && " +
+                "PROMPT_COMMAND='printf \"\\033]133;D;$nonce;%s;%s;%s\\007\" \"\$?\" \"\$PWD\" \"\$HOME\"'" +
+                "\"\${PROMPT_COMMAND:+;\$PROMPT_COMMAND}\"\r"
 
         /** Конец escape-последовательности, начатой в [i], или −1, если она не дошла целиком. */
         internal fun escapeEnd(s: String, i: Int): Int {
@@ -345,8 +414,13 @@ class TermModel(val id: String, private val clock: () -> Long = System::currentT
                 ']' -> {
                     var j = i + 2
                     while (j < s.length) {
-                        if (s[j] == '\u0007') return j + 1
-                        if (s[j] == '\u001b') return if (j + 1 < s.length) j + 2 else -1
+                        when (s[j]) {
+                            '\u0007' -> return j + 1
+                            '\u001b' -> {
+                                if (j + 1 >= s.length) return -1
+                                return if (s[j + 1] == '\\') j + 2 else j
+                            }
+                        }
                         j++
                     }
                     -1

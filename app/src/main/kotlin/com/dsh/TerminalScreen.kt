@@ -67,6 +67,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.password
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -77,7 +78,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -87,11 +90,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.dsh.core.designsystem.Dsh
+import com.dsh.core.designsystem.DshFonts
+import com.dsh.core.designsystem.DshGlyphs
 import com.dsh.core.designsystem.dshHideBehindOverlay
-import com.dsh.core.designsystem.Dsh
-import com.dsh.core.designsystem.dshHideBehindOverlayFonts
-import com.dsh.core.designsystem.Dsh
-import com.dsh.core.designsystem.dshHideBehindOverlayGlyphs
 import com.dsh.core.designsystem.pressScale
 import com.dsh.core.designsystem.kit.IconBtn
 import com.dsh.core.designsystem.kit.BtnKind
@@ -164,6 +165,7 @@ fun TerminalScreen(
     /** Вставка из нескольких строк ждёт подтверждения (`TermPaste.needsConfirm`). */
     var pasteConfirm by remember { mutableStateOf<String?>(null) }
     val busy = model?.live != null
+    val secretInput = model?.maskInput == true
     val canType = writable && status == TermStatus.Ready
 
     fun setInput(t: String) { input = TextFieldValue(t, TextRange(t.length)) }
@@ -172,7 +174,7 @@ fun TerminalScreen(
         if (prefill != null) { setInput(prefill.trimEnd('\n')); toast.show(prefillHint); onPrefilled() }
     }
     fun recallBy(d: Int) {
-        if (history.isEmpty()) return
+        if (secretInput || history.isEmpty()) return
         recall = (recall + d).coerceIn(-1, history.lastIndex)
         setInput(if (recall < 0) "" else history[history.lastIndex - recall])
     }
@@ -181,7 +183,7 @@ fun TerminalScreen(
             busy && t.isEmpty() -> { onRaw("\u0003"); toast.show("^C") }
             busy -> onStdin(t)
             t.isBlank() -> return
-            else -> onRun(t.trim())
+            else -> onRun(t)
         }
         setInput(""); recall = -1
     }
@@ -260,14 +262,16 @@ fun TerminalScreen(
             TermOutput(model, status, fontSize, onExplain, onCopy, onRun = { setInput(it) }, onRetry = onRun, onRetryStatus = onRetryStatus, onResize = onResize, modifier = Modifier.weight(1f))
             // `.tdock`
             Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 10.dp)) {
-                val sugg = listOf("help") + history.asReversed().distinct().filter { it != "help" }.take(4)
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    sugg.forEach { s ->
-                        Box(
-                            Modifier.height(40.dp).clip(RoundedCornerShape(10.dp)).background(c.s1).border(1.dp, c.line, RoundedCornerShape(10.dp))
-                                .clickable(enabled = canType) { setInput(s) }.padding(horizontal = 10.dp),
-                            contentAlignment = Alignment.Center,
-                        ) { Text(s, style = mono(12.sp, FontWeight.Normal), color = c.t2, maxLines = 1) }
+                if (!secretInput) {
+                    val sugg = listOf("help") + history.asReversed().distinct().filter { it != "help" }.take(4)
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        sugg.forEach { s ->
+                            Box(
+                                Modifier.height(40.dp).clip(RoundedCornerShape(10.dp)).background(c.s1).border(1.dp, c.line, RoundedCornerShape(10.dp))
+                                    .clickable(enabled = canType) { setInput(s) }.padding(horizontal = 10.dp),
+                                contentAlignment = Alignment.Center,
+                            ) { Text(s, style = mono(12.sp, FontWeight.Normal), color = c.t2, maxLines = 1) }
+                        }
                     }
                 }
                 // `.tin`
@@ -281,21 +285,35 @@ fun TerminalScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text("❯", style = mono(13.5.sp, FontWeight.Normal), color = c.termPrompt)
-                    val inputDesc = stringResource(R.string.tm_input)
+                    val inputDesc = stringResource(if (secretInput) R.string.tm_input_secret else R.string.tm_input)
+                    val placeholderRes = when {
+                        !(writable || status != TermStatus.Ready) -> R.string.tm_placeholder_ro
+                        secretInput -> R.string.tm_placeholder_secret
+                        else -> R.string.tm_placeholder
+                    }
                     Box(Modifier.weight(1f).height(42.dp), contentAlignment = Alignment.CenterStart) {
                         BasicTextField(
                             value = input,
                             onValueChange = ::typed,
                             enabled = canType,
                             singleLine = true,
+                            visualTransformation = if (secretInput) PasswordVisualTransformation() else VisualTransformation.None,
                             textStyle = mono(14.5.sp, FontWeight.Normal).copy(color = c.t1),
                             cursorBrush = SolidColor(c.accent),
-                            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, keyboardType = KeyboardType.Ascii, imeAction = ImeAction.Send),
+                            keyboardOptions = KeyboardOptions(
+                                capitalization = KeyboardCapitalization.None,
+                                autoCorrectEnabled = false,
+                                keyboardType = if (secretInput) KeyboardType.Password else KeyboardType.Ascii,
+                                imeAction = ImeAction.Send,
+                            ),
                             keyboardActions = KeyboardActions(onSend = { submit() }, onDone = { submit() }),
-                            modifier = Modifier.fillMaxWidth().semantics { contentDescription = inputDesc },
+                            modifier = Modifier.fillMaxWidth().semantics {
+                                contentDescription = inputDesc
+                                if (secretInput) password()
+                            },
                             decorationBox = { inner ->
                                 if (input.text.isEmpty()) Text(
-                                    stringResource(if (writable || status != TermStatus.Ready) R.string.tm_placeholder else R.string.tm_placeholder_ro),
+                                    stringResource(placeholderRes),
                                     style = mono(14.5.sp, FontWeight.Normal), color = c.t3, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 )
                                 inner()
@@ -318,14 +336,18 @@ fun TerminalScreen(
                 Row(Modifier.padding(top = 8.dp).fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     KeyCap("Esc", enabled = canType) { if (input.text.isEmpty() && busy) onRaw("\u001b") else setInput("") }
                     KeyCap("Tab", enabled = canType) {
-                        val v = input.text
-                        history.asReversed().firstOrNull { it.startsWith(v) && it != v && v.isNotEmpty() }?.let { setInput(it) }
-                            ?: if (busy) onRaw("\t") else Unit
+                        if (secretInput) {
+                            if (busy) onRaw("\t")
+                        } else {
+                            val v = input.text
+                            history.asReversed().firstOrNull { it.startsWith(v) && it != v && v.isNotEmpty() }?.let { setInput(it) }
+                                ?: if (busy) onRaw("\t") else Unit
+                        }
                     }
                     KeyCap("Ctrl", on = ctrl, enabled = canType) { ctrl = !ctrl; if (ctrl) alt = false }
                     KeyCap("Alt", on = alt, enabled = canType) { alt = !alt; if (alt) ctrl = false }
-                    KeyCap("↑", enabled = canType) { if (busy && input.text.isEmpty()) onRaw("\u001b[A") else recallBy(1) }
-                    KeyCap("↓", enabled = canType) { if (busy && input.text.isEmpty()) onRaw("\u001b[B") else recallBy(-1) }
+                    KeyCap("↑", enabled = canType) { if (busy && (input.text.isEmpty() || secretInput)) onRaw("\u001b[A") else recallBy(1) }
+                    KeyCap("↓", enabled = canType) { if (busy && (input.text.isEmpty() || secretInput)) onRaw("\u001b[B") else recallBy(-1) }
                     listOf("|", "~", "/", "-").forEach { k ->
                         KeyCap(k, enabled = canType) {
                             val t = input.text.substring(0, input.selection.min) + k + input.text.substring(input.selection.max)
@@ -346,9 +368,14 @@ fun TerminalScreen(
                     .horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 12.dp),
             ) {
                 shown.forEach { l ->
+                    val linePreview = if (secretInput) {
+                        "•".repeat(l.length.coerceIn(1, 16))
+                    } else {
+                        l.ifEmpty { " " }
+                    }
                     Row {
                         Text("❯ ", style = mono(13.sp), color = c.termPrompt)
-                        Text(l.ifEmpty { " " }, style = mono(13.sp), color = c.termText, softWrap = false)
+                        Text(linePreview, style = mono(13.sp), color = c.termText, softWrap = false)
                     }
                 }
                 if (lines.size > shown.size) Text(stringResource(R.string.tm_paste_more, lines.size - shown.size), style = body(13.sp), color = c.termDim, modifier = Modifier.padding(top = 4.dp))
