@@ -182,7 +182,7 @@ dependencies {
 // их не запускаем — те же экраны проверяются в testDebugUnitTest.
 tasks.withType<Test>().configureEach {
     if (name == "testReleaseUnitTest") {
-        exclude("**/ScreensGalleryTest*", "**/DesignSystemGalleryTest*", "**/DshScreensSweepTest*", "**/KeyCheckTargetTest*", "**/TerminalPasteTest*", "**/LockedContentTest*", "**/QaRegressionUiTest*", "**/AutomationHomeScreenEditNameTest*", "**/Wave3UiRegressionTest*", "**/Wave4HostsUiTest*", "**/Wave4CodeIntelUiTest*")
+        exclude("**/ScreensGalleryTest*", "**/DesignSystemGalleryTest*", "**/DshScreensSweepTest*", "**/KeyCheckTargetTest*", "**/TerminalPasteTest*", "**/LockedContentTest*", "**/QaRegressionUiTest*", "**/AutomationHomeScreenEditNameTest*", "**/Wave3UiRegressionTest*", "**/Wave4HostsUiTest*", "**/Wave4CodeIntelUiTest*", "**/Wave5UiRegressionTest*")
     }
 }
 
