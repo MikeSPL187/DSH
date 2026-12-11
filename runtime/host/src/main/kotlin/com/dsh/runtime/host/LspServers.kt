@@ -77,7 +77,15 @@ class LspServers(
             .joinToString("") { "%02x".format(it) }
     }
 
+    /** Есть ли в текущем rootfs оба пакета Cordis LSP (`@deepseek-ai/dsh-lsp` и `@deepseek-ai/dsh-lsp-stdio`). */
+    fun hasLspPackages(): Boolean {
+        val modules = File(layout.rootfsDir, "usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai")
+        return File(modules, "dsh-lsp/package.json").isFile &&
+            File(modules, "dsh-lsp-stdio/package.json").isFile
+    }
+
     fun restartNeeded(): Boolean {
+        if (!hasLspPackages()) return false
         val applied = File(layout.runtimeMetaDir, "lsp-applied.sha256")
         val fp = fingerprint()
         if (!applied.isFile && activeMountableServers().isEmpty()) return false
@@ -156,7 +164,7 @@ class LspServers(
         WebAppPatchStore.atomicWrite(registryFile, json.encodeToString(servers))
         val patch = webAppPatchFile(layout)
         if (patch.isFile) {
-            applyToProfile()
+            if (hasLspPackages()) applyToProfile() else clearFromProfile()
         }
     }
 

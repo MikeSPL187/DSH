@@ -1639,8 +1639,12 @@ private fun SearchView(
         value = null
         if (q.length < 2) return@produceState
         kotlinx.coroutines.delay(GREP_DELAY_MS)
-        val fast = if (search?.available() == true) {
-            runSuspendCatching { search.search(q, globTrimmed, GREP_MAX_LINES) }.getOrNull()
+        val fast = if (search != null) {
+            runSuspendCatching {
+                withContext(Dispatchers.IO) {
+                    if (search.available()) search.search(q, globTrimmed, GREP_MAX_LINES) else null
+                }
+            }.getOrNull()
         } else null
         value = fast ?: if (all.isEmpty()) TextSearch(emptyList(), 0, capped = false)
         else withContext(Dispatchers.IO) { searchText(root, all, q, glob = globTrimmed, active = { isActive }) }
@@ -1652,7 +1656,7 @@ private fun SearchView(
         val globClear = stringResource(R.string.fs_search_glob_clear)
         Row(
             Modifier.fillMaxWidth().padding(bottom = 10.dp).heightIn(min = 40.dp)
-                .clip(RoundedCornerShape(10.dp)).background(c.bg2)
+                .clip(RoundedCornerShape(10.dp)).background(c.s2)
                 .border(1.dp, c.line, RoundedCornerShape(10.dp))
                 .padding(start = 12.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -1680,7 +1684,7 @@ private fun SearchView(
                         .semantics { contentDescription = globClear },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(DshGlyphs.Close, contentDescription = null, tint = c.t3, modifier = Modifier.size(16.dp))
+                    Icon(DshGlyphs.X, contentDescription = null, tint = c.t3, modifier = Modifier.size(16.dp))
                 }
             }
         }

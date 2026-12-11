@@ -89,7 +89,6 @@ internal fun RemoteHostsSection(
     val localId = HostDescriptor.Local().id
     val localActive = ui.activeHostId == localId || ui.remotes.none { it.id == ui.activeHostId }
     val switchedMsg = stringResource(R.string.st_host_switched)
-    val switchFailedMsg = stringResource(R.string.st_host_switch_failed)
 
     GLabel(stringResource(R.string.st_remotes))
     Gl {

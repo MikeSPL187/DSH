@@ -5,6 +5,9 @@ import com.dsh.core.model.parseBoundedJson
 import com.dsh.core.model.runSuspendCatching
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -13,6 +16,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Поиск по тексту в проекте через системный ripgrep (`/usr/bin/rg`) внутри rootfs.
@@ -62,7 +66,8 @@ class WorkspaceSearch(
         if (!available() || query.isBlank()) return@withContext null
         val projectDir = resolveProjectDir(project) ?: return@withContext null
         if (!projectDir.isDirectory) return@withContext null
-        val guestRoot = if (project.isBlank()) "/workspace" else "/workspace/$project"
+        val cleanProject = project.trim('/')
+        val guestRoot = if (cleanProject.isEmpty()) "/workspace" else "/workspace/$cleanProject"
         val argv = buildRgArgv(guestRoot, query, globSpec, maxLines)
         val exec = ProotCommandBuilder.buildExec(
             layout = layout,
@@ -73,9 +78,23 @@ class WorkspaceSearch(
             val pb = ProcessBuilder(exec.command)
             pb.environment().putAll(exec.environment)
             pb.redirectErrorStream(false)
+            pb.redirectError(ProcessBuilder.Redirect.to(File("/dev/null")))
             val proc = pb.start()
+            val timedOut = AtomicBoolean(false)
             try {
-                val stdout = readBoundedStdout(proc, MAX_STDOUT_BYTES)
+                val stdout = coroutineScope {
+                    val watchdog = launch {
+                        delay(TIMEOUT_SECONDS * 1_000L)
+                        timedOut.set(true)
+                        proc.destroyForcibly()
+                    }
+                    try {
+                        readBoundedStdout(proc, MAX_STDOUT_BYTES)
+                    } finally {
+                        watchdog.cancel()
+                    }
+                }
+                if (timedOut.get()) return@runSuspendCatching null
                 val finished = proc.waitFor(TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 if (!finished) {
                     proc.destroyForcibly()

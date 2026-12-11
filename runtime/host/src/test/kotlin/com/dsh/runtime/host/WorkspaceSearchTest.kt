@@ -10,7 +10,7 @@ class WorkspaceSearchTest {
     fun `parseRgJsonOutput parses matches, utf8 offsets, snippets, and caps`() {
         val ndjson = listOf(
             """{"type":"begin","data":{"path":{"text":"/workspace/demo/src/App.kt"}}}""",
-            """{"type":"match","data":{"path":{"text":"/workspace/demo/src/App.kt"},"lines":{"text":"    val greeting = \"Привет room!\"\n"},"line_number":12,"absolute_offset":100,"submatches":[{"match":{"text":"room"},"start":29,"end":33}]}}""",
+            """{"type":"match","data":{"path":{"text":"/workspace/demo/src/App.kt"},"lines":{"text":"    val greeting = \"Привет room!\"\n"},"line_number":12,"absolute_offset":100,"submatches":[{"match":{"text":"room"},"start":33,"end":37}]}}""",
             """{"type":"match","data":{"path":{"text":"/workspace/demo/src/App.kt"},"lines":{"text":"val room2 = true\n"},"line_number":20,"absolute_offset":210,"submatches":[{"match":{"text":"room"},"start":4,"end":8}]}}""",
             """{"type":"match","data":{"path":{"text":"/workspace/demo/a/First.kt"},"lines":{"text":"room()\n"},"line_number":1,"absolute_offset":0,"submatches":[{"match":{"text":"room"},"start":0,"end":4}]}}""",
             """{"type":"summary","data":{"elapsed_total":{"human":"0.001s"}}}""",

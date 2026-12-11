@@ -47,7 +47,7 @@ class SshWorkspaces(private val layout: RuntimeLayout) {
     fun markApplied(fp: String) {
         val applied = File(layout.runtimeMetaDir, "ssh-applied.sha256")
         applied.parentFile?.mkdirs()
-        atomicWrite(applied, fp)
+        WebAppPatchStore.atomicWrite(applied, fp)
     }
 
     /** Применить (или снять при `record == null`) блок `KIND_SSH` в `cordis.patch.yml`. */
@@ -98,26 +98,27 @@ class SshWorkspaces(private val layout: RuntimeLayout) {
             val kind = record.sshLaunchKind.trim().ifBlank { "node-script" }
             val node = record.sshNodePath.trim().ifBlank { "/usr/bin/node" }
             val launchYaml = if (kind == "executable") {
-                "      kind: \"executable\""
+                "          kind: \"executable\""
             } else {
-                "      kind: \"node-script\"\n      node: ${q(node)}"
+                "          kind: \"node-script\"\n          node: ${q(node)}"
             }
             return buildString {
-                appendLine("- id: ssh-connection")
-                appendLine("  name: \"@deepseek-ai/dsh-ssh\"")
-                appendLine("  config:")
-                appendLine("    host: ${q(record.sshHost.trim())}")
-                appendLine("    helper: ${q(record.sshHelperPath.trim())}")
-                appendLine("    helperHash: ${q(record.sshHelperHash.trim().lowercase())}")
-                appendLine("    workspace: ${q(record.sshWorkspace.trim())}")
-                appendLine("    launch:")
+                appendLine("- insert:")
+                appendLine("    - id: ssh-connection")
+                appendLine("      name: \"@deepseek-ai/dsh-ssh\"")
+                appendLine("      config:")
+                appendLine("        host: ${q(record.sshHost.trim())}")
+                appendLine("        helper: ${q(record.sshHelperPath.trim())}")
+                appendLine("        helperHash: ${q(record.sshHelperHash.trim().lowercase())}")
+                appendLine("        workspace: ${q(record.sshWorkspace.trim())}")
+                appendLine("        launch:")
                 appendLine(launchYaml)
-                appendLine("- id: ssh-fs")
-                appendLine("  name: \"@deepseek-ai/dsh-fs-ssh\"")
-                appendLine("- id: ssh-subprocess")
-                appendLine("  name: \"@deepseek-ai/dsh-subprocess-ssh\"")
-                appendLine("- id: ssh-sandbox")
-                appendLine("  name: \"@deepseek-ai/dsh-sandbox-ssh\"")
+                appendLine("    - id: ssh-fs")
+                appendLine("      name: \"@deepseek-ai/dsh-fs-ssh\"")
+                appendLine("    - id: ssh-subprocess")
+                appendLine("      name: \"@deepseek-ai/dsh-subprocess-ssh\"")
+                appendLine("    - id: ssh-sandbox")
+                appendLine("      name: \"@deepseek-ai/dsh-sandbox-ssh\"")
             }.trimEnd()
         }
     }

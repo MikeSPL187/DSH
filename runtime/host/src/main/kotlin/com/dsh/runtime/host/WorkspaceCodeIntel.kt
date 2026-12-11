@@ -9,6 +9,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.Closeable
 import java.io.File
+import java.net.URI
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -51,7 +52,8 @@ class WorkspaceCodeIntel(
     private val lspServers = LspServers(layout)
     private val ctagsRunner = CtagsRunner(layout, workspaceRoot)
     private val clientMutex = Mutex()
-    private val clients = HashMap<String, StdioLspClient>()
+    private val clients = ConcurrentHashMap<String, StdioLspClient>()
+    @Volatile private var closed = false
     private val docVersions = ConcurrentHashMap<String, AtomicInteger>()
     private val openedDocs = ConcurrentHashMap.newKeySet<String>()
 
@@ -159,16 +161,17 @@ class WorkspaceCodeIntel(
     suspend fun closeDocument(relativePath: String) {
         val guestPrefix = guestProjectPrefix()
         val cleanRel = relativePath.replace('\\', '/').trimStart('/')
-        val uri = "file://$guestPrefix/$cleanRel"
+        val uri = fileUriForGuestPath("$guestPrefix/$cleanRel")
         if (!openedDocs.remove(uri)) return
         docVersions.remove(uri)
         val server = lspServers.serverForPath(relativePath) ?: return
-        val client = clientMutex.withLock { clients[server.id] } ?: return
+        val client = synchronized(clients) { clients[server.id] } ?: return
         runSuspendCatching { client.didClose(uri) }
     }
 
     override fun close() {
         val snapshot = synchronized(clients) {
+            closed = true
             val copy = clients.values.toList()
             clients.clear()
             copy
@@ -204,8 +207,8 @@ class WorkspaceCodeIntel(
         val guestCommand = lspServers.resolveGuestCommand(server.command) ?: return null
         val guestPrefix = guestProjectPrefix()
         val cleanRel = relativePath.replace('\\', '/').trimStart('/')
-        val uri = "file://$guestPrefix/$cleanRel"
-        val client = getOrStartClient(server, guestCommand, "file://$guestPrefix") ?: return null
+        val uri = fileUriForGuestPath("$guestPrefix/$cleanRel")
+        val client = getOrStartClient(server, guestCommand, fileUriForGuestPath(guestPrefix)) ?: return null
         return Triple(client, uri, guestPrefix)
     }
 
@@ -214,7 +217,8 @@ class WorkspaceCodeIntel(
         guestCommand: String,
         rootUri: String,
     ): StdioLspClient? = clientMutex.withLock {
-        clients[server.id]?.let { return@withLock it }
+        if (closed) return@withLock null
+        synchronized(clients) { clients[server.id] }?.let { return@withLock it }
         val created = runSuspendCatching {
             val client = StdioLspClient.openOverProot(
                 layout = layout,
@@ -230,7 +234,18 @@ class WorkspaceCodeIntel(
                 throw t
             }
         }.getOrNull() ?: return@withLock null
-        synchronized(clients) { clients[server.id] = created }
+        val accepted = synchronized(clients) {
+            if (closed) {
+                false
+            } else {
+                clients[server.id] = created
+                true
+            }
+        }
+        if (!accepted) {
+            runCatching { created.close() }
+            return@withLock null
+        }
         created
     }
 
@@ -253,6 +268,10 @@ class WorkspaceCodeIntel(
         val clean = project.trim('/')
         return if (clean.isEmpty()) "/workspace" else "/workspace/$clean"
     }
+
+    private fun fileUriForGuestPath(guestPath: String): String =
+        runCatching { URI("file", "", guestPath, null).toASCIIString() }
+            .getOrElse { "file://$guestPath" }
 
     private fun mapLspSymbol(sym: LspDocumentSymbol): SymbolItem = SymbolItem(
         name = sym.name,

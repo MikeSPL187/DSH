@@ -617,7 +617,7 @@ fun ColumnScope.HostSwitcherSheetBody(
             }
             DshSheetItem(
                 icon = hostIcon(h.transport),
-                title = h.name,
+                text = h.name,
                 onClick = { onSelect(h) },
                 first = idx == 0,
                 sub = sub,

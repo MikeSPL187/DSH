@@ -168,13 +168,12 @@ class BridgeClient(
                 if (!response.isSuccessful) {
                     // Не-2xx тоже несёт тело ошибки JSON; разобралось — код Host, иначе ошибка транспорта.
                     val decoded = runCatching { decode(body) }.getOrNull()
-                    if (decoded is BridgeResult.Failure) return@use decoded
                     if (response.code == 401 || response.code == 403) {
-                        return@use BridgeResult.Failure(
-                            BridgeErrorCode.AUTH_REQUIRED,
-                            "bridge authentication required (HTTP ${response.code})",
-                        )
+                        val msg = (decoded as? BridgeResult.Failure)?.message?.takeIf { it.isNotBlank() }
+                            ?: "bridge authentication required (HTTP ${response.code})"
+                        return@use BridgeResult.Failure(BridgeErrorCode.AUTH_REQUIRED, msg)
                     }
+                    if (decoded is BridgeResult.Failure) return@use decoded
                     // 404 и «нет связи» — разное: Host отвечает, просто такого маршрута нет,
                     // то есть bridge-плагин не установлен. Раздельно — чтобы интерфейс дал понятный совет.
                     if (response.code == 404) {

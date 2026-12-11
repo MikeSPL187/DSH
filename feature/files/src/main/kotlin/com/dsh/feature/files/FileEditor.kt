@@ -36,6 +36,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -389,11 +390,14 @@ internal fun EditView(
         val gutterWidth = (digits * 8 + 20).dp
         val gutterStyle = remember(c) { TextStyle(fontFamily = DshFonts.mono, fontSize = 13.5.sp, lineHeight = 21.sp) }
         val hasWordAtCursor = remember(textContent, cursorOffset) { wordRangeAt(textContent, cursorOffset) != null }
-        val lspActiveForFile = remember(codeIntel, relativePath) { codeIntel?.supportsDiagnostics(relativePath) == true }
+        val lspActiveForFile by produceState(false, codeIntel, relativePath) {
+            value = if (codeIntel == null) false
+            else withContext(Dispatchers.IO) { codeIntel.supportsDiagnostics(relativePath) }
+        }
 
         LaunchedEffect(editor.doc != null) { if (editor.doc != null) runCatching { focus.requestFocus() } }
-        LaunchedEffect(file.path, textContent, editor.doc != null, codeIntel) {
-            if (codeIntel == null || editor.doc == null || !codeIntel.supportsDiagnostics(relativePath)) {
+        LaunchedEffect(file.path, textContent, editor.doc != null, codeIntel, lspActiveForFile) {
+            if (codeIntel == null || editor.doc == null || !lspActiveForFile) {
                 editor.diagnostics = emptyList()
                 return@LaunchedEffect
             }
@@ -771,7 +775,7 @@ internal fun ColumnScope.EditConflictSheet(onReload: () -> Unit, onOverwrite: ()
 
 /** Кликабельный бейдж диагностик LSP в строке состояния редактора (`>= 40dp` touch target). */
 @Composable
-internal fun DiagnosticsBadge(diagnostics: List<EditorDiagnostic>, onClick: () -> Unit) {
+fun DiagnosticsBadge(diagnostics: List<EditorDiagnostic>, onClick: () -> Unit) {
     val c = Dsh.colors
     val errors = diagnostics.count { it.severity == DiagnosticSeverity.ERROR }
     val warnings = diagnostics.count { it.severity == DiagnosticSeverity.WARNING }
@@ -818,7 +822,7 @@ private fun ToolChip(
     val ink = if (enabled) c.t1 else c.t3.copy(alpha = 0.55f)
     Row(
         Modifier
-            .height(40.dp)
+            .heightIn(min = 40.dp)
             .widthIn(min = 40.dp)
             .clip(RoundedCornerShape(11.dp))
             .background(c.s2)
@@ -836,7 +840,7 @@ private fun ToolChip(
 
 /** Лист диагностик LSP: строка, уровень и сообщение; нажатие переводит курсор к проблеме. */
 @Composable
-internal fun ColumnScope.DiagnosticsSheet(
+fun ColumnScope.DiagnosticsSheet(
     diagnostics: List<EditorDiagnostic>,
     onJump: (EditorDiagnostic) -> Unit,
 ) {
@@ -910,7 +914,7 @@ internal fun ColumnScope.DiagnosticsSheet(
 
 /** Лист структуры файла (`Outline`): символы от LSP, `ctags` или regex-fallback. */
 @Composable
-internal fun ColumnScope.OutlineSheet(
+fun ColumnScope.OutlineSheet(
     symbols: List<OutlineSymbol>,
     loading: Boolean,
     onJump: (OutlineSymbol) -> Unit,
@@ -995,7 +999,7 @@ internal fun ColumnScope.OutlineSheet(
 
 /** Лист выбора цели для «Перейти к определению», когда вариантов несколько. */
 @Composable
-internal fun ColumnScope.DefinitionsSheet(
+fun ColumnScope.DefinitionsSheet(
     targets: List<DefinitionTarget>,
     onJump: (DefinitionTarget) -> Unit,
 ) {

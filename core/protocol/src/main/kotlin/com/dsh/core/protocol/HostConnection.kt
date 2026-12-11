@@ -67,9 +67,7 @@ internal class HostConnection(
         baseUrl = normalized
         client = newClient
         if (changed) {
-            if (credentials?.first != normalized) {
-                credentials = null
-            }
+            credentials = null
             mux.reset("host rebound")
             resetListeners.forEach { runCatching { it() } }
         }

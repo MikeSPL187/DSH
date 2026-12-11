@@ -53,6 +53,7 @@ class SshWorkspacesTest {
         val fp = ssh.applyActiveSsh(validSsh())
         val withSsh = patch.readText()
         assertTrue(withSsh.contains("# begin-android-ssh: active"))
+        assertTrue(withSsh.contains("- insert:"))
         assertTrue(withSsh.contains("@deepseek-ai/dsh-ssh"))
         assertTrue(withSsh.contains("@deepseek-ai/dsh-fs-ssh"))
         assertTrue(withSsh.contains("helperHash: \"${"a".repeat(64)}\""))

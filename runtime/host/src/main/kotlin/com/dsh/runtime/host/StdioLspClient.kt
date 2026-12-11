@@ -7,6 +7,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -256,8 +257,12 @@ class StdioLspClient(
             return result
         } catch (ce: CancellationException) {
             pending.remove(id)
-            runSuspendCatching {
-                notify("$/cancelRequest", buildJsonObject { put("id", id) })
+            withContext(NonCancellable) {
+                withTimeoutOrNull(250L) {
+                    runSuspendCatching {
+                        notify("$/cancelRequest", buildJsonObject { put("id", id) })
+                    }
+                }
             }
             throw ce
         } finally {
@@ -587,6 +592,7 @@ class StdioLspClient(
             val pb = ProcessBuilder(exec.command)
             pb.environment().putAll(exec.environment)
             pb.redirectErrorStream(false)
+            pb.redirectError(ProcessBuilder.Redirect.to(File("/dev/null")))
             val proc = pb.start()
             return StdioLspClient(ProcessLspTransport(proc))
         }

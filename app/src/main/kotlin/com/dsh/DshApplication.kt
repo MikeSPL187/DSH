@@ -17,6 +17,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
@@ -147,12 +148,22 @@ class DshApplication : Application() {
         return false
     }
 
+    private val hostBindMutex = kotlinx.coroutines.sync.Mutex()
+    @Volatile private var boundRemoteKey: Triple<String, String, String>? = null
+
     /**
      * Подключиться к удалённому HTTPS/облачному Host с обязательным SHA-256 TLS-пиннингом
      * и токеном устройства из Keystore (`ApiKeyVault`). Fail-closed при отсутствии отпечатка.
      */
-    suspend fun bindRemoteHost(record: com.dsh.core.model.RemoteHostRecord): Result<Unit> =
+    suspend fun bindRemoteHost(
+        record: com.dsh.core.model.RemoteHostRecord,
+        force: Boolean = false,
+    ): Result<Unit> = hostBindMutex.withLock {
         com.dsh.core.model.runSuspendCatching {
+            val key = Triple(record.id, record.baseUrl.trimEnd('/'), record.tlsFingerprint.trim().lowercase())
+            if (!force && boundRemoteKey == key && defaultClient.activeHostId == record.id && defaultClient.baseUrl == key.second) {
+                return@runSuspendCatching
+            }
             val pinnedClient = com.dsh.core.protocol.HostTransportFactory
                 .clientFor(okHttpClient, record.baseUrl, record.tlsFingerprint)
                 .getOrThrow()
@@ -161,16 +172,21 @@ class DshApplication : Application() {
             defaultClient.rebind(record.baseUrl, pinnedClient, record.id)
             dshRepository.plugins.bindBridge(com.dsh.core.bridge.BridgeRegistry(record.baseUrl, pinnedClient))
             when (val auth = defaultClient.authenticate(record.baseUrl, token)) {
-                is com.dsh.core.protocol.RemoteResult.Success -> Unit
-                is com.dsh.core.protocol.RemoteResult.Failure -> error(auth.message)
+                is com.dsh.core.protocol.RemoteResult.Success -> boundRemoteKey = key
+                is com.dsh.core.protocol.RemoteResult.Failure -> {
+                    boundRemoteKey = null
+                    error(auth.message)
+                }
             }
         }
+    }
 
     /** Переключить активный хост: Телефон (local-host) ⇄ Удалённый ПК / Облако (HTTPS) / SSH. */
     suspend fun switchToHost(hostId: String, workspacePath: String): Result<Unit> =
         com.dsh.core.model.runSuspendCatching {
             val localId = com.dsh.core.model.HostDescriptor.Local().id
             if (hostId == localId) {
+                boundRemoteKey = null
                 val hadSsh = kotlinx.coroutines.withContext(Dispatchers.IO) {
                     val need = sshWorkspaces.restartNeeded(null)
                     val fp = sshWorkspaces.applyActiveSsh(null)
@@ -191,6 +207,7 @@ class DshApplication : Application() {
             val record = remoteHostRegistry.find(hostId)
                 ?: error("Host not found: $hostId")
             if (record.transport == com.dsh.core.model.RemoteHostTransport.SSH) {
+                boundRemoteKey = null
                 val fp = kotlinx.coroutines.withContext(Dispatchers.IO) {
                     sshWorkspaces.applyActiveSsh(record)
                 }
@@ -199,7 +216,7 @@ class DshApplication : Application() {
                 kotlinx.coroutines.withContext(Dispatchers.IO) { sshWorkspaces.markApplied(fp) }
                 remoteHostRegistry.setActiveHost(record.id)
             } else {
-                bindRemoteHost(record).getOrThrow()
+                bindRemoteHost(record, force = true).getOrThrow()
                 remoteHostRegistry.setActiveHost(record.id)
             }
         }

@@ -49,19 +49,19 @@ internal fun HostDataSync(
         }
     }
 
-    // При переключении на удалённый HTTPS-хост — привязываем его с SHA-256 TLS пиннингом.
+    // При переключении на удалённый HTTPS-хост — привязываем его с SHA-256 TLS пиннингом
+    // и только затем обновляем данные (сериализовано через hostBindMutex, без двойного rebind).
     LaunchedEffect(hostId, activeRecord?.baseUrl, activeRecord?.tlsFingerprint) {
-        val rec = activeRecord ?: return@LaunchedEffect
-        if (rec.transport == com.dsh.core.model.RemoteHostTransport.SSH) return@LaunchedEffect
-        val boundOk = application.bindRemoteHost(rec).isSuccess
-        runtimeUi.hostAuthFailed = !boundOk
-        if (boundOk) {
-            repository.subscribeRemoteEvents(hostId)
+        val rec = activeRecord
+        if (rec != null && rec.transport != com.dsh.core.model.RemoteHostTransport.SSH) {
+            val boundOk = application.bindRemoteHost(rec).isSuccess
+            runtimeUi.hostAuthFailed = !boundOk
+            if (boundOk) {
+                repository.subscribeRemoteEvents(hostId)
+            } else {
+                return@LaunchedEffect
+            }
         }
-    }
-
-    // Первая загрузка: то, что можно прочитать без потоков.
-    LaunchedEffect(hostId) {
         repository.refreshSessions(hostId)
         repository.hostSettings.refreshModelCatalog(hostId)
         repository.plugins.refreshPluginInventory(hostId)

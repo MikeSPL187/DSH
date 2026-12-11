@@ -32,6 +32,9 @@ class LspServersTest {
     @Test
     fun `applyToProfile mounts only enabled and installed servers and preserves other patch blocks`() {
         val layout = RuntimeLayout(tmp.root, File(tmp.root, "lib"))
+        val modules = File(layout.rootfsDir, "usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai")
+        File(modules, "dsh-lsp/package.json").apply { parentFile?.mkdirs(); writeText("{}") }
+        File(modules, "dsh-lsp-stdio/package.json").apply { parentFile?.mkdirs(); writeText("{}") }
         val patch = webAppPatchFile(layout).apply {
             parentFile?.mkdirs()
             writeText("# base\n")

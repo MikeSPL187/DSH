@@ -5,6 +5,9 @@ import com.dsh.core.model.parseBoundedJson
 import com.dsh.core.model.runSuspendCatching
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -13,6 +16,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Генератор структуры файла (Outline) через `universal-ctags` (`/usr/bin/ctags --output-format=json --fields=+nKS`).
@@ -66,7 +70,8 @@ class CtagsRunner(
         } else {
             if (!targetFile.isFile) return@withContext emptyList()
             val cleanRel = relativePath.replace('\\', '/').trimStart('/')
-            if (project.isBlank()) "/workspace/$cleanRel" else "/workspace/$project/$cleanRel"
+            val cleanProject = project.trim('/')
+            if (cleanProject.isEmpty()) "/workspace/$cleanRel" else "/workspace/$cleanProject/$cleanRel"
         }
 
         val exec = ProotCommandBuilder.buildExec(
@@ -79,9 +84,23 @@ class CtagsRunner(
                 val pb = ProcessBuilder(exec.command)
                 pb.environment().putAll(exec.environment)
                 pb.redirectErrorStream(false)
+                pb.redirectError(ProcessBuilder.Redirect.to(File("/dev/null")))
                 val proc = pb.start()
+                val timedOut = AtomicBoolean(false)
                 try {
-                    val stdout = readBoundedStdout(proc, MAX_STDOUT_BYTES)
+                    val stdout = coroutineScope {
+                        val watchdog = launch {
+                            delay(TIMEOUT_SECONDS * 1_000L)
+                            timedOut.set(true)
+                            proc.destroyForcibly()
+                        }
+                        try {
+                            readBoundedStdout(proc, MAX_STDOUT_BYTES)
+                        } finally {
+                            watchdog.cancel()
+                        }
+                    }
+                    if (timedOut.get()) return@runSuspendCatching emptyList()
                     val finished = proc.waitFor(TIMEOUT_SECONDS, TimeUnit.SECONDS)
                     if (!finished) {
                         proc.destroyForcibly()
