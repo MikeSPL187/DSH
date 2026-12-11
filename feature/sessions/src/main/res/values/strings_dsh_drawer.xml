@@ -42,4 +42,10 @@
     </plurals>
     <string name="dw_share">Share conversation</string>
     <string name="dw_share_sub">As Markdown text, secrets hidden</string>
+    <string name="dw_host">Host</string>
+    <string name="dw_host_phone">This phone</string>
+    <string name="dw_host_phone_sub">Local Debian Linux runtime</string>
+    <string name="dw_host_switch">Switch host</string>
+    <string name="dw_host_add">Add remote host or SSH</string>
+    <string name="dw_host_auth_req">Sign-in required</string>
 </resources>

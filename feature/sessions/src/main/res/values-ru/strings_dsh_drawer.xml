@@ -44,4 +44,10 @@
     </plurals>
     <string name="dw_share">Поделиться разговором</string>
     <string name="dw_share_sub">Текстом Markdown, секреты скрыты</string>
+    <string name="dw_host">Хост</string>
+    <string name="dw_host_phone">Телефон</string>
+    <string name="dw_host_phone_sub">Локальный Linux на этом устройстве</string>
+    <string name="dw_host_switch">Переключить хост</string>
+    <string name="dw_host_add">Добавить удалённый хост или SSH</string>
+    <string name="dw_host_auth_req">Нужен вход</string>
 </resources>

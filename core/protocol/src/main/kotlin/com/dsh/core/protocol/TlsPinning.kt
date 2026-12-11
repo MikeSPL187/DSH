@@ -96,6 +96,11 @@ object HostTransportFactory {
     fun isLoopbackHost(host: String): Boolean =
         host == "127.0.0.1" || host.equals("localhost", ignoreCase = true) || host == "::1"
 
+    fun isValidGatewayUrl(raw: String): Boolean {
+        val parsed = raw.trim().toHttpUrlOrNull() ?: return false
+        return parsed.isHttps || isLoopbackHost(parsed.host)
+    }
+
     fun clientFor(
         base: OkHttpClient,
         baseUrl: String,

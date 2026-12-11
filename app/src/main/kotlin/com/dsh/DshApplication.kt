@@ -53,6 +53,13 @@ class DshApplication : Application() {
     val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     val backupExport by lazy { BackupExportController(applicationScope) }
     val chatRunJournal by lazy { ChatRunJournal(java.io.File(filesDir, "chat-outbox-v1.json"), applicationScope) }
+    val remoteHostRegistry by lazy {
+        com.dsh.feature.hosts.RemoteHostRegistry(
+            java.io.File(runtimeLayout.runtimeMetaDir, "remote-hosts.json"),
+            com.dsh.feature.settings.logic.ApiKeyVault,
+        )
+    }
+    val sshWorkspaces by lazy { com.dsh.runtime.host.SshWorkspaces(runtimeLayout) }
 
     lateinit var runtimeLayout: RuntimeLayout
         private set
@@ -120,10 +127,10 @@ class DshApplication : Application() {
         // Порт 1 — заглушка, Host ещё не готов: не привязываем, иначе все запросы и потоки
         // ушли бы на адрес, который заведомо отклонит соединение.
         if (port <= 1) return false
-        val baseUrl = "http://127.0.0.1:$port"
+        val baseUrl = com.dsh.core.protocol.HostUrls.loopbackUrl(port).toString().trimEnd('/')
         localHostPort = port
         localHostToken = token
-        defaultClient.updateBaseUrl(baseUrl)
+        defaultClient.rebind(baseUrl, okHttpClient, com.dsh.core.model.HostDescriptor.Local().id)
         // Мост и Remote API делят один адрес loopback и CookieJar сессии: сначала адрес,
         // потом обмен токена — так первый запрос моста уже идёт с сессией.
         dshRepository.plugins.bindBridge(com.dsh.core.bridge.BridgeRegistry(baseUrl, okHttpClient))
@@ -139,6 +146,63 @@ class DshApplication : Application() {
         }
         return false
     }
+
+    /**
+     * Подключиться к удалённому HTTPS/облачному Host с обязательным SHA-256 TLS-пиннингом
+     * и токеном устройства из Keystore (`ApiKeyVault`). Fail-closed при отсутствии отпечатка.
+     */
+    suspend fun bindRemoteHost(record: com.dsh.core.model.RemoteHostRecord): Result<Unit> =
+        com.dsh.core.model.runSuspendCatching {
+            val pinnedClient = com.dsh.core.protocol.HostTransportFactory
+                .clientFor(okHttpClient, record.baseUrl, record.tlsFingerprint)
+                .getOrThrow()
+            val token = remoteHostRegistry.withToken(record.id) { it }
+                ?: error("Device token is missing in Keystore")
+            defaultClient.rebind(record.baseUrl, pinnedClient, record.id)
+            dshRepository.plugins.bindBridge(com.dsh.core.bridge.BridgeRegistry(record.baseUrl, pinnedClient))
+            when (val auth = defaultClient.authenticate(record.baseUrl, token)) {
+                is com.dsh.core.protocol.RemoteResult.Success -> Unit
+                is com.dsh.core.protocol.RemoteResult.Failure -> error(auth.message)
+            }
+        }
+
+    /** Переключить активный хост: Телефон (local-host) ⇄ Удалённый ПК / Облако (HTTPS) / SSH. */
+    suspend fun switchToHost(hostId: String, workspacePath: String): Result<Unit> =
+        com.dsh.core.model.runSuspendCatching {
+            val localId = com.dsh.core.model.HostDescriptor.Local().id
+            if (hostId == localId) {
+                val hadSsh = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                    val need = sshWorkspaces.restartNeeded(null)
+                    val fp = sshWorkspaces.applyActiveSsh(null)
+                    sshWorkspaces.markApplied(fp)
+                    need
+                }
+                remoteHostRegistry.setActiveHost(localId)
+                if (hadSsh) {
+                    com.dsh.core.model.runSuspendCatching { runtimeManager.stop() }
+                    runtimeManager.start(workspacePath).getOrThrow()
+                } else if (localHostPort > 1) {
+                    bindLocalHost(localHostPort, localHostToken)
+                } else {
+                    runtimeManager.start(workspacePath).getOrThrow()
+                }
+                return@runSuspendCatching
+            }
+            val record = remoteHostRegistry.find(hostId)
+                ?: error("Host not found: $hostId")
+            if (record.transport == com.dsh.core.model.RemoteHostTransport.SSH) {
+                val fp = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                    sshWorkspaces.applyActiveSsh(record)
+                }
+                com.dsh.core.model.runSuspendCatching { runtimeManager.stop() }
+                runtimeManager.start(workspacePath).getOrThrow()
+                kotlinx.coroutines.withContext(Dispatchers.IO) { sshWorkspaces.markApplied(fp) }
+                remoteHostRegistry.setActiveHost(record.id)
+            } else {
+                bindRemoteHost(record).getOrThrow()
+                remoteHostRegistry.setActiveHost(record.id)
+            }
+        }
 
     val dshRepository: DshRepository by lazy {
         DshRepository(

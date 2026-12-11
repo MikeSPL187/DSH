@@ -153,10 +153,48 @@ fun MainAppHost(
             }
         }
     }
-    val availableHosts = remember {
-        mutableStateListOf<com.dsh.core.model.HostDescriptor>(
-            com.dsh.core.model.HostDescriptor.Local()
+    val hostRegistryState by application.remoteHostRegistry.state.collectAsState()
+    LaunchedEffect(Unit) {
+        val loaded = application.remoteHostRegistry.load()
+        ui.activeHostId = loaded.activeHostId
+    }
+    val availableHosts = remember(hostRegistryState) {
+        listOf<com.dsh.core.model.HostDescriptor>(com.dsh.core.model.HostDescriptor.Local()) +
+            hostRegistryState.hosts.map { rec ->
+                com.dsh.core.model.HostDescriptor.Remote(
+                    id = rec.id,
+                    name = rec.name,
+                    baseUrl = rec.baseUrl.ifBlank { "ssh://${rec.sshHost}" },
+                    deviceToken = "",
+                    tlsFingerprint = rec.tlsFingerprint,
+                )
+            }
+    }
+    val drawerHosts = remember(hostRegistryState, status.phase, ui.activeHostId, runtimeUi.hostAuthFailed) {
+        val localId = com.dsh.core.model.HostDescriptor.Local().id
+        val localItem = com.dsh.feature.sessions.DrawerHostItem(
+            id = localId,
+            name = context.getString(com.dsh.feature.sessions.R.string.dw_host_phone),
+            transport = null,
+            subtitle = context.getString(com.dsh.feature.sessions.R.string.dw_host_phone_sub),
+            online = status.phase == RuntimePhase.RUNNING,
+            authRequired = ui.activeHostId == localId && runtimeUi.hostAuthFailed,
         )
+        val remoteItems = hostRegistryState.hosts.map { rec ->
+            val active = rec.id == ui.activeHostId
+            com.dsh.feature.sessions.DrawerHostItem(
+                id = rec.id,
+                name = rec.name,
+                transport = rec.transport,
+                subtitle = when (rec.transport) {
+                    com.dsh.core.model.RemoteHostTransport.SSH -> "SSH · ${rec.sshHost}"
+                    else -> rec.baseUrl.removePrefix("https://")
+                },
+                online = active && !runtimeUi.hostAuthFailed,
+                authRequired = active && runtimeUi.hostAuthFailed,
+            )
+        }
+        listOf(localItem) + remoteItems
     }
     // Вклады плагинов в слоты и нативные страницы используют один pluginRpc: он передаётся
     // в NativeHost, и NativeSlotHost превращает базовый host в PluginRpcHost.
@@ -1056,6 +1094,21 @@ fun MainAppHost(
                     pluginsAwaitingTrust = nativePlugins.pendingApprovals.size,
                     userName = accountState.profile?.name,
                     updateVersion = updateInfo?.tag?.takeIf { com.dsh.feature.settings.UpdateCenter.hasUpdate(context) },
+                    hosts = drawerHosts,
+                    onSwitchHost = { targetHostId ->
+                        scope.launch {
+                            ui.activeHostId = targetHostId
+                            ui.selectedSessionId = null
+                            val res = application.switchToHost(targetHostId, activeWorkspace.absolutePath)
+                            if (res.isFailure) {
+                                runtimeUi.hostAuthFailed = true
+                            }
+                        }
+                    },
+                    onManageHosts = {
+                        ui.settingsInitialSection = com.dsh.feature.settings.ui.StPage.HostAdd
+                        ui.activePage = ActivePage.SETTINGS
+                    },
                 )
             },
         ) {

@@ -33,9 +33,32 @@ internal fun HostDataSync(
     scope: CoroutineScope,
 ) {
     val hostId = ui.activeHostId
-    val remote = ui.currentAppSettings.remoteHostUrl.isNotBlank()
+    val registryState by application.remoteHostRegistry.state.collectAsState()
+    val activeRecord = registryState.hosts.firstOrNull { it.id == hostId }
+    val remote = (activeRecord != null && activeRecord.transport != com.dsh.core.model.RemoteHostTransport.SSH) ||
+        ui.currentAppSettings.remoteHostUrl.isNotBlank()
     val bound = runtimeUi.localHostBound || remote
     val account by oauthManager.accountFlow.collectAsState()
+    val connState by application.defaultClient.connectionState.collectAsState()
+
+    LaunchedEffect(connState) {
+        if (connState is com.dsh.core.protocol.ConnectionState.FatalAuth) {
+            runtimeUi.hostAuthFailed = true
+        } else if (connState is com.dsh.core.protocol.ConnectionState.Ready) {
+            runtimeUi.hostAuthFailed = false
+        }
+    }
+
+    // При переключении на удалённый HTTPS-хост — привязываем его с SHA-256 TLS пиннингом.
+    LaunchedEffect(hostId, activeRecord?.baseUrl, activeRecord?.tlsFingerprint) {
+        val rec = activeRecord ?: return@LaunchedEffect
+        if (rec.transport == com.dsh.core.model.RemoteHostTransport.SSH) return@LaunchedEffect
+        val boundOk = application.bindRemoteHost(rec).isSuccess
+        runtimeUi.hostAuthFailed = !boundOk
+        if (boundOk) {
+            repository.subscribeRemoteEvents(hostId)
+        }
+    }
 
     // Первая загрузка: то, что можно прочитать без потоков.
     LaunchedEffect(hostId) {

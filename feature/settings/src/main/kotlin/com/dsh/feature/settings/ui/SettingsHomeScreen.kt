@@ -75,7 +75,7 @@ import kotlinx.coroutines.ensureActive
 import com.dsh.core.designsystem.kit.DeviceSignInSheetBody
 
 /** Страницы «Настроек» (как `PAGES` в прототипе). */
-enum class StPage { Root, Models, Look, Agent, Host, Storage, Security, Notif, About, Instructions, GitHub, Mcp, McpAdd, ProvAdd, ProvKey, Memory }
+enum class StPage { Root, Models, Look, Agent, Host, HostAdd, Storage, Security, Notif, About, Instructions, GitHub, Mcp, McpAdd, ProvAdd, ProvKey, Memory }
 
 /** Состояние ключа провайдера. */
 enum class KeyState { Ok, Bad, Offline, Unknown, None }
@@ -95,7 +95,19 @@ data class ProviderRow(
 )
 
 @Immutable
-data class RemoteHostRow(val id: String, val name: String, val fingerprint: String, val online: Boolean)
+data class RemoteHostRow(
+    val id: String,
+    val name: String,
+    val fingerprint: String,
+    val online: Boolean,
+    val transport: com.dsh.core.model.RemoteHostTransport = com.dsh.core.model.RemoteHostTransport.GATEWAY_HTTPS,
+    val active: Boolean = false,
+    val authRequired: Boolean = false,
+    val tokenLast4: String? = null,
+    val subtitle: String = "",
+    val sshHost: String = "",
+    val sshWorkspace: String = "",
+)
 
 @Immutable
 data class TrustedPluginRow(val id: String, val name: String, val letter: String, val hue: Float, val cert: String, val blocked: Boolean)
@@ -187,12 +199,10 @@ data class SettingsUi(
     val hostCpu: Int? = null,
     val sleepMinutes: Int = 15,
     val keepBg: Boolean = true,
+    val activeHostId: String = com.dsh.core.model.HostDescriptor.Local().id,
     val remotes: List<RemoteHostRow> = emptyList(),
-    /**
-     * Работа с Host на компьютере. Пока клиент не умеет переключать адрес и токен
-     * на удалённый Host, раздел скрыт (решение владельца: не показывать неработающее).
-     */
-    val remoteHostsSupported: Boolean = false,
+    /** Работа с удалёнными Host (HTTPS + SHA-256 TLS pinning, Облако и SSH-воркспейсы). */
+    val remoteHostsSupported: Boolean = true,
     val rootfsUpdated: String? = null,
     // Хранилище
     val storage: StorageUsage? = null,
@@ -272,6 +282,27 @@ interface SettingsActions {
     fun setSleep(minutes: Int) {}
     fun setKeepBg(on: Boolean) {}
     fun pairRemote() {}
+    /** Переключить активный хост (`local-host` или id удалённого/SSH); null — успех, иначе текст ошибки. */
+    suspend fun selectHost(hostId: String): String? = null
+    /** Добавить HTTPS / облачный хост с обязательным SHA-256 отпечатком; null — успех, иначе ошибка. */
+    suspend fun addGatewayHost(
+        name: String,
+        baseUrl: String,
+        tlsFingerprint: String,
+        token: String,
+        transport: com.dsh.core.model.RemoteHostTransport = com.dsh.core.model.RemoteHostTransport.GATEWAY_HTTPS,
+    ): String? = null
+    /** Сопряжение по JSON QR-коду (`PairPayload`); null — успех, иначе текст ошибки. */
+    suspend fun pairRemoteQr(
+        qrJson: String,
+        transport: com.dsh.core.model.RemoteHostTransport = com.dsh.core.model.RemoteHostTransport.GATEWAY_HTTPS,
+    ): String? = null
+    /** Добавить SSH-воркспейс (`@deepseek-ai/dsh-ssh`); null — успех, иначе текст ошибки. */
+    suspend fun addSshHost(record: com.dsh.core.model.RemoteHostRecord): String? = null
+    /** Заменить токен удалённого хоста в Keystore; true — сохранён. */
+    suspend fun replaceHostToken(hostId: String, token: String): Boolean = false
+    /** Удалить удалённый хост и его токен из Keystore. */
+    suspend fun removeHost(hostId: String) {}
     fun openTerminal() {}
     fun shareHostLog() {}
     /** Очистить кэш ("cache"), журналы ("logs") или точки возврата файлов ("checkpoints"); возвращает освобождённые байты. */
@@ -306,6 +337,7 @@ private fun pageTitle(p: StPage): String = stringResource(
         StPage.Look -> R.string.st_look
         StPage.Agent -> R.string.st_agent
         StPage.Host -> R.string.st_host
+        StPage.HostAdd -> R.string.st_host_add_title
         StPage.Storage -> R.string.st_storage
         StPage.Security -> R.string.st_security
         StPage.Notif -> R.string.st_notif
@@ -434,6 +466,13 @@ fun SettingsHomeScreen(
             var memForProject by remember { mutableStateOf(false) }
             if (memKey != null) memForProject = memKey == "newp"
             KSheet(memKey != null, onDismiss = { sheet = null }) { MemorySheet(ui.memory, lastMem, memForProject, actions, toast) { sheet = null } }
+            // Лист удалённого хоста держит последнюю строку, чтобы не пропасть посреди анимации закрытия.
+            val hostKey = sheet?.removePrefix(HOST_SHEET)?.takeIf { sheet?.startsWith(HOST_SHEET) == true }
+            var lastHost by remember { mutableStateOf<RemoteHostRow?>(null) }
+            ui.remotes.firstOrNull { it.id == hostKey }?.let { lastHost = it }
+            KSheet(hostKey != null, onDismiss = { sheet = null }) {
+                lastHost?.let { r -> HostDetailSheet(r, actions, toast) { sheet = null } }
+            }
             KSheet(sheet == "discard", onDismiss = { sheet = null }) {
                 DiscardSheet(
                     onDrop = { sheet = null; editor.draft = editor.saved; stack.pop() },
@@ -456,7 +495,8 @@ fun SettingsHomeScreen(
                 StPage.ProvKey -> ProviderKeyPage(provSel, actions, toast, initialProviderKey) { while (stack.top != StPage.Models && stack.top != StPage.Root) stack.pop() }
                 StPage.Look -> LookPage(ui, actions, toast)
                 StPage.Agent -> AgentPage(ui, actions, toast, stack::push, onInstruction = { editor.open(it); stack.push(StPage.Instructions) }) { sheet = LIMIT_SHEET + it.name }
-                StPage.Host -> HostPage(ui, actions, toast)
+                StPage.Host -> HostPage(ui, actions, toast, onOpenHost = { sheet = HOST_SHEET + it }, onAddHost = { stack.push(StPage.HostAdd) })
+                StPage.HostAdd -> HostAddPage(actions, toast) { stack.pop() }
                 StPage.Storage -> StoragePage(ui, actions, toast)
                 StPage.Security -> SecurityPage(ui, actions, toast, stack::push)
                 StPage.Notif -> NotifPage(ui, actions)
@@ -994,6 +1034,7 @@ private const val LIMIT_SHEET = "limit:"
 
 /** Префикс листа MCP-сервера: `mcp:github`. */
 private const val MCP_SHEET = "mcp:"
+private const val HOST_SHEET = "host:"
 
 /** Лист подключённого провайдера: «prov:<id>». */
 private const val PROV_SHEET = "prov:"
@@ -1002,7 +1043,13 @@ private const val MEM_SHEET = "mem:"
 // ---------- Host ----------
 
 @Composable
-private fun HostPage(ui: SettingsUi, a: SettingsActions, toast: ToastState) {
+private fun HostPage(
+    ui: SettingsUi,
+    a: SettingsActions,
+    toast: ToastState,
+    onOpenHost: (String) -> Unit = {},
+    onAddHost: () -> Unit = a::pairRemote,
+) {
     val scope = rememberCoroutineScope()
     var restarting by remember { mutableStateOf(false) }
     var toggling by remember { mutableStateOf(false) }
@@ -1066,12 +1113,8 @@ private fun HostPage(ui: SettingsUi, a: SettingsActions, toast: ToastState) {
             }
             row { StToggle(stringResource(R.string.st_keep_bg), ui.keepBg, a::setKeepBg, DshGlyphs.Bolt, Si.c3, sub = stringResource(R.string.st_keep_bg_sub)) }
         }
-        if (ui.remoteHostsSupported) GLabel(stringResource(R.string.st_remotes))
-        if (ui.remoteHostsSupported) Gl {
-            ui.remotes.forEach { r ->
-                row { StRow(r.name, icon = DshGlyphs.Server, tile = Si.c2, sub = "HTTPS · ${r.fingerprint}", value = stringResource(if (r.online) R.string.st_online else R.string.st_offline), valueColor = if (r.online) Dsh.colors.ok else Dsh.colors.t3) }
-            }
-            row { StRow(stringResource(R.string.st_pair), icon = DshGlyphs.Plus, tile = Si.c6, sub = stringResource(R.string.st_pair_sub), chevron = true, onClick = a::pairRemote) }
+        if (ui.remoteHostsSupported) {
+            RemoteHostsSection(ui, a, toast, onOpenHost = onOpenHost, onAddHost = onAddHost)
         }
         GLabel(stringResource(R.string.st_env))
         Gl {
