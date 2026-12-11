@@ -144,6 +144,12 @@ test('package-inventory/bundles passes meta.icon and rows through untouched', as
   assert.equal(data.managementAvailable, true)
   assert.deepEqual(data.bundles[0], {
     name: 'sample-plugin',
+    profileRoot: false,
+    pinned: false,
+    order: 4,
+    hidden: false,
+    market: false,
+    locked: false,
     official: false,
     optional: false,
     removable: true,
@@ -158,6 +164,12 @@ test('package-inventory/bundles passes meta.icon and rows through untouched', as
   })
   assert.deepEqual(data.bundles[1], {
     name: 'broken-plugin',
+    profileRoot: false,
+    pinned: false,
+    order: 4,
+    hidden: false,
+    market: false,
+    locked: false,
     official: true,
     optional: true,
     removable: false,

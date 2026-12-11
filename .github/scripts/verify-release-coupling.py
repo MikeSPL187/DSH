@@ -15,13 +15,16 @@ APK закрепляет две внешние вещи (порядок выпу
 
 from __future__ import annotations
 
+import functools
 import json
+import os
 import re
 import sys
 import urllib.error
 import urllib.request
 
 API = "https://api.github.com"
+SHA256_DIGEST_RE = re.compile(r"^sha256:([0-9a-f]{64})$", re.IGNORECASE)
 
 
 def fail(message: str) -> None:
@@ -34,16 +37,38 @@ def load_json(path: str) -> dict:
         return json.load(stream)
 
 
+def auth_headers() -> dict[str, str]:
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "dsh-release-guard",
+    }
+    token = (os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or "").strip()
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    return headers
+
+
+@functools.lru_cache(maxsize=16)
 def release(repo: str, tag: str) -> dict:
     req = urllib.request.Request(
         f"{API}/repos/{repo}/releases/tags/{tag}",
-        headers={"Accept": "application/vnd.github+json", "User-Agent": "dsh-release-guard"},
+        headers=auth_headers(),
     )
     try:
         with urllib.request.urlopen(req, timeout=30) as response:
             return json.load(response)
     except urllib.error.HTTPError as error:
         fail(f"релиз {repo}@{tag} недоступен: HTTP {error.code}")
+    except (urllib.error.URLError, TimeoutError) as error:
+        fail(f"ошибка сети при проверке релиза {repo}@{tag}: {error}")
+
+
+def parse_sha256_digest(raw: object, label: str) -> str:
+    value = str(raw or "").strip()
+    match = SHA256_DIGEST_RE.fullmatch(value)
+    if not match:
+        fail(f"{label}: некорректный digest ресурса (ожидается sha256:<64 hex>): {value!r}")
+    return match.group(1).lower()
 
 
 def main() -> None:
@@ -71,8 +96,11 @@ def main() -> None:
         asset = assets.get(match.group(3))
         if asset is None:
             fail(f"{abi}: в релизе {tag} нет {match.group(3)}")
-        digest = str(asset.get("digest", "")).removeprefix("sha256:").lower()
-        if digest != str(hashes.get(abi, "")).lower():
+        digest = parse_sha256_digest(asset.get("digest"), abi)
+        expected = str(hashes.get(abi, "")).strip().lower()
+        if not re.fullmatch(r"[0-9a-f]{64}", expected):
+            fail(f"{abi}: некорректный SHA-256 в APK: {hashes.get(abi)!r}")
+        if digest != expected:
             fail(f"{abi}: SHA-256 архива {digest} не совпадает с APK {hashes.get(abi)}")
         print(f"{abi}: {match.group(1)}@{tag}/{match.group(3)} — SHA-256 совпадает")
 

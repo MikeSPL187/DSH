@@ -2,6 +2,7 @@
 #define _LARGEFILE64_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <linux/filter.h>
 #include <linux/seccomp.h>
 #include <stddef.h>
@@ -17,7 +18,13 @@
 
 int main(void)
 {
-    char directory[] = "/tmp/dsh-creat-XXXXXX";
+    const char *tmpdir = getenv("TMPDIR");
+    if (tmpdir == NULL || tmpdir[0] == '\0') {
+        tmpdir = "/tmp";
+    }
+    char directory[PATH_MAX];
+    int len = snprintf(directory, sizeof(directory), "%s/dsh-creat-XXXXXX", tmpdir);
+    REQUIRE(len > 0 && (size_t)len < sizeof(directory));
     REQUIRE(mkdtemp(directory) != NULL);
     REQUIRE(chdir(directory) == 0);
     umask(0027);

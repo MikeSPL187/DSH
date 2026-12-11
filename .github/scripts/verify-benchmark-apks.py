@@ -3,10 +3,10 @@ import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import subprocess
 import zipfile
+from pathlib import Path
 
 
 def main():
@@ -42,13 +42,22 @@ def main():
         mapping = args.root / module / 'build/outputs/mapping/benchmark/mapping.txt'
         if args.require_mapping and not mapping.is_file():
             raise RuntimeError(f'{role}: missing R8 mapping')
-        records[role] = dict(package=package, bytes=apk.stat().st_size,
-                             sha256=hashlib.sha256(apk.read_bytes()).hexdigest(), signerSha256=signers,
-                             signatureVerified=True, r8MappingPresent=mapping.is_file())
+        records[role] = {
+            'package': package,
+            'bytes': apk.stat().st_size,
+            'sha256': hashlib.sha256(apk.read_bytes()).hexdigest(),
+            'signerSha256': signers,
+            'signatureVerified': True,
+            'r8MappingPresent': mapping.is_file(),
+        }
     if records['target']['signerSha256'] != records['controller']['signerSha256']:
         raise RuntimeError('Benchmark APK signing identities differ')
-    result = dict(source=os.environ.get('GITHUB_SHA'), artifacts=records,
-                  selfInstrumenting=True, physicalExecutionVerified=False)
+    result = {
+        'source': os.environ.get('GITHUB_SHA'),
+        'artifacts': records,
+        'selfInstrumenting': True,
+        'physicalExecutionVerified': False,
+    }
     (args.root / 'benchmark-verification.json').write_text(json.dumps(result, indent=2) + '\n')
     print(json.dumps(result, indent=2))
 

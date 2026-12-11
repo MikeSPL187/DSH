@@ -3,9 +3,9 @@ import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import subprocess
+from pathlib import Path
 from urllib.parse import quote, unquote, urlparse
 
 
@@ -45,7 +45,7 @@ def download(manifest, destination, lookup, fetch):
 
 
 def lookup(path):
-    result = subprocess.run(['gh', 'api', path], capture_output=True, text=True)
+    result = subprocess.run(['gh', 'api', path], check=False, capture_output=True, text=True)
     if result.returncode:
         if '(HTTP 404)' in result.stderr:
             return None

@@ -1,14 +1,13 @@
 name: Agent
 
-# Агент DSH из исходников (agent/, форк deepseek-harness под MIT): зависимости — строго по agent/pnpm-lock.yaml
-# (integrity каждого пакета), сборка — скриптами самого репозитория, итог — дерево `@deepseek-ai/dsh` как после
-# установки из npm. Сверка с опубликованными в npm пакетами (infra/agent/compare-npm.py) показывает, что
-# исходники соответствуют тому, что сейчас стоит в образе.
+# Агент DSH из исходников закреплённого коммита MikeSPL187/DSH-agent (`infra/agent/pin.json`):
+# зависимости — строго по pnpm-lock.yaml (integrity каждого пакета), сборка — скриптами самого репозитория,
+# итог — дерево `@deepseek-ai/dsh` как после установки из npm. Сверка с опубликованными в npm пакетами
+# (infra/agent/compare-npm.py) показывает соответствие исходников опубликованному пакету.
 
 on:
   push:
     paths:
-      - 'agent/**'
       - 'infra/agent/**'
       - '.github/workflows/agent.yml'
   workflow_dispatch:
@@ -32,6 +31,11 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Загрузить и проверить закреплённый DSH-agent
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I infra/agent/fetch-pinned-agent.py out/agent-src
+
       - name: pnpm (integrity)
         run: |
           cd /tmp
@@ -41,29 +45,27 @@ jobs:
           pnpm --version
 
       - name: Зависимости по lockfile
-        working-directory: agent
+        working-directory: out/agent-src
         run: pnpm install --frozen-lockfile
 
       - name: Сборка
-        working-directory: agent
-        env:
-          # Версия клиента вшивает коммит исходников: agent/ — тег dsh-v0.2.1-rc.2 upstream (см. third_party/README.md).
-          DSH_CLIENT_COMMIT_HASH: 687f282e8625c6b8d11ff58211a90524be2e4317
+        working-directory: out/agent-src
         run: |
+          export DSH_CLIENT_COMMIT_HASH="$(python3 -I "$GITHUB_WORKSPACE/infra/agent/fetch-pinned-agent.py" --print-field upstreamCommit)"
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           pnpm run build:artifacts
           pnpm run build:check
           pnpm exec vitest run packages/session/session-title/tests/session-title.spec.ts
 
       - name: Дерево установки
-        working-directory: agent
+        working-directory: out/agent-src
         run: |
           # Строго по общему lockfile; патчи dev-зависимостей (electron, exceljs…) в prod-дерево не входят;
           # postinstall subprocess-local (бит исполнения spawn-helper node-pty) не нужен: node-pty образа ставит npm ci.
           pnpm --filter @deepseek-ai/dsh deploy --prod --config.inject-workspace-packages=true \
-            --config.allow-unused-patches=true --config.strict-dep-builds=false --config.node-linker=hoisted ../out/dsh
-          ls ../out/dsh ../out/dsh/node_modules/@deepseek-ai | head -50
-          du -sh ../out/dsh
+            --config.allow-unused-patches=true --config.strict-dep-builds=false --config.node-linker=hoisted ../dsh
+          ls ../dsh ../dsh/node_modules/@deepseek-ai | head -50
+          du -sh ../dsh
 
       - name: Сверка с npm
         run: python3 -I infra/agent/compare-npm.py out/dsh/node_modules out/compare-npm.json

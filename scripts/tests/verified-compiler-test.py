@@ -1,9 +1,9 @@
 import hashlib
 import importlib.util
 import os
-from pathlib import Path
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location("compiler", Path(__file__).resolve().parents[2] / ".github/scripts/cache-kotlin-compiler.py")
@@ -54,9 +54,11 @@ class VerifiedCompilerTest(unittest.TestCase):
         jar.write_bytes(b"corrupt cache")
         def corrupt_download(*args, stdout, **kwargs):
             stdout.write(b"corrupt download")
-        with patch.object(compiler.subprocess, "run", side_effect=corrupt_download):
-            with self.assertRaisesRegex(RuntimeError, "reviewed checksum"):
-                compiler.main()
+        with (
+            patch.object(compiler.subprocess, "run", side_effect=corrupt_download),
+            self.assertRaisesRegex(RuntimeError, "reviewed checksum"),
+        ):
+            compiler.main()
         self.assertFalse((self.home / "init.d/dsh-verified-compiler.gradle").exists())
         self.assertEqual([], list(self.runner.rglob("*.tmp")))
         self.assertEqual([], list(self.runner.rglob("*.jar")))

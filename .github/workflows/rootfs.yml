@@ -1,7 +1,8 @@
 name: Rootfs
 
 # Образ Linux для DSH (infra/rootfs). Каждое изменение рецепта собирается для x86_64 и arm64 —
-# проверка, что образ собирается. Агент в образе — наша сборка из agent/ (контекст `agent-src`). Релиз (rootfs-v<версия> в этом репозитории) —
+# проверка, что образ собирается. Агент в образе — сборка из закреплённого коммита MikeSPL187/DSH-agent
+# (`infra/agent/pin.json`: commit SHA + SHA-256 архива). Релиз (rootfs-v<версия> в этом репозитории) —
 # только вручную: SHA-256 из rootfs-manifest.json релиза затем вшивается в APK
 # (app/src/main/assets/rootfs-manifest.json), другим путём телефон образ не примет.
 #
@@ -11,7 +12,7 @@ on:
   push:
     paths:
       - 'infra/rootfs/**'
-      - 'agent/**'
+      - 'infra/agent/**'
       - 'app/src/main/assets/bridge-plugin.json'
       - 'scripts/bridge-plugin-digest.py'
       - 'third_party/bridge-plugin/**'
@@ -51,21 +52,31 @@ jobs:
         with:
           node-version: '24'
 
+      - name: Загрузить и проверить закреплённый DSH-agent
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I infra/agent/fetch-pinned-agent.py out/agent-src
+
       - name: Bridge-плагин (проверка contentSha256 из APK)
         run: sh infra/rootfs/prepare-bridge.sh
 
       - name: Тесты Android-файлов APK
+        env:
+          DSH_AGENT_DIR: ${{ github.workspace }}/out/agent-src
         run: |
           sh infra/rootfs/tests/android-creat.sh
-          node infra/rootfs/tests/fs-search-quote.test.mjs
-          node infra/rootfs/tests/android-owner.test.mjs
-          node --experimental-transform-types infra/rootfs/tests/android-server-cancel.test.mjs
-          node --test infra/rootfs/tests/overlay-agent.test.mjs infra/rootfs/tests/session-title.test.mjs
+          node --experimental-transform-types --test \
+            infra/rootfs/tests/fs-search-quote.test.mjs \
+            infra/rootfs/tests/android-owner.test.mjs \
+            infra/rootfs/tests/android-server-cancel.test.mjs \
+            infra/rootfs/tests/overlay-agent.test.mjs \
+            infra/rootfs/tests/session-title.test.mjs
 
       - name: Сборка образа
         run: |
           BRIDGE_VERSION=$(python3 -I -c 'import json; print(json.load(open("app/src/main/assets/bridge-plugin.json"))["version"])')
-          docker build --pull --build-context agent-src=agent --build-arg DSH_SOURCE_COMMIT="$GITHUB_SHA" --build-arg DSH_VERSION="$DSH_VERSION" --build-arg BRIDGE_VERSION="$BRIDGE_VERSION" \
+          AGENT_UPSTREAM_COMMIT=$(python3 -I infra/agent/fetch-pinned-agent.py --print-field upstreamCommit)
+          docker build --pull --build-context agent-src=out/agent-src --build-arg DSH_SOURCE_COMMIT="$AGENT_UPSTREAM_COMMIT" --build-arg DSH_VERSION="$DSH_VERSION" --build-arg BRIDGE_VERSION="$BRIDGE_VERSION" \
             -t dsh-rootfs:${{ matrix.arch }} infra/rootfs
           docker create --name rootfs dsh-rootfs:${{ matrix.arch }}
           mkdir -p output
@@ -171,4 +182,4 @@ jobs:
           gh release create "$tag" dist/* $mode \
             --target "$GITHUB_SHA" \
             --title "Rootfs v$ROOTFS_VERSION (DSH $DSH_VERSION, Debian 13)" \
-            --notes "Образ Linux для DSH: Debian 13 slim, Node 24, pnpm, Python 3, git, агент DSH $DSH_VERSION, собранный из исходников agent/ этого репозитория, bridge-плагин. SHA-256 — в rootfs-manifest.json и SHA256SUMS, список пакетов — sbom-*.tar.gz. Телефон принимает образ, только когда его SHA-256 вшит в APK."
+            --notes "Образ Linux для DSH: Debian 13 slim, Node 24, pnpm, Python 3, git, агент DSH $DSH_VERSION, собранный из закреплённого коммита MikeSPL187/DSH-agent, bridge-плагин. SHA-256 — в rootfs-manifest.json и SHA256SUMS, список пакетов — sbom-*.tar.gz. Телефон принимает образ, только когда его SHA-256 вшит в APK."

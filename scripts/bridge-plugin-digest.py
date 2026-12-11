@@ -16,7 +16,7 @@ source = sys.argv[1]
 rows = []
 if os.path.isdir(source):
     for dirpath, dirnames, files in os.walk(source):
-        dirnames.sort()
+        dirnames[:] = sorted(d for d in dirnames if d != "node_modules")
         for name in files:
             path = os.path.join(dirpath, name)
             if os.path.islink(path) or not os.path.isfile(path):

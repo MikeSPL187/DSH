@@ -5,7 +5,8 @@
 #   bash scripts/cloud/gradle.sh test lintDebug :app:assembleDebug --continue -q
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-export ANDROID_HOME="${ANDROID_HOME:-/home/user/android-sdk}" ANDROID_SDK_ROOT="${ANDROID_HOME:-/home/user/android-sdk}"
+export ANDROID_HOME="${ANDROID_HOME:-/home/user/android-sdk}"
+export ANDROID_SDK_ROOT="$ANDROID_HOME"
 PLUGIN_SDK="${DSH_PLUGIN_SDK:-$ROOT/third_party/plugin-sdk}"
 cd "$ROOT"
 set +e

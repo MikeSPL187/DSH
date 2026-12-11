@@ -1,11 +1,11 @@
 """Expose a checksum-verified official Kotlin compiler as a CI-only Maven repository."""
 import hashlib
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import urllib.request
 import xml.etree.ElementTree as ET
+from pathlib import Path
 
 VERSION = "2.1.10"
 ASSET = "598697467"

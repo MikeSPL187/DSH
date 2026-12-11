@@ -2,8 +2,8 @@
 """Exercise the model wire contract before paying for a native scheduled run."""
 import http.client
 import json
-from mcp_fixture import server
 
+from mcp_fixture import server
 
 with server() as (port, methods):
     tools = [{'type': 'function', 'function': {

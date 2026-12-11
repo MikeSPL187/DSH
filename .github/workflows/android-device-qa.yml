@@ -7,6 +7,8 @@ on:
       - 'feature/**'
       - 'core/**'
       - 'runtime/**'
+      - 'plugin/**'
+      - 'tooling/**'
       - 'infra/qa/**'
       - '.github/scripts/run-device-qa.sh'
       - '.github/scripts/download-pinned-rootfs.py'
@@ -57,21 +59,32 @@ jobs:
           node --check infra/qa/native-fileops.mjs
           node --check infra/qa/native-title.mjs
           node --test infra/qa/fs-link-preload.test.mjs
-      # These APKs were built in this repository before the fixture-only change.
+      - name: Resolve latest successful QA APK cache run
+        id: apk_cache
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_RUN: ${{ inputs.apk_run }}
+        run: |
+          if [ -n "$INPUT_RUN" ]; then
+            echo "run_id=$INPUT_RUN" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          RUN_ID=$(gh run list --workflow android-device-qa.yml --status success --limit 1 --json databaseId --jq '.[0].databaseId // ""' || true)
+          echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
       # Reuse requires an exact match of every tracked Android build input below.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        # APK reuse is an optimization: expiry/cache misses must fall back to a build.
+        if: steps.apk_cache.outputs.run_id != ''
         continue-on-error: true
         with:
           name: android-device-apks
-          run-id: ${{ inputs.apk_run || '42408207029' }}
+          run-id: ${{ steps.apk_cache.outputs.run_id }}
           github-token: ${{ github.token }}
           path: device-apks
       - name: Verify reusable APK inputs
         id: apks
         run: |
-          git ls-tree -r HEAD -- app core feature runtime plugin sdk buildSrc gradle third_party scripts build.gradle.kts settings.gradle.kts gradle.properties > current-build-inputs.txt
-          if cmp -s current-build-inputs.txt device-apks/build-inputs.txt; then
+          git ls-tree -r HEAD -- app core feature runtime plugin tooling sdk buildSrc gradle third_party scripts build.gradle.kts settings.gradle.kts gradle.properties > current-build-inputs.txt
+          if [ -f device-apks/build-inputs.txt ] && cmp -s current-build-inputs.txt device-apks/build-inputs.txt; then
             mkdir -p app/build/outputs/apk/debug app/build/outputs/apk/androidTest/debug
             cp device-apks/app-debug.apk app/build/outputs/apk/debug/
             cp device-apks/app-debug-androidTest.apk app/build/outputs/apk/androidTest/debug/
@@ -96,7 +109,7 @@ jobs:
           mkdir -p device-apks
           cp app/build/outputs/apk/debug/app-debug.apk device-apks/
           cp app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk device-apks/
-          git ls-tree -r HEAD -- app core feature runtime plugin sdk buildSrc gradle third_party scripts build.gradle.kts settings.gradle.kts gradle.properties > device-apks/build-inputs.txt
+          git ls-tree -r HEAD -- app core feature runtime plugin tooling sdk buildSrc gradle third_party scripts build.gradle.kts settings.gradle.kts gradle.properties > device-apks/build-inputs.txt
           if [ ! -f device-apks/source-revision.txt ]; then git rev-parse HEAD > device-apks/source-revision.txt; fi
           git rev-parse HEAD > device-apks/fixture-revision.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -110,11 +123,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 .github/scripts/download-pinned-rootfs.py
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      - name: Resolve latest successful Rootfs candidate run
         if: inputs.profile != 'ui-layout' && steps.rootfs.outputs.published != 'true'
+        id: rootfs_cache
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          RUN_ID=$(gh run list --workflow rootfs.yml --status success --limit 1 --json databaseId --jq '.[0].databaseId // ""' || true)
+          echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: inputs.profile != 'ui-layout' && steps.rootfs.outputs.published != 'true' && steps.rootfs_cache.outputs.run_id != ''
         with:
           name: rootfs-2.0.3-candidate
-          run-id: 42257899221
+          run-id: ${{ steps.rootfs_cache.outputs.run_id }}
           github-token: ${{ github.token }}
           path: qa-rootfs
       - name: Require hardware acceleration

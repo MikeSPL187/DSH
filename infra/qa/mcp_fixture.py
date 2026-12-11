@@ -1,9 +1,9 @@
 """Disposable MCP and HTTP model peers; only a synthetic test credential is accepted."""
-from contextlib import contextmanager
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import re
 import threading
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
 @contextmanager
@@ -103,7 +103,7 @@ def server():
                         methods.append('llm/readonly-shell-requested')
                     else:
                         detail = ' '.join(v if isinstance(v, str) else json.dumps(v) for v in results)
-                        denied = bool(re.search(r'sandbox|denied|not permitted', detail, re.I))
+                        denied = bool(re.search(r'sandbox|denied|not permitted', detail, re.IGNORECASE))
                         methods.append('llm/readonly-denied' if denied else 'llm/readonly-unexpected-result')
                         events[0]['choices'][0]['delta']['content'] = 'Read-only shell report: ' + detail[:800]
                 if model == 'qa-model' and 'qa-automation-input.txt' in json.dumps(request.get('messages', [])) and request.get('tools'):

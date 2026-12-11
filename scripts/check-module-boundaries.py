@@ -1,14 +1,16 @@
 """Reject Android production module dependencies that invert architectural ownership."""
-from pathlib import Path
+
 import re
 import sys
+from pathlib import Path
 
 DEPENDENCY = re.compile(r'(?<![\w])(?:implementation|api|compileOnly|runtimeOnly)\s*\(\s*project\s*\(\s*"(:[^"\s]+)"\s*\)\s*\)')
 FORBIDDEN = {
-    "core": ("feature", "runtime", "plugin", "app"),
-    "runtime": ("feature", "app"),
-    "plugin": ("feature", "app"),
-    "feature": ("app",),
+    "core": ("feature", "runtime", "plugin", "tooling", "app"),
+    "runtime": ("feature", "tooling", "app"),
+    "plugin": ("feature", "tooling", "app"),
+    "feature": ("tooling", "app"),
+    "tooling": ("feature", "runtime", "plugin", "app"),
 }
 
 
