@@ -259,12 +259,10 @@ internal class RemoteStreamMux(
                         val root = conn.json.parseHostJson(text) as? JsonObject ?: return@runCatching
                         val type = root.optString("type") ?: return@runCatching
                         val sid = root.optString("streamId")
-                        val target = if (sid != null) {
-                            streams[sid]
-                        } else if (streams.size == 1) {
-                            streams.values.firstOrNull()
-                        } else {
-                            null
+                        val target = when {
+                            sid != null -> streams[sid]
+                            streams.size == 1 -> streams.values.firstOrNull()
+                            else -> null
                         } ?: return@runCatching
                         if (target.cancelled.get()) return@runCatching
                         when (type) {
