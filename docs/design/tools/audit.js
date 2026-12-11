@@ -2,7 +2,9 @@
 module.exports = async function audit(p, scopeSel) {
   return p.evaluate((scopeSel) => {
     const scope = document.querySelector(scopeSel) || document.body;
-    const out = { contrast: [], touch: [], clipped: [] };
+    const out = { contrast: [], touch: [], clipped: [], meta: [] };
+    if (document.compatMode !== "CSS1Compat") out.meta.push("нет <!DOCTYPE html> (compatMode=" + document.compatMode + ")");
+    if (!document.querySelector('meta[name="viewport"]')) out.meta.push('нет <meta name="viewport">');
     const sr = scope.getBoundingClientRect();
     const vis = (el) => { const r = el.getBoundingClientRect(); const cs = getComputedStyle(el);
       if (r.width < 1 || r.height < 1 || cs.visibility === "hidden" || cs.display === "none") return false;
@@ -13,7 +15,8 @@ module.exports = async function audit(p, scopeSel) {
       if (c.startsWith("color(")) { const a = c.includes("/") ? v[3] : 1; return [v[0]*255, v[1]*255, v[2]*255, a]; } return v; };
     const lum = ([r,g,b]) => { const f = (v) => { v /= 255; return v <= .03928 ? v / 12.92 : Math.pow((v + .055) / 1.055, 2.4); }; return .2126*f(r) + .7152*f(g) + .0722*f(b); };
     const bgOf = (el) => { let stack = []; for (let e = el; e; e = e.parentElement) { const c = parse(getComputedStyle(e).backgroundColor); const a = c[3] === undefined ? 1 : c[3]; if (a > 0) { stack.push([c, a]); if (a >= .99) break; } }
-      let col = [255,255,255]; for (let i = stack.length - 1; i >= 0; i--) { const [c, a] = stack[i]; col = col.map((v, k) => v * (1 - a) + c[k] * a); } return col; };
+      const dark = document.documentElement.dataset.theme === "dark";
+      let col = dark ? [14, 15, 18] : [255, 255, 255]; for (let i = stack.length - 1; i >= 0; i--) { const [c, a] = stack[i]; col = col.map((v, k) => v * (1 - a) + c[k] * a); } return col; };
     // Градиентный фон (аватар, плашки): проверяем по каждому цвету градиента — берётся худший, а не цвет страницы под ним.
     const bgsOf = (el) => { for (let e = el; e; e = e.parentElement) {
         const cs = getComputedStyle(e);
@@ -40,9 +43,12 @@ module.exports = async function audit(p, scopeSel) {
       }
       if (el.matches("button, [role=button], [role=switch], [role=radio], [role=checkbox], input, a")) {
         const r = el.getBoundingClientRect();
-        // Поле ввода внутри <label>: касаемая зона — вся подпись (нажатие в любом её месте фокусирует поле).
-        const zone = el.tagName === "INPUT" && el.closest("label") ? el.closest("label").getBoundingClientRect() : r;
-        if (Math.min(zone.width, zone.height) < 40 && !el.closest(".toggle") ) out.touch.push(`${Math.round(r.width)}×${Math.round(r.height)} · «${label(el)}»`);
+        // Поле ввода внутри <label> или переключатель внутри .toggle: касаемая зона — контейнер.
+        const container = el.tagName === "INPUT" && el.closest("label")
+          ? el.closest("label")
+          : el.closest(".toggle");
+        const zone = container ? container.getBoundingClientRect() : r;
+        if (Math.min(zone.width, zone.height) < 40) out.touch.push(`${Math.round(zone.width)}×${Math.round(zone.height)} · «${label(el)}»`);
       }
       if ((cs.textOverflow === "ellipsis" || cs.overflow === "hidden") && own && el.scrollWidth > el.clientWidth + 1) out.clipped.push(`«${label(el)}»`);
     });

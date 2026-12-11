@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -39,6 +38,7 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.dsh.core.designsystem.Dsh
 import com.dsh.core.designsystem.DshFonts
+import com.dsh.core.designsystem.DshSpinner
 import com.dsh.core.designsystem.R
 import kotlinx.coroutines.delay
 
@@ -120,7 +120,7 @@ fun ColumnScope.DeviceSignInSheetBody(
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            CircularProgressIndicator(Modifier.size(14.dp), color = c.accent, strokeWidth = 2.dp)
+            DshSpinner(color = c.accent, size = 14.dp, stroke = 2.dp)
             Text(
                 when {
                     code == null -> stringResource(R.string.ds_gh_loading)

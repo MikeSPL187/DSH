@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.only
 
 import androidx.compose.foundation.layout.WindowInsetsSides
 
+import com.dsh.core.designsystem.dshHideBehindOverlay
 import com.dsh.core.designsystem.kit.MemoryFactSheet
 import com.dsh.core.model.resolvedBlocks
 import com.dsh.core.model.visibleText
@@ -905,12 +906,18 @@ fun ModernChatScreen(
         else -> null
     }
     com.dsh.core.designsystem.DshSheetScaffold(sheet = sheet, onDismiss = closeSheets, modifier = modifier) {
+    val dangerOverlayOpen = dangerOpen && destructive && pendingApproval != null
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(com.dsh.core.designsystem.Dsh.colors.bg)
             .windowInsetsPadding(WindowInsets.systemBars.only(WindowInsetsSides.Horizontal))
     ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .dshHideBehindOverlay(dangerOverlayOpen),
+        ) {
         // conversation.view: плагины могут дополнять вид сессии целиком (по умолчанию пусто).
         com.dsh.plugin.nativehost.OfficialSlot(
             slot = com.deepseek.dsh.plugin.nativesdk.slots.NativeSlot.CONVERSATION_VIEW,
@@ -1009,9 +1016,17 @@ fun ModernChatScreen(
                                         val answer = m.visibleText()
                                         if (answer.trimStart().startsWith("⚠️")) {
                                             RunErrorCard(answer.trimStart().removePrefix("⚠️").trim())
-                                            androidx.compose.material3.TextButton(onClick = {
-                                                messages.lastOrNull { it.role == MessageRole.USER && it.createdAt <= m.createdAt }?.let { variantFor = it }
-                                            }) { Text(stringResource(R.string.chat_retry_send)) }
+                                            com.dsh.core.designsystem.kit.KBtn(
+                                                text = stringResource(R.string.chat_retry_send),
+                                                onClick = {
+                                                    messages.lastOrNull { it.role == MessageRole.USER && it.createdAt <= m.createdAt }?.let { variantFor = it }
+                                                },
+                                                modifier = Modifier.padding(top = 8.dp),
+                                                kind = com.dsh.core.designsystem.kit.BtnKind.Ghost,
+                                                height = 40.dp,
+                                                radius = 12.dp,
+                                                fontSize = 14.sp,
+                                            )
                                             Spacer(Modifier.height(18.dp))
                                         } else {
                                             AiAnswer(answer)
@@ -1222,9 +1237,10 @@ fun ModernChatScreen(
         ) {
             NetBar(net ?: NetState.Back, onRetry = { if (net == NetState.HostDenied) onRestartHost() else netCheck++ })
         }
+        }
         // Экран «Запрос агента» поверх чата, въезжает справа.
         androidx.compose.animation.AnimatedVisibility(
-            visible = dangerOpen && destructive,
+            visible = dangerOverlayOpen,
             enter = slideInHorizontally(com.dsh.core.designsystem.DshMotion.smooth()) { it },
             exit = slideOutHorizontally(com.dsh.core.designsystem.DshMotion.smooth()) { it },
         ) {

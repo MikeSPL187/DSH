@@ -3,10 +3,7 @@ package com.dsh.core.designsystem
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.draggable
-import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -49,11 +46,14 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -82,6 +82,7 @@ private fun DshModalSheet(onDismiss: () -> Unit, content: @Composable ColumnScop
     val scope = rememberCoroutineScope()
     val progress = remember { Animatable(0f) }
     val drag = remember { Animatable(0f) }
+    val scrollState = rememberScrollState()
     var height by remember { mutableIntStateOf(1) }
     var leaving by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { progress.animateTo(1f, DshMotion.smooth()) }
@@ -90,6 +91,7 @@ private fun DshModalSheet(onDismiss: () -> Unit, content: @Composable ColumnScop
         leaving = true
         scope.launch { progress.animateTo(0f, DshMotion.snappy()); onDismiss() }
     }
+    val nested = rememberSheetDismissNestedScroll(scrollState, drag, { height }, ::close, scope)
     Dialog(
         onDismissRequest = ::close,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
@@ -98,10 +100,15 @@ private fun DshModalSheet(onDismiss: () -> Unit, content: @Composable ColumnScop
         BoxWithConstraints(
             Modifier
                 .fillMaxSize()
-                .graphicsLayer { alpha = progress.value.coerceIn(0f, 1f) }
-                .background(c.scrim)
-                .clickable(remember { MutableInteractionSource() }, indication = null, onClick = ::close),
+                .graphicsLayer { alpha = progress.value.coerceIn(0f, 1f) },
         ) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(c.scrim)
+                    .clearAndSetSemantics { }
+                    .clickable(remember { MutableInteractionSource() }, indication = null, onClick = ::close),
+            )
             Column(
                 Modifier
                     .align(Alignment.BottomCenter)
@@ -115,16 +122,13 @@ private fun DshModalSheet(onDismiss: () -> Unit, content: @Composable ColumnScop
                     .shadow(28.dp, RoundedCornerShape(34.dp), ambientColor = Color.Black.copy(alpha = 0.18f), spotColor = Color.Black.copy(alpha = 0.18f))
                     .clip(RoundedCornerShape(34.dp))
                     .background(c.s1)
+                    .semantics { isTraversalGroup = true }
                     .pointerInput(Unit) { detectTapGestures { } }
-                    .draggable(
-                        orientation = Orientation.Vertical,
-                        state = rememberDraggableState { d -> scope.launch { drag.snapTo((drag.value + d).coerceAtLeast(0f)) } },
-                        onDragStopped = { v -> if (drag.value > height * 0.25f || v > 1800f) close() else drag.animateTo(0f, DshMotion.snappy()) },
-                    )
-                    .verticalScroll(rememberScrollState())
-                    .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 18.dp),
+                    .nestedScroll(nested)
+                    .verticalScroll(scrollState)
+                    .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 18.dp),
             ) {
-                Box(Modifier.align(Alignment.CenterHorizontally).padding(top = 4.dp, bottom = 12.dp).size(width = 38.dp, height = 5.dp).clip(RoundedCornerShape(3.dp)).background(c.s3))
+                SheetGrabHandle(drag, { height }, ::close, scope, Modifier.padding(bottom = 4.dp))
                 CompositionLocalProvider(LocalContentColor provides c.t1) { content() }
             }
         }

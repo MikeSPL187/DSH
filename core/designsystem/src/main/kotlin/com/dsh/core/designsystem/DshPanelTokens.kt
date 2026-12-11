@@ -108,16 +108,17 @@ val DshDarkPanelColors = panelFrom(DshGraphite)
 
 /** Resolve the panel tokens for the current light/dark mode. */
 @Composable
-fun dshPanelColors(): DshPanelColors {
-    val provided = LocalDshPanelColors.current
-    // DshTheme задаёт значение по фактической теме; без него (по умолчанию light) тёмная система
-    // всё равно получает тёмные цвета — как в превью и старых местах вызова.
-    return if (provided.isDark || !isSystemInDarkTheme()) {
-        provided
-    } else {
+fun dshPanelColors(): DshPanelColors =
+    if (LocalDshThemeProvided.current) {
+        LocalDshPanelColors.current
+    } else if (isSystemInDarkTheme()) {
         DshDarkPanelColors
+    } else {
+        DshLightPanelColors
     }
-}
+
+/** Внутренний признак того, что цвета явно заданы через [DshTheme]. */
+internal val LocalDshThemeProvided = staticCompositionLocalOf { false }
 
 /** Panel palette for descendants; defaults to light so previews stay deterministic. */
 val LocalDshPanelColors = staticCompositionLocalOf { DshLightPanelColors }

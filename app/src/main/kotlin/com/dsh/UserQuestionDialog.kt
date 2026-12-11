@@ -1,8 +1,11 @@
 package com.dsh
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
+import com.dsh.core.protocol.optBoolean
+import com.dsh.core.protocol.optString
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -31,26 +34,23 @@ fun UserQuestionDialog(
     onSubmit: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    BackHandler(onBack = onDismiss)
     val parsed = remember(questions) {
         questions.mapNotNull { element ->
             val obj = element as? JsonObject ?: return@mapNotNull null
             ParsedQuestion(
-                id = (obj["id"] as? JsonPrimitive)?.content.orEmpty(),
-                text = (obj["question"] as? JsonPrimitive)?.content.orEmpty(),
-                detail = (obj["detail"] as? JsonPrimitive)?.content,
+                id = obj.optString("id").orEmpty(),
+                text = obj.optString("question").orEmpty(),
+                detail = obj.optString("detail"),
                 options = (obj["options"] as? JsonArray)?.mapNotNull { option ->
-                    val label = (option as? JsonObject)?.get("label") as? JsonPrimitive
-                    label?.content
+                    (option as? JsonObject)?.optString("label")
                 } ?: emptyList(),
-                multi = obj["multiSelect"]?.toString() == "true",
+                multi = obj.optBoolean("multiSelect") == true,
             )
         }
     }
     val selection = remember(questions) { mutableStateMapOf<String, Set<String>>() }
     val custom = remember(questions) { mutableStateMapOf<String, String>() }
-    val ready = parsed.isNotEmpty() && parsed.all { question ->
-        !selection[question.id].isNullOrEmpty() || !custom[question.id].isNullOrBlank()
-    }
 
     fun answersJson(): String = buildJsonObject {
         put("answers", buildJsonArray {
@@ -84,14 +84,14 @@ fun UserQuestionDialog(
 fun planReviewOf(eventId: String, questions: JsonArray): com.dsh.feature.chat.PlanReviewInfo? {
     val q = questions.singleOrNull() as? JsonObject ?: return null
     val intent = q["intent"] as? JsonObject ?: return null
-    if ((intent["kind"] as? JsonPrimitive)?.content != "plan-review") return null
-    val plan = (q["detail"] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() } ?: return null
-    val approve = (intent["approve"] as? JsonPrimitive)?.content ?: return null
-    val labels = (q["options"] as? JsonArray)?.mapNotNull { ((it as? JsonObject)?.get("label") as? JsonPrimitive)?.content }.orEmpty()
+    if (intent.optString("kind") != "plan-review") return null
+    val plan = q.optString("detail")?.takeIf { it.isNotBlank() } ?: return null
+    val approve = intent.optString("approve") ?: return null
+    val labels = (q["options"] as? JsonArray)?.mapNotNull { (it as? JsonObject)?.optString("label") }.orEmpty()
     val keep = labels.firstOrNull { it != approve } ?: return null
     return com.dsh.feature.chat.PlanReviewInfo(
         eventId = eventId,
-        questionId = (q["id"] as? JsonPrimitive)?.content.orEmpty(),
+        questionId = q.optString("id").orEmpty(),
         markdown = plan,
         approveLabel = approve,
         keepLabel = keep,

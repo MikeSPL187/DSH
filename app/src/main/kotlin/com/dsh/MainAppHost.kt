@@ -34,8 +34,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.dsh.core.designsystem.dshHideBehindOverlay
 import com.dsh.core.model.ChatMessage
 import com.dsh.core.model.MessageRole
+import com.dsh.core.model.runSuspendCatching
 import com.dsh.core.model.visibleText
 import com.dsh.feature.files.FilesScreen
 import com.dsh.feature.files.WorkspaceManager
@@ -754,17 +756,39 @@ fun MainAppHost(
         // Проверка плана — свой экран; «Назад» прячет его, план ждёт решения (карточка в чате).
         val review = remember(waterfall.eventId) { planReviewOf(waterfall.eventId, questions) }
         if (review != null) {
+            var planSubmitting by remember(review.eventId) { mutableStateOf(false) }
+            val sendFailedMsg = com.dsh.core.model.Tr.t("Failed to send response", "Не удалось отправить ответ")
+            fun submitPlan(feedbackText: String?) {
+                if (planSubmitting) return
+                planSubmitting = true
+                scope.launch {
+                    val ok = runSuspendCatching {
+                        dshRepository.approvals.respondUserQuestion(
+                            waterfall.hostId,
+                            review.eventId,
+                            planReviewAnswer(review, feedbackText),
+                        )
+                    }.getOrDefault(false)
+                    if (!ok) {
+                        planSubmitting = false
+                        android.widget.Toast.makeText(context, sendFailedMsg, android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
             androidx.compose.animation.AnimatedVisibility(
                 visible = ui.hiddenPlanReview != review.eventId,
                 enter = androidx.compose.animation.slideInHorizontally(com.dsh.core.designsystem.DshMotion.smooth()) { it },
                 exit = androidx.compose.animation.slideOutHorizontally(com.dsh.core.designsystem.DshMotion.smooth()) { it },
-            ) { com.dsh.feature.chat.PlanReviewScreen(
-                review = review,
-                session = sessions.find { it.hostId == waterfall.hostId && it.sessionId == waterfall.agentId }?.title,
-                onBack = { ui.hiddenPlanReview = review.eventId; ui.activePage = ActivePage.CHAT },
-                onApprove = { scope.launch { dshRepository.approvals.respondUserQuestion(waterfall.hostId, review.eventId, planReviewAnswer(review, null)) } },
-                onFeedback = { text -> scope.launch { dshRepository.approvals.respondUserQuestion(waterfall.hostId, review.eventId, planReviewAnswer(review, text)) } },
-            ) }
+            ) {
+                com.dsh.feature.chat.PlanReviewScreen(
+                    review = review,
+                    session = sessions.find { it.hostId == waterfall.hostId && it.sessionId == waterfall.agentId }?.title,
+                    onBack = { ui.hiddenPlanReview = review.eventId; ui.activePage = ActivePage.CHAT },
+                    onApprove = { submitPlan(null) },
+                    onFeedback = { text -> submitPlan(text) },
+                    submitting = planSubmitting,
+                )
+            }
         } else UserQuestionDialog(
             questions = questions,
             onSubmit = { answers ->
@@ -988,10 +1012,17 @@ fun MainAppHost(
         com.dsh.feature.chat.LocalChatServices provides chatServices,
         com.dsh.feature.chat.LocalRunInTerminal provides runInTerminal,
     ) {
+    val activePlanOverlay = pendingQuestions.firstOrNull { w ->
+        w.hostId == ui.activeHostId && (w.agentId == null || w.agentId == ui.selectedSessionId) && !AutomationRunner.ownsSession(w.hostId, w.agentId)
+    }?.let { wf ->
+        val qs = wf.request["questions"] as? kotlinx.serialization.json.JsonArray ?: kotlinx.serialization.json.JsonArray(emptyList())
+        planReviewOf(wf.eventId, qs)?.takeIf { ui.hiddenPlanReview != it.eventId } != null
+    } == true
     Box(modifier = Modifier.fillMaxSize()) {
         com.dsh.core.designsystem.DshSheetScaffold(
             sheet = drawerUi.sheet,
             onDismiss = { drawerUi.sheet = null },
+            modifier = Modifier.dshHideBehindOverlay(activePlanOverlay || ui.sessionInspectorOpen),
         ) {
         com.dsh.feature.sessions.DshPushDrawer(
             state = drawerState,

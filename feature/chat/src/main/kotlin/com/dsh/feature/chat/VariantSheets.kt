@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -38,6 +37,7 @@ import com.dsh.core.designsystem.DshGlyphs
 import com.dsh.core.designsystem.DshSheetItem
 import com.dsh.core.designsystem.DshSheetList
 import com.dsh.core.designsystem.DshSheetTitle
+import com.dsh.core.designsystem.DshSpinner
 import com.dsh.core.designsystem.kit.BtnKind
 import com.dsh.core.designsystem.kit.KBtn
 import com.dsh.core.model.ChatMessage
@@ -67,7 +67,7 @@ fun ColumnScope.VariantSheetBody(message: ChatMessage, services: ChatServices, o
         val p = plan
         when {
             !loaded -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                CircularProgressIndicator(Modifier.size(14.dp), color = c.accent, strokeWidth = 2.dp)
+                DshSpinner(color = c.accent, size = 14.dp, stroke = 2.dp)
                 Text(stringResource(R.string.rw_loading), style = TextStyle(fontFamily = DshFonts.body, fontSize = 14.sp), color = c.t2)
             }
             p?.files == null -> Text(stringResource(R.string.vr_no_point), style = TextStyle(fontFamily = DshFonts.body, fontSize = 14.sp, lineHeight = 20.3.sp), color = c.t2)
@@ -120,7 +120,7 @@ fun ColumnScope.VariantsSheetBody(services: ChatServices, onKeep: (Int) -> Unit)
     val list = rows
     if (list == null) {
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
-            CircularProgressIndicator(Modifier.size(14.dp), color = c.accent, strokeWidth = 2.dp)
+            DshSpinner(color = c.accent, size = 14.dp, stroke = 2.dp)
             Text(stringResource(R.string.rw_loading), style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.5.sp), color = c.t2)
         }
         return

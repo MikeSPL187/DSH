@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -171,11 +170,11 @@ internal fun ColumnScope.ContextSheetBody(stats: ComposerStats, spentToday: Stri
         val input = stats.uncachedInputTokens + stats.cacheReadTokens + stats.cacheWriteTokens
         val hit = if (input > 0) kotlin.math.round(stats.cacheReadTokens * 100.0 / input).toInt() else 0
         UsageRow(stringResource(R.string.ctx_in_new), null, tokens(stats.uncachedInputTokens + stats.cacheWriteTokens))
-        HorizontalDivider(color = c.line)
+        Box(Modifier.fillMaxWidth().height(1.dp).background(c.line))
         UsageRow(stringResource(R.string.ctx_in_cache), stringResource(R.string.ctx_in_cache_sub), "${tokens(stats.cacheReadTokens)} · $hit%")
-        HorizontalDivider(color = c.line)
+        Box(Modifier.fillMaxWidth().height(1.dp).background(c.line))
         UsageRow(stringResource(R.string.ctx_out), null, tokens(stats.outputTokens))
-        HorizontalDivider(color = c.line)
+        Box(Modifier.fillMaxWidth().height(1.dp).background(c.line))
         UsageRow(stringResource(R.string.ctx_total), null, tokens(stats.totalTokens))
     }
     Row(

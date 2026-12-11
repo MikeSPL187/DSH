@@ -87,8 +87,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.dsh.core.designsystem.Dsh
-import com.dsh.core.designsystem.DshFonts
-import com.dsh.core.designsystem.DshGlyphs
+import com.dsh.core.designsystem.dshHideBehindOverlay
+import com.dsh.core.designsystem.Dsh
+import com.dsh.core.designsystem.dshHideBehindOverlayFonts
+import com.dsh.core.designsystem.Dsh
+import com.dsh.core.designsystem.dshHideBehindOverlayGlyphs
 import com.dsh.core.designsystem.pressScale
 import com.dsh.core.designsystem.kit.IconBtn
 import com.dsh.core.designsystem.kit.BtnKind
@@ -210,7 +213,12 @@ fun TerminalScreen(
     }
 
     Box(modifier.fillMaxSize().background(c.bg)) {
-        Column(Modifier.fillMaxSize().imePadding()) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .imePadding()
+                .dshHideBehindOverlay(pasteConfirm != null || tabMenu != null),
+        ) {
             SBar(
                 title = stringResource(R.string.tm_title),
                 subtitle = subtitle,

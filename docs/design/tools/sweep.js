@@ -1,26 +1,35 @@
 // Полный обход прототипа в мобильном режиме: снимки всех экранов и состояний + аудит
 const { chromium } = require('playwright'); const audit = require('./audit.js');
-const fs = require('fs');
+const fs = require('fs'); const path = require('path'); const { pathToFileURL } = require('url');
 (async () => {
-  const out = process.argv[2], W = +process.argv[3] || 412, H = +process.argv[4] || 915, themes = (process.argv[5] || 'light,dark').split(',');
-  fs.mkdirSync(out + '/sweep', { recursive: true });
+  const out = path.resolve(process.argv[2] || path.resolve(__dirname, '..'));
+  const widths = (process.argv[3] || '360,390,412').split(',').map(Number).filter(Boolean);
+  const H = +process.argv[4] || 915, themes = (process.argv[5] || 'light,dark').split(',');
+  fs.mkdirSync(path.join(out, 'sweep'), { recursive: true });
+  const protoUrl = pathToFileURL(path.join(out, 'dsh-prototype.html')).href;
   const b = await chromium.launch(); const report = [];
+  for (const W of widths) {
   for (const theme of themes) {
     const p = await b.newPage({ viewport: { width: W, height: H } });
     const errs = []; p.on('pageerror', e => errs.push(e.message));
-    await p.goto('file://' + out + '/dsh-prototype.html'); await p.waitForTimeout(800);
+    await p.goto(protoUrl); await p.waitForTimeout(800);
     await p.evaluate((t) => { document.querySelector(`[data-theme-set="${t}"]`).click(); }, theme);
     const nav = async (g, wait = 1100) => { await p.evaluate((g) => document.querySelector(`[data-go="${g}"]`).click(), g); await p.waitForTimeout(wait); };
     let n = 0;
     const shot = async (name, scope, scrollSel) => {
       const views = [0];
-      if (scrollSel) { const h = await p.evaluate((s) => { const e = document.querySelector(s); return e ? [e.scrollHeight, e.clientHeight] : [0, 0]; }, scrollSel); for (let y = h[1] * 0.8; y < h[0] - h[1] * 0.2; y += h[1] * 0.8) views.push(Math.round(y)); }
+      if (scrollSel) {
+        const h = await p.evaluate((s) => { const e = document.querySelector(s); return e ? [e.scrollHeight, e.clientHeight] : [0, 0]; }, scrollSel);
+        const maxScroll = Math.max(0, h[0] - h[1]);
+        for (let y = h[1] * 0.8; y < maxScroll - 2; y += h[1] * 0.8) views.push(Math.round(y));
+        if (maxScroll > 2 && views[views.length - 1] < maxScroll - 2) views.push(Math.round(maxScroll));
+      }
       for (const [k, y] of views.entries()) {
         if (scrollSel) { await p.evaluate(([s, y]) => { const e = document.querySelector(s); if (e) e.scrollTop = y; }, [scrollSel, y]); await p.waitForTimeout(150); }
         const file = `sweep/${W}-${theme}-${String(++n).padStart(2, '0')}-${name}${k ? '-' + k : ''}.png`;
-        await p.screenshot({ path: out + '/' + file });
+        await p.screenshot({ path: path.join(out, file) });
         const r = await audit(p, scope);
-        const issues = [...r.contrast.map(x => 'контраст ' + x), ...r.touch.filter(x => !x.includes('INPUT')).map(x => 'зона ' + x), ...r.clipped.map(x => 'обрезано ' + x), ...r.overflow.map(x => 'за краем ' + x), ...r.align];
+        const issues = [...(r.meta || []).map(x => 'мета ' + x), ...r.contrast.map(x => 'контраст ' + x), ...r.touch.map(x => 'зона ' + x), ...r.clipped.map(x => 'обрезано ' + x), ...r.overflow.map(x => 'за краем ' + x), ...r.align];
         if (issues.length) report.push(`${file}\n   ${issues.join('\n   ')}`);
       }
       if (scrollSel) await p.evaluate((s) => { const e = document.querySelector(s); if (e) e.scrollTop = 0; }, scrollSel);
@@ -64,9 +73,11 @@ const fs = require('fs');
     await click('#obNext', 1000); await shot('onboard-1', '#onboard'); await click('#obPaste', 1300); await shot('onboard-1ok', '#onboard');
     await click('#obNext', 1000); await click('#obWs .ob-opt:nth-of-type(2)', 300); await shot('onboard-2', '#onboard');
     await click('#obNext', 2500); await shot('onboard-3', '#onboard');
-    if (errs.length) report.push(`${theme} ОШИБКИ JS: ${errs.join(' | ')}`);
+    if (errs.length) report.push(`${W}-${theme} ОШИБКИ JS: ${errs.join(' | ')}`);
     await p.close();
+  }
   }
   await b.close();
   console.log(report.join('\n') || 'чисто');
+  if (report.length) process.exitCode = 1;
 })();
