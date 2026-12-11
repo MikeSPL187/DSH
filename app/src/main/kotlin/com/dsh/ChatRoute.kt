@@ -106,6 +106,8 @@ internal fun ChatRoute(d: ChatDeps) {
                 .getOrDefault(ReasoningLevel.FAST),
         )
     }
+    val pluginSnapshot by repository.plugins.pluginSnapshotFlow.collectAsState()
+    val dynamicPresets = pluginSnapshot?.agentPresets.orEmpty()
     val agentPreset = ui.pendingAgentPreset ?: ui.currentAppSettings.transcriptView
 
     /** Действие над открытой сессией; без сессии ничего не делает. */
@@ -272,8 +274,9 @@ internal fun ChatRoute(d: ChatDeps) {
             }
         },
         availableModels = d.availableModels,
-        agentPresetLabel = agentPresetLabel(agentPreset),
+        agentPresetLabel = agentPresetLabel(agentPreset, dynamicPresets),
         agentPresetSelectedId = agentPreset,
+        agentPresets = dynamicPresets,
         onAgentPresetSelected = { preset ->
             // Новый пресет — для новых сессий; текущая остаётся как есть.
             ui.pendingAgentPreset = preset

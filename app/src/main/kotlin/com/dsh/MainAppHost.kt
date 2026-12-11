@@ -1468,7 +1468,7 @@ fun MainAppHost(
                             SettingsDeps(
                                 ui = ui, runtimeUi = runtimeUi, repository = dshRepository, settingsRepository = settingsRepository,
                                 runtimeManager = runtimeManager, layout = layout, backup = backupAndDiag, oauthManager = oauthManager,
-                                officialNamespaces = officialModelNamespaces, modelProviders = modelProviders, workspace = activeWorkspace, availableModels = availableModelNames,
+                                officialNamespaces = officialModelNamespaces, modelProviders = modelProviders, workspace = activeWorkspace, activeProjectDir = projectDir, availableModels = availableModelNames,
                                 remotes = availableHosts,
                                 pluginsOn = if (bridgePluginCatalog.source == com.dsh.core.bridge.BridgePluginCatalogSource.NONE) null else bridgePluginCatalog.bundles.count { it.enabled } +
                                     runtimeUi.nativePluginItems.count { it.statusLabel == context.getString(R.string.plugin_status_installed) },

@@ -90,11 +90,24 @@ enum class McpStatus { OK, ERROR, PENDING, STARTING, STOPPED }
  * @param hasToken токен сохранён в хранилище Host; его значение интерфейс не получает.
  */
 @Immutable
-data class McpRow(val name: String, val http: Boolean, val where: String, val hasToken: Boolean, val status: McpStatus)
+data class McpRow(
+    val name: String,
+    val http: Boolean,
+    val where: String,
+    val hasToken: Boolean,
+    val status: McpStatus,
+    val credentialEnvKeys: List<String> = emptyList(),
+    val toolCount: Int? = null,
+)
 
-/** Экран «MCP-серверы»: строки и нужен ли перезапуск Host (что-то добавлено или удалено после запуска). */
+/** Экран «MCP-серверы»: строки, проектный `.mcp.json`, очередь секретов и нужен ли перезапуск Host. */
 @Immutable
-data class McpUi(val servers: List<McpRow> = emptyList(), val restartNeeded: Boolean = false)
+data class McpUi(
+    val servers: List<McpRow> = emptyList(),
+    val restartNeeded: Boolean = false,
+    val projectMcp: com.dsh.core.model.McpProjectReloadInfo? = null,
+    val pendingSecretSyncs: Int = 0,
+)
 
 private val NAME = Regex("^[A-Za-z0-9_-]{1,32}$")
 private val URL = Regex("""^(https://[^\s/?#]+(?:[/?#]\S*)?|http://(localhost|127\.0\.0\.1)(:\d{1,5})?(/\S*)?)$""")
@@ -162,6 +175,85 @@ internal fun McpPage(ui: McpUi, a: SettingsActions, toast: ToastState, onOpen: (
         GLabel(stringResource(R.string.st_mcp_servers))
         if (ui.servers.isEmpty()) FsEmpty(stringResource(R.string.st_mcp_empty))
         else Gl { ui.servers.forEach { s -> row { McpServerRow(s) { onOpen(s.name) } } } }
+        ui.projectMcp?.let { proj ->
+            val trustedToast = stringResource(R.string.st_mcp_project_trusted_toast)
+            val revokedToast = stringResource(R.string.st_mcp_project_revoked_toast)
+            var projBusy by remember(proj.sha256) { mutableStateOf(false) }
+            GLabel(stringResource(R.string.st_mcp_project_title))
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(c.s1)
+                    .border(1.dp, c.line, RoundedCornerShape(18.dp))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(DshGlyphs.Shield, null, tint = if (proj.trusted) c.ok else c.warn, modifier = Modifier.size(18.dp))
+                    Text(
+                        text = stringResource(if (proj.trusted) R.string.st_mcp_project_trusted else R.string.st_mcp_project_untrusted),
+                        style = body(14.sp, 18.sp, FontWeight.SemiBold),
+                        color = if (proj.trusted) c.ok else c.warn,
+                    )
+                }
+                Text(
+                    text = "SHA-256: ${proj.sha256.take(16)}…",
+                    style = TextStyle(fontFamily = DshFonts.mono, fontSize = 12.sp, lineHeight = 16.sp),
+                    color = c.t3,
+                )
+                proj.servers.forEach { srv ->
+                    Text(
+                        text = "• ${srv.serverName} (${srv.transport})",
+                        style = TextStyle(fontFamily = DshFonts.mono, fontSize = 12.5.sp, lineHeight = 17.sp),
+                        color = c.t2,
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (!proj.trusted) {
+                        KBtn(
+                            stringResource(R.string.st_mcp_project_trust_btn),
+                            {
+                                projBusy = true
+                                scope.launch {
+                                    val ok = a.mcpTrustProject(proj.sha256)
+                                    projBusy = false
+                                    toast.show(if (ok) trustedToast else failed)
+                                }
+                            },
+                            Modifier.weight(1f),
+                            kind = BtnKind.Primary,
+                            height = 42.dp,
+                            radius = 12.dp,
+                            enabled = !projBusy,
+                            busy = projBusy,
+                        )
+                    } else {
+                        KBtn(
+                            stringResource(R.string.st_mcp_project_revoke_btn),
+                            {
+                                projBusy = true
+                                scope.launch {
+                                    val ok = a.mcpRevokeProject()
+                                    projBusy = false
+                                    toast.show(if (ok) revokedToast else failed)
+                                }
+                            },
+                            Modifier.weight(1f),
+                            kind = BtnKind.Ghost,
+                            ink = c.danger,
+                            height = 42.dp,
+                            radius = 12.dp,
+                            enabled = !projBusy,
+                            busy = projBusy,
+                        )
+                    }
+                }
+            }
+        }
+        if (ui.pendingSecretSyncs > 0) {
+            SubNote(stringResource(R.string.st_mcp_pending_secrets, ui.pendingSecretSyncs))
+        }
         Gl(Modifier.padding(top = 12.dp)) { row { StRow(stringResource(R.string.st_mcp_add), icon = DshGlyphs.Plus, tile = Si.c1, chevron = true, onClick = onAdd) } }
         SubNote(stringResource(R.string.st_mcp_note))
     }
@@ -188,15 +280,30 @@ private fun McpServerRow(s: McpRow, onClick: () -> Unit) {
     }
 }
 
-/** Лист `#sheet-mcp`: адрес или команда целиком, токен «••••» и 4 символа, состояние; «Удалить» — со второго нажатия. */
+/** Лист `#sheet-mcp`: Live Inspector (инструменты, ресурсы, логи), переподключение, редактирование и удаление. */
 @Composable
-internal fun ColumnScope.McpSheet(row: McpRow, a: SettingsActions, toast: ToastState, close: () -> Unit) {
+internal fun ColumnScope.McpSheet(
+    row: McpRow,
+    a: SettingsActions,
+    toast: ToastState,
+    onEdit: ((McpRow) -> Unit)? = null,
+    close: () -> Unit,
+) {
     val c = Dsh.colors
     val scope = rememberCoroutineScope()
     var armed by remember(row.name) { mutableStateOf(false) }
     var busy by remember(row.name) { mutableStateOf(false) }
+    var reconnecting by remember(row.name) { mutableStateOf(false) }
+    var inspection by remember(row.name) { mutableStateOf<com.dsh.core.model.McpLiveInspection?>(null) }
+    var inspectLoaded by remember(row.name) { mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(row.name) {
+        inspection = a.mcpInspect(row.name)
+        inspectLoaded = true
+    }
     val removed = stringResource(R.string.st_mcp_removed)
     val failed = stringResource(R.string.st_mcp_remove_failed)
+    val reconnectedMsg = stringResource(R.string.st_mcp_reconnected)
+    val reconnectFailedMsg = stringResource(R.string.st_mcp_reconnect_failed)
     SheetTitle(row.name)
     Column(Modifier.padding(bottom = 12.dp).fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(c.s2).padding(horizontal = 14.dp, vertical = 2.dp)) {
         Column(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -206,19 +313,105 @@ internal fun ColumnScope.McpSheet(row: McpRow, a: SettingsActions, toast: ToastS
         if (row.http) {
             Line()
             KvRow(stringResource(R.string.st_mcp_token), stringResource(if (row.hasToken) R.string.st_mcp_token_saved else R.string.st_mcp_no_token))
+        } else if (row.credentialEnvKeys.isNotEmpty()) {
+            Line()
+            KvRow(stringResource(R.string.st_mcp_env_secrets), row.credentialEnvKeys.joinToString(", "))
         }
         Line()
+        val liveSummary = inspection?.summary
         KvRow(
             stringResource(R.string.st_mcp_state),
-            when (row.status) {
+            liveSummary?.let { "${it.status} · ${it.toolCount}" } ?: when (row.status) {
                 McpStatus.OK -> stringResource(R.string.st_mcp_state_ok, row.name)
                 McpStatus.ERROR -> stringResource(R.string.st_mcp_state_err)
                 McpStatus.PENDING -> stringResource(R.string.st_mcp_state_pending)
                 McpStatus.STARTING -> stringResource(R.string.st_mcp_starting)
                 McpStatus.STOPPED -> stringResource(R.string.st_mcp_stopped)
             },
-            error = row.status == McpStatus.ERROR,
+            error = row.status == McpStatus.ERROR || liveSummary?.status == "error",
         )
+        liveSummary?.lastError?.takeIf { it.isNotBlank() }?.let { err ->
+            Line()
+            Text(err, style = TextStyle(fontFamily = DshFonts.mono, fontSize = 12.sp, lineHeight = 16.sp), color = c.danger, modifier = Modifier.padding(vertical = 8.dp))
+        }
+    }
+    inspection?.let { insp ->
+        if (insp.tools.isNotEmpty()) {
+            Column(
+                Modifier.padding(bottom = 10.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(c.s2).padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(stringResource(R.string.st_mcp_tools_title, insp.tools.size), style = body(13.sp, 17.sp, FontWeight.SemiBold), color = c.t2)
+                Text(insp.tools.take(16).joinToString(", "), style = TextStyle(fontFamily = DshFonts.mono, fontSize = 12.sp, lineHeight = 17.sp), color = c.t1)
+            }
+        }
+        if (insp.resources.isNotEmpty()) {
+            Column(
+                Modifier.padding(bottom = 10.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(c.s2).padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(stringResource(R.string.st_mcp_resources_title, insp.resources.size), style = body(13.sp, 17.sp, FontWeight.SemiBold), color = c.t2)
+                insp.resources.take(8).forEach { res ->
+                    Text("${res.name} (${res.uri})", style = TextStyle(fontFamily = DshFonts.mono, fontSize = 12.sp, lineHeight = 16.sp), color = c.t1, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+        if (insp.logs.isNotEmpty()) {
+            Column(
+                Modifier.padding(bottom = 10.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(c.s2).padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Text(stringResource(R.string.st_mcp_logs_title), style = body(13.sp, 17.sp, FontWeight.SemiBold), color = c.t2)
+                insp.logs.takeLast(5).forEach { log ->
+                    val logColor = when (log.level) {
+                        "error" -> c.danger
+                        "warn" -> c.warn
+                        else -> c.t2
+                    }
+                    Text("[${log.level}] ${log.message}", style = TextStyle(fontFamily = DshFonts.mono, fontSize = 11.5.sp, lineHeight = 15.sp), color = logColor, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    } ?: if (!inspectLoaded) {
+        Text(stringResource(R.string.st_mcp_inspecting), style = small(12.5.sp, 16.sp), color = c.t3, modifier = Modifier.padding(bottom = 10.dp))
+    } else Unit
+
+    Row(Modifier.padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        KBtn(
+            stringResource(R.string.st_mcp_reconnect),
+            {
+                reconnecting = true
+                scope.launch {
+                    val res = a.mcpReconnect(row.name)
+                    if (res != null) {
+                        inspection = a.mcpInspect(row.name)
+                        toast.show(reconnectedMsg)
+                    } else {
+                        toast.show(reconnectFailedMsg)
+                    }
+                    reconnecting = false
+                }
+            },
+            Modifier.weight(1f),
+            kind = BtnKind.Ghost,
+            height = 44.dp,
+            radius = 14.dp,
+            fontSize = 14.sp,
+            enabled = !reconnecting && !busy,
+            busy = reconnecting,
+        )
+        if (onEdit != null) {
+            KBtn(
+                stringResource(R.string.st_mcp_edit),
+                { close(); onEdit(row) },
+                Modifier.weight(1f),
+                kind = BtnKind.Ghost,
+                height = 44.dp,
+                radius = 14.dp,
+                fontSize = 14.sp,
+                enabled = !busy,
+            )
+        }
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         KBtn(
@@ -254,35 +447,53 @@ internal fun KvRow(label: String, value: String, error: Boolean = false) {
 }
 
 /**
- * Страница «Новый MCP-сервер» (`mcpadd`): «По адресу | Команда на телефоне», имя, адрес и токен скрытым полем с
- * «Показать» — или команда. Ошибка — под полями; «Добавить» доступна, когда всё заполнено верно.
+ * Страница добавления или редактирования MCP-сервера (`mcpadd`):
+ * HTTP с токеном или stdio с POSIX-кавычками и секретными переменными окружения (`credentialEnv`).
  */
 @Composable
-internal fun McpAddPage(ui: McpUi, a: SettingsActions, toast: ToastState, onDone: () -> Unit) {
+internal fun McpAddPage(
+    ui: McpUi,
+    a: SettingsActions,
+    toast: ToastState,
+    editing: McpRow? = null,
+    onDone: () -> Unit,
+) {
     val c = Dsh.colors
     val scope = rememberCoroutineScope()
-    var http by rememberSaveable { mutableStateOf(true) }
-    var name by rememberSaveable { mutableStateOf("") }
-    var where by rememberSaveable { mutableStateOf("") }
-    // Токен не сохраняется в состоянии экрана: он не должен попасть в сохранённое состояние активности.
-    var token by remember { mutableStateOf("") }
+    var http by rememberSaveable(editing?.name) { mutableStateOf(editing?.http ?: true) }
+    var name by rememberSaveable(editing?.name) { mutableStateOf(editing?.name.orEmpty()) }
+    var where by rememberSaveable(editing?.name) { mutableStateOf(editing?.where.orEmpty()) }
+    // Токен и секретные env не сохраняются в savedInstanceState.
+    var token by remember(editing?.name) { mutableStateOf("") }
+    var envKeyInput by remember(editing?.name) { mutableStateOf("") }
+    var envValInput by remember(editing?.name) { mutableStateOf("") }
+    var envSecrets by remember(editing?.name) { mutableStateOf<Map<String, String>>(emptyMap()) }
     var shown by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     val n = name.trim()
     val w = where.trim()
+    val duplicateName = editing == null && ui.servers.any { nameKey(it.name) == nameKey(n) }
+    val badCommand = !http && w.isNotEmpty() && com.dsh.runtime.host.McpServers.splitCommand(w) == null
     val error = when {
         n.isNotEmpty() && !NAME.matches(n) -> stringResource(R.string.st_mcp_bad_name)
-        n.isNotEmpty() && ui.servers.any { nameKey(it.name) == nameKey(n) } -> stringResource(R.string.st_mcp_taken)
+        n.isNotEmpty() && duplicateName -> stringResource(R.string.st_mcp_taken)
         http && w.isNotEmpty() && !com.dsh.runtime.host.McpServers.validUrl(w) -> stringResource(R.string.st_mcp_bad_url)
+        badCommand -> stringResource(R.string.st_mcp_bad_cmd)
         else -> ""
     }
-    val added = stringResource(R.string.st_mcp_added)
+    val added = stringResource(if (editing != null) R.string.st_mcp_updated else R.string.st_mcp_added)
     val failed = stringResource(R.string.st_mcp_add_failed)
     FsView {
-        StChips(listOf(stringResource(R.string.st_mcp_by_url), stringResource(R.string.st_mcp_by_cmd)), if (http) 0 else 1, { http = it == 0; where = "" }, Modifier.padding(bottom = 10.dp))
+        if (editing == null) {
+            StChips(listOf(stringResource(R.string.st_mcp_by_url), stringResource(R.string.st_mcp_by_cmd)), if (http) 0 else 1, { http = it == 0; where = "" }, Modifier.padding(bottom = 10.dp))
+        }
         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            ObField(stringResource(R.string.st_mcp_name), name, { name = it.take(32) }, "github")
-            Hint(stringResource(R.string.st_mcp_name_hint))
+            if (editing == null) {
+                ObField(stringResource(R.string.st_mcp_name), name, { name = it.take(32) }, "github")
+                Hint(stringResource(R.string.st_mcp_name_hint))
+            } else {
+                Text(editing.name, style = TextStyle(fontFamily = DshFonts.mono, fontWeight = FontWeight.SemiBold, fontSize = 15.sp), color = c.t1)
+            }
             if (http) {
                 ObField(stringResource(R.string.st_mcp_url), where, { where = it }, "https://example.com/mcp", mono = true, keyboard = KeyboardType.Uri)
                 ObField(stringResource(R.string.st_mcp_token_opt), token, { token = it.trim() }, "ghp_…", mono = true, icon = DshGlyphs.Key, secret = !shown, keyboard = KeyboardType.Password) {
@@ -294,20 +505,64 @@ internal fun McpAddPage(ui: McpUi, a: SettingsActions, toast: ToastState, onDone
                 }
                 Hint(stringResource(R.string.st_mcp_token_hint))
             } else {
-                ObField(stringResource(R.string.st_mcp_cmd), where, { where = it }, "npx -y @modelcontextprotocol/server-…", mono = true)
+                ObField(stringResource(R.string.st_mcp_cmd), where, { where = it }, "npx -y @modelcontextprotocol/server-filesystem \"/workspace/my dir\"", mono = true)
                 Hint(stringResource(R.string.st_mcp_cmd_hint))
+                // Секретные переменные окружения (`credentialEnv` через ApiKeyVault + McpSecretSyncQueue).
+                Text(stringResource(R.string.st_mcp_env_secrets), style = small(12.5.sp, 17.sp), color = c.t2)
+                val existingKeys = editing?.credentialEnvKeys.orEmpty()
+                if (existingKeys.isNotEmpty() || envSecrets.isNotEmpty()) {
+                    Column(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(c.s2).padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        (existingKeys + envSecrets.keys).distinct().forEach { k ->
+                            Text("• $k = ••••", style = TextStyle(fontFamily = DshFonts.mono, fontSize = 12.5.sp), color = c.t1)
+                        }
+                    }
+                }
+                ObField(stringResource(R.string.st_mcp_env_key), envKeyInput, { envKeyInput = it.uppercase().filter { ch -> ch.isLetterOrDigit() || ch == '_' }.take(64) }, "GITHUB_TOKEN", mono = true)
+                ObField(stringResource(R.string.st_mcp_env_val), envValInput, { envValInput = it }, "ghp_…", mono = true, secret = true, keyboard = KeyboardType.Password)
+                val envKeyClean = envKeyInput.trim()
+                KBtn(
+                    stringResource(R.string.st_mcp_env_add),
+                    {
+                        if (com.dsh.runtime.host.McpServers.validEnvKey(envKeyClean) && envValInput.isNotEmpty()) {
+                            envSecrets = envSecrets + (envKeyClean to envValInput)
+                            envKeyInput = ""
+                            envValInput = ""
+                        }
+                    },
+                    Modifier.fillMaxWidth(),
+                    kind = BtnKind.Ghost,
+                    height = 42.dp,
+                    radius = 12.dp,
+                    enabled = com.dsh.runtime.host.McpServers.validEnvKey(envKeyClean) && envValInput.isNotEmpty(),
+                )
             }
             Text(
                 error, style = body(13.sp, 18.sp), color = c.danger,
                 modifier = Modifier.padding(horizontal = 4.dp).heightIn(min = 18.dp).semantics { liveRegion = LiveRegionMode.Assertive },
             )
             KBtn(
-                stringResource(R.string.st_mcp_add_go), {
+                stringResource(if (editing != null) R.string.st_save else R.string.st_mcp_add_go), {
                     busy = true
                     scope.launch {
-                        val ok = a.mcpAdd(http, n, w, token.ifEmpty { null })
+                        val finalEnv = if (!http && com.dsh.runtime.host.McpServers.validEnvKey(envKeyInput.trim()) && envValInput.isNotEmpty()) {
+                            envSecrets + (envKeyInput.trim() to envValInput)
+                        } else {
+                            envSecrets
+                        }
+                        val ok = a.mcpSave(http, n, w, token.ifEmpty { null }, finalEnv, editing != null)
                         busy = false
-                        if (ok) { token = ""; onDone(); toast.show(added) } else toast.show(failed)
+                        if (ok) {
+                            token = ""
+                            envValInput = ""
+                            envSecrets = emptyMap()
+                            onDone()
+                            toast.show(added)
+                        } else {
+                            toast.show(failed)
+                        }
                     }
                 },
                 Modifier.fillMaxWidth(), kind = BtnKind.Primary, height = 52.dp, radius = 16.dp, fontSize = 16.sp,

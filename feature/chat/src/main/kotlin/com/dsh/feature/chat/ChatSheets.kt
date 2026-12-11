@@ -200,15 +200,29 @@ fun ColumnScope.PermissionSheetBody(current: PermissionPreset, onSelect: (Permis
     }
 }
 
-/** Лист «Пресет агента»: стандартный или творческий. */
+/** Лист «Пресет агента»: встроенные режимы и динамические субагенты из `.dsh/agents/*.md`. */
 @Composable
-fun ColumnScope.PresetSheetBody(currentId: String, onSelect: (String) -> Unit) {
+fun ColumnScope.PresetSheetBody(
+    currentId: String,
+    customPresets: List<com.dsh.core.model.AgentPresetGroupInfo> = emptyList(),
+    onSelect: (String) -> Unit,
+) {
     DshSheetTitle(stringResource(R.string.ck_preset_title))
     Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        listOf(
+        val builtins = listOf(
             Triple("standard", R.string.preset_standard_title, R.string.preset_standard_desc),
             Triple("cordis", R.string.preset_creative_title, R.string.preset_creative_desc),
-        ).forEach { (id, t, d) -> ModelRadio(stringResource(t), stringResource(d), id == currentId) { onSelect(id) } }
+        )
+        builtins.forEach { (id, t, d) -> ModelRadio(stringResource(t), stringResource(d), id == currentId) { onSelect(id) } }
+        val builtinIds = setOf("standard", "cordis", "minimal", "ptc")
+        customPresets.filter { it.id !in builtinIds && it.broken == null }.forEach { preset ->
+            ModelRadio(
+                title = preset.name.ifBlank { preset.id },
+                sub = preset.description,
+                selected = preset.id == currentId,
+                tag = preset.id,
+            ) { onSelect(preset.id) }
+        }
     }
 }
 

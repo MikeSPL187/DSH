@@ -24,6 +24,8 @@ class McpServers(private val layout: RuntimeLayout, private val registryFile: Fi
         val args: List<String> = emptyList(),
         /** Есть ли токен: заголовок `Authorization: Bearer` из ссылки [tokenRef]. */
         val hasToken: Boolean = false,
+        /** Секретные переменные окружения для stdio: имя переменной -> `credentialRef` в хранилище Host. */
+        val credentialEnv: Map<String, String> = emptyMap(),
     ) {
         /** Id записи профиля: по нему Host сообщает состояние. */
         val entryId: String get() = "mcp-$name"
@@ -69,7 +71,11 @@ class McpServers(private val layout: RuntimeLayout, private val registryFile: Fi
         require(validName(server.name)) { "bad name" }
         when (server.kind) {
             HTTP -> require(validUrl(server.url)) { "bad url" }
-            STDIO -> require(server.command.isNotBlank() && server.command.none { it.isWhitespace() }) { "bad command" }
+            STDIO -> {
+                require(server.command.isNotBlank() && server.command.none { it.isWhitespace() }) { "bad command" }
+                require(server.credentialEnv.keys.all(::validEnvKey)) { "bad env key" }
+                require(server.credentialEnv.values.all(::validCredentialRef)) { "bad env ref" }
+            }
             else -> error("bad kind")
         }
         val others = list().filter { it.name != server.name }
@@ -93,9 +99,21 @@ class McpServers(private val layout: RuntimeLayout, private val registryFile: Fi
         const val HTTP = "http"
         const val STDIO = "stdio"
         private val NAME = Regex("^[A-Za-z0-9_-]{1,32}$")
+        private val ENV_KEY = Regex("^[A-Z_][A-Z0-9_]{0,63}$")
+        private val CRED_REF = Regex("^[A-Z0-9_]{1,96}$")
 
         /** Имя сервера `dsh-mcp-client`: `[A-Za-z0-9_-]{1,32}`. */
         fun validName(name: String): Boolean = NAME.matches(name)
+
+        /** Допустимое имя переменной окружения (`API_KEY`, `GITHUB_TOKEN`). */
+        fun validEnvKey(key: String): Boolean = ENV_KEY.matches(key)
+
+        /** Допустимая ссылка на секрет в хранилище Host. */
+        fun validCredentialRef(ref: String): Boolean = CRED_REF.matches(ref)
+
+        /** Ссылка на секретную переменную окружения: `MCP_<ИМЯ>_ENV_<КЛЮЧ>`. */
+        fun envRefOf(serverName: String, envKey: String): String =
+            "MCP_" + serverName.uppercase().replace('-', '_') + "_ENV_" + envKey.uppercase()
 
         /** https-адрес или http только на этот телефон (`localhost`) — как политика сети приложения. */
         fun validUrl(url: String): Boolean = runCatching {
@@ -108,11 +126,88 @@ class McpServers(private val layout: RuntimeLayout, private val registryFile: Fi
         /** Ссылка на токен в хранилище ключей Host: `MCP_<ИМЯ>_TOKEN`, допустимая `credentialRef`. */
         fun tokenRefOf(name: String): String = "MCP_" + name.uppercase().replace('-', '_') + "_TOKEN"
 
-        /** Разбить строку команды по пробелам: первая часть — программа, остальное — аргументы (оболочки нет). */
+        /**
+         * POSIX-совместимый разбор строки команды с поддержкой одиночных `'...'`, двойных `"..."`
+         * кавычек и экранирования `\`. Незакрытые кавычки или висящий `\` отклоняются (`null`).
+         */
         fun splitCommand(line: String): Pair<String, List<String>>? {
-            val parts = line.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
-            return parts.firstOrNull()?.let { it to parts.drop(1) }
+            val s = line.trim()
+            if (s.isEmpty()) return null
+            val tokens = mutableListOf<String>()
+            val cur = StringBuilder()
+            var inToken = false
+            var quote: Char? = null
+            var i = 0
+            while (i < s.length) {
+                val ch = s[i]
+                when {
+                    quote == '\'' -> {
+                        if (ch == '\'') {
+                            quote = null
+                        } else {
+                            cur.append(ch)
+                        }
+                        i++
+                    }
+                    quote == '"' -> {
+                        if (ch == '"') {
+                            quote = null
+                            i++
+                        } else if (ch == '\\') {
+                            if (i + 1 >= s.length) return null
+                            val next = s[i + 1]
+                            if (next == '"' || next == '\\' || next == '$' || next == '`') {
+                                cur.append(next)
+                            } else {
+                                cur.append('\\').append(next)
+                            }
+                            i += 2
+                        } else {
+                            cur.append(ch)
+                            i++
+                        }
+                    }
+                    ch == '\'' || ch == '"' -> {
+                        quote = ch
+                        inToken = true
+                        i++
+                    }
+                    ch == '\\' -> {
+                        if (i + 1 >= s.length) return null
+                        cur.append(s[i + 1])
+                        inToken = true
+                        i += 2
+                    }
+                    ch.isWhitespace() -> {
+                        if (inToken) {
+                            tokens += cur.toString()
+                            cur.setLength(0)
+                            inToken = false
+                        }
+                        i++
+                    }
+                    else -> {
+                        cur.append(ch)
+                        inToken = true
+                        i++
+                    }
+                }
+            }
+            if (quote != null) return null
+            if (inToken) tokens += cur.toString()
+            val cmd = tokens.firstOrNull()?.takeIf { it.isNotBlank() && it.none { c -> c.isWhitespace() } } ?: return null
+            return cmd to tokens.drop(1)
         }
+
+        /** Собрать командную строку с POSIX-кавычками для показа и редактирования. */
+        fun formatCommand(command: String, args: List<String>): String =
+            (listOf(command) + args).joinToString(" ") { arg ->
+                if (arg.isEmpty() || arg.any { it.isWhitespace() || it == '"' || it == '\'' || it == '\\' }) {
+                    "\"" + arg.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+                } else {
+                    arg
+                }
+            }
 
         /** Строка YAML в двойных кавычках: экранирование как в JSON (YAML 1.2 его принимает). */
         private fun q(s: String) = JsonPrimitive(s).toString()
@@ -138,6 +233,13 @@ class McpServers(private val layout: RuntimeLayout, private val registryFile: Fi
                 append("        command: ").append(q(s.command)).append('\n')
                 append("        args: [").append(s.args.joinToString(", ") { q(it) }).append("]\n")
                 append("        cwd: \"/workspace\"\n")
+                if (s.credentialEnv.isNotEmpty()) {
+                    append("        credentialEnv:\n")
+                    s.credentialEnv.toSortedMap().forEach { (envKey, ref) ->
+                        append("          ").append(envKey).append(":\n")
+                        append("            ref: ").append(q(ref)).append('\n')
+                    }
+                }
             }
         }
 

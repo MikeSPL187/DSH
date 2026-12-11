@@ -308,8 +308,9 @@ fun ModernChatScreen(
     onModelSelected: (provider: String, modelId: String, name: String) -> Unit = { _, _, _ -> },
     selectedPermission: PermissionPreset = PermissionPreset.WORKSPACE_WRITE,
     agentPresetLabel: String = androidx.compose.ui.res.stringResource(com.dsh.feature.chat.R.string.chat_preset_standard_label),
-    /** id выбранного пресета (standard/cordis) — для галочки в меню. */
+    /** id выбранного пресета (standard/cordis или из `.dsh/agents/*.md`) — для галочки в меню. */
     agentPresetSelectedId: String = "standard",
+    agentPresets: List<com.dsh.core.model.AgentPresetGroupInfo> = emptyList(),
     onAgentPresetSelected: (String) -> Unit = {},
     onPermissionSelected: (PermissionPreset) -> Unit = {},
     reasoningLevel: ReasoningLevel = ReasoningLevel.FAST,
@@ -1007,7 +1008,7 @@ fun ModernChatScreen(
             body
         }
         agentPresetMenuOpen -> {
-            { PresetSheetBody(agentPresetSelectedId) { id -> agentPresetMenuOpen = false; onAgentPresetSelected(id) } }
+            { PresetSheetBody(agentPresetSelectedId, agentPresets) { id -> agentPresetMenuOpen = false; onAgentPresetSelected(id) } }
         }
         else -> null
     }
@@ -1381,14 +1382,17 @@ private fun StreamingAssistantLeaf(
  * @param presetId пресет Host (standard/cordis/minimal/ptc).
  */
 @Composable
-fun agentPresetLabel(presetId: String): String = stringResource(
-    when (presetId) {
-        "cordis" -> R.string.preset_creative_title
-        "minimal" -> R.string.preset_minimal_title
-        "ptc" -> R.string.preset_ptc_title
-        else -> R.string.preset_standard_title
-    },
-)
+fun agentPresetLabel(
+    presetId: String,
+    customPresets: List<com.dsh.core.model.AgentPresetGroupInfo> = emptyList(),
+): String = when (presetId) {
+    "standard" -> stringResource(R.string.preset_standard_title)
+    "cordis" -> stringResource(R.string.preset_creative_title)
+    "minimal" -> stringResource(R.string.preset_minimal_title)
+    "ptc" -> stringResource(R.string.preset_ptc_title)
+    else -> customPresets.firstOrNull { it.id == presetId }?.name?.takeIf { it.isNotBlank() }
+        ?: presetId.ifBlank { stringResource(R.string.preset_standard_title) }
+}
 
 
 
