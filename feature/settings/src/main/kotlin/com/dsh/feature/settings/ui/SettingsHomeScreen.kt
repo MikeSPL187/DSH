@@ -354,11 +354,14 @@ fun SettingsHomeScreen(
     initialProviderKey: String = "",
     /** Рендерер Markdown для «Вида» инструкций; null — простой текст. */
     markdown: (@Composable (String) -> Unit)? = null,
+    /** Уведомление об активной странице настроек для ленивого опроса `HostStats` и `StorageScanner`. */
+    onPageChanged: (StPage) -> Unit = {},
 ) {
     val stack = rememberSaveable(saver = androidx.compose.runtime.saveable.listSaver<PageStack<StPage>, String>(
         save = { it.entries.map { page -> page.name } },
         restore = { names -> PageStack(StPage.valueOf(names.first())).also { stack -> names.drop(1).forEach { stack.push(StPage.valueOf(it)) } } },
     )) { PageStack(StPage.Root).also { if (initialPage != StPage.Root) it.push(initialPage) } }
+    LaunchedEffect(stack.top) { onPageChanged(stack.top) }
     val editor = remember { InstructionEditor() }
     val scope = rememberCoroutineScope()
     val savedMsg = stringResource(R.string.st_inst_saved)

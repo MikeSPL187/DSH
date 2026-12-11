@@ -7,10 +7,16 @@ import com.dsh.core.model.ChatMessage
 import com.dsh.core.model.MessageRole
 import com.dsh.feature.chat.ChatAttachment
 import com.dsh.runtime.host.HostRuntimeManager
+import com.dsh.runtime.host.RuntimePhase
+import com.dsh.runtime.host.RuntimeStatus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 
 /** Сессии ещё нет: пузырь первого сообщения новой сессии. */
 internal const val PENDING_SESSION = "pending"
@@ -34,8 +40,11 @@ class ChatSender(
     private val workspaceRoot: () -> File,
     /** Точки возврата файлов открытого проекта; null — недоступны. */
     private val checkpoints: () -> com.dsh.runtime.host.FileCheckpoints? = { null },
+    /** Реактивный поток статуса Host (по умолчанию из DshApplication.hostRunner). */
+    private val hostStatusFlow: StateFlow<RuntimeStatus>? = (context.applicationContext as? DshApplication)?.hostRunner?.statusFlow,
 ) {
     private val journal = (context.applicationContext as DshApplication).chatRunJournal
+    private val activeSends = AtomicInteger(0)
 
     /**
      * «Сжать сейчас» из листа «Контекст и расход»: `/compact` прямо в `commands/execute`, мимо поля ввода —
@@ -75,18 +84,10 @@ class ChatSender(
         val prompt = if (runtimeUi.chatPlanMode) context.getString(R.string.plan_prompt_prefix) + text else text
         // Картинки уходят частью image внутри prompt (base64) — модель с
         // поддержкой изображений видит их; остальные файлы — ссылкой @.
+        // Разрешение относительных путей через File.isFile вынесено в deliver() на Dispatchers.IO.
         val images = attachments.mapNotNull { attachment ->
             val mediaType = imageTypeOf(attachment.displayName) ?: return@mapNotNull null
-            // Путь может быть от корня рабочих папок или от папки сессии
-            // (вложения копируются в <root>/<workspaceName>/attachments).
-            val relative = attachment.workspaceRelativePath
-            val file = listOf(
-                File(relative),
-                File(workspaceRoot(), relative),
-                File(File(workspaceRoot(), runtimeUi.activeWorkspaceName), relative),
-            ).firstOrNull { it.isFile } ?: File(workspaceRoot(), relative)
-            // Кодирование (и уменьшение) — в фоне, перед отправкой.
-            SavedImage(file.absolutePath, mediaType, attachment.displayName)
+            SavedImage(attachment.workspaceRelativePath, mediaType, attachment.displayName)
         }
         attachments.clear()
         dispatch(SavedPrompt(text, prompt, images, model, ui.pendingPermissionPreset.takeIf { ui.selectedSessionId == null }))
@@ -114,6 +115,7 @@ class ChatSender(
             conversationId = outgoing.conversationId.ifBlank { ui.pendingChatId },
         )
         (context.applicationContext as DshApplication).applicationScope.launch {
+            activeSends.incrementAndGet()
             runtimeUi.isSending = true
             try {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -134,7 +136,10 @@ class ChatSender(
                 kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable + kotlinx.coroutines.Dispatchers.IO) {
                     journal.update(request.id) { it.copy(status = com.dsh.core.model.RunStatus.FAILED, error = friendlySendError(error.message.orEmpty())) }
                 }
-            } finally { runtimeUi.isSending = false; submission.completion.complete(Unit) }
+            } finally {
+                if (activeSends.decrementAndGet() <= 0) runtimeUi.isSending = false
+                submission.completion.complete(Unit)
+            }
         }
     }
 
@@ -142,8 +147,14 @@ class ChatSender(
     private suspend fun deliver(outgoing: SavedPrompt, localId: String): String? {
         val connectivity = context.getSystemService(android.net.ConnectivityManager::class.java)
         val network = connectivity?.activeNetwork
-        if (network == null || connectivity.getNetworkCapabilities(network)
-                ?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) != true) {
+        val caps = network?.let { connectivity.getNetworkCapabilities(it) }
+        val hasInternet = caps?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+        val hasLanOrVpn = caps != null && (
+            caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) ||
+                caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET) ||
+                caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)
+            )
+        if (!hasUsableTransport(network != null, hasInternet, hasLanOrVpn)) {
             return com.dsh.core.model.Tr.t("No network connection. Connect and retry.", "Нет подключения к сети. Подключитесь и повторите.")
         }
         var sid = outgoing.sessionId ?: journal.sessionForConversation(outgoing.hostId, outgoing.conversationId)
@@ -160,9 +171,14 @@ class ChatSender(
             ).getOrNull()?.sessionId
             sid = createOnce()
             if (sid == null) {
-                // Host мог упасть или ещё не готов: один перезапуск и повтор.
+                // Host мог упасть или ещё не готов: один перезапуск и реактивное ожидание статуса (без слепого delay(10000)).
                 runtimeManager.start(outgoing.workspace)
-                kotlinx.coroutines.delay(10000)
+                val flow = hostStatusFlow
+                if (flow != null) {
+                    withTimeoutOrNull(HOST_RESTART_WAIT_MS) {
+                        flow.first { it.phase == RuntimePhase.RUNNING || it.phase == RuntimePhase.ERROR }
+                    }
+                }
                 sid = createOnce()
             }
             if (sid == null) return context.getString(R.string.session_create_failed)
@@ -217,13 +233,15 @@ class ChatSender(
             if (ui.pendingPermissionPreset == preset) ui.pendingPermissionPreset = null
         }
         val encodedImages = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val wsRoot = outgoing.workspace.takeIf { it.isNotBlank() }?.let(::File) ?: workspaceRoot()
             outgoing.images.map { image ->
-                require(File(image.path).isFile) { context.getString(R.string.send_attachment_missing) }
-                requireNotNull(PromptImageEncoder.encode(File(image.path), image.mediaType, image.name)) { context.getString(R.string.send_attachment_missing) }
+                val resolved = resolveAttachmentFile(image.path, wsRoot, outgoing.workspaceName)
+                require(resolved.isFile) { context.getString(R.string.send_attachment_missing) }
+                requireNotNull(PromptImageEncoder.encode(resolved, image.mediaType, image.name)) { context.getString(R.string.send_attachment_missing) }
             }
         }
         snapshotBefore(sid, outgoing.prompt)
-        return repository.sendMessage(outgoing.hostId, sid, outgoing.prompt, encodedImages)
+        return repository.sendMessage(outgoing.hostId, sid, outgoing.prompt, encodedImages, requestId = localId)
             .exceptionOrNull()?.let { friendlySendError(it.message.orEmpty(), (it as? com.dsh.core.data.HostRequestException)?.code) }
     }
 
@@ -244,6 +262,20 @@ class ChatSender(
 }
 
 private const val SNAPSHOT_WAIT_MS = 2_000L
+private const val HOST_RESTART_WAIT_MS = 10_000L
+
+/** Доступность транспорта: обычный интернет либо локальная LAN/VPN сеть (без жёсткого NET_CAPABILITY_INTERNET). */
+internal fun hasUsableTransport(
+    hasActiveNetwork: Boolean,
+    hasInternet: Boolean,
+    hasLanOrVpn: Boolean,
+): Boolean = hasActiveNetwork && (hasInternet || hasLanOrVpn)
+
+private fun resolveAttachmentFile(path: String, workspaceRoot: File, workspaceName: String): File = listOf(
+    File(path),
+    File(workspaceRoot, path),
+    File(File(workspaceRoot, workspaceName), path),
+).firstOrNull { it.isFile } ?: File(workspaceRoot, path)
 
 /** Тип картинки, которая уходит частью image внутри prompt; null — файл уходит ссылкой @. */
 private fun imageTypeOf(name: String): String? = when (name.substringAfterLast('.', "").lowercase()) {

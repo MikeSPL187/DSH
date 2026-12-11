@@ -9,10 +9,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
-/** Lossless stream accumulation; only presentation snapshots are coalesced. */
+/** Lossless stream accumulation; only presentation snapshots are coalesced (default 16 ms = 1 frame @ 60Hz / 2 frames @ 120Hz). */
 internal class StreamingTextBuffer(
     private val scope: CoroutineScope,
     private val lock: Any = Any(),
+    private val coalesceMs: Long = DEFAULT_COALESCE_MS,
 ) {
     private val text = StringBuilder()
     private val mutable = MutableStateFlow("")
@@ -26,7 +27,7 @@ internal class StreamingTextBuffer(
         if (pending == null) {
             val current = generation
             pending = scope.launch(Dispatchers.Default, start = CoroutineStart.LAZY) {
-                delay(8)
+                delay(coalesceMs)
                 synchronized(lock) {
                     if (generation == current) {
                         val snapshot = text.toString()
@@ -50,5 +51,9 @@ internal class StreamingTextBuffer(
         text.setLength(0)
         text.append(snapshot)
         mutable.value = snapshot
+    }
+
+    companion object {
+        const val DEFAULT_COALESCE_MS = 16L
     }
 }

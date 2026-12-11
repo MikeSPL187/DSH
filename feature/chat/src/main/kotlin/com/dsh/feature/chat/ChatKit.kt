@@ -446,6 +446,9 @@ fun ChatComposer(
     visualTransformation: androidx.compose.ui.text.input.VisualTransformation = androidx.compose.ui.text.input.VisualTransformation.None,
     /** Каждое увеличение ставит фокус в поле и открывает клавиатуру. */
     focusRequest: Int = 0,
+    /** Опциональное управление полным [TextFieldValue] (для курсорного `@mention` и черновиков). */
+    textFieldValue: androidx.compose.ui.text.input.TextFieldValue? = null,
+    onTextFieldValueChange: ((androidx.compose.ui.text.input.TextFieldValue) -> Unit)? = null,
 ) {
     val focus = remember { androidx.compose.ui.focus.FocusRequester() }
     val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
@@ -455,8 +458,11 @@ fun ChatComposer(
     val c = Dsh.colors
     val shape = RoundedCornerShape(28.dp)
     // Текст, подставленный снаружи (ссылка «@», голос, команда), ставит курсор в конец, а не на старое место.
-    var field by remember { androidx.compose.runtime.mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(text, androidx.compose.ui.text.TextRange(text.length))) }
-    if (field.text != text) field = androidx.compose.ui.text.input.TextFieldValue(text, androidx.compose.ui.text.TextRange(text.length))
+    var internalField by remember { androidx.compose.runtime.mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(text, androidx.compose.ui.text.TextRange(text.length))) }
+    if (textFieldValue == null && internalField.text != text) {
+        internalField = androidx.compose.ui.text.input.TextFieldValue(text, androidx.compose.ui.text.TextRange(text.length))
+    }
+    val activeField = textFieldValue ?: internalField
     Column(
         modifier.fillMaxWidth().floatShadow(shape, c.isDark).clip(shape).background(c.glass.compositeOn(c.bg))
             .border(1.dp, c.glassLine, shape).padding(6.dp),
@@ -485,8 +491,15 @@ fun ChatComposer(
             leading()
             val fieldDesc = stringResource(R.string.ck_field)
             BasicTextField(
-                value = field,
-                onValueChange = { field = it; if (it.text != text) onText(it.text) },
+                value = activeField,
+                onValueChange = { next ->
+                    if (onTextFieldValueChange != null) {
+                        onTextFieldValueChange(next)
+                    } else {
+                        internalField = next
+                        if (next.text != text) onText(next.text)
+                    }
+                },
                 visualTransformation = visualTransformation,
                 textStyle = ckBody(16.sp, 22.4.sp).copy(color = c.t1),
                 cursorBrush = SolidColor(c.accent),
@@ -497,7 +510,7 @@ fun ChatComposer(
                     .semantics { contentDescription = fieldDesc },
                 decorationBox = { inner ->
                     Box(Modifier.padding(horizontal = 6.dp, vertical = 10.dp)) {
-                        if (text.isEmpty()) Text(placeholder, style = ckBody(16.sp, 22.4.sp), color = c.t3, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (activeField.text.isEmpty()) Text(placeholder, style = ckBody(16.sp, 22.4.sp), color = c.t3, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         inner()
                     }
                 },

@@ -37,6 +37,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,12 +47,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
@@ -164,20 +168,34 @@ fun Orb(state: WorkState) {
     )
 }
 
-/** `.shimmer`: текст t2 с бегущим светлым бликом t1. */
+/** `.shimmer`: текст t2 с бегущим светлым бликом t1 (draw-phase через `graphicsLayer`, ноль рекомпозиций на кадр). */
 @Composable
 private fun ShimmerText(text: String, modifier: Modifier = Modifier) {
     val c = Dsh.colors
     val t = rememberInfiniteTransition(label = "shim")
-    val p by t.animateFloat(1f, -1f, infiniteRepeatable(tween(1800, easing = LinearEasing), RepeatMode.Restart), label = "p")
-    BoxWithConstraints(modifier) {
-        val w = constraints.maxWidth.toFloat().coerceAtLeast(1f)
-        val brush = Brush.linearGradient(
-            0f to c.t2, 0.35f to c.t2, 0.5f to c.t1, 0.65f to c.t2, 1f to c.t2,
-            start = Offset(w * 2 * p - w * 0f, 0f), end = Offset(w * 2 * p + w * 2f, 0f),
-        )
-        Text(text, style = ckBody(14.sp, 18.sp).copy(brush = brush), maxLines = 1, overflow = TextOverflow.Ellipsis)
-    }
+    val phaseState = t.animateFloat(1f, -1f, infiniteRepeatable(tween(1800, easing = LinearEasing), RepeatMode.Restart), label = "p")
+    val baseColor = c.t2
+    val highlightColor = c.t1
+    Text(
+        text = text,
+        style = ckBody(14.sp, 18.sp),
+        color = baseColor,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier
+            .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+            .drawWithContent {
+                drawContent()
+                val w = size.width.coerceAtLeast(1f)
+                val p = phaseState.value
+                val brush = Brush.linearGradient(
+                    0f to baseColor, 0.35f to baseColor, 0.5f to highlightColor, 0.65f to baseColor, 1f to baseColor,
+                    start = Offset(w * 2f * p, 0f),
+                    end = Offset(w * 2f * p + w * 2f, 0f),
+                )
+                drawRect(brush = brush, blendMode = BlendMode.SrcAtop)
+            },
+    )
 }
 
 /** Состояние шага `.step`: точка на линии слева. */
@@ -503,6 +521,7 @@ internal fun WorkBlock(
     expanded: Boolean,
     onToggle: () -> Unit,
     liveReasoning: String = "",
+    liveReasoningFlow: kotlinx.coroutines.flow.StateFlow<String>? = null,
     translate: (suspend (String) -> Result<String>)? = null,
     onOpenDetail: (ToolDetailData) -> Unit = {},
     askContent: @Composable (ToolMsg) -> Unit = {},
@@ -581,7 +600,9 @@ internal fun WorkBlock(
                     }
                 }
             }
-            if (!done && liveReasoning.isNotBlank()) steps += StepState.Running to { ReasoningStep(liveReasoning, null) }
+            if (!done && (liveReasoningFlow != null || liveReasoning.isNotBlank())) {
+                steps += StepState.Running to { StreamingReasoningLeaf(liveReasoningFlow, liveReasoning) }
+            }
             if (approval != null && !done) steps += if (approval.tier == ApprovalTier.DESTRUCTIVE) {
                 StepState.Danger to { DangerAskCard(approval, dangerInfo, onOpenDanger) }
             } else {
@@ -589,6 +610,18 @@ internal fun WorkBlock(
             }
             if (steps.isNotEmpty()) Steps(steps)
         }
+    }
+}
+
+/** Листовой компонент живых рассуждений: собирает [flow] локально без рекомпозиции всей ленты. */
+@Composable
+private fun StreamingReasoningLeaf(
+    flow: kotlinx.coroutines.flow.StateFlow<String>?,
+    fallback: String,
+) {
+    val text = if (flow != null) flow.collectAsState().value else fallback
+    if (text.isNotBlank()) {
+        ReasoningStep(text, null)
     }
 }
 

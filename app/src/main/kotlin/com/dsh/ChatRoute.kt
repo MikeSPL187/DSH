@@ -74,8 +74,6 @@ internal fun ChatRoute(d: ChatDeps) {
     val hostId = ui.activeHostId
     val sessionId = ui.selectedSessionId
 
-    val streamingText by repository.streamingTextFlow.collectAsState()
-    val streamingReasoning by repository.streamingReasoningFlow.collectAsState()
     val todos by repository.todosFlow.collectAsState()
     val goal by repository.goalFlow.collectAsState()
     val deliverables by repository.deliverablesFlow.collectAsState()
@@ -154,14 +152,15 @@ internal fun ChatRoute(d: ChatDeps) {
         onOpenTerminal = d.onOpenTerminal,
         approval = d.approval,
         defaultModelId = d.catalog.defaultModel.ifBlank { null },
+        sessionId = sessionId,
         sessionTitle = d.sessions.find { it.sessionId == sessionId }?.title,
         messages = d.messages,
-        streamingText = streamingText,
-        streamingReasoning = streamingReasoning,
+        streamingTextFlow = repository.streamingTextFlow,
+        streamingReasoningFlow = repository.streamingReasoningFlow,
         hostCommands = hostCommands,
         skills = hostSkills,
         loadSkills = { ui.selectedSessionId?.let { repository.commands.listSkills(hostId, it) }.orEmpty() },
-        onRefreshSkills = { withSession { runCatching { repository.commands.refreshHostSkills(hostId, it) } } },
+        onRefreshSkills = { withSession { com.dsh.core.model.runSuspendCatching { repository.commands.refreshHostSkills(hostId, it) } } },
         todos = todos,
         goal = goal,
         onGoalAction = { action, text ->

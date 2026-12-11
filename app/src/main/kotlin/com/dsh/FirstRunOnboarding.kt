@@ -11,6 +11,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
+import com.dsh.core.protocol.optString
+import com.dsh.core.protocol.parseHostJson
 import com.dsh.feature.runtime.KeyCheck
 import com.dsh.feature.runtime.LinuxInstall
 import com.dsh.feature.runtime.OnboardingKey
@@ -23,7 +25,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
 /**
@@ -67,10 +68,19 @@ internal fun FirstRunOnboarding(
         }
     }
 
-    val language = remember {
-        AppLanguage.selection(context).takeIf { it != "system" }
-            ?: java.util.Locale.getDefault().language.takeIf { it in setOf("ru", "en") }
-            ?: "en"
+    var language by remember {
+        mutableStateOf(java.util.Locale.getDefault().language.takeIf { it in setOf("ru", "en") } ?: "en")
+    }
+    var usesPrivateWorkspace by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        val (savedLang, isPrivate) = withContext(Dispatchers.IO) {
+            val lang = AppLanguage.selection(context).takeIf { it != "system" }
+                ?: java.util.Locale.getDefault().language.takeIf { it in setOf("ru", "en") }
+                ?: "en"
+            lang to StorageAccess.usesPrivateWorkspace(context)
+        }
+        language = savedLang
+        usesPrivateWorkspace = isPrivate
     }
 
     // «Восстановить из резервной копии»: та же копия, что делают Настройки (без ключей).
@@ -102,10 +112,10 @@ internal fun FirstRunOnboarding(
                 restorePlan = null
                 restoring = true
                 scope.launch {
-                    val wasRunning = runCatching { runtimeManager.getStatus().phase == com.dsh.runtime.host.RuntimePhase.RUNNING }.getOrDefault(false)
-                    if (wasRunning) runCatching { runtimeManager.stop() }
+                    val wasRunning = com.dsh.core.model.runSuspendCatching { runtimeManager.getStatus().phase == com.dsh.runtime.host.RuntimePhase.RUNNING }.getOrDefault(false)
+                    if (wasRunning) com.dsh.core.model.runSuspendCatching { runtimeManager.stop() }
                     val r = backup.applyRestore(plan)
-                    if (wasRunning) withContext(Dispatchers.IO) { runCatching { runtimeManager.start(activeWorkspace.absolutePath) } }
+                    if (wasRunning) withContext(Dispatchers.IO) { com.dsh.core.model.runSuspendCatching { runtimeManager.start(activeWorkspace.absolutePath) } }
                     restoring = false
                     toast.show(
                         r.fold(
@@ -122,7 +132,7 @@ internal fun FirstRunOnboarding(
     OnboardingScreen(
         onRestoreBackup = if (backup != null) ({ restoreLauncher.launch(arrayOf("application/zip", "application/octet-stream")) }) else null,
         install = install,
-        sharedAccessGranted = ui.hasAllFilesAccess && !StorageAccess.usesPrivateWorkspace(context),
+        sharedAccessGranted = ui.hasAllFilesAccess && !usesPrivateWorkspace,
         checkKey = { provider, baseUrl, key -> checkApiKey(provider, baseUrl, key) },
         onWhereKey = {
             runCatching {
@@ -133,9 +143,12 @@ internal fun FirstRunOnboarding(
             }
         },
         onChoosePrivate = {
-            if (!StorageAccess.usesPrivateWorkspace(context)) {
-                StorageAccess.choosePrivateWorkspace(context)
-                onWorkspaceChosen()
+            if (!usesPrivateWorkspace) {
+                usesPrivateWorkspace = true
+                scope.launch(Dispatchers.IO) {
+                    StorageAccess.choosePrivateWorkspace(context)
+                    withContext(Dispatchers.Main) { onWorkspaceChosen() }
+                }
             }
             ui.hasAllFilesAccess = true
         },
@@ -148,7 +161,7 @@ internal fun FirstRunOnboarding(
                 runtimeUi.hostStartupDetail = null
                 runtimeUi.hostRetryKey += 1
                 scope.launch {
-                    withContext(Dispatchers.IO) { runCatching { runtimeManager.start(activeWorkspace.absolutePath) } }
+                    withContext(Dispatchers.IO) { com.dsh.core.model.runSuspendCatching { runtimeManager.start(activeWorkspace.absolutePath) } }
                 }
             }
         },
@@ -245,8 +258,9 @@ private fun rememberLinuxInstall(runtimeUi: AppRuntimeUiState): LinuxInstall {
         stageStart = stage to System.currentTimeMillis()
         stageStartProgress = progress
     }
-    LaunchedEffect(Unit) {
-        while (true) {
+    val installDone = rootfsDone && hostDone
+    LaunchedEffect(installDone, error) {
+        while (!installDone && error == null) {
             kotlinx.coroutines.delay(1000)
             now = System.currentTimeMillis()
         }
@@ -291,6 +305,9 @@ internal val keyClient: OkHttpClient by lazy {
  */
 internal suspend fun checkApiKey(provider: OnboardingProvider, baseUrl: String, key: String): KeyCheck =
     withContext(Dispatchers.IO) {
+        if (com.dsh.feature.settings.logic.ProviderCatalog.isSubscriptionToken(key)) {
+            return@withContext KeyCheck.Subscription
+        }
         val url = when (provider) {
             OnboardingProvider.DEEPSEEK -> "https://api.deepseek.com/user/balance"
             OnboardingProvider.CUSTOM -> baseUrl.trimEnd('/') + "/models"
@@ -321,10 +338,16 @@ internal suspend fun checkApiKey(provider: OnboardingProvider, baseUrl: String, 
 /** `balance_infos[0]` → «12,40 $» / «85,00 ¥» в формате текущего языка. */
 internal fun parseBalance(body: String): String? = com.dsh.core.model.parseDeepSeekBalance(body)?.formatted()
 
-/** Список моделей OpenAI-совместимого `/models`. */
+private val onboardingModelsJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+
+/** Список моделей OpenAI-совместимого `/models` через `parseHostJson` + `optString`. */
 internal fun parseModels(body: String): List<String> = runCatching {
-    val data = JSONObject(body).getJSONArray("data")
-    (0 until data.length()).mapNotNull { data.getJSONObject(it).optString("id").takeIf { id -> id.isNotBlank() } }
+    val root = onboardingModelsJson.parseHostJson(body) as? kotlinx.serialization.json.JsonObject
+        ?: return@runCatching emptyList()
+    val data = root["data"] as? kotlinx.serialization.json.JsonArray ?: return@runCatching emptyList()
+    data.mapNotNull { el ->
+        (el as? kotlinx.serialization.json.JsonObject)?.optString("id")?.takeIf { it.isNotBlank() }
+    }
 }.getOrDefault(emptyList())
 
 /** Записывает ключ в Host тем же путём, что «Настройки → Модели», и обновляет каталог моделей. */

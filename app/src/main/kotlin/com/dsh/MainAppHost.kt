@@ -116,12 +116,8 @@ fun MainAppHost(
         }
     }
     // Доступ ко всем файлам выдаётся при первом запуске; рабочие папки — в общих Documents.
-    val activeWorkspace = remember(workspaceChoiceKey) {
-        externalWorkspaceDir.mkdirs()
-        migrateDefaultWorkspace(externalWorkspaceDir, java.io.File(context.filesDir, HOST_SESSIONS_DIR))
-        java.io.File(externalWorkspaceDir, DEFAULT_WORKSPACE_DIR_NAME).mkdirs()
-        externalWorkspaceDir
-    }
+    // Нулевой дисковый I/O в remember: создание каталогов и миграция идут на Dispatchers.IO.
+    val activeWorkspace = remember(workspaceChoiceKey) { externalWorkspaceDir }
 
     val ui = rememberAppUiState(
         initialSettings = persistedSettings,
@@ -129,20 +125,31 @@ fun MainAppHost(
         initialAllFilesAccess = StorageAccess.hasAccess(context),
     )
     LaunchedEffect(workspaceChoiceKey) { if (workspaceChoiceKey > 0) ui.filesDir = activeWorkspace }
-    LaunchedEffect(ui.hasAllFilesAccess, storageAccessTick) {
-        ui.hasAllFilesAccess = StorageAccess.hasAccess(context)
-        while (!ui.hasAllFilesAccess) {
-            kotlinx.coroutines.delay(1000)
-            ui.hasAllFilesAccess = StorageAccess.hasAccess(context)
+    // Обновляем статус доступа к файлам по ON_RESUME и после legacy-запроса (без 1-секундного поллинга).
+    val appLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    androidx.compose.runtime.DisposableEffect(appLifecycle) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                ui.hasAllFilesAccess = StorageAccess.hasAccess(context)
+            }
         }
+        appLifecycle.addObserver(observer)
+        onDispose { appLifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(storageAccessTick) {
+        ui.hasAllFilesAccess = StorageAccess.hasAccess(context)
     }
 
-    // Host прогревается сразу, параллельно с первым запуском и входом, а не по первому действию.
-    LaunchedEffect(Unit) {
-        // При первой установке — после подготовки Linux; дальше Host стартует при каждом открытии.
-        if (java.io.File(context.filesDir, "rootfs/etc/os-release").exists()) {
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                runCatching { runtimeManager.warmUp(activeWorkspace.absolutePath) }
+    // Подготовка рабочей папки и прогрев Host выполняются на Dispatchers.IO.
+    LaunchedEffect(activeWorkspace) {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                activeWorkspace.mkdirs()
+                migrateDefaultWorkspace(activeWorkspace, java.io.File(context.filesDir, HOST_SESSIONS_DIR))
+                java.io.File(activeWorkspace, DEFAULT_WORKSPACE_DIR_NAME).mkdirs()
+            }
+            if (java.io.File(context.filesDir, "rootfs/etc/os-release").exists()) {
+                runSuspendCatching { runtimeManager.warmUp(activeWorkspace.absolutePath) }
             }
         }
     }
@@ -278,12 +285,20 @@ fun MainAppHost(
     val hostModelNames = remember(hostModels) { hostModels.map { it.name } }
     val hostModelIdByName = remember(hostModels) { hostModels.associate { it.name to it.id } }
 
-    // Host стартует не сразу (proot, DSH): до ответа каталога меню моделей берёт кэш.
-    val cachedModels = remember { ModelCatalogCacheState(readCachedModelCatalog(context)) }
+    // Host стартует не сразу (proot, DSH): до ответа каталога меню моделей берёт кэш (читается на Dispatchers.IO).
+    val cachedModels = remember { ModelCatalogCacheState() }
+    LaunchedEffect(Unit) {
+        val loaded = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            readCachedModelCatalog(context)
+        }
+        cachedModels.applyIfEmpty(loaded)
+    }
     LaunchedEffect(catalogInfo.groups) {
         if (catalogInfo.groups.isNotEmpty()) {
             cachedModels.groups = catalogInfo.groups
-            writeCachedModelGroups(context, catalogInfo.groups)
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                writeCachedModelGroups(context, catalogInfo.groups)
+            }
         }
     }
     // Каталог обновляется по событиям Host (`$events`: llm/adapters-updated,
@@ -293,7 +308,9 @@ fun MainAppHost(
         if (hostModels.isNotEmpty()) {
             cachedModels.names = hostModels.map { it.name }
             cachedModels.ids = hostModels.map { it.id }
-            writeCachedModelNames(context, cachedModels.names, cachedModels.ids)
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                writeCachedModelNames(context, cachedModels.names, cachedModels.ids)
+            }
         }
     }
 

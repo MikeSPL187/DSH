@@ -16,11 +16,20 @@ data class CachedModelCatalog(
 )
 
 /** Наблюдаемое состояние кэша каталога моделей; чтение и запись — только здесь. */
-class ModelCatalogCacheState(initial: CachedModelCatalog) {
+class ModelCatalogCacheState(initial: CachedModelCatalog = emptyCachedModelCatalog()) {
     var groups by mutableStateOf(initial.groups)
     var names by mutableStateOf(initial.names)
     var ids by mutableStateOf(initial.ids)
+
+    fun applyIfEmpty(loaded: CachedModelCatalog) {
+        if (groups.isEmpty() && loaded.groups.isNotEmpty()) groups = loaded.groups
+        if (names.isEmpty() && loaded.names.isNotEmpty()) names = loaded.names
+        if (ids.isEmpty() && loaded.ids.isNotEmpty()) ids = loaded.ids
+    }
 }
+
+fun emptyCachedModelCatalog(): CachedModelCatalog =
+    CachedModelCatalog(emptyList(), emptyList(), emptyList())
 
 private const val PREFS = "dsh_model_catalog_cache"
 
