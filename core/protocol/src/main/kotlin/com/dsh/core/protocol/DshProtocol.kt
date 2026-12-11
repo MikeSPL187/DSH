@@ -76,8 +76,8 @@ sealed interface RemoteEvent {
 
     @Serializable
     data class SessionUpdated(val session: SessionInfo) : RemoteEvent
-    data class SessionRunning(val sessionId: String, val running: Boolean, val seq: Long = 0, val at: Long = 0) : RemoteEvent
-    data class TurnCompleted(val sessionId: String, val state: com.dsh.core.model.RunState) : RemoteEvent
+    data class SessionRunning(val sessionId: String, val running: Boolean, val seq: Long = 0, val at: Long = 0, val requestId: String? = null) : RemoteEvent
+    data class TurnCompleted(val sessionId: String, val state: com.dsh.core.model.RunState, val requestId: String? = null) : RemoteEvent
     data class SessionCatalog(val running: Set<String>) : RemoteEvent
     data class SessionSnapshot(val sessionId: String) : RemoteEvent
     data class UsageReported(val sessionId: String, val seq: Long, val at: Long, val data: kotlinx.serialization.json.JsonObject) : RemoteEvent
@@ -390,6 +390,7 @@ interface SessionsApi {
         sessionId: String,
         text: String,
         images: List<PromptImagePart> = emptyList(),
+        requestId: String = java.util.UUID.randomUUID().toString(),
     ): RemoteResult<ChatMessage>
 
     fun subscribeEvents(hostId: String): Flow<RemoteEvent>

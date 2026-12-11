@@ -66,6 +66,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -90,12 +91,15 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.ui.text.TextStyle
@@ -113,6 +117,9 @@ import com.dsh.core.designsystem.DshFonts
 import com.dsh.core.designsystem.DshGlyphs
 import com.dsh.core.designsystem.DshMotion
 import com.dsh.core.designsystem.DshSwitch
+import com.dsh.core.designsystem.SheetGrabHandle
+import com.dsh.core.designsystem.dshHideBehindOverlay
+import com.dsh.core.designsystem.rememberSheetDismissNestedScroll
 import com.dsh.core.designsystem.pressScale
 import kotlinx.coroutines.delay
 
@@ -174,6 +181,7 @@ fun <T : Any> DshStackScreen(
     Box(modifier.fillMaxSize().background(if (under > 0f) Color.Black else Dsh.colors.bg)) {
         Column(
             Modifier.fillMaxSize()
+                .dshHideBehindOverlay(sheetOpen)
                 .graphicsLayer {
                     val sc = 1f - 0.06f * under
                     scaleX = sc; scaleY = sc
@@ -648,9 +656,12 @@ fun Opts(options: List<String>, selected: Int, onSelect: (Int) -> Unit, modifier
 /** Сегменты `.segm` с бегунком, который переезжает пружиной. */
 @Composable
 fun Segm(options: List<String>, selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier, fontSize: TextUnit = 14.sp) {
+    if (options.isEmpty()) return
+    val count = options.size.coerceAtLeast(1)
+    val clampedSelected = selected.coerceIn(0, count - 1)
     BoxWithConstraints(modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Dsh.colors.s2).padding(3.dp)) {
-        val w = maxWidth / options.size
-        val x by animateDpAsState(w * selected.coerceAtLeast(0), DshMotion.snappy(), label = "seg")
+        val w = maxWidth / count
+        val x by animateDpAsState(w * clampedSelected, DshMotion.snappy(), label = "seg")
         Box(Modifier.offset(x = x).width(w).height(40.dp).shadow(2.dp, RoundedCornerShape(11.dp)).clip(RoundedCornerShape(11.dp)).background(Dsh.colors.s1))
         Row(Modifier.fillMaxWidth().selectableGroup()) {
             options.forEachIndexed { i, label ->
@@ -863,10 +874,17 @@ fun ToastHost(state: ToastState, modifier: Modifier = Modifier) {
 @Composable
 fun KSheet(visible: Boolean, onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     if (visible) BackHandler(onBack = onDismiss)
+    val drag = remember { Animatable(0f) }
+    val scrollState = rememberScrollState()
+    val scope = rememberCoroutineScope()
+    var height by remember { mutableIntStateOf(1) }
+    val nested = rememberSheetDismissNestedScroll(scrollState, drag, { height }, onDismiss, scope)
+    LaunchedEffect(visible) { if (visible) drag.snapTo(0f) }
     Box(Modifier.fillMaxSize()) {
         AnimatedVisibility(visible, enter = fadeIn(DshMotion.smooth()), exit = fadeOut(DshMotion.smooth())) {
             Box(
                 Modifier.fillMaxSize().background(Dsh.colors.scrim)
+                    .clearAndSetSemantics { }
                     .clickable(remember { MutableInteractionSource() }, indication = null, onClick = onDismiss),
             )
         }
@@ -881,14 +899,18 @@ fun KSheet(visible: Boolean, onDismiss: () -> Unit, content: @Composable ColumnS
                     .navigationBarsPadding()
                     .padding(8.dp)
                     .fillMaxWidth()
+                    .onSizeChanged { height = it.height }
+                    .graphicsLayer { translationY = drag.value }
                     .shadow(24.dp, RoundedCornerShape(34.dp))
                     .clip(RoundedCornerShape(34.dp))
                     .background(Dsh.colors.s1)
+                    .semantics { isTraversalGroup = true }
                     .clickable(remember { MutableInteractionSource() }, indication = null) {}
-                    .verticalScroll(rememberScrollState())
-                    .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 18.dp),
+                    .nestedScroll(nested)
+                    .verticalScroll(scrollState)
+                    .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 18.dp),
             ) {
-                Box(Modifier.padding(top = 4.dp, bottom = 12.dp).size(38.dp, 5.dp).clip(CircleShape).background(Dsh.colors.s3).align(Alignment.CenterHorizontally))
+                SheetGrabHandle(drag, { height }, onDismiss, scope, Modifier.padding(bottom = 4.dp))
                 content()
             }
         }

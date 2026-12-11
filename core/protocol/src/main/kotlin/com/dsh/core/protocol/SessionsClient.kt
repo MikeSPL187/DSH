@@ -430,8 +430,9 @@ internal class SessionsClient(private val conn: HostConnection) : SessionsApi {
         sessionId: String,
         text: String,
         images: List<PromptImagePart>,
+        requestId: String,
     ): RemoteResult<ChatMessage> = withContext(Dispatchers.IO) {
-        val requestId = UUID.randomUUID().toString()
+        val effectiveRequestId = requestId.ifBlank { UUID.randomUUID().toString() }
         val payload = buildJsonObject {
             put("type", "client-request")
             put("rpcId", UUID.randomUUID().toString())
@@ -439,7 +440,7 @@ internal class SessionsClient(private val conn: HostConnection) : SessionsApi {
             put("payload", buildJsonObject {
                 put("args", buildJsonObject {
                     put("request", buildJsonObject {
-                        put("requestId", requestId)
+                        put("requestId", effectiveRequestId)
                         put("sessionId", sessionId)
                         put("mode", "queue")
                         put("content", buildJsonArray {
@@ -832,10 +833,14 @@ internal class SessionsClient(private val conn: HostConnection) : SessionsApi {
                 eventBus.tryEmit(RemoteEvent.ChangesAnnounced(sessionId, seq, turn))
             }
 
-            "turn/start" -> eventBus.tryEmit(RemoteEvent.SessionRunning(sessionId, true, seq, event.optLong("time") ?: 0L))
+            "turn/start" -> {
+                val reqId = data.optString("requestId") ?: event.optString("requestId")
+                eventBus.tryEmit(RemoteEvent.SessionRunning(sessionId, true, seq, event.optLong("time") ?: 0L, reqId))
+            }
 
             "turn/end" -> {
-                eventBus.tryEmit(RemoteEvent.SessionRunning(sessionId, false, seq, event.optLong("time") ?: 0L))
+                val reqId = data.optString("requestId") ?: event.optString("requestId")
+                eventBus.tryEmit(RemoteEvent.SessionRunning(sessionId, false, seq, event.optLong("time") ?: 0L, reqId))
                 val reason = data["reason"] as? JsonObject
                 val error = reason?.get("error") as? JsonObject
                 val message = error?.optString("message")
@@ -852,6 +857,7 @@ internal class SessionsClient(private val conn: HostConnection) : SessionsApi {
                     RemoteEvent.TurnCompleted(
                         sessionId,
                         RunState(status, seq, event.optLong("time") ?: 0L, code, message?.let { friendlyRunError(code, it) }),
+                        reqId,
                     ),
                 )
                 if (!message.isNullOrBlank()) {

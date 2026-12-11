@@ -10,7 +10,9 @@
     <string name="tm_add_toast">Новая вкладка %1$s</string>
     <string name="tm_placeholder">Команда или help</string>
     <string name="tm_placeholder_ro">Только просмотр</string>
+    <string name="tm_placeholder_secret">Пароль (скрыт)</string>
     <string name="tm_input">Команда</string>
+    <string name="tm_input_secret">Пароль</string>
     <string name="tm_run">Выполнить</string>
     <string name="tm_send">Отправить программе</string>
     <string name="tm_stop">Остановить (Ctrl+C)</string>

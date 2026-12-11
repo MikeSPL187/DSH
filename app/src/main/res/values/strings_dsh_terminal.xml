@@ -10,7 +10,9 @@
     <string name="tm_add_toast">New %1$s tab</string>
     <string name="tm_placeholder">Command or help</string>
     <string name="tm_placeholder_ro">View only</string>
+    <string name="tm_placeholder_secret">Password (hidden)</string>
     <string name="tm_input">Command</string>
+    <string name="tm_input_secret">Password</string>
     <string name="tm_run">Run</string>
     <string name="tm_send">Send to program</string>
     <string name="tm_stop">Stop (Ctrl+C)</string>

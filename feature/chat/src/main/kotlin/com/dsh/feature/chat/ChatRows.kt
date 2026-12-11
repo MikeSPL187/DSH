@@ -104,9 +104,10 @@ internal fun buildChatRows(messages: List<ChatMessage>, isThinking: Boolean): Li
     var index = 0
     while (index < messages.size) {
         val user = messages[index].takeIf { it.role == MessageRole.USER }
-        var end = index + 1
+        val turnStart = if (user != null) index + 1 else index
+        var end = turnStart
         while (end < messages.size && messages[end].role != MessageRole.USER) end++
-        val turn = messages.subList(index + 1, end)
+        val turn = messages.subList(turnStart, end)
         val running = turn.any { parseTool(it)?.status == "running" }
         val answered = turn.any { it.role == MessageRole.ASSISTANT && it.visibleText().isNotBlank() }
         val closed = user != null && (end < messages.size || (!isThinking && (answered || !running)))

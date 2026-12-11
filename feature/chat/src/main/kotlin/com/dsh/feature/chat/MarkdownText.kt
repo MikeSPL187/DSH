@@ -58,14 +58,52 @@ private fun bodyTextStyle(): TextStyle {
     return ckBody(size.sp, (size * 1.6f).sp)
 }
 
+/** Потокобезопасный LRU-кэш разбора блоков Markdown (работает и в чистых JVM-тестах без Robolectric). */
+internal object MarkdownParseCache {
+    private const val MAX_ENTRIES = 128
+    private const val MAX_CACHED_TEXT_CHARS = 65_536
+    private val lock = Any()
+    private val map = object : LinkedHashMap<String, List<MarkdownBlock>>(MAX_ENTRIES + 1, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<MarkdownBlock>>?): Boolean =
+            size > MAX_ENTRIES
+    }
+
+    fun get(text: String): List<MarkdownBlock>? {
+        if (text.length > MAX_CACHED_TEXT_CHARS) return null
+        return synchronized(lock) { map[text] }
+    }
+
+    fun put(text: String, blocks: List<MarkdownBlock>) {
+        if (text.length > MAX_CACHED_TEXT_CHARS) return
+        synchronized(lock) { map[text] = blocks }
+    }
+
+    fun clear() = synchronized(lock) { map.clear() }
+}
+
 /** Ответ агента в Markdown: абзацы, заголовки, списки, задачи, цитаты, таблицы и блоки кода. */
 @Composable
 fun MarkdownMessageText(text: String, color: Color = com.dsh.core.designsystem.Dsh.colors.t1) {
     val c = com.dsh.core.designsystem.Dsh.colors
-    val blocks by produceState(emptyList<MarkdownBlock>(), text) {
+    val initialBlocks = remember(text) {
+        MarkdownParseCache.get(text) ?: if (text.length <= 2048) {
+            parseMarkdownBlocks(text).also { MarkdownParseCache.put(text, it) }
+        } else {
+            null
+        }
+    }
+    val blocks by produceState(initialValue = initialBlocks ?: emptyList(), text) {
+        if (initialBlocks != null) {
+            value = initialBlocks
+            return@produceState
+        }
         value = withContext(Dispatchers.Default) {
             android.os.Trace.beginSection("DSH.Markdown.parse")
-            try { parseMarkdownBlocks(text) } finally { android.os.Trace.endSection() }
+            try {
+                parseMarkdownBlocks(text).also { MarkdownParseCache.put(text, it) }
+            } finally {
+                android.os.Trace.endSection()
+            }
         }
     }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -247,8 +285,45 @@ private fun ChecklistBox(checked: Boolean) {
 private val headingRegex = Regex("^(#{1,6})\\s+(.*)$")
 private val listRegex = Regex("^(\\s*)([-*+]|\\d+[.)])\\s+(.*)$")
 private val taskRegex = Regex("^\\[([ xX])]\\s+(.*)$")
-private val tableSeparatorRegex = Regex("^\\|?\\s*:?-{2,}:?\\s*(\\|\\s*:?-{2,}:?\\s*)*\\|?$")
-private val fenceRegex = Regex("^\\s*```(.*)$")
+private val tableSeparatorRegex = Regex("^\\|?\\s*:?-{2,}:?\\s*(\\|\\s*:?-{2,}:?\\s*)+\\|?$")
+private val singleColTableSeparatorRegex = Regex("^\\|\\s*:?-{2,}:?\\s*\\|$")
+private val fenceOpenRegex = Regex("^\\s*(`{3,}|~{3,})(.*)$")
+
+private fun isTableSeparator(line: String): Boolean {
+    val t = line.trim()
+    return tableSeparatorRegex.matches(t) || singleColTableSeparatorRegex.matches(t)
+}
+
+/** Разделить строку таблицы GFM по неэкранированным `|`, сохраняя `\|` внутри ячейки. */
+internal fun splitTableCells(line: String): List<String> {
+    var s = line.trim()
+    if (s.startsWith("|")) s = s.substring(1)
+    if (s.endsWith("|") && !s.endsWith("\\|")) s = s.dropLast(1)
+    val cells = mutableListOf<String>()
+    val cur = StringBuilder()
+    var i = 0
+    while (i < s.length) {
+        if (s[i] == '\\' && i + 1 < s.length && s[i + 1] == '|') {
+            cur.append('|')
+            i += 2
+        } else if (s[i] == '|') {
+            cells += cur.toString().trim()
+            cur.setLength(0)
+            i += 1
+        } else {
+            cur.append(s[i])
+            i += 1
+        }
+    }
+    cells += cur.toString().trim()
+    return cells
+}
+
+private fun isTableHeaderCandidate(line: String, nextLine: String): Boolean {
+    val t = line.trim()
+    if (!t.contains('|')) return false
+    return isTableSeparator(nextLine)
+}
 
 /** Разбить Markdown на блоки; незнакомое — абзацем, чтобы текст не пропал. */
 internal fun parseMarkdownBlocks(text: String): List<MarkdownBlock> {
@@ -266,17 +341,24 @@ internal fun parseMarkdownBlocks(text: String): List<MarkdownBlock> {
     while (index < lines.size) {
         val line = lines[index]
         val trimmed = line.trim()
-        val fence = fenceRegex.find(line)
+        val fence = fenceOpenRegex.find(line)
         when {
             fence != null -> {
                 flushParagraph()
+                val marker = fence.groupValues[1]
+                val fenceChar = marker[0]
+                val fenceLen = marker.length
+                val info = fence.groupValues[2].trim().substringBefore(' ').lowercase()
                 val code = StringBuilder()
                 index += 1
-                while (index < lines.size && !lines[index].trim().startsWith("```")) {
+                while (index < lines.size) {
+                    val candidate = lines[index].trim()
+                    val isClosing = candidate.length >= fenceLen && candidate.all { it == fenceChar }
+                    if (isClosing) break
                     code.appendLine(lines[index])
                     index += 1
                 }
-                blocks += MarkdownBlock.Code(code.toString().trimEnd(), fence.groupValues[1].trim().substringBefore(' ').lowercase())
+                blocks += MarkdownBlock.Code(code.toString().trimEnd(), info)
             }
             headingRegex.matches(trimmed) -> {
                 flushParagraph()
@@ -288,20 +370,32 @@ internal fun parseMarkdownBlocks(text: String): List<MarkdownBlock> {
             }
             trimmed.startsWith(">") -> {
                 flushParagraph()
-                blocks += MarkdownBlock.Quote(trimmed.removePrefix(">").trim())
+                val quoteLines = mutableListOf<String>()
+                while (index < lines.size && lines[index].trim().startsWith(">")) {
+                    quoteLines += lines[index].trim().removePrefix(">").trimStart()
+                    index += 1
+                }
+                blocks += MarkdownBlock.Quote(quoteLines.joinToString("\n").trim())
+                continue
             }
-            trimmed.startsWith("|") && index + 1 < lines.size &&
-                tableSeparatorRegex.matches(lines[index + 1].trim()) -> {
+            index + 1 < lines.size && isTableHeaderCandidate(line, lines[index + 1]) -> {
                 flushParagraph()
-                val rows = mutableListOf<List<String>>()
-                while (index < lines.size && lines[index].trim().startsWith("|")) {
-                    val cells = lines[index].trim().trim('|').split("|").map { it.trim() }
-                    if (!tableSeparatorRegex.matches(lines[index].trim())) {
-                        rows += cells
+                val rawRows = mutableListOf<List<String>>()
+                rawRows += splitTableCells(line)
+                index += 2 // пропускаем строку-разделитель
+                while (index < lines.size) {
+                    val rowLine = lines[index].trim()
+                    if (rowLine.isEmpty() || !rowLine.contains('|')) break
+                    if (!isTableSeparator(rowLine)) {
+                        rawRows += splitTableCells(rowLine)
                     }
                     index += 1
                 }
-                blocks += MarkdownBlock.Table(rows)
+                val maxCols = rawRows.maxOfOrNull { it.size } ?: 0
+                val normalized = rawRows.map { row ->
+                    if (row.size >= maxCols) row else row + List(maxCols - row.size) { "" }
+                }
+                blocks += MarkdownBlock.Table(normalized)
                 continue
             }
             listRegex.matches(line) -> {
@@ -346,9 +440,18 @@ private val inlineRegex = Regex(
     "(\\$\\$[^$]*\\$\\$|\\\\\\([^\\n]*?\\\\\\)|\\\\\\[[^\\n]*?\\\\\\]|\\$[^$\\n]+\\$)" +
         "|\\*\\*([^*]+)\\*\\*" +
         "|`([^`]+)`" +
-        "|\\[([^\\]]+)]\\(([^)\\s]+)\\)" +
-        "|(?<!\\*)\\*([^*]+)\\*(?!\\*)",
+        "|\\[([^\\]]+)]\\(((?:[^()\\s]|\\([^()\\s]*\\))+)\\)" +
+        "|(?<!\\*)\\*([^*]+)\\*(?!\\*)" +
+        "|(https?://[^\\s<>\"'`\\]\\(\\)]+(?:\\([^\\s<>\"'`\\(\\)]*\\)[^\\s<>\"'`\\]\\(\\)]*)*)",
 )
+
+private fun trimTrailingUrlPunctuation(raw: String): Pair<String, String> {
+    var end = raw.length
+    while (end > 0 && raw[end - 1] in charArrayOf('.', ',', ';', ':', '!', '?')) {
+        end--
+    }
+    return raw.substring(0, end) to raw.substring(end)
+}
 
 /** Строчные стили: жирный, код, ссылка, курсив. Разбор запоминается по тексту и цветам. */
 @Composable
@@ -361,8 +464,8 @@ private fun inlineMarkdown(source: String, color: Color): AnnotatedString {
 }
 
 /**
- * Разбор строчной разметки. Ссылка `[текст](url)` (G-31) нажимается, только если это http(s), и рядом виден
- * домен — куда ведёт ссылка, видно до нажатия; другие схемы (`javascript:`, `intent:`, `file:`) — просто текст.
+ * Разбор строчной разметки. Ссылка `[текст](url)` и автоссылка `https://…` (G-31) нажимаются, только если это http(s);
+ * другие схемы (`javascript:`, `intent:`, `file:`) — просто текст.
  */
 internal fun inlineMarkdownOf(
     source: String,
@@ -399,7 +502,23 @@ internal fun inlineMarkdownOf(
                     if (!label.contains(host, ignoreCase = true)) withStyle(SpanStyle(color = muted)) { append(" ($host)") }
                 }
             }
-            else -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { append(g[6]!!.value) }
+            g[6] != null -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { append(g[6]!!.value) }
+            g[7] != null -> {
+                val (cleanUrl, trailing) = trimTrailingUrlPunctuation(g[7]!!.value)
+                val host = webLinkHost(cleanUrl)
+                if (host == null) {
+                    append(g[7]!!.value)
+                } else {
+                    withLink(
+                        androidx.compose.ui.text.LinkAnnotation.Clickable(
+                            tag = cleanUrl,
+                            styles = androidx.compose.ui.text.TextLinkStyles(SpanStyle(color = accent)),
+                            linkInteractionListener = { onLink(cleanUrl) },
+                        ),
+                    ) { append(cleanUrl) }
+                    append(trailing)
+                }
+            }
         }
         last = m.range.last + 1
     }

@@ -46,6 +46,7 @@ data class SavedPrompt(
     val error: String? = null,
     val partial: String = "",
     val startedSeq: Long = 0,
+    val baselineSeq: Long = 0,
     val conversationId: String = "",
     val submissionOrder: Long = 0,
     val requiresModelSelection: Boolean = false,
@@ -67,6 +68,7 @@ class ChatRunJournal(private val file: File, private val checkpointScope: Corout
     private val recovering = mutable.value.filter { it.status in ACTIVE }.mapTo(mutableSetOf()) { it.id }
     private val snapshots = mutableSetOf<Pair<String, String>>()
     private val catalogs = mutableMapOf<String, Set<String>>()
+    private val lastSessionSeq = mutableMapOf<Pair<String, String>, Long>()
     private val partials = mutableMapOf<String, JournalPartialBuffer>()
     private var lastPartialCheckpoint: Long? = null
     private var checkpointJob: Job? = null
@@ -86,14 +88,19 @@ class ChatRunJournal(private val file: File, private val checkpointScope: Corout
     @Synchronized fun sessionForConversation(host: String, conversation: String): String? = conversationSessions[host to conversation]
 
     @Synchronized fun bindConversation(host: String, conversation: String, session: String) {
+        val baseline = lastSessionSeq[host to session] ?: 0L
         commit(currentRecords().map {
             if (it.hostId == host && it.conversationId == conversation && it.sessionId == null)
-                it.copy(sessionId = session) else it
+                it.copy(sessionId = session, baselineSeq = if (it.baselineSeq == 0L) baseline else it.baselineSeq) else it
         }) { conversationSessions[host to conversation] = session }
     }
 
     @Synchronized fun put(request: SavedPrompt) {
-        commit((currentRecords().filterNot { it.id == request.id } + request).sortedBy { it.submissionOrder })
+        val withBaseline = if (request.sessionId != null && request.baselineSeq == 0L) {
+            val baseline = lastSessionSeq[request.hostId to request.sessionId] ?: 0L
+            if (baseline > 0L) request.copy(baselineSeq = baseline) else request
+        } else request
+        commit((currentRecords().filterNot { it.id == withBaseline.id } + withBaseline).sortedBy { it.submissionOrder })
     }
 
     @Synchronized fun update(id: String, change: (SavedPrompt) -> SavedPrompt) {
@@ -110,18 +117,49 @@ class ChatRunJournal(private val file: File, private val checkpointScope: Corout
 
     @Synchronized fun remove(id: String) { commit(currentRecords().filterNot { it.id == id }) }
 
+    private fun recordSeq(host: String, sessionId: String, seq: Long) {
+        if (seq <= 0L) return
+        val key = host to sessionId
+        val prev = lastSessionSeq[key] ?: 0L
+        if (seq > prev) lastSessionSeq[key] = seq
+    }
+
     @Synchronized fun onEvent(host: String, event: RemoteEvent) {
         when (event) {
             is RemoteEvent.SessionCatalog -> catalogs[host] = event.running
             is RemoteEvent.SessionSnapshot -> snapshots += host to event.sessionId
-            is RemoteEvent.SessionRunning -> if (event.running && event.seq > 0) {
-                val first = mutable.value.firstOrNull { it.hostId == host && it.sessionId == event.sessionId && it.status in ACTIVE && event.at >= it.createdAt && it.startedSeq == 0L }
-                if (first != null) update(first.id) { it.copy(status = RunStatus.RUNNING, startedSeq = event.seq) }
+            is RemoteEvent.UsageReported -> recordSeq(host, event.sessionId, event.seq)
+            is RemoteEvent.ChangesAnnounced -> recordSeq(host, event.sessionId, event.seq)
+            is RemoteEvent.SessionRunning -> {
+                recordSeq(host, event.sessionId, event.seq)
+                if (event.running && event.seq > 0) {
+                    val reqId = event.requestId
+                    val first = if (reqId != null) {
+                        mutable.value.firstOrNull {
+                            it.hostId == host && it.sessionId == event.sessionId && it.id == reqId && it.status in ACTIVE
+                        }
+                    } else {
+                        mutable.value.firstOrNull {
+                            it.hostId == host && it.sessionId == event.sessionId && it.status in ACTIVE && it.startedSeq == 0L &&
+                                if (it.baselineSeq > 0L) event.seq > it.baselineSeq
+                                else (event.at == 0L || event.at >= it.createdAt)
+                        }
+                    }
+                    if (first != null) update(first.id) { it.copy(status = RunStatus.RUNNING, startedSeq = event.seq) }
+                }
             }
             is RemoteEvent.TurnCompleted -> {
-                val first = mutable.value.firstOrNull {
-                    it.hostId == host && it.sessionId == event.sessionId && it.status in ACTIVE &&
-                        event.state.at >= it.createdAt && it.startedSeq > 0 && event.state.seq > it.startedSeq
+                recordSeq(host, event.sessionId, event.state.seq)
+                val reqId = event.requestId
+                val first = if (reqId != null) {
+                    mutable.value.firstOrNull {
+                        it.hostId == host && it.sessionId == event.sessionId && it.id == reqId && it.status in ACTIVE
+                    }
+                } else {
+                    mutable.value.firstOrNull {
+                        it.hostId == host && it.sessionId == event.sessionId && it.status in ACTIVE &&
+                            it.startedSeq > 0L && event.state.seq > it.startedSeq
+                    }
                 }
                 if (first != null) {
                     if (event.state.status == RunStatus.SUCCEEDED) remove(first.id)

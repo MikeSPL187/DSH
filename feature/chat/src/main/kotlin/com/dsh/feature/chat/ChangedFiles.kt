@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -15,6 +16,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -149,33 +152,66 @@ fun ColumnScope.ChangeDiffBody(title: String, diff: ChangesDiffInfo?, loading: B
         Text(note.orEmpty(), style = ckBody(14.sp, 19.sp), color = c.t3, modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp))
         return
     }
+    val renderRows = remember(diff) {
+        buildList<DiffRenderRow> {
+            diff.hunks.forEach { h ->
+                add(DiffRenderRow.Header("@@ −${h.oldStart},${h.oldLines} +${h.newStart},${h.newLines} @@"))
+                h.lines.forEach { line ->
+                    val sign = line.firstOrNull()
+                    val clipped = if (line.length > MAX_DIFF_LINE_CHARS) line.take(MAX_DIFF_LINE_CHARS) + "…" else line
+                    add(DiffRenderRow.Line(sign, if (sign == '-') "−" + clipped.drop(1) else clipped))
+                }
+            }
+        }
+    }
+    val longestLineChars = remember(renderRows) {
+        renderRows.maxOfOrNull { row ->
+            when (row) {
+                is DiffRenderRow.Header -> row.text.length
+                is DiffRenderRow.Line -> row.text.length
+            }
+        } ?: 0
+    }
     val shape = RoundedCornerShape(12.dp)
     Column(Modifier.fillMaxWidth().clip(shape).border(1.dp, c.line, shape)) {
         Row(Modifier.fillMaxWidth().background(c.s2).padding(horizontal = 10.dp, vertical = 7.dp)) {
             Text(title, style = ckMono(12.sp, 20.4.sp), color = c.t2, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
         }
-        Column(Modifier.fillMaxWidth().heightIn(max = 520.dp).horizontalScroll(rememberScrollState())) {
-            diff.hunks.forEach { h ->
-                Text(
-                    "@@ −${h.oldStart},${h.oldLines} +${h.newStart},${h.newLines} @@",
-                    style = ckMono(12.sp, 20.4.sp), color = c.t3, softWrap = false,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
-                )
-                h.lines.forEach { line ->
-                    val sign = line.firstOrNull()
-                    val (bg, fg) = when (sign) {
-                        '+' -> c.okSoft to c.ok
-                        '-' -> c.dangerSoft to c.danger
-                        else -> androidx.compose.ui.graphics.Color.Transparent to c.t1
+        BoxWithConstraints(Modifier.fillMaxWidth().heightIn(max = 460.dp)) {
+            val contentWidth = maxOf(maxWidth, (longestLineChars * 7.6f + 24f).dp.coerceAtMost(4000.dp))
+            Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+                LazyColumn(Modifier.width(contentWidth).heightIn(max = 460.dp)) {
+                    itemsIndexed(renderRows, key = { index, _ -> index }) { _, row ->
+                        when (row) {
+                            is DiffRenderRow.Header -> Text(
+                                row.text,
+                                style = ckMono(12.sp, 20.4.sp), color = c.t3, softWrap = false, maxLines = 1,
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 2.dp),
+                            )
+                            is DiffRenderRow.Line -> {
+                                val (bg, fg) = when (row.sign) {
+                                    '+' -> c.okSoft to c.ok
+                                    '-' -> c.dangerSoft to c.danger
+                                    else -> androidx.compose.ui.graphics.Color.Transparent to c.t1
+                                }
+                                Text(
+                                    row.text,
+                                    style = ckMono(12.sp, 20.4.sp), color = fg, softWrap = false, maxLines = 1,
+                                    modifier = Modifier.fillMaxWidth().background(bg).padding(horizontal = 10.dp),
+                                )
+                            }
+                        }
                     }
-                    Text(
-                        if (sign == '-') "−" + line.drop(1) else line,
-                        style = ckMono(12.sp, 20.4.sp), color = fg, softWrap = false, maxLines = 1,
-                        modifier = Modifier.widthIn(min = 600.dp).background(bg).padding(horizontal = 10.dp),
-                    )
                 }
             }
         }
     }
+}
+
+private const val MAX_DIFF_LINE_CHARS = 500
+
+private sealed interface DiffRenderRow {
+    data class Header(val text: String) : DiffRenderRow
+    data class Line(val sign: Char?, val text: String) : DiffRenderRow
 }
 

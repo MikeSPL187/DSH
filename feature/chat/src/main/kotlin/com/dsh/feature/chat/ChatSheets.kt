@@ -145,12 +145,15 @@ fun ColumnScope.ModelSheetBody(
 /** `.segm`: три равные кнопки 40 dp, «бегунок» s1 пружиной, полоски уровня `.bars`. */
 @Composable
 private fun EffortSegm(options: List<ReasoningOption>, selected: Int, onSelect: (ReasoningOption) -> Unit) {
+    if (options.isEmpty()) return
     val c = Dsh.colors
+    val count = options.size.coerceAtLeast(1)
+    val clampedSelected = selected.coerceIn(0, count - 1)
     BoxWithConstraints(
         Modifier.padding(top = 6.dp, bottom = 4.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(c.s2).padding(3.dp).selectableGroup(),
     ) {
-        val w = maxWidth / options.size
-        val x by animateDpAsState(w * selected, DshMotion.snappy(), label = "thumb")
+        val w = maxWidth / count
+        val x by animateDpAsState(w * clampedSelected, DshMotion.snappy(), label = "thumb")
         Box(
             Modifier.offset(x = x).width(w).height(40.dp)
                 .shadow(2.dp, RoundedCornerShape(11.dp), ambientColor = Color.Black.copy(alpha = 0.12f), spotColor = Color.Black.copy(alpha = 0.12f))
@@ -158,14 +161,14 @@ private fun EffortSegm(options: List<ReasoningOption>, selected: Int, onSelect: 
         )
         Row {
             options.forEachIndexed { i, o ->
-                val on = i == selected
+                val on = i == clampedSelected
                 Row(
                     Modifier.width(w).height(40.dp).clip(RoundedCornerShape(11.dp))
                         .selectable(on, role = Role.RadioButton) { onSelect(o) },
                     horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Bars(level = if (options.size == 3) i + 1 else ((i + 1) * 3 / options.size).coerceIn(1, 3), color = if (on) c.accent else c.t2)
+                    Bars(level = if (count == 3) i + 1 else ((i + 1) * 3 / count).coerceIn(1, 3), color = if (on) c.accent else c.t2)
                     Text(o.label, style = ckBody(14.sp, 18.sp, if (on) FontWeight.Medium else FontWeight.Normal), color = if (on) c.t1 else c.t2, maxLines = 1)
                 }
             }
@@ -389,49 +392,38 @@ fun AgentQuestionSheet(
     val selection = androidx.compose.runtime.remember(questions) { androidx.compose.runtime.mutableStateMapOf<String, Set<String>>() }
     val custom = androidx.compose.runtime.remember(questions) { androidx.compose.runtime.mutableStateMapOf<String, String>() }
     val ready = questions.isNotEmpty() && questions.all { !selection[it.id].isNullOrEmpty() || !custom[it.id].isNullOrBlank() }
-    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        Box(Modifier.fillMaxSize().background(c.scrim).clickable(remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, null, onClick = onDismiss)) {
-            Column(
-                Modifier.align(Alignment.BottomCenter).imePadding().navigationBarsPadding().padding(8.dp).fillMaxWidth()
-                    .heightIn(max = 640.dp).clip(RoundedCornerShape(34.dp)).background(c.s1)
-                    .clickable(remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, null) {}
-                    .verticalScroll(androidx.compose.foundation.rememberScrollState())
-                    .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 18.dp),
-            ) {
-                Box(Modifier.align(Alignment.CenterHorizontally).padding(top = 4.dp, bottom = 12.dp).size(width = 38.dp, height = 5.dp).clip(RoundedCornerShape(3.dp)).background(c.s3))
-                Box(Modifier.padding(start = 4.dp, bottom = 10.dp)) { Tier(stringResource(R.string.ck_agent_question), com.dsh.core.designsystem.DshGlyphs.Msg) }
-                questions.forEach { q ->
-                    Text(q.text, style = ckDisplay(17.sp, 22.sp), color = c.t1, modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 4.dp))
-                    q.detail?.takeIf { it.isNotBlank() }?.let { Text(it, style = ckBody(14.sp, 20.sp), color = c.t2, modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 6.dp)) }
-                    val sel = selection[q.id].orEmpty()
-                    Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        q.options.forEach { label ->
-                            ModelRadio(label, null, label in sel) {
-                                selection[q.id] = when {
-                                    q.multi && label in sel -> sel - label
-                                    q.multi -> sel + label
-                                    else -> setOf(label)
-                                }
-                            }
+    com.dsh.core.designsystem.DshHeadlessModal(onDismiss = onDismiss) {
+        Box(Modifier.padding(start = 4.dp, bottom = 10.dp)) { Tier(stringResource(R.string.ck_agent_question), com.dsh.core.designsystem.DshGlyphs.Msg) }
+        questions.forEach { q ->
+            Text(q.text, style = ckDisplay(17.sp, 22.sp), color = c.t1, modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 4.dp))
+            q.detail?.takeIf { it.isNotBlank() }?.let { Text(it, style = ckBody(14.sp, 20.sp), color = c.t2, modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 6.dp)) }
+            val sel = selection[q.id].orEmpty()
+            Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                q.options.forEach { label ->
+                    ModelRadio(label, null, label in sel) {
+                        selection[q.id] = when {
+                            q.multi && label in sel -> sel - label
+                            q.multi -> sel + label
+                            else -> setOf(label)
                         }
                     }
-                    val draft = custom[q.id].orEmpty()
-                    androidx.compose.foundation.text.BasicTextField(
-                        draft, { custom[q.id] = it }, textStyle = ckBody(15.sp, 20.sp).copy(color = c.t1),
-                        cursorBrush = androidx.compose.ui.graphics.SolidColor(c.accent),
-                        modifier = Modifier.padding(top = 8.dp, bottom = 14.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(c.s2).padding(horizontal = 14.dp, vertical = 12.dp),
-                        decorationBox = { inner ->
-                            if (draft.isEmpty()) Text(stringResource(if (q.options.isEmpty()) R.string.ck_your_answer else R.string.ck_or_your_answer), style = ckBody(15.sp, 20.sp), color = c.t3)
-                            inner()
-                        },
-                    )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Btn(stringResource(R.string.action_cancel), BtnStyle.Ghost, Modifier.weight(1f), onClick = onDismiss)
-                    Box(Modifier.weight(1f).graphicsLayer { alpha = if (ready) 1f else 0.45f }) {
-                        Btn(stringResource(R.string.ck_answer), BtnStyle.Primary, Modifier.fillMaxWidth()) { if (ready) onSubmit(selection.toMap(), custom.toMap()) }
-                    }
-                }
+            }
+            val draft = custom[q.id].orEmpty()
+            androidx.compose.foundation.text.BasicTextField(
+                draft, { custom[q.id] = it }, textStyle = ckBody(15.sp, 20.sp).copy(color = c.t1),
+                cursorBrush = androidx.compose.ui.graphics.SolidColor(c.accent),
+                modifier = Modifier.padding(top = 8.dp, bottom = 14.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(c.s2).padding(horizontal = 14.dp, vertical = 12.dp),
+                decorationBox = { inner ->
+                    if (draft.isEmpty()) Text(stringResource(if (q.options.isEmpty()) R.string.ck_your_answer else R.string.ck_or_your_answer), style = ckBody(15.sp, 20.sp), color = c.t3)
+                    inner()
+                },
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Btn(stringResource(R.string.action_cancel), BtnStyle.Ghost, Modifier.weight(1f), onClick = onDismiss)
+            Box(Modifier.weight(1f).graphicsLayer { alpha = if (ready) 1f else 0.45f }) {
+                Btn(stringResource(R.string.ck_answer), BtnStyle.Primary, Modifier.fillMaxWidth()) { if (ready) onSubmit(selection.toMap(), custom.toMap()) }
             }
         }
     }

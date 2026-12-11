@@ -1,27 +1,37 @@
 package com.dsh.feature.chat
 
 import com.dsh.core.protocol.parseHostJson
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.dsh.core.designsystem.DshSpinner
 import com.dsh.core.protocol.SessionRawFrame
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -85,6 +95,7 @@ internal fun textOfMessage(data: JsonObject?): String {
 }
 
 private const val MESSAGE_PREVIEW_CHARS = 80
+private const val MAX_TRAJECTORY_RAW_CHARS = 8_000
 
 /** Строка для одного события; при неожиданной форме — null, панель не падает. */
 private fun trajectoryRow(event: JsonObject): TrajectoryRow? {
@@ -93,7 +104,7 @@ private fun trajectoryRow(event: JsonObject): TrajectoryRow? {
     val data = event["data"] as? JsonObject
     val turn = data?.get("turn").textOrNull()?.toIntOrNull() ?: 0
     val step = data?.get("step").textOrNull()?.toIntOrNull() ?: 0
-    val detail = when (type) {
+    val rawDetail = when (type) {
         "tool/call" -> data?.get("name").textOrNull().orEmpty()
         "assistant/message", "user/message" -> textOfMessage(data)
         "request/header" -> data?.get("model").textOrNull().orEmpty()
@@ -107,36 +118,63 @@ private fun trajectoryRow(event: JsonObject): TrajectoryRow? {
         "session/title" -> "title"
         else -> type
     }
+    val maskedDetail = SecretMask.mask(rawDetail)
+    val rawText = event.toString()
+    val maskedRaw = SecretMask.mask(
+        if (rawText.length > MAX_TRAJECTORY_RAW_CHARS) rawText.take(MAX_TRAJECTORY_RAW_CHARS) + "…" else rawText,
+    )
     return TrajectoryRow(
         seq = seq,
         kind = type,
         title = title,
-        detail = detail,
+        detail = maskedDetail,
         turn = turn,
         step = step,
-        raw = event.toString(),
+        raw = maskedRaw,
     )
 }
 
 /**
  * Лист «Ход сессии» (trajectory): события сессии по порядку — номер, тип,
- * ход и шаг, кратко; нажатие показывает исходный JSON.
+ * ход и шаг, кратко; загрузка/разбор идут в фоне (`Dispatchers.Default`),
+ * секреты замаскированы [SecretMask], список виртуализирован в `LazyColumn`.
  */
 @Composable
 fun androidx.compose.foundation.layout.ColumnScope.TrajectoryBody() {
     val c = com.dsh.core.designsystem.Dsh.colors
     val services = LocalChatServices.current
-    val frames = remember { services.sessionFrames() }
-    val rows = remember(frames) { buildTrajectory(frames).takeLast(200) }
-    var expandedSeq by remember { mutableStateOf<Long?>(null) }
+    val rows by produceState<List<TrajectoryRow>?>(initialValue = null, services) {
+        value = withContext(Dispatchers.Default) {
+            buildTrajectory(services.sessionFrames()).takeLast(200)
+        }
+    }
+    var expandedSeq by rememberSaveable { mutableStateOf<Long?>(null) }
     com.dsh.core.designsystem.DshSheetTitle(stringResource(R.string.trajectory_title))
-    Text(stringResource(R.string.trajectory_subtitle, rows.size), style = ckBody(12.5.sp, 16.sp), color = c.t3, modifier = Modifier.padding(start = 4.dp, bottom = 10.dp))
-    if (rows.isEmpty()) {
+    val loaded = rows
+    if (loaded == null) {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        ) {
+            DshSpinner(color = c.accent, size = 14.dp, stroke = 2.dp)
+            Text(stringResource(R.string.ck_loading), style = ckBody(13.5.sp, 18.sp), color = c.t2)
+        }
+        return
+    }
+    Text(stringResource(R.string.trajectory_subtitle, loaded.size), style = ckBody(12.5.sp, 16.sp), color = c.t3, modifier = Modifier.padding(start = 4.dp, bottom = 10.dp))
+    if (loaded.isEmpty()) {
         Text(stringResource(R.string.trajectory_empty), style = ckBody(14.sp, 19.sp), color = c.t3, modifier = Modifier.padding(4.dp))
         return
     }
-    com.dsh.core.designsystem.DshSheetList {
-        rows.forEachIndexed { i, row ->
+    LazyColumn(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(max = 460.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(c.s2),
+    ) {
+        itemsIndexed(loaded, key = { _, row -> row.seq }) { i, row ->
             val open = expandedSeq == row.seq
             Column(
                 Modifier.fillMaxWidth()

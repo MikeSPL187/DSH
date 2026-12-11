@@ -16,6 +16,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import com.dsh.core.model.HostDescriptor
+import com.dsh.core.model.runSuspendCatching
 import com.dsh.feature.runtime.KeyCheck
 import com.dsh.feature.runtime.OnboardingProvider
 import com.dsh.feature.settings.ModelProviderUi
@@ -96,6 +97,7 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
     val settings = d.ui.currentAppSettings
     val hostId = d.ui.activeHostId
     var tick by remember { mutableIntStateOf(0) }
+    var currentPage by remember { mutableStateOf(initialPage ?: StPage.Root) }
 
     val exportController = (context.applicationContext as DshApplication).backupExport
     val exportState by exportController.state.collectAsState()
@@ -149,9 +151,12 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
 
     // Инструкции агента: ~/.dsh/AGENTS.md в Linux и файлы рабочей папки; перечитываются после каждой записи.
     var instTick by remember { mutableIntStateOf(0) }
-    // Аккаунт GitHub: перечитывается после входа и выхода.
+    // Аккаунт GitHub: перечитывается после входа и выхода (на Dispatchers.IO, без I/O в remember).
     var ghTick by remember { mutableIntStateOf(0) }
-    val ghLogin = remember(ghTick) { GitHubAccount.login(context) }
+    val ghInfo by androidx.compose.runtime.produceState<Pair<String?, Long?>>(null to null, ghTick) {
+        value = withContext(Dispatchers.IO) { GitHubAccount.login(context) to GitHubAccount.signedAt(context) }
+    }
+    val ghLogin = ghInfo.first
     var instFiles by remember { mutableStateOf<List<com.dsh.feature.settings.logic.InstructionFile>>(emptyList()) }
     LaunchedEffect(instTick, d.workspace) {
         instFiles = withContext(Dispatchers.IO) { com.dsh.feature.settings.logic.AgentInstructions.files(d.layout.dshHomeDir, d.workspace) }
@@ -161,12 +166,16 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
     // MCP-серверы: реестр приложения и состояние их записей в Host (по id записи `mcp-<имя>`).
     val mcpServers = remember { com.dsh.runtime.host.McpServers(d.layout) }
     var mcpTick by remember { mutableIntStateOf(0) }
-    val mcpList = remember(mcpTick) { mcpServers.list() }
-    val mcpRestartNeeded = remember(mcpTick, status?.phase, status?.pid) { mcpServers.restartNeeded() }
+    val mcpList by androidx.compose.runtime.produceState<List<com.dsh.runtime.host.McpServers.Server>>(emptyList(), mcpTick) {
+        value = withContext(Dispatchers.IO) { mcpServers.list() }
+    }
+    val mcpRestartNeeded by androidx.compose.runtime.produceState(false, mcpTick, status?.phase, status?.pid) {
+        value = withContext(Dispatchers.IO) { mcpServers.restartNeeded() }
+    }
     val pluginRows by d.repository.plugins.pluginRowsFlow.collectAsState()
     val hostUp = status?.phase == RuntimePhase.RUNNING
     LaunchedEffect(hostId, hostUp, limitsTick) {
-        val read = if (hostUp) runCatching { d.repository.hostSettings.agentSettings(hostId) }.getOrNull() else null
+        val read = if (hostUp) runSuspendCatching { d.repository.hostSettings.agentSettings(hostId) }.getOrNull() else null
         limits = read?.first.orEmpty()
         webSearch = read?.second
     }
@@ -179,7 +188,7 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
         mcpChecksCompleted = false
         if (status?.phase != RuntimePhase.RUNNING) return@LaunchedEffect
         // Плагины Host поднимаются после запуска не сразу: перечитать состояние несколько раз.
-        repeat(12) { runCatching { d.repository.plugins.refreshPluginInventory(hostId) }; kotlinx.coroutines.delay(2500) }
+        repeat(12) { runSuspendCatching { d.repository.plugins.refreshPluginInventory(hostId) }; kotlinx.coroutines.delay(2500) }
         mcpChecksCompleted = true
     }
     LaunchedEffect(running) { runningSince = if (running) (status?.updatedAtMillis?.takeIf { it > 0 } ?: System.currentTimeMillis()) else 0L }
@@ -187,7 +196,9 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
     var mem by remember { mutableStateOf<Long?>(null) }
     var cpu by remember { mutableStateOf<Int?>(null) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(status?.pid, running) {
+    // Опрос /proc только когда пользователь открыл подстраницу «Host» (экономия CPU/батареи).
+    LaunchedEffect(status?.pid, running, currentPage == StPage.Host) {
+        if (currentPage != StPage.Host) return@LaunchedEffect
         val pid = status?.pid ?: return@LaunchedEffect
         while (running) {
             withContext(Dispatchers.IO) { stats.sample(pid) }?.let { mem = it.rssBytes; cpu = it.cpuPercent }
@@ -195,17 +206,22 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
             delay(3_000)
         }
     }
-    val totalRam = remember {
-        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
-        android.app.ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }.totalMem
+    val totalRam by androidx.compose.runtime.produceState(1L) {
+        value = withContext(Dispatchers.IO) {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+            android.app.ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }.totalMem.coerceAtLeast(1L)
+        }
     }
 
-    // Место на телефоне.
+    // Место на телефоне: ленивый скан только при открытии подстраницы «Место на телефоне».
     var storage by remember { mutableStateOf<StorageUsage?>(null) }
-    LaunchedEffect(tick) { storage = withContext(Dispatchers.IO) { StorageScanner.scan(context, d.layout.rootfsDir, d.workspace, d.layout.logsDir, java.io.File(d.layout.runtimeMetaDir, "checkpoints")) } }
+    LaunchedEffect(tick, currentPage == StPage.Storage) {
+        if (currentPage != StPage.Storage) return@LaunchedEffect
+        storage = withContext(Dispatchers.IO) { StorageScanner.scan(context, d.layout.rootfsDir, d.workspace, d.layout.logsDir, java.io.File(d.layout.runtimeMetaDir, "checkpoints")) }
+    }
 
-    // Рабочая папка и тема — живые значения, без перезапуска экрана.
-    var sharedWs by remember { mutableStateOf(!StorageAccess.usesPrivateWorkspace(context)) }
+    // Рабочая папка и тема — живые значения, без перезапуска экрана и без I/O в remember.
+    var sharedWs by remember { mutableStateOf(false) }
     var awaitingSharedAccess by remember { mutableStateOf(false) }
     // Вернулись из системных настроек доступа: выдан — переключить на общую папку, нет — сказать, что папка осталась приватной.
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
@@ -225,15 +241,35 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
     }
-    var clipboard by remember { mutableStateOf(BridgePolicy.isClipboardReadAllowed(context)) }
-    var thirdPartyPlugins by remember { mutableStateOf(BridgePolicy.isThirdPartyPluginsAllowed(context)) }
+    var clipboard by remember { mutableStateOf(false) }
+    var thirdPartyPlugins by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        val (wsShared, clipAllowed, pluginsAllowed) = withContext(Dispatchers.IO) {
+            Triple(
+                !StorageAccess.usesPrivateWorkspace(context),
+                BridgePolicy.isClipboardReadAllowed(context),
+                BridgePolicy.isThirdPartyPluginsAllowed(context),
+            )
+        }
+        sharedWs = wsShared
+        clipboard = clipAllowed
+        thirdPartyPlugins = pluginsAllowed
+    }
     val networkChanges by AgentNetworkPolicy.changes.collectAsState()
     val networkBlocked by AgentNetworkPolicy.recentBlocked.collectAsState()
     val networkFull = remember(networkChanges) { AgentNetworkPolicy.isFullAccess() }
     val networkAllowed = remember(networkChanges) { AgentNetworkPolicy.userHosts().sorted() }
     val (language, setLanguage) = rememberAppLanguage(d.repository, hostId, scope)
     val update by UpdateCenter.update.collectAsState()
-    val currentVersion = remember { UpdateCenter.currentVersion(context) }
+    val appMeta by androidx.compose.runtime.produceState("" to 0L) {
+        value = withContext(Dispatchers.IO) {
+            val ver = UpdateCenter.currentVersion(context)
+            val build = runCatching { androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(context.packageManager.getPackageInfo(context.packageName, 0)) }.getOrDefault(0L)
+            ver to build
+        }
+    }
+    val currentVersion = appMeta.first
+    val appBuild = appMeta.second
 
     val reasoningLevels = com.dsh.feature.chat.ReasoningLevel.entries
     val reasoningLabels = reasoningLevels.map { context.getString(it.labelResId) }
@@ -245,7 +281,7 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             withContext(Dispatchers.IO) {
-                runCatching { context.contentResolver.openInputStream(uri)!!.use { d.backup.prepareRestore(it).getOrThrow() } }
+                runSuspendCatching { context.contentResolver.openInputStream(uri)!!.use { d.backup.prepareRestore(it).getOrThrow() } }
             }.onSuccess { restorePlan = it }.onFailure { toast.show(context.getString(R.string.settings_restore_failed)) }
         }
     }
@@ -259,9 +295,9 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
             onConfirm = {
                 restorePlan = null
                 scope.launch {
-                    runCatching { d.runtimeManager.stop() }
+                    runSuspendCatching { d.runtimeManager.stop() }
                     val r = d.backup.applyRestore(plan)
-                    runCatching { d.runtimeManager.start(d.workspace.absolutePath) }
+                    runSuspendCatching { d.runtimeManager.start(d.workspace.absolutePath) }
                     toast.show(
                         r.fold(
                             { context.getString(R.string.settings_restore_done, it) },
@@ -289,7 +325,7 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
     val ui = SettingsUi(
         exportBusy = exportState.busy,
         appVersion = currentVersion,
-        appBuild = remember { runCatching { androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(context.packageManager.getPackageInfo(context.packageName, 0)) }.getOrDefault(0L) },
+        appBuild = appBuild,
         hostVersion = rootfs?.dsh,
         sdkVersion = rootfs?.bridge?.let { "bridge $it" },
         distro = distro,
@@ -342,7 +378,7 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
         ),
         github = com.dsh.feature.settings.ui.GitHubUi(
             login = ghLogin,
-            signedAt = GitHubAccount.signedAt(context)?.let { java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneId.systemDefault()).toLocalDate().format(DateTimeFormatter.ofPattern("d MMM", Locale.getDefault())) },
+            signedAt = ghInfo.second?.let { java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneId.systemDefault()).toLocalDate().format(DateTimeFormatter.ofPattern("d MMM", Locale.getDefault())) },
         ),
         instructions = instFiles.map { f ->
             com.dsh.feature.settings.ui.InstructionRow(
@@ -406,7 +442,7 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
             checkApiKey(if (baseUrl == null) OnboardingProvider.DEEPSEEK else OnboardingProvider.CUSTOM, baseUrl.orEmpty(), key)
         ) {
             is KeyCheck.Ok -> KeyState.Ok
-            KeyCheck.Bad -> KeyState.Bad
+            KeyCheck.Bad, KeyCheck.Subscription -> KeyState.Bad
             KeyCheck.Offline -> KeyState.Offline
         }
 
@@ -436,7 +472,7 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
             if (ProviderCatalog.issue(id, key) != null) return KeyState.Bad to null
             return when (val r = checkCatalogKey(id, key)) {
                 is KeyCheck.Ok -> KeyState.Ok to r.models.size.takeIf { it > 0 }
-                KeyCheck.Bad -> KeyState.Bad to null
+                KeyCheck.Bad, KeyCheck.Subscription -> KeyState.Bad to null
                 KeyCheck.Offline -> KeyState.Offline to null
             }
         }
@@ -497,7 +533,7 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
         }
 
         override suspend fun setAgentLimit(current: com.dsh.core.data.AgentLimitValue, value: Long?): Boolean {
-            val ok = runCatching { d.repository.hostSettings.setAgentLimit(hostId, current, value) }.getOrDefault(false)
+            val ok = runSuspendCatching { d.repository.hostSettings.setAgentLimit(hostId, current, value) }.getOrDefault(false)
             limitsTick++
             return ok
         }
@@ -528,14 +564,14 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
 
         override suspend fun setWebSearchApi(on: Boolean): Boolean {
             val state = webSearch ?: return false
-            val ok = runCatching { d.repository.hostSettings.setWebSearchApi(hostId, state, on) }.getOrDefault(false)
+            val ok = runSuspendCatching { d.repository.hostSettings.setWebSearchApi(hostId, state, on) }.getOrDefault(false)
             limitsTick++
             return ok
         }
 
         override suspend fun setWebSendQuestion(on: Boolean): Boolean {
             val state = webSearch ?: return false
-            val ok = runCatching { d.repository.hostSettings.setWebSendQuestion(hostId, state, on) }.getOrDefault(false)
+            val ok = runSuspendCatching { d.repository.hostSettings.setWebSendQuestion(hostId, state, on) }.getOrDefault(false)
             limitsTick++
             return ok
         }
@@ -567,17 +603,17 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
                 com.dsh.runtime.host.McpServers.Server(name, com.dsh.runtime.host.McpServers.STDIO, command = command, args = args)
             }
             // Токен — сразу в хранилище ключей Host; в записи профиля и в реестре приложения его нет.
-            if (token != null && !runCatching { d.repository.plugins.setCredential(hostId, server.tokenRef, token) }.getOrDefault(false)) return false
-            val ok = withContext(Dispatchers.IO) { runCatching { mcpServers.put(server) }.isSuccess }
+            if (token != null && !runSuspendCatching { d.repository.plugins.setCredential(hostId, server.tokenRef, token) }.getOrDefault(false)) return false
+            val ok = withContext(Dispatchers.IO) { runSuspendCatching { mcpServers.put(server) }.isSuccess }
             mcpTick++
             return ok
         }
 
         override suspend fun mcpRemove(name: String): Boolean {
             val server = mcpList.firstOrNull { it.name == name } ?: return false
-            val ok = withContext(Dispatchers.IO) { runCatching { mcpServers.remove(name) }.isSuccess }
+            val ok = withContext(Dispatchers.IO) { runSuspendCatching { mcpServers.remove(name) }.isSuccess }
             // Токен убирается по возможности: без работающего Host он останется в хранилище, но ни одна запись на него не ссылается.
-            if (ok && server.hasToken) runCatching { d.repository.plugins.unsetCredential(hostId, server.tokenRef) }
+            if (ok && server.hasToken) runSuspendCatching { d.repository.plugins.unsetCredential(hostId, server.tokenRef) }
             mcpTick++
             return ok
         }
@@ -585,7 +621,7 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
         override suspend fun restartHost(): Boolean {
             val restart = com.dsh.runtime.host.HostRuntimeHolder.restartHost
             val ok = if (restart != null) restart().isSuccess else {
-                runCatching { d.runtimeManager.stop() }
+                runSuspendCatching { d.runtimeManager.stop() }
                 d.runtimeManager.start(d.workspace.absolutePath).isSuccess
             }
             runningSince = System.currentTimeMillis()
@@ -620,7 +656,7 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
         override fun setBiometric(on: Boolean) { BiometricLock.locked = false; DshUserPrefs.biometric = on }
 
         override suspend fun wipeAll() {
-            runCatching { d.runtimeManager.stop() }
+            runSuspendCatching { d.runtimeManager.stop() }
             ApiKeyVault.clearAll()
             // Системная очистка данных приложения: сессии, ключи, Linux. Приложение закроется.
             (context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager).clearApplicationUserData()
@@ -658,6 +694,7 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
     SettingsHomeScreen(
         ui, onClose = d.onClose, actions = actions, initialPage = initialPage ?: StPage.Root, toast = toast,
         markdown = { text -> com.dsh.feature.chat.MarkdownMessageText(text) },
+        onPageChanged = { currentPage = it },
     )
 }
 
@@ -689,7 +726,7 @@ private fun shortFingerprint(fp: String): String {
 /** Отпечаток: есть ли на телефоне биометрия (Android 11+, как у экрана блокировки). */
 /** Баланс DeepSeek: `GET /user/balance`. Возвращает состояние ключа и (сумма, знак валюты). */
 private suspend fun fetchDeepSeekBalance(key: String): Pair<KeyState, Pair<Double, String>?> = withContext(Dispatchers.IO) {
-    runCatching {
+    runSuspendCatching {
         val c = (java.net.URL("https://api.deepseek.com/user/balance").openConnection() as java.net.HttpURLConnection).apply {
             connectTimeout = 10_000; readTimeout = 15_000
             setRequestProperty("Authorization", "Bearer $key")

@@ -393,9 +393,10 @@ class DshRepository(
         sessionId: String,
         content: String,
         images: List<PromptImagePart> = emptyList(),
+        requestId: String = java.util.UUID.randomUUID().toString(),
     ): Result<Unit> = kotlinx.coroutines.withContext(Dispatchers.IO) {
         dao.touchSession(hostId, sessionId, System.currentTimeMillis())
-        client.sendMessage(hostId, sessionId, content, images).toResult().map { }
+        client.sendMessage(hostId, sessionId, content, images, requestId).toResult().map { }
     }
 
     /**

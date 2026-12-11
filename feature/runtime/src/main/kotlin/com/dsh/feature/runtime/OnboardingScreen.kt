@@ -112,6 +112,7 @@ sealed interface KeyCheck {
     /** Ключ работает; [balance] — остаток DeepSeek, [models] — модели своего API. */
     data class Ok(val balance: String? = null, val models: List<String> = emptyList()) : KeyCheck
     data object Bad : KeyCheck
+    data object Subscription : KeyCheck
     data object Offline : KeyCheck
 }
 
@@ -193,10 +194,18 @@ fun OnboardingScreen(
     val c = Dsh.colors
     var step by rememberSaveable { mutableStateOf(0) }
     var dir by remember { mutableStateOf(1) }
-    // Ключ в сохранённое состояние не кладём: оно может попасть на диск.
+    // Ключ в сохранённое состояние (Bundle) не кладём: оно может попасть на диск;
+    // для переживания смены языка (пересоздания Activity) используется RAM-буфер OnboardingKeyDraft.
+    val obContext = androidx.compose.ui.platform.LocalContext.current
     var provider by rememberSaveable { mutableStateOf(OnboardingProvider.DEEPSEEK) }
     var baseUrl by rememberSaveable { mutableStateOf("") }
-    var key by remember { mutableStateOf("") }
+    var key by remember { mutableStateOf(OnboardingKeyDraft.get()) }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose {
+            val changingConfig = (obContext as? android.app.Activity)?.isChangingConfigurations == true
+            if (!changingConfig) OnboardingKeyDraft.clear()
+        }
+    }
     var check by remember { mutableStateOf<KeyCheck?>(null) }
     var checking by remember { mutableStateOf(false) }
     var checkedInput by remember { mutableStateOf<Triple<OnboardingProvider, String, String>?>(null) }
@@ -287,6 +296,7 @@ fun OnboardingScreen(
                     val saved = key.trim().takeIf { it.isNotEmpty() && acceptsCurrentKey() }?.let {
                         OnboardingKey(provider, baseUrl.trim(), it, (check as? KeyCheck.Ok)?.models.orEmpty())
                     }
+                    OnboardingKeyDraft.clear()
                     onFinish(saved)
                 }
             }
@@ -315,7 +325,7 @@ fun OnboardingScreen(
                         onBaseUrl = { baseUrl = it },
                         onBaseUrlCommit = { committedUrl = baseUrl.trim() },
                         key = key,
-                        onKey = { key = it },
+                        onKey = { key = it; OnboardingKeyDraft.set(it) },
                         urlOk = urlOk,
                         checking = checking,
                         check = check,
@@ -686,7 +696,7 @@ private fun ModelStep(
         )
     }
     // `.ob-state`: где хранится ключ, проверка, итог.
-    val bad = check == KeyCheck.Bad || (custom && baseUrl.isNotBlank() && !urlOk)
+    val bad = check == KeyCheck.Bad || check == KeyCheck.Subscription || (custom && baseUrl.isNotBlank() && !urlOk)
     val stateColor = when {
         bad -> c.danger
         check is KeyCheck.Ok -> c.ok
@@ -707,6 +717,10 @@ private fun ModelStep(
         val text = when {
             custom && baseUrl.isNotBlank() && !urlOk -> stringResource(R.string.ob_url_bad)
             checking -> stringResource(R.string.ob_key_busy)
+            check == KeyCheck.Subscription -> com.dsh.core.model.Tr.t(
+                "Subscription tokens cannot be used as API keys — please create an API key",
+                "Токен подписки не подходит — нужен отдельный API-ключ",
+            )
             check == KeyCheck.Bad -> stringResource(R.string.ob_key_bad)
             check == KeyCheck.Offline -> stringResource(R.string.ob_key_offline)
             check is KeyCheck.Ok && check.balance != null -> stringResource(R.string.ob_key_ok_balance, check.balance)

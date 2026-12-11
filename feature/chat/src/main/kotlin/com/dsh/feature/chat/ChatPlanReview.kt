@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -28,6 +29,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -100,13 +102,24 @@ fun PlanReviewScreen(
     onBack: () -> Unit,
     onApprove: () -> Unit,
     onFeedback: (String) -> Unit,
+    submitting: Boolean = false,
 ) {
     val c = Dsh.colors
     val clipboard = LocalClipboardManager.current
     val ctx = LocalContext.current
-    var feedback by remember(review.eventId) { mutableStateOf(false) }
-    var text by remember(review.eventId) { mutableStateOf("") }
+    var feedback by rememberSaveable(review.eventId) { mutableStateOf(false) }
+    var text by rememberSaveable(review.eventId) { mutableStateOf("") }
     var sent by remember(review.eventId) { mutableStateOf(false) }
+    var sawSubmitting by remember(review.eventId) { mutableStateOf(false) }
+    LaunchedEffect(submitting) {
+        if (submitting) {
+            sawSubmitting = true
+        } else if (sawSubmitting) {
+            sent = false
+            sawSubmitting = false
+        }
+    }
+    val busy = submitting || sent
     BackHandler { if (feedback) feedback = false else onBack() }
     val focus = remember { FocusRequester() }
     LaunchedEffect(feedback) { if (feedback) runCatching { focus.requestFocus() } }
@@ -155,7 +168,7 @@ fun PlanReviewScreen(
         }
         Column(
             Modifier.fillMaxWidth().background(c.bg).drawBehind { drawRect(c.line, size = Size(size.width, 1.dp.toPx())) }
-                .navigationBarsPadding().padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 12.dp),
+                .navigationBarsPadding().imePadding().padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 12.dp),
         ) {
             if (feedback) {
                 val desc = stringResource(R.string.plan_review_feedback)
@@ -180,7 +193,7 @@ fun PlanReviewScreen(
                     stringResource(if (feedback) R.string.plan_review_send else R.string.plan_review_go),
                     BtnStyle.Primary, Modifier.weight(1.35f), height = 52.dp, radius = 16.dp, fontSize = 16f,
                 ) {
-                    if (sent) return@Btn
+                    if (busy) return@Btn
                     if (feedback) {
                         if (text.isBlank()) { runCatching { focus.requestFocus() }; return@Btn }
                         sent = true; onFeedback(text.trim())

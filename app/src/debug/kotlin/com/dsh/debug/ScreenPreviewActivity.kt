@@ -46,7 +46,7 @@ class ScreenPreviewActivity : ComponentActivity() {
                     onFont = { font.floatValue = if (font.floatValue >= 14f) 11.5f else font.floatValue + 1.25f; toast.show("Шрифт ${font.floatValue} pt") },
                     onClear = { model.clearLocal(false) }, onSelectTab = {}, onAddTab = { toast.show("Новая вкладка bash") }, onCloseTab = {},
                     onRun = { cmd -> history.add(cmd); fake(model, cmd) },
-                    onStdin = {}, onRaw = { if (it == "\u0003") model.feed(DONE(130)) },
+                    onStdin = {}, onRaw = { if (it == "\u0003") model.feed(DONE(model.oscNonce, 130)) },
                     onExplain = { b -> b.explain = Explain().apply { text = "Команды «${b.cmd.substringBefore(' ')}» нет в окружении. Проверьте написание или установите пакет через apt."; fix = "apt install -y ${b.cmd.substringBefore(' ')}"; done = true } },
                     onCopy = { toast.show("Скопировано") }, onRetryStatus = {}, onResize = { _, _ -> },
                 )
@@ -54,27 +54,27 @@ class ScreenPreviewActivity : ComponentActivity() {
         }
     }
 
-    private fun DONE(code: Int) = "\u001b]133;D;$code;/root/workspace;/root\u0007"
+    private fun DONE(nonce: String, code: Int) = "\u001b]133;D;$nonce;$code;/root/workspace;/root\u0007"
 
     private fun fake(m: TermModel, cmd: String) {
         m.submit(cmd)
         m.feed("$cmd\r\n")
         when {
-            cmd.startsWith("echo ") -> { m.feed(cmd.removePrefix("echo ") + "\r\n"); m.feed(DONE(0)) }
+            cmd.startsWith("echo ") -> { m.feed(cmd.removePrefix("echo ") + "\r\n"); m.feed(DONE(m.oscNonce, 0)) }
             cmd.startsWith("sleep") -> Unit
-            else -> { m.feed("bash: ${cmd.substringBefore(' ')}: команда не найдена\r\n"); m.feed(DONE(127)) }
+            else -> { m.feed("bash: ${cmd.substringBefore(' ')}: команда не найдена\r\n"); m.feed(DONE(m.oscNonce, 127)) }
         }
     }
 
     private fun sample(state: String): TermModel {
         val m = TermModel("bash")
-        m.setupLine(); m.feed(DONE(0))
+        m.setupLine(); m.feed(DONE(m.oscNonce, 0))
         if (state == "empty" || state == "connecting") return m
         val e = "\u001b"
-        m.submit("git status"); m.feed("git status\r\nНа ветке main\r\nИзменения, не проиндексированные для коммита:\r\n  $e[31mизменено:      gradle/libs.versions.toml$e[m\r\n"); m.feed(DONE(0))
-        m.submit("./gradlew :app:assembleDebug"); m.feed("x\r\n$e[2m> Task :app:compileDebugKotlin\r\n> Task :app:packageDebug$e[0m\r\n$e[32mBUILD SUCCESSFUL in 41s$e[0m\r\n"); m.feed(DONE(0))
+        m.submit("git status"); m.feed("git status\r\nНа ветке main\r\nИзменения, не проиндексированные для коммита:\r\n  $e[31mизменено:      gradle/libs.versions.toml$e[m\r\n"); m.feed(DONE(m.oscNonce, 0))
+        m.submit("./gradlew :app:assembleDebug"); m.feed("x\r\n$e[2m> Task :app:compileDebugKotlin\r\n> Task :app:packageDebug$e[0m\r\n$e[32mBUILD SUCCESSFUL in 41s$e[0m\r\n"); m.feed(DONE(m.oscNonce, 0))
         m.blocks.last().folded = true
-        m.submit("adb devices"); m.feed("x\r\nbash: adb: команда не найдена\r\n"); m.feed(DONE(127))
+        m.submit("adb devices"); m.feed("x\r\nbash: adb: команда не найдена\r\n"); m.feed(DONE(m.oscNonce, 127))
         return m
     }
 

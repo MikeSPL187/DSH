@@ -9,9 +9,17 @@ import androidx.compose.foundation.layout.only
 
 import androidx.compose.foundation.layout.WindowInsetsSides
 
+import com.dsh.core.designsystem.dshHideBehindOverlay
 import com.dsh.core.designsystem.kit.MemoryFactSheet
 import com.dsh.core.model.resolvedBlocks
+import com.dsh.core.model.runSuspendCatching
 import com.dsh.core.model.visibleText
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
@@ -65,7 +73,8 @@ import kotlinx.coroutines.launch
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.mapSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -129,14 +138,57 @@ enum class PermissionPreset(
 }
 
 /**
- * Сохранение черновика в состоянии экрана. Состояние Activity ограничено ~1 МБ на всё приложение:
- * огромная вставка (лог, файл) уронила бы сохранение, поэтому черновик длиннее [MAX_SAVED_DRAFT]
- * в состояние не пишется — он живёт, пока жив экран, как раньше.
+ * Сохранение черновика [TextFieldValue] в состоянии экрана. Состояние Activity ограничено ~1 МБ:
+ * огромная вставка длиннее [MAX_SAVED_DRAFT] в Bundle не пишется.
  */
-private val DraftSaver = Saver<String, String>(
-    save = { draft -> draft.takeIf { it.length <= MAX_SAVED_DRAFT } },
-    restore = { it },
+private val DraftValueSaver = listSaver<TextFieldValue, Any>(
+    save = { value ->
+        if (value.text.length > MAX_SAVED_DRAFT || SecretMask.ranges(value.text).isNotEmpty()) emptyList()
+        else listOf(value.text, value.selection.start, value.selection.end)
+    },
+    restore = { saved ->
+        val text = saved.getOrNull(0) as? String ?: ""
+        val start = ((saved.getOrNull(1) as? Int) ?: text.length).coerceIn(0, text.length)
+        val end = ((saved.getOrNull(2) as? Int) ?: start).coerceIn(0, text.length)
+        TextFieldValue(text, TextRange(start, end))
+    },
 )
+
+private val CollapsedTurnsSaver = mapSaver<androidx.compose.runtime.snapshots.SnapshotStateMap<String, Boolean>>(
+    save = { it.toMap() },
+    restore = { map ->
+        androidx.compose.runtime.mutableStateMapOf<String, Boolean>().apply {
+            map.forEach { (k, v) -> (v as? Boolean)?.let { put(k, it) } }
+        }
+    },
+)
+
+/** In-memory хранилище черновиков чата по `sessionId` (переживает переключение A -> B -> A, кап 50 сессий). */
+internal object SessionDraftStore {
+    private const val MAX_SESSIONS = 50
+    private val lock = Any()
+    private val drafts = object : LinkedHashMap<String, TextFieldValue>(MAX_SESSIONS + 1, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, TextFieldValue>?): Boolean =
+            size > MAX_SESSIONS
+    }
+
+    fun get(sessionKey: String): TextFieldValue = synchronized(lock) {
+        drafts[sessionKey] ?: TextFieldValue("")
+    }
+
+    fun put(sessionKey: String, value: TextFieldValue) = synchronized(lock) {
+        if (value.text.isEmpty() || SecretMask.ranges(value.text).isNotEmpty()) drafts.remove(sessionKey)
+        else drafts[sessionKey] = value
+    }
+
+    fun clear(sessionKey: String) = synchronized(lock) {
+        drafts.remove(sessionKey)
+    }
+
+    fun clearAll() = synchronized(lock) {
+        drafts.clear()
+    }
+}
 
 private const val MAX_SAVED_DRAFT = 100_000
 
@@ -181,6 +233,12 @@ fun ModernChatScreen(
     streamingText: String = "",
     /** Рассуждение, которое печатается сейчас. */
     streamingReasoning: String = "",
+    /** Поток текста ответа для листовой рекомпозиции 120 Гц без перестройки всего чата. */
+    streamingTextFlow: kotlinx.coroutines.flow.StateFlow<String>? = null,
+    /** Поток рассуждений для листовой рекомпозиции внутри активного `WorkBlock`. */
+    streamingReasoningFlow: kotlinx.coroutines.flow.StateFlow<String>? = null,
+    /** Идентификатор открытой сессии для изоляции черновиков и sticky-to-bottom. */
+    sessionId: String? = null,
     /** Список прокручен к началу — догрузить более раннюю историю. */
     onLoadOlder: () -> Unit = {},
     /** Слэш-команды Host (`commands/list`), появляются в меню «+». */
@@ -366,31 +424,48 @@ fun ModernChatScreen(
             }
         }
     }
-    @Suppress("NAME_SHADOWING")
-    val streamingText = remember(streamingText) { com.dsh.core.data.AgentMemory.strip(streamingText) }
+    val persistedDraftKey = sessionId?.takeIf { it.isNotBlank() }
+    val draftKey = persistedDraftKey ?: "__new__"
     // «Запомнить» из меню сообщения: лист факта с текстом сообщения.
     var rememberText by remember { mutableStateOf(if (initialSheet == "remember") messages.firstOrNull { it.role == MessageRole.USER }?.visibleText() else null) }
-    // Черновик переживает пересоздание экрана и процесса (DSH-10): набранный запрос не пропадает.
-    var inputText by rememberSaveable(stateSaver = DraftSaver) { mutableStateOf("") }
-    // Распознанный текст — в черновик: в веб-версии вставка идёт в позицию курсора до записи;
-    // здесь черновик — одна строка, текст добавляется в конец, его можно поправить перед отправкой.
+    // Черновик изолирован по sessionId и переживает переключение сессий и пересоздание экрана (DSH-10).
+    var inputValue by rememberSaveable(draftKey, stateSaver = DraftValueSaver) {
+        mutableStateOf(persistedDraftKey?.let { SessionDraftStore.get(it) } ?: TextFieldValue(""))
+    }
+    fun updateInputValue(next: TextFieldValue) {
+        inputValue = next
+        if (persistedDraftKey != null) {
+            SessionDraftStore.put(persistedDraftKey, next)
+        }
+    }
+    fun updateInputText(nextText: String) {
+        updateInputValue(TextFieldValue(nextText, TextRange(nextText.length)))
+    }
+    fun insertAtCursor(snippet: String) {
+        val text = inputValue.text
+        val start = inputValue.selection.min.coerceIn(0, text.length)
+        val end = inputValue.selection.max.coerceIn(start, text.length)
+        val before = text.substring(0, start)
+        val after = text.substring(end)
+        val needLeadingSpace = before.isNotEmpty() && !before.last().isWhitespace() && snippet.isNotEmpty() && !snippet.first().isWhitespace()
+        val piece = (if (needLeadingSpace) " " else "") + snippet
+        val nextText = before + piece + after
+        updateInputValue(TextFieldValue(nextText, TextRange(before.length + piece.length)))
+    }
+    val inputText = inputValue.text
+    // Распознанный текст вставляется по текущей позиции курсора.
     LaunchedEffect(voiceTranscript) {
         val transcript = voiceTranscript?.trim()
-        if (!transcript.isNullOrEmpty()) {
-            val base = inputText.trimEnd()
-            inputText = when {
-                base.isBlank() -> transcript
-                base.endsWith(transcript) -> base
-                else -> "$base $transcript"
-            }
+        if (!transcript.isNullOrEmpty() && !inputValue.text.trimEnd().endsWith(transcript)) {
+            insertAtCursor(transcript)
         }
         if (voiceTranscript != null) onVoiceTranscriptConsumed()
     }
     var currentPermission by remember(selectedPermission) { mutableStateOf(selectedPermission) }
-    var commandSheetOpen by remember { mutableStateOf(initialSheet == "plus") }
-    var subagentsOpen by remember { mutableStateOf(initialSheet == "subagents") }
-    var contextOpen by remember { mutableStateOf(initialSheet == "context") }
-    var trajectoryOpen by remember { mutableStateOf(false) }
+    var commandSheetOpen by rememberSaveable { mutableStateOf(initialSheet == "plus") }
+    var subagentsOpen by rememberSaveable { mutableStateOf(initialSheet == "subagents") }
+    var contextOpen by rememberSaveable { mutableStateOf(initialSheet == "context") }
+    var trajectoryOpen by rememberSaveable { mutableStateOf(false) }
     var actionMessage by remember { mutableStateOf(if (initialSheet == "msg") messages.firstOrNull { it.role == MessageRole.USER } else if (initialSheet == "msg-ai") messages.firstOrNull { it.role == MessageRole.ASSISTANT } else null) }
     // «Выделить текст»: лист с полным видимым текстом сообщения (без рассуждений).
     var selectText by remember { mutableStateOf(if (initialSheet == "select") messages.firstOrNull { it.role == MessageRole.ASSISTANT }?.visibleText() else null) }
@@ -408,7 +483,7 @@ fun ModernChatScreen(
     }
     // Слэш-команда из меню «+»: в поле — метка на языке интерфейса (например, /цель),
     // placeholder — подсказка аргумента, при отправке — снова понятная Host /goal.
-    var activeCommandToken by remember { mutableStateOf<String?>(null) }
+    var activeCommandToken by rememberSaveable { mutableStateOf<String?>(null) }
     var toolDetail by remember { mutableStateOf<ToolDetailData?>(null) }
     var changeDiffIndex by remember { mutableStateOf<Int?>(null) }
     var changeDiff by remember { mutableStateOf<com.dsh.core.protocol.ChangesDiffInfo?>(null) }
@@ -420,9 +495,9 @@ fun ModernChatScreen(
         changeDiff = onLoadChangeDiff(index)
         changeDiffLoading = false
     }
-    var permissionMenuOpen by remember { mutableStateOf(initialSheet == "permission") }
-    var modelMenuOpen by remember { mutableStateOf(initialSheet == "model") }
-    var agentPresetMenuOpen by remember { mutableStateOf(false) }
+    var permissionMenuOpen by rememberSaveable { mutableStateOf(initialSheet == "permission") }
+    var modelMenuOpen by rememberSaveable { mutableStateOf(initialSheet == "model") }
+    var agentPresetMenuOpen by rememberSaveable { mutableStateOf(false) }
     var pendingConfirm by remember { mutableStateOf<PermissionPreset?>(null) }
 
     val services = LocalChatServices.current
@@ -435,7 +510,19 @@ fun ModernChatScreen(
         if (messages.isNotEmpty()) services.refreshFeedback()
     }
     val listState = rememberLazyListState()
-    val collapsedTurns = remember { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
+    var stickyToBottom by rememberSaveable { mutableStateOf(true) }
+    LaunchedEffect(draftKey) { stickyToBottom = true }
+    val stickyScrollConnection = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && available.y > 0f) {
+                    stickyToBottom = false
+                }
+                return Offset.Zero
+            }
+        }
+    }
+    val collapsedTurns = rememberSaveable(saver = CollapsedTurnsSaver) { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
     val chatRows = remember(messages, isThinking) { buildChatRows(messages, isThinking) }
     // Решения по запросам агента: callId → (разрешено, удаление) — строка итога под шагом.
     val decided = remember { androidx.compose.runtime.mutableStateMapOf<String, Pair<Boolean, Boolean>>() }
@@ -447,7 +534,7 @@ fun ModernChatScreen(
         dangerInfo = null
         val a = pendingApproval ?: run { dangerOpen = false; return@LaunchedEffect }
         if (a.tier != ApprovalTier.DESTRUCTIVE) return@LaunchedEffect
-        a.inspect?.let { inspect -> dangerInfo = runCatching { inspect(deletionTargets(a.toolName, a.args)) }.getOrNull() }
+        a.inspect?.let { inspect -> dangerInfo = runSuspendCatching { inspect(deletionTargets(a.toolName, a.args)) }.getOrNull() }
         // Как в прототипе: экран запроса открывается сам, карточка в ленте остаётся.
         kotlinx.coroutines.delay(700)
         dangerOpen = true
@@ -467,11 +554,23 @@ fun ModernChatScreen(
     // Вклады в слоты (fast-mode и др.) меняют модель и уровень сессии через тот же вход.
     com.dsh.plugin.nativehost.NativeHost.modelSelectHandler = onNativeModelSelect
 
-    // chatRows делит рассуждения и инструменты на строки, индексы не совпадают с messages — прокрутка по числу строк.
-    LaunchedEffect(chatRows.size, isThinking, approval?.eventId) {
-        if (chatRows.isNotEmpty()) {
-            // До самого низа: последний элемент может быть выше экрана (ход работы, ответ).
-            listState.animateScrollToItem(listState.layoutInfo.totalItemsCount.coerceAtLeast(1) - 1, Int.MAX_VALUE / 2)
+    // Sticky-to-bottom автоскролл: не перебивает чтение истории вверх; возвращается в sticky у самого низа.
+    LaunchedEffect(chatRows.size, isThinking, approval?.eventId, stickyToBottom) {
+        if (stickyToBottom && chatRows.isNotEmpty()) {
+            val lastIdx = listState.layoutInfo.totalItemsCount.coerceAtLeast(1) - 1
+            listState.requestScrollToItem(lastIdx, Int.MAX_VALUE / 2)
+        }
+    }
+    LaunchedEffect(stickyToBottom, streamingTextFlow) {
+        val flow = streamingTextFlow ?: return@LaunchedEffect
+        if (!stickyToBottom) return@LaunchedEffect
+        flow.collect { chunk ->
+            if (stickyToBottom && chunk.isNotEmpty()) {
+                val total = listState.layoutInfo.totalItemsCount
+                if (total > 0) {
+                    listState.requestScrollToItem(total - 1, Int.MAX_VALUE / 2)
+                }
+            }
         }
     }
 
@@ -480,8 +579,8 @@ fun ModernChatScreen(
     val activeCommandLabel = activeCommandToken?.let { token -> commandLabelRes(token)?.let { stringResource(it) } }
     val activeCommandHint = activeCommandToken?.let { token -> commandHintRes(token)?.let { stringResource(it) } }
     val canSend = inputText.isNotBlank() || attachments.isNotEmpty() || activeCommandToken != null
-    // Ссылка «@», которую человек набирает в конце черновика, и список её кандидатов.
-    val mention = remember(inputText) { trailingMention(inputText) }
+    // Курсорная ссылка «@» в текущей позиции курсора, и список её кандидатов.
+    val mention = remember(inputValue.text, inputValue.selection) { mentionAt(inputValue.text, inputValue.selection.end) }
     var mentionUi by remember { mutableStateOf<MentionUi>(MentionUi.Loading) }
     var mentionRetry by remember { mutableStateOf(0) }
     var composerFocusTick by remember { mutableStateOf(0) }
@@ -510,8 +609,10 @@ fun ModernChatScreen(
         // Команда — первой: текст, начинающийся с @вложения, Host принял бы за обычный prompt.
         val commandPrefix = activeCommandToken?.let { "/$it " } ?: ""
         val text = commandPrefix + attachmentBlock + inputText.trim()
-        inputText = ""
+        updateInputValue(TextFieldValue(""))
+        SessionDraftStore.clear(draftKey)
         activeCommandToken = null
+        stickyToBottom = true
         onSendMessage(text)
     }
     val composerBlock: @Composable () -> Unit = {
@@ -527,7 +628,9 @@ fun ModernChatScreen(
         ) {
             ChatComposer(
                 text = inputText,
-                onText = { inputText = it },
+                onText = ::updateInputText,
+                textFieldValue = inputValue,
+                onTextFieldValueChange = ::updateInputValue,
                 placeholder = activeCommandHint ?: if (subagentView != null) stringResource(R.string.subagents_placeholder) else if (planMode) stringResource(R.string.chat_input_placeholder_plan) else stringResource(R.string.ck_placeholder),
                 mode = when {
                     isThinking && !canSend -> SendMode.Stop
@@ -540,7 +643,7 @@ fun ModernChatScreen(
                     onRefreshSkills()
                     commandSheetOpen = true
                     sheetScope.launch {
-                        val loaded = runCatching { loadSkills() }.getOrNull().orEmpty()
+                        val loaded = runSuspendCatching { loadSkills() }.getOrNull().orEmpty()
                         if (loaded.isNotEmpty()) sheetSkills.value = loaded
                     }
                 },
@@ -588,8 +691,8 @@ fun ModernChatScreen(
                             MentionPanel(
                                 query = q,
                                 state = mentionUi,
-                                onPick = { inputText = applyMention(inputText, q, it) },
-                                onDrill = { dir -> inputText = drillMention(inputText, q, dir) },
+                                onPick = { updateInputValue(applyMention(inputValue, q, it)) },
+                                onDrill = { dir -> updateInputValue(drillMention(inputValue, q, dir)) },
                                 onRetry = { mentionRetry++ },
                             )
                             Box(Modifier.fillMaxWidth().padding(bottom = 4.dp).height(1.dp).background(com.dsh.core.designsystem.Dsh.colors.line))
@@ -599,7 +702,7 @@ fun ModernChatScreen(
                     if (secrets.isNotEmpty()) SecretWarning(SecretMask.shown(inputText.substring(secrets.first()))) {
                         var t = inputText
                         secrets.reversed().forEach { r -> t = t.removeRange(r) }
-                        inputText = t.replace(Regex(" {2,}"), " ")
+                        updateInputText(t.replace(Regex(" {2,}"), " "))
                     }
                     if (activeCommandLabel != null) Row(Modifier.padding(start = 6.dp, top = 4.dp, bottom = 2.dp)) {
                         ComposerChip("/$activeCommandLabel", com.dsh.core.designsystem.DshGlyphs.X, accent = true, onClick = { activeCommandToken = null })
@@ -635,10 +738,9 @@ fun ModernChatScreen(
     val bottomInset = maxOf(WindowInsets.ime.getBottom(density), WindowInsets.navigationBars.getBottom(density))
     val threadBottom = with(density) { composerTop.toDp() } + 16.dp
     LaunchedEffect(bottomInset, composerTop) {
-        if (chatRows.isNotEmpty() && !listState.isScrollInProgress && (composerFocused || !listState.canScrollForward)) {
-            // Initial/subcomposed content can still be measuring when this effect starts.
-            // Schedule the position for the next measure instead of forcing a nested layout.
-            listState.requestScrollToItem(chatRows.lastIndex, Int.MAX_VALUE / 2)
+        if (stickyToBottom && chatRows.isNotEmpty() && !listState.isScrollInProgress) {
+            val total = listState.layoutInfo.totalItemsCount
+            if (total > 0) listState.requestScrollToItem(total - 1, Int.MAX_VALUE / 2)
         }
     }
     val homeScroll = rememberScrollState()
@@ -647,9 +749,14 @@ fun ModernChatScreen(
     var dockCompact by remember { mutableStateOf(false) }
     LaunchedEffect(listState) {
         snapshotFlow { listState.firstVisibleItemIndex * 10_000 + listState.firstVisibleItemScrollOffset to listState.canScrollForward }.collect { (y, more) ->
-            if (!more) dockCompact = false
-            else if (y > lastScroll + 12) dockCompact = true
-            else if (y < lastScroll - 12) dockCompact = false
+            if (!more) {
+                dockCompact = false
+                stickyToBottom = true
+            } else if (y > lastScroll + 12) {
+                dockCompact = true
+            } else if (y < lastScroll - 12) {
+                dockCompact = false
+            }
             lastScroll = y
         }
     }
@@ -696,7 +803,7 @@ fun ModernChatScreen(
                 val ctx = LocalContext.current
                 val noLink = stringResource(R.string.ck_no_link)
                 val empty = stringResource(R.string.ck_clipboard_empty)
-                fun append(text: String) { inputText = (if (inputText.isBlank()) "" else inputText.trimEnd() + " ") + text; composerFocused = true }
+                fun append(text: String) { insertAtCursor(text); composerFocused = true }
                 fun clip(): String? = (ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager)
                     .primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(ctx)?.toString()?.trim()?.takeIf { it.isNotEmpty() }
                 fun command(token: String) {
@@ -723,7 +830,7 @@ fun ModernChatScreen(
                     terminal = terminalContext,
                     onReference = {
                         commandSheetOpen = false
-                        inputText = (if (inputText.isBlank()) "" else inputText.trimEnd() + " ") + "@"
+                        insertAtCursor("@")
                         composerFocusTick++
                     },
                     onTerminal = {
@@ -905,12 +1012,18 @@ fun ModernChatScreen(
         else -> null
     }
     com.dsh.core.designsystem.DshSheetScaffold(sheet = sheet, onDismiss = closeSheets, modifier = modifier) {
+    val dangerOverlayOpen = dangerOpen && destructive && pendingApproval != null
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(com.dsh.core.designsystem.Dsh.colors.bg)
             .windowInsetsPadding(WindowInsets.systemBars.only(WindowInsetsSides.Horizontal))
     ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .dshHideBehindOverlay(dangerOverlayOpen),
+        ) {
         // conversation.view: плагины могут дополнять вид сессии целиком (по умолчанию пусто).
         com.dsh.plugin.nativehost.OfficialSlot(
             slot = com.deepseek.dsh.plugin.nativesdk.slots.NativeSlot.CONVERSATION_VIEW,
@@ -929,7 +1042,7 @@ fun ModernChatScreen(
                     resume = resume,
                     onResume = onResume,
                     // Карточка подставляет запрос в поле, чтобы его можно было дописать.
-                    onCard = { prompt -> inputText = prompt; composerFocused = true },
+                    onCard = { prompt -> updateInputText(prompt); composerFocused = true },
                 )
             }
         } else if (messages.isEmpty()) {
@@ -951,7 +1064,7 @@ fun ModernChatScreen(
             }
             LazyColumn(
                 state = listState,
-                modifier = Modifier.fillMaxSize().testTag("chat-thread"),
+                modifier = Modifier.fillMaxSize().nestedScroll(stickyScrollConnection).testTag("chat-thread"),
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 20.dp, end = 20.dp, top = THREAD_TOP, bottom = threadBottom),
                 verticalArrangement = Arrangement.Top
             ) {
@@ -975,6 +1088,7 @@ fun ModernChatScreen(
                             // Долгое нажатие на шапку — «Ход сессии» (события Host).
                             onLongPress = { trajectoryOpen = true },
                             liveReasoning = if (!row.done) streamingReasoning else "",
+                            liveReasoningFlow = if (!row.done) streamingReasoningFlow else null,
                             translate = translateReasoning,
                             onOpenDetail = { toolDetail = it },
                             askContent = { t -> AskCard(t.callId, t.body, onAnswerUserQuestion) },
@@ -1009,9 +1123,17 @@ fun ModernChatScreen(
                                         val answer = m.visibleText()
                                         if (answer.trimStart().startsWith("⚠️")) {
                                             RunErrorCard(answer.trimStart().removePrefix("⚠️").trim())
-                                            androidx.compose.material3.TextButton(onClick = {
-                                                messages.lastOrNull { it.role == MessageRole.USER && it.createdAt <= m.createdAt }?.let { variantFor = it }
-                                            }) { Text(stringResource(R.string.chat_retry_send)) }
+                                            com.dsh.core.designsystem.kit.KBtn(
+                                                text = stringResource(R.string.chat_retry_send),
+                                                onClick = {
+                                                    messages.lastOrNull { it.role == MessageRole.USER && it.createdAt <= m.createdAt }?.let { variantFor = it }
+                                                },
+                                                modifier = Modifier.padding(top = 8.dp),
+                                                kind = com.dsh.core.designsystem.kit.BtnKind.Ghost,
+                                                height = 40.dp,
+                                                radius = 12.dp,
+                                                fontSize = 14.sp,
+                                            )
                                             Spacer(Modifier.height(18.dp))
                                         } else {
                                             AiAnswer(answer)
@@ -1066,8 +1188,8 @@ fun ModernChatScreen(
                     }
                 }
 
-                if (streamingText.isNotBlank()) {
-                    item(key = "streaming_assistant") { AiAnswer(streamingText) }
+                item(key = "streaming_assistant") {
+                    StreamingAssistantLeaf(streamingTextFlow, streamingText)
                 }
                 // Запрос вне хода работы (агент спросил до первого шага) — отдельной карточкой.
                 if (pendingApproval != null && runningWorkKey == null) {
@@ -1160,7 +1282,10 @@ fun ModernChatScreen(
                     enter = fadeIn() + androidx.compose.animation.scaleIn(com.dsh.core.designsystem.DshMotion.snappy(), initialScale = 0.9f) + slideInVertically { it / 4 },
                     exit = fadeOut() + androidx.compose.animation.scaleOut(com.dsh.core.designsystem.DshMotion.snappy(), targetScale = 0.9f) + slideOutVertically { it / 4 },
                 ) {
-                    JumpButton({ jumpScope.launch { listState.animateScrollToItem(listState.layoutInfo.totalItemsCount.coerceAtLeast(1) - 1, Int.MAX_VALUE / 2) } })
+                    JumpButton({
+                        stickyToBottom = true
+                        jumpScope.launch { listState.animateScrollToItem(listState.layoutInfo.totalItemsCount.coerceAtLeast(1) - 1, Int.MAX_VALUE / 2) }
+                    })
                 }
             }
             if (queuedMessages.isNotEmpty()) {
@@ -1222,9 +1347,10 @@ fun ModernChatScreen(
         ) {
             NetBar(net ?: NetState.Back, onRetry = { if (net == NetState.HostDenied) onRestartHost() else netCheck++ })
         }
+        }
         // Экран «Запрос агента» поверх чата, въезжает справа.
         androidx.compose.animation.AnimatedVisibility(
-            visible = dangerOpen && destructive,
+            visible = dangerOverlayOpen,
             enter = slideInHorizontally(com.dsh.core.designsystem.DshMotion.smooth()) { it },
             exit = slideOutHorizontally(com.dsh.core.designsystem.DshMotion.smooth()) { it },
         ) {
@@ -1236,6 +1362,19 @@ fun ModernChatScreen(
 }
 
 
+
+/** Листовой компонент стриминга ответа: рекомпозирует только сам себя при 16 мс снимках. */
+@Composable
+private fun StreamingAssistantLeaf(
+    flow: kotlinx.coroutines.flow.StateFlow<String>?,
+    fallback: String,
+) {
+    val raw = if (flow != null) flow.collectAsState().value else fallback
+    val stripped = remember(raw) { com.dsh.core.data.AgentMemory.strip(raw) }
+    if (stripped.isNotBlank()) {
+        AiAnswer(stripped)
+    }
+}
 
 /**
  * id пресета → название на языке интерфейса; общее для шапки сессии и поля ввода.

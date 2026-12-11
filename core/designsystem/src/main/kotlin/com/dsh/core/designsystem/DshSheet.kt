@@ -5,9 +5,6 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.draggable
-import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -45,14 +42,17 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.isTraversalGroup
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.launch
 
 /**
  * Экран с листом снизу, как `.sheet` в прототипе.
@@ -84,6 +84,7 @@ fun DshSheetScaffold(
         Box(
             Modifier
                 .fillMaxSize()
+                .dshHideBehindOverlay(open)
                 .graphicsLayer {
                     val s = 1f - 0.06f * progress
                     scaleX = s
@@ -101,6 +102,7 @@ fun DshSheetScaffold(
                     .fillMaxSize()
                     .graphicsLayer { alpha = progress }
                     .background(Color(0x57080814))
+                    .clearAndSetSemantics { }
                     .clickable(remember { MutableInteractionSource() }, indication = null, onClick = onDismiss),
             )
             androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -115,7 +117,9 @@ private fun BoxScope.SheetCard(progress: Float, maxHeight: androidx.compose.ui.u
     val c = Dsh.colors
     var height by remember { mutableStateOf(1) }
     val drag = remember { Animatable(0f) }
+    val scrollState = rememberScrollState()
     val scope = rememberCoroutineScope()
+    val nested = rememberSheetDismissNestedScroll(scrollState, drag, { height }, onDismiss, scope)
     LaunchedEffect(progress == 1f) { if (progress == 1f) drag.snapTo(0f) }
     Column(
         Modifier
@@ -129,18 +133,13 @@ private fun BoxScope.SheetCard(progress: Float, maxHeight: androidx.compose.ui.u
             .shadow(28.dp, RoundedCornerShape(34.dp), ambientColor = Color.Black.copy(alpha = 0.18f), spotColor = Color.Black.copy(alpha = 0.18f))
             .clip(RoundedCornerShape(34.dp))
             .background(c.s1)
-            .draggable(
-                orientation = Orientation.Vertical,
-                state = rememberDraggableState { d -> scope.launch { drag.snapTo((drag.value + d).coerceAtLeast(0f)) } },
-                onDragStopped = { v ->
-                    if (drag.value > height * 0.25f || v > 1800f) onDismiss() else drag.animateTo(0f, DshMotion.snappy())
-                },
-            )
-            .verticalScroll(rememberScrollState())
-            .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 18.dp),
+            .semantics { isTraversalGroup = true }
+            .nestedScroll(nested)
+            .verticalScroll(scrollState)
+            .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 18.dp),
     ) {
         // `.grab`
-        Box(Modifier.align(Alignment.CenterHorizontally).padding(top = 4.dp, bottom = 12.dp).size(width = 38.dp, height = 5.dp).clip(RoundedCornerShape(3.dp)).background(c.s3))
+        SheetGrabHandle(drag, { height }, onDismiss, scope, Modifier.padding(bottom = 4.dp))
         body()
     }
 }

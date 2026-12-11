@@ -79,6 +79,7 @@ fun DshTheme(
     val panelColors = if (darkTheme) DshDarkPanelColors else DshLightPanelColors
 
     androidx.compose.runtime.CompositionLocalProvider(
+        LocalDshThemeProvided provides true,
         LocalDshPanelColors provides panelColors,
         LocalDshDarkTheme provides darkTheme,
         LocalDshColors provides colors,

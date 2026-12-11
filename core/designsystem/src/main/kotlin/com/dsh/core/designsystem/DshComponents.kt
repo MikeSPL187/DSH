@@ -31,7 +31,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -132,7 +131,7 @@ fun DshGroup(modifier: Modifier = Modifier, content: @Composable ColumnScope.() 
 /** Разделитель между строками группы, начинается от текста, а не от края. */
 @Composable
 fun DshDivider(inset: Dp = 0.dp) {
-    HorizontalDivider(Modifier.padding(start = inset), thickness = 1.dp, color = Dsh.colors.line)
+    Box(Modifier.fillMaxWidth().padding(start = inset).height(1.dp).background(Dsh.colors.line))
 }
 
 /** Цветная плитка 30 dp под иконкой строки. */
@@ -250,6 +249,9 @@ fun DshSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit, modifier: Mo
  */
 @Composable
 fun DshSegmented(options: List<String>, selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
+    if (options.isEmpty()) return
+    val count = options.size.coerceAtLeast(1)
+    val clampedSelected = selected.coerceIn(0, count - 1)
     BoxWithConstraints(
         modifier
             .fillMaxWidth()
@@ -257,8 +259,8 @@ fun DshSegmented(options: List<String>, selected: Int, onSelect: (Int) -> Unit, 
             .background(Dsh.colors.s2)
             .padding(3.dp),
     ) {
-        val w = maxWidth / options.size
-        val x by animateDpAsState(w * selected, DshMotion.snappy(), label = "segment")
+        val w = maxWidth / count
+        val x by animateDpAsState(w * clampedSelected, DshMotion.snappy(), label = "segment")
         Box(
             Modifier
                 .offset(x = x)

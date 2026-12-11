@@ -2,6 +2,7 @@ package com.dsh.terminal
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -9,14 +10,21 @@ import org.junit.Test
 /** Блоки из настоящей записи bash в PTY (`bash-session.json`: что отправили → что пришло). */
 class TermEngineTest {
     private var now = 0L
-    private val model = TermModel("t") { now }
+    private val testNonce = "a1b2c3d4e5f60708a1b2c3d4"
+    private val model = TermModel("t", { now }, oscNonce = testNonce)
+
+    private fun done(code: Int, pwd: String = "/r", home: String = "/r", st: Boolean = false): String =
+        if (st) "\u001b]133;D;$testNonce;$code;$pwd;$home\u001b\\" else "\u001b]133;D;$testNonce;$code;$pwd;$home\u0007"
 
     private fun session(): List<Pair<String, String>> {
         val raw = javaClass.getResource("/terminal/bash-session.json")!!.readText()
         val arr = kotlinx.serialization.json.Json.parseToJsonElement(raw) as kotlinx.serialization.json.JsonArray
         return arr.map {
             val pair = it as kotlinx.serialization.json.JsonArray
-            (pair[0] as kotlinx.serialization.json.JsonPrimitive).content to (pair[1] as kotlinx.serialization.json.JsonPrimitive).content
+            val sent = (pair[0] as kotlinx.serialization.json.JsonPrimitive).content
+            val got = (pair[1] as kotlinx.serialization.json.JsonPrimitive).content
+                .replace("\u001b]133;D;", "\u001b]133;D;$testNonce;")
+            sent to got
         }
     }
 
@@ -25,7 +33,7 @@ class TermEngineTest {
             now += 1000
             when {
                 sent.isEmpty() -> Unit
-                sent == TermModel.SETUP -> assertEquals(sent, model.setupLine())
+                sent.startsWith(" [ -n \"\$BASH_VERSION\"") -> assertEquals(TermModel.setupLineFor(testNonce), model.setupLine())
                 sent == "\u0003" -> Unit
                 else -> model.submit(sent.removeSuffix("\r"))
             }
@@ -66,19 +74,19 @@ class TermEngineTest {
     @Test
     fun cwdUsesTildeForHome() {
         model.setupLine()
-        model.feed("\u001b]133;D;0;/root/workspace;/root\u0007")
+        model.feed(done(0, "/root/workspace", "/root"))
         assertEquals("~/workspace", model.cwd)
     }
 
     @Test
     fun splitEscapeAcrossFrames() {
         model.setupLine()
-        model.feed("\u001b]133;D;0;/r;/r\u0007")
+        model.feed(done(0))
         val blk = model.submit("make")
         model.feed("make\r\n\u001b[3")
         model.feed("1merr\u001b[0m 42%\r\n\u001b]133;")
         assertEquals(42, blk.progress)
-        model.feed("D;2;/r;/r\u0007")
+        model.feed("D;$testNonce;2;/r;/r\u0007")
         assertEquals(BlockState.Err, blk.state)
         assertEquals("err 42%", blk.out.plain())
         assertEquals(Tone.Err, blk.out.lines[0].second[0])
@@ -101,7 +109,7 @@ class TermEngineTest {
     /** Блок с метками: вывод после эха команды идёт в него. */
     private fun liveBlock(): TermBlock {
         model.setupLine()
-        model.feed("\u001b]133;D;0;/r;/r\u0007")
+        model.feed(done(0))
         val blk = model.submit("cat x")
         model.feed("cat x\r\n")
         return blk
@@ -130,13 +138,103 @@ class TermEngineTest {
         model.feed("\r\nhello\r\n")
         assertTrue(blk.out.plain().endsWith("hello"))
     }
+
+    @Test
+    fun forgedOrNoncelessOsc133DIsIgnored() {
+        val blk = liveBlock()
+        // Подделка без nonce и с чужим nonce из вывода команды:
+        model.feed("\u001b]133;D;0;/evil;/root\u0007")
+        model.feed("\u001b]133;D;wrongnonce999999;0;/evil;/root\u0007")
+        assertEquals(BlockState.Live, blk.state)
+        assertEquals("~", model.cwd)
+        assertNull(blk.code)
+
+        // Валидный маркер завершает блок штатно:
+        model.feed(done(7, "/r/ok", "/r"))
+        assertEquals(BlockState.Err, blk.state)
+        assertEquals(7, blk.code)
+        assertEquals("~/ok", model.cwd)
+    }
+
+    @Test
+    fun randomNoncePerModelAndNoncelessBeforeSetupIgnored() {
+        val a = TermModel("a")
+        val b = TermModel("b")
+        assertNotEquals(a.oscNonce, b.oscNonce)
+        assertTrue(a.oscNonce.length >= 16)
+
+        a.setupLine()
+        a.feed("\u001b]133;D;0;/spoof;/root\u0007")
+        assertFalse(a.integrated)
+        assertNull(a.cwd)
+    }
+
+    @Test
+    fun strictStParserHandlesSplitStAndEscCsiInterrupt() {
+        val blk = liveBlock()
+        // ESC [ внутри незакрытого OSC прерывает OSC и не проглатывает '[':
+        model.feed("\u001b]0;broken-title\u001b[31mred\u001b[0m\r\n")
+        assertEquals("red", blk.out.plain())
+        assertEquals(Tone.Err, blk.out.lines[0].second[0])
+
+        // ST (`ESC \`), разорванный на границе двух чанков feed():
+        model.feed("\u001b]133;D;$testNonce;0;/r/st;/r\u001b")
+        assertEquals(BlockState.Live, blk.state)
+        model.feed("\\")
+        assertEquals(BlockState.Ok, blk.state)
+        assertEquals("~/st", model.cwd)
+    }
+
+    @Test
+    fun maskInputTracksEchoFlagAndPasswordPromptHeuristic() {
+        val blk = liveBlock()
+        assertFalse(model.maskInput)
+
+        // 1. Детектор запроса пароля без переключения termios.ECHO:
+        model.feed("[sudo] password for user: ")
+        assertTrue(model.passwordPrompt)
+        assertTrue(model.maskInput)
+
+        // Отправка stdin сбрасывает эвристику:
+        model.markStdinSubmitted()
+        assertFalse(model.passwordPrompt)
+        assertFalse(model.maskInput)
+
+        // Повторный запрос пароля после неудачной попытки:
+        model.feed("\r\nSorry, try again.\r\nВведите пароль: ")
+        assertTrue(model.passwordPrompt)
+        assertTrue(model.maskInput)
+
+        // Завершение с переводом строки обычным текстом сбрасывает эвристику:
+        model.feed("\r\nAccess granted\r\n")
+        assertFalse(model.passwordPrompt)
+        assertFalse(model.maskInput)
+
+        // 2. Явный флаг echoEnabled = false от Host:
+        model.echoEnabled = false
+        assertTrue(model.maskInput)
+        model.feed(done(0))
+        // После завершения живого блока echoEnabled и maskInput сразу сбрасываются:
+        assertEquals(BlockState.Ok, blk.state)
+        assertTrue(model.echoEnabled)
+        assertFalse(model.maskInput)
+
+        // 3. Без shell integration (!integrated) echoEnabled = false всё равно маскирует ввод:
+        val plain = TermModel("sh", { now }, oscNonce = testNonce)
+        plain.submit("passwd")
+        assertNull(plain.live)
+        plain.echoEnabled = false
+        assertTrue(plain.maskInput)
+        plain.echoEnabled = true
+        assertFalse(plain.maskInput)
+    }
 }
 
 /** H-3: память и пересборка вывода терминала ограничены. */
 class TermLimitsTest {
     @Test
     fun blocksPerTabAreCapped() {
-        val model = TermModel("t") { 0L }
+        val model = TermModel("t", { 0L })
         repeat(TermModel.MAX_BLOCKS + 50) { model.submit("echo $it") }
         assertEquals(TermModel.MAX_BLOCKS, model.blocks.size)
         assertEquals("echo ${TermModel.MAX_BLOCKS + 49}", model.blocks.last().cmd)

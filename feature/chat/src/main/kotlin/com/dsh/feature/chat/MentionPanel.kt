@@ -29,9 +29,11 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.OffsetMapping
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -43,12 +45,13 @@ import com.dsh.core.designsystem.DshGlyphs
 import com.dsh.core.model.ReferenceCandidate
 
 /**
- * Незаконченная ссылка «@» в конце черновика (черновик набирается в конец, как и голосовой ввод).
+ * Незаконченная ссылка «@» у текущего курсора `[start, end)`.
  * @param start индекс `@` в тексте.
+ * @param end конец активного токена (позиция курсора).
  * @param query текст после `@` (после `@"` — без кавычки).
  * @param quoted открыта кавычка `@"…`: путь с пробелами, только файлы.
  */
-internal data class MentionQuery(val start: Int, val query: String, val quoted: Boolean) {
+internal data class MentionQuery(val start: Int, val query: String, val quoted: Boolean, val end: Int = start + 1 + (if (quoted) 1 else 0) + query.length) {
     /** Папка запроса до последнего `/` включительно; пусто — корень рабочей папки. */
     val dir: String get() = query.substring(0, query.lastIndexOf('/') + 1)
 
@@ -56,26 +59,59 @@ internal data class MentionQuery(val start: Int, val query: String, val quoted: 
     val filesOnly: Boolean get() = quoted || dir.isNotEmpty()
 }
 
-/** Ссылка «@», которую человек сейчас набирает в конце [text]; null — её нет. */
-internal fun trailingMention(text: String): MentionQuery? {
-    val at = text.lastIndexOf('@')
-    if (at < 0 || (at > 0 && !text[at - 1].isWhitespace())) return null
-    val rest = text.substring(at + 1)
+/** Ссылка «@» непосредственно слева от позиции [cursor]; null — её нет. */
+internal fun mentionAt(text: String, cursor: Int): MentionQuery? {
+    val safeCursor = cursor.coerceIn(0, text.length)
+    val prefix = text.substring(0, safeCursor)
+    val at = prefix.lastIndexOf('@')
+    if (at < 0 || (at > 0 && !prefix[at - 1].isWhitespace())) return null
+    val rest = prefix.substring(at + 1)
     if (rest.startsWith("\"")) {
         val inner = rest.substring(1)
-        return if (inner.contains('"')) null else MentionQuery(at, inner, quoted = true)
+        return if (inner.contains('"')) null else MentionQuery(start = at, query = inner, quoted = true, end = safeCursor)
     }
     if (rest.startsWith("[") || rest.any { it.isWhitespace() }) return null
-    return MentionQuery(at, rest, quoted = false)
+    return MentionQuery(start = at, query = rest, quoted = false, end = safeCursor)
 }
 
-/** Черновик после выбора [candidate]: ссылка заменяет набранный запрос, за ней пробел. */
-internal fun applyMention(text: String, query: MentionQuery, candidate: ReferenceCandidate): String =
-    text.substring(0, query.start) + candidate.mention + " "
+/** Ссылка «@», которую человек сейчас набирает в конце [text]; null — её нет. */
+internal fun trailingMention(text: String): MentionQuery? = mentionAt(text, text.length)
 
-/** Черновик для перехода в папку [dir] (`app/src/`): список остаётся открытым. */
-internal fun drillMention(text: String, query: MentionQuery, dir: String): String =
-    text.substring(0, query.start) + (if (query.quoted || dir.any { it.isWhitespace() }) "@\"" else "@") + dir
+/** Черновик после выбора [candidate]: ссылка заменяет отрезок `[query.start, query.end)`, сохраняя хвост. */
+internal fun applyMention(text: String, query: MentionQuery, candidate: ReferenceCandidate): String {
+    val safeEnd = query.end.coerceIn(query.start, text.length)
+    val tail = text.substring(safeEnd)
+    val sep = if (tail.isNotEmpty() && tail[0].isWhitespace()) "" else " "
+    return text.substring(0, query.start) + candidate.mention + sep + tail
+}
+
+/** Версия [applyMention] для [TextFieldValue]: сохраняет хвост и ставит курсор сразу после вставленной ссылки. */
+internal fun applyMention(value: TextFieldValue, query: MentionQuery, candidate: ReferenceCandidate): TextFieldValue {
+    val safeEnd = query.end.coerceIn(query.start, value.text.length)
+    val tail = value.text.substring(safeEnd)
+    val sep = if (tail.isNotEmpty() && tail[0].isWhitespace()) "" else " "
+    val inserted = candidate.mention + sep
+    val nextText = value.text.substring(0, query.start) + inserted + tail
+    val nextCursor = (query.start + inserted.length).coerceAtMost(nextText.length)
+    return TextFieldValue(nextText, TextRange(nextCursor))
+}
+
+/** Черновик для перехода в папку [dir] (`app/src/`): список остаётся открытым, хвост сохраняется. */
+internal fun drillMention(text: String, query: MentionQuery, dir: String): String {
+    val safeEnd = query.end.coerceIn(query.start, text.length)
+    val prefix = if (query.quoted || dir.any { it.isWhitespace() }) "@\"" else "@"
+    return text.substring(0, query.start) + prefix + dir + text.substring(safeEnd)
+}
+
+/** Версия [drillMention] для [TextFieldValue]: сохраняет хвост и ставит курсор в конец пути папки. */
+internal fun drillMention(value: TextFieldValue, query: MentionQuery, dir: String): TextFieldValue {
+    val safeEnd = query.end.coerceIn(query.start, value.text.length)
+    val prefix = if (query.quoted || dir.any { it.isWhitespace() }) "@\"" else "@"
+    val inserted = prefix + dir
+    val nextText = value.text.substring(0, query.start) + inserted + value.text.substring(safeEnd)
+    val nextCursor = (query.start + inserted.length).coerceAtMost(nextText.length)
+    return TextFieldValue(nextText, TextRange(nextCursor))
+}
 
 /** Состояние списка «@». */
 internal sealed interface MentionUi {

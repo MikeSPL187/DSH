@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -40,6 +39,7 @@ import com.dsh.core.designsystem.DshGlyphs
 import com.dsh.core.designsystem.DshSheetItem
 import com.dsh.core.designsystem.DshSheetList
 import com.dsh.core.designsystem.DshSheetTitle
+import com.dsh.core.designsystem.DshSpinner
 import com.dsh.core.model.ChatMessage
 import kotlinx.coroutines.launch
 
@@ -71,7 +71,7 @@ fun ColumnScope.RewindSheetBody(message: ChatMessage, services: ChatServices, on
     val p = plan
     when {
         !loaded -> Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(bottom = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
-            CircularProgressIndicator(Modifier.size(14.dp), color = c.accent, strokeWidth = 2.dp)
+            DshSpinner(color = c.accent, size = 14.dp, stroke = 2.dp)
             Text(stringResource(R.string.rw_loading), style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.5.sp), color = c.t2)
         }
         p == null || !p.hasPoint -> Note(stringResource(R.string.rw_no_point))

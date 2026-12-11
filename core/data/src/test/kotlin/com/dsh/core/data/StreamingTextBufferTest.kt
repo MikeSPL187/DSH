@@ -54,4 +54,16 @@ class StreamingTextBufferTest {
             assertEquals("new session", stream.snapshots.value)
         } finally { scope.cancel() }
     }
+
+    @Test fun defaultCoalesceWindowIs16msAndRestorePublishesImmediately() = runBlocking<Unit> {
+        assertEquals(16L, StreamingTextBuffer.DEFAULT_COALESCE_MS)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val stream = StreamingTextBuffer(scope, coalesceMs = StreamingTextBuffer.DEFAULT_COALESCE_MS)
+            stream.restore("restored snapshot")
+            assertEquals("restored snapshot", stream.snapshots.value)
+            stream.append(" + tail", baseline = false)
+            withTimeout(5000) { stream.snapshots.first { it == "restored snapshot + tail" } }
+        } finally { scope.cancel() }
+    }
 }

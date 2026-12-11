@@ -348,14 +348,14 @@ class DshScreensSweepTest {
     // ---------- Терминал ----------
 
     private val esc = "\u001b"
-    private fun done(code: Int, cwd: String = "/root/workspace") = "$esc]133;D;$code;$cwd;/root\u0007"
+    private fun done(nonce: String, code: Int, cwd: String = "/root/workspace") = "$esc]133;D;$nonce;$code;$cwd;/root\u0007"
 
     /** Вкладка bash как в прототипе: поток собран так, как его печатает bash с метками. */
     private fun bashModel(withExplain: Boolean = false, busy: Boolean = false): com.dsh.terminal.TermModel {
         var now = System.currentTimeMillis() - 120_000
-        val m = com.dsh.terminal.TermModel("bash") { now }
-        m.setupLine(); m.feed(done(0))
-        fun run(cmd: String, out: String, code: Int, ms: Long) { m.submit(cmd); m.feed("$cmd\r\n$out"); now += ms; m.feed(done(code)) }
+        val m = com.dsh.terminal.TermModel("bash", { now })
+        m.setupLine(); m.feed(done(m.oscNonce, 0))
+        fun run(cmd: String, out: String, code: Int, ms: Long) { m.submit(cmd); m.feed("$cmd\r\n$out"); now += ms; m.feed(done(m.oscNonce, code)) }
         run("git status", "На ветке main\r\nИзменения, не проиндексированные для коммита:\r\n  $esc[31mизменено:      gradle/libs.versions.toml$esc[m\r\n", 0, 40)
         run("./gradlew :app:assembleDebug", "$esc[2m> Task :app:compileDebugKotlin\r\n> Task :app:packageDebug$esc[0m\r\n$esc[32mBUILD SUCCESSFUL in 41s$esc[0m\r\n", 0, 41_200)
         m.blocks.last().folded = true
@@ -372,8 +372,8 @@ class DshScreensSweepTest {
     }
 
     private fun gradleModel(): com.dsh.terminal.TermModel {
-        val m = com.dsh.terminal.TermModel("gradle") { System.currentTimeMillis() - 3_000 }
-        m.setupLine(); m.feed(done(0))
+        val m = com.dsh.terminal.TermModel("gradle", { System.currentTimeMillis() - 3_000 })
+        m.setupLine(); m.feed(done(m.oscNonce, 0))
         m.submit("./gradlew test --continuous")
         m.feed("./gradlew test --continuous\r\n$esc[2mОжидание изменений в исходниках…\r\n> Task :core:protocol:test$esc[0m\r\n$esc[32mBUILD SUCCESSFUL$esc[0m · 182 теста\r\n")
         return m
