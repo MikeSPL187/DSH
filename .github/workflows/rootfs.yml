@@ -93,7 +93,7 @@ jobs:
           # Pin the test tool too; the Android APK's Termux PRoot is unchanged.
           git clone --no-checkout https://github.com/proot-me/proot.git "$RUNNER_TEMP/qa-proot"
           git -C "$RUNNER_TEMP/qa-proot" checkout --detach d4b49e2243dee34e41c13dfeca6a3d07e9cf0f00
-          make -C "$RUNNER_TEMP/qa-proot/src" -j2 proot
+          make -C "$RUNNER_TEMP/qa-proot/src" -j1 proot
           mkdir qa-rootfs
           tar -xf output/rootfs-${{ matrix.arch }}.tar --no-same-owner -C qa-rootfs
           DSH_QA_PROOT="$RUNNER_TEMP/qa-proot/src/proot" sh infra/rootfs/tests/proot-packages.sh qa-rootfs
