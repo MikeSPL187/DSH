@@ -876,8 +876,8 @@ class DshRepository(
                             status = "done",
                         )
                     }
-                    // Исторический пакет вставляется без dao.touchSession(...), чтобы не перезаписывать updatedAt.
-                    entities.chunked(200).forEach { chunk -> dao.insertMessages(chunk) }
+                    // Исторический пакет вставляется в одной транзакции без dao.touchSession(...), чтобы не перезаписывать updatedAt.
+                    dao.insertHistoryBatch(entities)
                 }
             }
             is RemoteEvent.MessageDone -> {
@@ -1027,10 +1027,10 @@ private fun isInjectedContextMessage(text: String): Boolean {
 /** Сессия от Host поверх строки кэша [cached] (см. `upsertSessions`); без строки — как есть. */
 internal fun SessionInfo.mergedInto(cached: SessionEntity?): SessionEntity {
     val fresh = toEntity()
-    if (cached == null) return fresh.copy(title = title.ifBlank { null })
+    if (cached == null) return fresh.copy(title = title.ifBlank { null }?.take(MAX_SESSION_TITLE_CHARS))
     return fresh.copy(
-        title = title.ifBlank { cached.title.orEmpty() }.ifBlank { null },
-        workspacePath = cached.workspacePath ?: workspacePath,
+        title = title.ifBlank { cached.title.orEmpty() }.ifBlank { null }?.take(MAX_SESSION_TITLE_CHARS),
+        workspacePath = (cached.workspacePath ?: workspacePath)?.take(MAX_WORKSPACE_PATH_CHARS),
         lastSeq = cached.lastSeq,
         archived = cached.archived,
         pinned = cached.pinned,
@@ -1042,8 +1042,8 @@ internal fun SessionInfo.mergedInto(cached: SessionEntity?): SessionEntity {
 private fun SessionInfo.toEntity(archived: Boolean = this.archived, pinned: Boolean = this.pinned) = SessionEntity(
     hostId = hostId,
     sessionId = sessionId,
-    title = title,
-    workspacePath = workspacePath,
+    title = title.take(MAX_SESSION_TITLE_CHARS),
+    workspacePath = workspacePath?.take(MAX_WORKSPACE_PATH_CHARS),
     status = status,
     updatedAt = updatedAt,
     lastSeq = 0L,
@@ -1052,6 +1052,9 @@ private fun SessionInfo.toEntity(archived: Boolean = this.archived, pinned: Bool
     model = model,
     permissionPreset = permissionPreset,
 )
+
+internal const val MAX_SESSION_TITLE_CHARS = 1024
+internal const val MAX_WORKSPACE_PATH_CHARS = 4096
 
 /**
  * Пара «своё оптимистичное сообщение + эхо Host» из кэша старых версий: тот же текст подряд в пределах

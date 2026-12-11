@@ -137,7 +137,7 @@ class SessionSwitchRecoveryTest {
                     touchCalls++
                     Unit
                 }
-                "insertMessages" -> {
+                "insertMessages", "insertHistoryBatch" -> {
                     @Suppress("UNCHECKED_CAST")
                     inserted += args?.firstOrNull() as? List<MessageEntity> ?: emptyList()
                     Unit

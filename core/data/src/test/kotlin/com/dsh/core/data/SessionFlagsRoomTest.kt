@@ -68,4 +68,46 @@ class SessionFlagsRoomTest {
     fun `existing cache row receives Host flags from a later baseline`() {
         assertEquals(listOf(1, 1), flagsAfterSync(baselineFirst = false))
     }
+
+    @Test
+    fun `syncSessionsPinned and syncSessionsArchived chunk 1500 ids safely and clear removed flags`() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext<Application>(), DshDatabase::class.java)
+            .allowMainThreadQueries().build()
+        val dao = db.dshDao()
+        try {
+            val allIds = (1..1510).map { "s-$it" }
+            dao.insertSessions(
+                allIds.mapIndexed { idx, id ->
+                    SessionEntity(
+                        hostId = "h",
+                        sessionId = id,
+                        title = "Session $idx",
+                        workspacePath = "/w",
+                        status = "idle",
+                        updatedAt = idx.toLong(),
+                        lastSeq = 0L,
+                    )
+                },
+            )
+            val flagged = allIds.take(1500)
+            dao.syncSessionsPinned("h", flagged)
+            dao.syncSessionsArchived("h", flagged)
+
+            val firstPass = dao.getSessionsForHost("h").first()
+            assertEquals(1500, firstPass.count { it.pinned == 1 })
+            assertEquals(1500, firstPass.count { it.archived == 1 })
+            assertEquals(10, firstPass.count { it.pinned == 0 && it.archived == 0 })
+
+            // Снятие большей части флагов должно атомарно сбросить старые отметки.
+            val reduced = listOf("s-1", "s-1499")
+            dao.syncSessionsPinned("h", reduced)
+            dao.syncSessionsArchived("h", emptyList())
+
+            val secondPass = dao.getSessionsForHost("h").first()
+            assertEquals(reduced.toSet(), secondPass.filter { it.pinned == 1 }.map { it.sessionId }.toSet())
+            assertEquals(0, secondPass.count { it.archived == 1 })
+        } finally {
+            db.close()
+        }
+    }
 }

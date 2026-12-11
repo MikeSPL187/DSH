@@ -9,7 +9,7 @@ import androidx.room.RoomDatabase
         MessageEntity::class,
         AppSettingsEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = true
 )
 abstract class DshDatabase : RoomDatabase() {

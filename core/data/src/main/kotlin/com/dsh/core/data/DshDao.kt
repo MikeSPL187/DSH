@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -21,13 +22,35 @@ interface DshDao {
     @Query("UPDATE sessions SET archived = :archived WHERE hostId = :hostId AND sessionId = :sessionId")
     suspend fun updateSessionArchived(hostId: String, sessionId: String, archived: Int)
 
-    /** Отметки «закреплено» по полному набору Host: сессии из [ids] — 1, остальные — 0. */
-    @Query("UPDATE sessions SET pinned = CASE WHEN sessionId IN (:ids) THEN 1 ELSE 0 END WHERE hostId = :hostId")
-    suspend fun syncSessionsPinned(hostId: String, ids: List<String>)
+    @Query("UPDATE sessions SET pinned = 0 WHERE hostId = :hostId")
+    suspend fun clearSessionsPinned(hostId: String)
 
-    /** Отметки «в архиве» по полному набору Host: сессии из [ids] — 1, остальные — 0. */
-    @Query("UPDATE sessions SET archived = CASE WHEN sessionId IN (:ids) THEN 1 ELSE 0 END WHERE hostId = :hostId")
-    suspend fun syncSessionsArchived(hostId: String, ids: List<String>)
+    @Query("UPDATE sessions SET pinned = 1 WHERE hostId = :hostId AND sessionId IN (:ids)")
+    suspend fun markSessionsPinnedChunk(hostId: String, ids: List<String>)
+
+    /** Отметки «закреплено» по полному набору Host: чанки по [SQL_IN_CHUNK_SIZE] (лимит SQLite 999 переменных на API 26–30). */
+    @Transaction
+    suspend fun syncSessionsPinned(hostId: String, ids: List<String>) {
+        clearSessionsPinned(hostId)
+        ids.chunked(SQL_IN_CHUNK_SIZE).forEach { chunk ->
+            if (chunk.isNotEmpty()) markSessionsPinnedChunk(hostId, chunk)
+        }
+    }
+
+    @Query("UPDATE sessions SET archived = 0 WHERE hostId = :hostId")
+    suspend fun clearSessionsArchived(hostId: String)
+
+    @Query("UPDATE sessions SET archived = 1 WHERE hostId = :hostId AND sessionId IN (:ids)")
+    suspend fun markSessionsArchivedChunk(hostId: String, ids: List<String>)
+
+    /** Отметки «в архиве» по полному набору Host: чанки по [SQL_IN_CHUNK_SIZE] (лимит SQLite 999 переменных на API 26–30). */
+    @Transaction
+    suspend fun syncSessionsArchived(hostId: String, ids: List<String>) {
+        clearSessionsArchived(hostId)
+        ids.chunked(SQL_IN_CHUNK_SIZE).forEach { chunk ->
+            if (chunk.isNotEmpty()) markSessionsArchivedChunk(hostId, chunk)
+        }
+    }
 
     @Query("UPDATE sessions SET updatedAt = :updatedAt WHERE hostId = :hostId AND sessionId = :sessionId")
     suspend fun touchSession(hostId: String, sessionId: String, updatedAt: Long)
@@ -38,16 +61,30 @@ interface DshDao {
     @Query("SELECT * FROM app_settings WHERE id = 'default'")
     fun getAppSettings(): Flow<AppSettingsEntity?>
 
+    @Query("SELECT * FROM app_settings WHERE id = 'default'")
+    suspend fun getAppSettingsOnce(): AppSettingsEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun saveAppSettings(settings: AppSettingsEntity)
 
     // Порядок — по времени: у сообщений, записанных приложением, seq=0, у ответов —
     // seq события Host; сортировка по seq поставила бы все сообщения пользователя перед ответами.
     // createdAt — общая шкала, seq лишь упорядочивает записи одной миллисекунды.
+    // Запрос совместим с SQLite 3.19 (minSdk = 26, без ROW_NUMBER()) и покрыт индексом
+    // index_messages_hostId_role_sessionId_createdAt_seq.
     /** Последний ответ агента в каждой сессии Host — подпись строки в меню. */
     @Query(
-        "SELECT m.sessionId AS sessionId, m.contentJson AS content FROM messages m WHERE m.hostId = :hostId AND m.role = 'ASSISTANT' " +
-            "AND m.createdAt = (SELECT MAX(x.createdAt) FROM messages x WHERE x.hostId = m.hostId AND x.sessionId = m.sessionId AND x.role = 'ASSISTANT')",
+        "SELECT m.sessionId AS sessionId, m.contentJson AS content FROM messages m " +
+            "INNER JOIN (" +
+            "SELECT sessionId, MAX(createdAt) AS maxCreatedAt FROM messages " +
+            "WHERE hostId = :hostId AND role = 'ASSISTANT' GROUP BY sessionId" +
+            ") latest ON m.hostId = :hostId AND m.role = 'ASSISTANT' " +
+            "AND m.sessionId = latest.sessionId AND m.createdAt = latest.maxCreatedAt " +
+            "WHERE IFNULL(m.seq, -1) = (" +
+            "SELECT MAX(IFNULL(x.seq, -1)) FROM messages x " +
+            "WHERE x.hostId = :hostId AND x.role = 'ASSISTANT' " +
+            "AND x.sessionId = m.sessionId AND x.createdAt = m.createdAt" +
+            ") GROUP BY m.sessionId",
     )
     fun lastAssistantMessages(hostId: String): Flow<List<SessionPreviewRow>>
 
@@ -78,7 +115,17 @@ interface DshDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertMessages(messages: List<MessageEntity>)
+
+    /** Пакетная вставка исторических сообщений в одной транзакции без `touchSession`. */
+    @Transaction
+    suspend fun insertHistoryBatch(messages: List<MessageEntity>) {
+        if (messages.isEmpty()) return
+        messages.chunked(200).forEach { insertMessages(it) }
+    }
 }
+
+/** Максимум переменных в одном SQL `IN (:ids)` чанке (ниже лимита SQLite 999 на API 26–30). */
+const val SQL_IN_CHUNK_SIZE = 900
 
 /** Сессия Host. */
 data class SessionKey(val hostId: String, val sessionId: String)

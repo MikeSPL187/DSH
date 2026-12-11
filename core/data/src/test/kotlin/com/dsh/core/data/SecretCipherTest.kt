@@ -41,4 +41,40 @@ class SecretCipherTest {
         assertNull(SecretCipher { otherKey }.decrypt(sealed))
         assertNull(cipher.decrypt("ks1:not-base64!"))
     }
+
+    @Test
+    fun cachesKeyAcrossCallsAndReloadsAfterInvalidKeyException() {
+        var calls = 0
+        val cachedCipher = SecretCipher {
+            calls++
+            key
+        }
+        val a = cachedCipher.encrypt("one")
+        val b = cachedCipher.encrypt("two")
+        assertEquals("one", cachedCipher.decrypt(a))
+        assertEquals("two", cachedCipher.decrypt(b))
+        assertEquals("keyProvider must be cached across repeated encrypt/decrypt calls", 1, calls)
+
+        // Инвалидация при InvalidKeyException на encrypt: первый ключ невалидной длины (3 байта AES),
+        // второй — рабочий 256-битный ключ.
+        var reloadEncryptCalls = 0
+        val badKey = javax.crypto.spec.SecretKeySpec(byteArrayOf(1, 2, 3), "AES")
+        val recoveringEncrypt = SecretCipher {
+            reloadEncryptCalls++
+            if (reloadEncryptCalls == 1) badKey else key
+        }
+        val recovered = recoveringEncrypt.encrypt("secret")
+        assertEquals(2, reloadEncryptCalls)
+        assertEquals("secret", recoveringEncrypt.decrypt(recovered))
+        assertEquals("after recovery the valid key stays cached", 2, reloadEncryptCalls)
+
+        // Инвалидация при InvalidKeyException на decrypt.
+        var reloadDecryptCalls = 0
+        val recoveringDecrypt = SecretCipher {
+            reloadDecryptCalls++
+            if (reloadDecryptCalls == 1) badKey else key
+        }
+        assertEquals("secret", recoveringDecrypt.decrypt(recovered))
+        assertEquals(2, reloadDecryptCalls)
+    }
 }

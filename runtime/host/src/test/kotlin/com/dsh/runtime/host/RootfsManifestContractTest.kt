@@ -28,8 +28,9 @@ class RootfsManifestContractTest {
 
     @Test
     fun `the bundled rootfs manifest declares all three version segments`() {
-        val file = locate("app/src/main/assets/rootfs-manifest.json")
-            ?: return // При сборке только этого модуля файл не обязателен.
+        val file = requireNotNull(locate("app/src/main/assets/rootfs-manifest.json")) {
+            "app/src/main/assets/rootfs-manifest.json must be present"
+        }
         val text = file.readText()
         val version = RootfsVersion.parse(
             Regex("\"runtimeVersion\"\\s*:\\s*\"([^\"]+)\"").find(text)?.groupValues?.get(1),
@@ -42,7 +43,9 @@ class RootfsManifestContractTest {
 
     @Test
     fun `the bridge version in the manifest agrees with its own field`() {
-        val file = locate("app/src/main/assets/rootfs-manifest.json") ?: return
+        val file = requireNotNull(locate("app/src/main/assets/rootfs-manifest.json")) {
+            "app/src/main/assets/rootfs-manifest.json must be present"
+        }
         val text = file.readText()
         val runtimeVersion = Regex("\"runtimeVersion\"\\s*:\\s*\"([^\"]+)\"").find(text)?.groupValues?.get(1)
         val bridgeField = Regex("\"bridgeVersion\"\\s*:\\s*\"([^\"]+)\"").find(text)?.groupValues?.get(1)
@@ -56,7 +59,9 @@ class RootfsManifestContractTest {
 
     @Test
     fun `the bundled plugin manifest names the repository the client installs from`() {
-        val file = locate("app/src/main/assets/bridge-plugin.json") ?: return
+        val file = requireNotNull(locate("app/src/main/assets/bridge-plugin.json")) {
+            "app/src/main/assets/bridge-plugin.json must be present"
+        }
         val text = file.readText()
         val packageName = Regex("\"packageName\"\\s*:\\s*\"([^\"]+)\"").find(text)?.groupValues?.get(1)
         val repository = Regex("\"repository\"\\s*:\\s*\"([^\"]+)\"").find(text)?.groupValues?.get(1)
@@ -75,11 +80,17 @@ class RootfsManifestContractTest {
         // APK может быть новее образа: плагин обновляется на месте, и копия клиента обычно опережает
         // следующую сборку образа. Наоборот нельзя: клиент с плагином старее образа сразу после запуска
         // сообщил бы «плагин нужно обновить».
-        val rootfs = locate("app/src/main/assets/rootfs-manifest.json") ?: return
-        val plugin = locate("app/src/main/assets/bridge-plugin.json") ?: return
-        val imageBridge = RootfsVersion.parse(
-            Regex("\"runtimeVersion\"\\s*:\\s*\"([^\"]+)\"").find(rootfs.readText())?.groupValues?.get(1),
-        )?.bridge ?: return
+        val rootfs = requireNotNull(locate("app/src/main/assets/rootfs-manifest.json")) {
+            "app/src/main/assets/rootfs-manifest.json must be present"
+        }
+        val plugin = requireNotNull(locate("app/src/main/assets/bridge-plugin.json")) {
+            "app/src/main/assets/bridge-plugin.json must be present"
+        }
+        val imageBridge = requireNotNull(
+            RootfsVersion.parse(
+                Regex("\"runtimeVersion\"\\s*:\\s*\"([^\"]+)\"").find(rootfs.readText())?.groupValues?.get(1),
+            )?.bridge,
+        ) { "runtimeVersion must contain a -bridge segment" }
         val manifestBridge = Regex("\"version\"\\s*:\\s*\"([^\"]+)\"").find(plugin.readText())?.groupValues?.get(1)
         assertNotNull(manifestBridge)
         assertTrue(
@@ -106,8 +117,12 @@ class RootfsManifestContractTest {
      */
     @Test
     fun `the vendored bridge plugin unpacks and matches the pinned content hash`() {
-        val plugin = locate("app/src/main/assets/bridge-plugin.json") ?: return
-        val source = locate("third_party/bridge-plugin/package.json")?.parentFile ?: return
+        val plugin = requireNotNull(locate("app/src/main/assets/bridge-plugin.json")) {
+            "app/src/main/assets/bridge-plugin.json must be present"
+        }
+        val source = requireNotNull(locate("third_party/bridge-plugin/package.json")?.parentFile) {
+            "third_party/bridge-plugin/package.json must be present"
+        }
         val text = plugin.readText()
         val version = Regex("\"version\"\\s*:\\s*\"([^\"]+)\"").find(text)!!.groupValues[1]
         val pinned = Regex("\"contentSha256\"\\s*:\\s*\"([^\"]+)\"").find(text)!!.groupValues[1]
@@ -131,9 +146,13 @@ class RootfsManifestContractTest {
     /** G-41, G-42: всё, что ставится в Linux из сети, закреплено хэшем в APK. */
     @Test
     fun `the bundled manifests pin every download with sha256`() {
-        val rootfs = locate("app/src/main/assets/rootfs-manifest.json") ?: return
+        val rootfs = requireNotNull(locate("app/src/main/assets/rootfs-manifest.json")) {
+            "app/src/main/assets/rootfs-manifest.json must be present"
+        }
         assertNotNull("every rootfs archive must be https with a pinned SHA-256", RootfsManifestSource.parseBundledManifest(rootfs.readText()))
-        val plugin = locate("app/src/main/assets/bridge-plugin.json") ?: return
+        val plugin = requireNotNull(locate("app/src/main/assets/bridge-plugin.json")) {
+            "app/src/main/assets/bridge-plugin.json must be present"
+        }
         val sha = Regex("\"contentSha256\"\\s*:\\s*\"([^\"]*)\"").find(plugin.readText())?.groupValues?.get(1).orEmpty()
         assertTrue("bridge-plugin.json must pin contentSha256", Regex("^[0-9a-f]{64}$").matches(sha))
     }
