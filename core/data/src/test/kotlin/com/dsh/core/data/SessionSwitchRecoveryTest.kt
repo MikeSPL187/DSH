@@ -150,7 +150,7 @@ class SessionSwitchRecoveryTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         val eventsIn = Channel<RemoteEvent>(Channel.UNLIMITED)
         val eventsDone = Channel<RemoteEvent>(Channel.UNLIMITED)
-        val client = FakeHost { method, _ ->
+        val client = RepositoryFakes { method, _ ->
             if (method == "subscribeEvents") {
                 flow {
                     for (e in eventsIn) {
