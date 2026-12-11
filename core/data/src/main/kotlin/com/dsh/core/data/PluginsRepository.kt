@@ -9,6 +9,12 @@ import com.dsh.core.bridge.BridgeResult
 import com.dsh.core.bridge.BridgeSlotSurface
 import com.dsh.core.bridge.BridgeTransientEvent
 import com.dsh.core.model.BuiltInPluginInfo
+import com.dsh.core.model.McpLiveInspection
+import com.dsh.core.model.McpLiveSummary
+import com.dsh.core.model.McpLogItem
+import com.dsh.core.model.McpProjectReloadInfo
+import com.dsh.core.model.McpProjectServerItem
+import com.dsh.core.model.McpResourceItem
 import com.dsh.core.model.PluginInventorySnapshotInfo
 import com.dsh.core.model.PluginManagerSnapshot
 import com.dsh.core.model.PluginRowInfo
@@ -33,6 +39,7 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import java.util.Locale
 import java.util.UUID
@@ -368,6 +375,111 @@ class PluginsRepository internal constructor(
         refreshPluginInventory(hostId)
         refreshBridgePluginCatalog()
         refreshPluginSettingsPages()
+    }
+
+    /** Синхронизировать динамические пресеты `.dsh/agents/<id>.md` в Host (`agentPresets/syncWorkspace`). */
+    suspend fun syncAgentPresets(hostId: String, workspaceDir: String?): Boolean {
+        val args = buildJsonObject {
+            if (!workspaceDir.isNullOrBlank()) put("workspaceDir", workspaceDir)
+        }
+        val ok = calls.ok(hostId, "agentPresets/syncWorkspace", args)
+        if (ok) refreshPluginInventory(hostId)
+        return ok
+    }
+
+    /** Текущий статус живых MCP-серверов в Host (`mcp/list`). */
+    suspend fun mcpList(hostId: String): List<McpLiveSummary> {
+        val arr = calls.value(hostId, "mcp/list") as? JsonArray ?: return emptyList()
+        return arr.mapNotNull { (it as? JsonObject)?.let(::parseMcpSummary) }
+    }
+
+    /** Инспекция MCP-сервера (`mcp/inspect`): инструменты, ресурсы, логи и инструкции. */
+    suspend fun mcpInspect(hostId: String, serverName: String): McpLiveInspection? {
+        val args = buildJsonObject { put("serverName", serverName) }
+        val obj = calls.value(hostId, "mcp/inspect", args) as? JsonObject ?: return null
+        val summary = parseMcpSummary(obj) ?: return null
+        val tools = (obj["tools"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
+        val resources = (obj["resources"] as? JsonArray)?.mapNotNull { item ->
+            val r = item as? JsonObject ?: return@mapNotNull null
+            val uri = r.str("uri") ?: return@mapNotNull null
+            val name = r.str("name") ?: uri
+            McpResourceItem(
+                uri = uri,
+                name = name,
+                description = r.str("description"),
+                mimeType = r.str("mimeType"),
+            )
+        }.orEmpty()
+        val logs = (obj["logs"] as? JsonArray)?.mapNotNull { item ->
+            val l = item as? JsonObject ?: return@mapNotNull null
+            val msg = l.str("message") ?: return@mapNotNull null
+            McpLogItem(
+                timestamp = (l["timestamp"] as? JsonPrimitive)?.longOrNull ?: 0L,
+                level = l.str("level") ?: "info",
+                message = msg,
+            )
+        }.orEmpty()
+        return McpLiveInspection(
+            summary = summary,
+            tools = tools,
+            resources = resources,
+            logs = logs,
+            instructions = obj.str("instructions").orEmpty(),
+        )
+    }
+
+    /** Горячее переподключение MCP-сервера (`mcp/reconnect`). */
+    suspend fun mcpReconnect(hostId: String, serverName: String): McpLiveSummary? {
+        val args = buildJsonObject { put("serverName", serverName) }
+        val obj = calls.value(hostId, "mcp/reconnect", args) as? JsonObject ?: return null
+        return parseMcpSummary(obj)
+    }
+
+    /** Проверка и загрузка проектного `.mcp.json` с подтверждённым SHA-256 (`mcp/reloadProject`). */
+    suspend fun mcpReloadProject(
+        hostId: String,
+        workspaceDir: String,
+        trustedSha256: String? = null,
+    ): McpProjectReloadInfo? {
+        val args = buildJsonObject {
+            put("workspaceDir", workspaceDir)
+            if (!trustedSha256.isNullOrBlank()) put("trustedSha256", trustedSha256)
+        }
+        val obj = calls.value(hostId, "mcp/reloadProject", args) as? JsonObject ?: return null
+        val path = obj.str("path").orEmpty()
+        val sha256 = obj.str("sha256").orEmpty()
+        val trusted = (obj["trusted"] as? JsonPrimitive)?.booleanOrNull ?: false
+        val servers = (obj["servers"] as? JsonArray)?.mapNotNull { item ->
+            val s = item as? JsonObject ?: return@mapNotNull null
+            val name = s.str("serverName") ?: return@mapNotNull null
+            val transport = s.str("transport") ?: "stdio"
+            val sArgs = (s["args"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
+            McpProjectServerItem(
+                serverName = name,
+                transport = transport,
+                command = s.str("command"),
+                args = sArgs,
+                url = s.str("url"),
+            )
+        }.orEmpty()
+        return McpProjectReloadInfo(path = path, sha256 = sha256, trusted = trusted, servers = servers)
+    }
+
+    private fun parseMcpSummary(obj: JsonObject): McpLiveSummary? {
+        val name = obj.str("serverName") ?: return null
+        val transport = obj.str("transport") ?: "stdio"
+        val status = obj.str("status") ?: "disconnected"
+        val toolCount = (obj["toolCount"] as? JsonPrimitive)?.intOrNull ?: 0
+        val connectedAt = (obj["connectedAt"] as? JsonPrimitive)?.longOrNull
+        val lastError = obj.str("lastError")
+        return McpLiveSummary(
+            serverName = name,
+            transport = transport,
+            status = status,
+            toolCount = toolCount,
+            connectedAt = connectedAt,
+            lastError = lastError,
+        )
     }
 
     /** Событие с параметрами из Host: фаза установки и журнал текущей установки. */

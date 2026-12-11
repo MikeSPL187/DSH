@@ -1005,6 +1005,15 @@ class DshRepository(
         streamingReasoning.clear()
     }
 
+    /** Эфемерный `/btw` поток без записи в историю сессии (`session/btw`). */
+    fun streamBtw(
+        hostId: String,
+        sessionId: String,
+        prompt: String,
+        maxTokens: Int = 1024,
+    ): kotlinx.coroutines.flow.Flow<com.dsh.core.protocol.SessionBtwChunk> =
+        client.streamBtw(hostId, sessionId, prompt, maxTokens)
+
     private companion object {
         const val MAX_SESSION_TRANSIENT_STATES = 32
         const val MAX_STREAM_BUFFER_CHARS = 256 * 1024

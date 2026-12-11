@@ -49,26 +49,20 @@ object GitHubAccount {
      */
     suspend fun await(context: Context): Result<String> {
         val code = pending ?: return Result.failure(SignInException(DeviceSignInError.Expired))
-        var interval = code.intervalSec
-        val deadline = System.currentTimeMillis() + code.expiresInSec * 1000L
-        while (System.currentTimeMillis() < deadline) {
-            delay(interval * 1000L)
-            when (val p = auth.poll(code)) {
-                is GitHubAuth.Poll.Token -> {
-                    pending = null
-                    if (!ApiKeyVault.save(REF, p.token)) return Result.failure(SignInException(DeviceSignInError.Other("Android Keystore")))
-                    val login = auth.login(p.token).getOrDefault("")
-                    prefs(context).edit().putString("login", login).putLong("at", System.currentTimeMillis()).apply()
-                    return Result.success(login)
-                }
-                GitHubAuth.Poll.Pending -> Unit
-                GitHubAuth.Poll.SlowDown -> interval += 5
-                GitHubAuth.Poll.Denied -> return Result.failure(SignInException(DeviceSignInError.Denied))
-                GitHubAuth.Poll.Expired -> return Result.failure(SignInException(DeviceSignInError.Expired))
-                is GitHubAuth.Poll.Failed -> return Result.failure(SignInException(DeviceSignInError.Other(p.message)))
+        return when (val p = auth.awaitToken(code)) {
+            is GitHubAuth.Poll.Token -> {
+                pending = null
+                if (!ApiKeyVault.save(REF, p.token)) return Result.failure(SignInException(DeviceSignInError.Other("Android Keystore")))
+                val login = auth.login(p.token).getOrDefault("")
+                prefs(context).edit().putString("login", login).putLong("at", System.currentTimeMillis()).apply()
+                Result.success(login)
             }
+            GitHubAuth.Poll.Denied -> Result.failure(SignInException(DeviceSignInError.Denied))
+            GitHubAuth.Poll.Expired -> Result.failure(SignInException(DeviceSignInError.Expired))
+            is GitHubAuth.Poll.Failed -> Result.failure(SignInException(DeviceSignInError.Other(p.message)))
+            is GitHubAuth.Poll.Retryable -> Result.failure(SignInException(DeviceSignInError.Other(p.message)))
+            GitHubAuth.Poll.Pending, GitHubAuth.Poll.SlowDown -> Result.failure(SignInException(DeviceSignInError.Expired))
         }
-        return Result.failure(SignInException(DeviceSignInError.Expired))
     }
 
     fun errorOf(t: Throwable): DeviceSignInError = (t as? SignInException)?.kind ?: DeviceSignInError.Other(t.message.orEmpty())
@@ -110,4 +104,8 @@ object GitHubAccount {
     /** Отправить текущую ветку проекта [dir]; без входа — [NeedLoginException]. */
     suspend fun push(dir: File): Result<GitHubPush.Target> =
         ApiKeyVault.use(REF) { token -> GitHubPush.push(dir, token) } ?: Result.failure(NeedLoginException())
+
+    /** Изолированный fast-forward pull (для приватных репо использует токен из Keystore, для публичных работает и без токена). */
+    suspend fun pull(dir: File): Result<GitHubPush.PullResult> =
+        ApiKeyVault.use(REF) { token -> GitHubPush.pull(dir, token) } ?: GitHubPush.pull(dir, null)
 }

@@ -66,6 +66,7 @@ internal class SettingsDeps(
     val officialNamespaces: Set<String>,
     val modelProviders: ModelProviders,
     val workspace: java.io.File,
+    val activeProjectDir: java.io.File = workspace,
     val availableModels: List<String>,
     val remotes: List<HostDescriptor>,
     val pluginsOn: Int?,
@@ -161,19 +162,59 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
     }
     val ghLogin = ghInfo.first
     var instFiles by remember { mutableStateOf<List<com.dsh.feature.settings.logic.InstructionFile>>(emptyList()) }
-    LaunchedEffect(instTick, d.workspace) {
-        instFiles = withContext(Dispatchers.IO) { com.dsh.feature.settings.logic.AgentInstructions.files(d.layout.dshHomeDir, d.workspace) }
+    LaunchedEffect(instTick, d.activeProjectDir) {
+        instFiles = withContext(Dispatchers.IO) { com.dsh.feature.settings.logic.AgentInstructions.files(d.layout.dshHomeDir, d.activeProjectDir) }
     }
     val instFile = { scope: com.dsh.feature.settings.logic.InstructionScope -> instFiles.firstOrNull { it.scope == scope }?.file }
     var limitsTick by remember { mutableIntStateOf(0) }
-    // MCP-серверы: реестр приложения и состояние их записей в Host (по id записи `mcp-<имя>`).
+    // MCP-серверы: реестр приложения, проектный `.mcp.json` (SHA-256 trust) и очередь отложенных секретов.
     val mcpServers = remember { com.dsh.runtime.host.McpServers(d.layout) }
+    val mcpSyncQueue = remember { com.dsh.runtime.host.McpSecretSyncQueue(d.layout) }
+    val mcpProjectTrust = remember { com.dsh.runtime.host.McpProjectTrust(d.layout) }
     var mcpTick by remember { mutableIntStateOf(0) }
     val mcpList by androidx.compose.runtime.produceState<List<com.dsh.runtime.host.McpServers.Server>>(emptyList(), mcpTick) {
         value = withContext(Dispatchers.IO) { mcpServers.list() }
     }
     val mcpRestartNeeded by androidx.compose.runtime.produceState(false, mcpTick, status?.phase, status?.pid) {
         value = withContext(Dispatchers.IO) { mcpServers.restartNeeded() }
+    }
+    val projectMcp by androidx.compose.runtime.produceState<com.dsh.core.model.McpProjectReloadInfo?>(null, mcpTick, d.activeProjectDir) {
+        value = withContext(Dispatchers.IO) { mcpProjectTrust.inspectProject(d.activeProjectDir) }
+    }
+    val pendingSecretSyncs by androidx.compose.runtime.produceState(0, mcpTick, status?.phase, status?.pid) {
+        value = withContext(Dispatchers.IO) { mcpSyncQueue.list().size }
+    }
+    // Субагенты (`.dsh/agents/*.md`), Lifecycle Hooks (`.dsh/hooks.json`) и Навыки (`.dsh/skills/*/SKILL.md`).
+    var subagentsTick by remember { mutableIntStateOf(0) }
+    val subagentsUi by androidx.compose.runtime.produceState(com.dsh.feature.settings.ui.SubagentsUi(projectName = d.activeProjectDir.name), subagentsTick, d.activeProjectDir) {
+        value = withContext(Dispatchers.IO) {
+            val rows = com.dsh.feature.settings.logic.SubagentsStore.list(d.layout.dshHomeDir, d.activeProjectDir).map {
+                com.dsh.feature.settings.ui.SubagentRow(it.id, it.scope, it.name, it.description, it.tools, it.disallowedTools, it.prompt)
+            }
+            com.dsh.feature.settings.ui.SubagentsUi(projectName = d.activeProjectDir.name, items = rows)
+        }
+    }
+    var hooksTick by remember { mutableIntStateOf(0) }
+    val hooksUi by androidx.compose.runtime.produceState(com.dsh.feature.settings.ui.HooksUi(projectName = d.activeProjectDir.name), hooksTick, d.activeProjectDir) {
+        value = withContext(Dispatchers.IO) {
+            val globalRules = com.dsh.feature.settings.logic.HooksStore.readScope(d.layout.dshHomeDir, d.activeProjectDir, com.dsh.feature.settings.logic.ConfigScope.GLOBAL)
+            val projRules = com.dsh.feature.settings.logic.HooksStore.readScope(d.layout.dshHomeDir, d.activeProjectDir, com.dsh.feature.settings.logic.ConfigScope.PROJECT)
+            val rows = projRules.mapIndexed { idx, r ->
+                com.dsh.feature.settings.ui.HookRow(idx, r.event, r.scope, r.matcher, r.command, r.timeoutSeconds)
+            } + globalRules.mapIndexed { idx, r ->
+                com.dsh.feature.settings.ui.HookRow(idx, r.event, r.scope, r.matcher, r.command, r.timeoutSeconds)
+            }
+            com.dsh.feature.settings.ui.HooksUi(projectName = d.activeProjectDir.name, rules = rows)
+        }
+    }
+    var skillsTick by remember { mutableIntStateOf(0) }
+    val skillsUi by androidx.compose.runtime.produceState(com.dsh.feature.settings.ui.SkillsUi(projectName = d.activeProjectDir.name), skillsTick, d.activeProjectDir) {
+        value = withContext(Dispatchers.IO) {
+            val rows = com.dsh.feature.settings.logic.SkillsStore.list(d.layout.dshHomeDir, d.activeProjectDir).map {
+                com.dsh.feature.settings.ui.SkillRow(it.id, it.scope, it.name, it.description, it.whenToUse, it.modelInvocable, it.body)
+            }
+            com.dsh.feature.settings.ui.SkillsUi(projectName = d.activeProjectDir.name, items = rows)
+        }
     }
     val lspServers = remember { com.dsh.runtime.host.LspServers(d.layout) }
     var lspTick by remember { mutableIntStateOf(0) }
@@ -393,9 +434,19 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
         workspaceShared = sharedWs,
         limits = limits,
         webSearch = webSearch,
-        mcp = mcpUi(mcpList, pluginRows, hostUp = status?.phase == RuntimePhase.RUNNING,
-            restartNeeded = mcpRestartNeeded, settled = mcpChecksCompleted),
+        mcp = mcpUi(
+            mcpList,
+            pluginRows,
+            hostUp = status?.phase == RuntimePhase.RUNNING,
+            restartNeeded = mcpRestartNeeded,
+            settled = mcpChecksCompleted,
+            projectMcp = projectMcp,
+            pendingSecretSyncs = pendingSecretSyncs,
+        ),
         lsp = lspUi,
+        subagents = subagentsUi,
+        hooks = hooksUi,
+        skills = skillsUi,
         memory = com.dsh.feature.settings.ui.MemoryUi(
             on = memory.on, auto = memory.auto, projectName = memProject?.let { java.io.File(it).name },
             rows = memory.facts.map {
@@ -411,7 +462,7 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
                 f.scope, f.file.name,
                 when (f.scope) {
                     com.dsh.feature.settings.logic.InstructionScope.GLOBAL -> "~/.dsh/${f.file.name}"
-                    com.dsh.feature.settings.logic.InstructionScope.PROJECT -> "${d.workspace.name}/${f.file.name}"
+                    com.dsh.feature.settings.logic.InstructionScope.PROJECT -> "${d.activeProjectDir.name}/${f.file.name}"
                     com.dsh.feature.settings.logic.InstructionScope.LOCAL -> context.getString(com.dsh.feature.settings.R.string.st_inst_local_path, f.file.name)
                 },
                 f.bytes,
@@ -642,26 +693,202 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
             d.onWorkspaceChanged()
         }
 
-        override suspend fun mcpAdd(http: Boolean, name: String, where: String, token: String?): Boolean {
+        override suspend fun mcpAdd(http: Boolean, name: String, where: String, token: String?): Boolean =
+            mcpSave(http = http, name = name, where = where, token = token, envSecrets = emptyMap(), editing = false)
+
+        override suspend fun mcpSave(
+            http: Boolean,
+            name: String,
+            where: String,
+            token: String?,
+            envSecrets: Map<String, String>,
+            editing: Boolean,
+        ): Boolean {
+            val prev = if (editing) mcpList.firstOrNull { it.name == name } else null
+            val mergedEnvRefs = LinkedHashMap<String, String>().apply {
+                prev?.credentialEnv?.let(::putAll)
+                envSecrets.keys.forEach { key ->
+                    if (com.dsh.runtime.host.McpServers.validEnvKey(key)) {
+                        put(key, com.dsh.runtime.host.McpServers.envRefOf(name, key))
+                    }
+                }
+            }
             val server = if (http) {
-                com.dsh.runtime.host.McpServers.Server(name, com.dsh.runtime.host.McpServers.HTTP, url = where, hasToken = token != null)
+                com.dsh.runtime.host.McpServers.Server(
+                    name = name,
+                    kind = com.dsh.runtime.host.McpServers.HTTP,
+                    url = where,
+                    hasToken = (token != null) || (prev?.hasToken == true),
+                )
             } else {
                 val (command, args) = com.dsh.runtime.host.McpServers.splitCommand(where) ?: return false
-                com.dsh.runtime.host.McpServers.Server(name, com.dsh.runtime.host.McpServers.STDIO, command = command, args = args)
+                com.dsh.runtime.host.McpServers.Server(
+                    name = name,
+                    kind = com.dsh.runtime.host.McpServers.STDIO,
+                    command = command,
+                    args = args,
+                    credentialEnv = mergedEnvRefs,
+                )
             }
-            // Токен — сразу в хранилище ключей Host; в записи профиля и в реестре приложения его нет.
-            if (token != null && !runSuspendCatching { d.repository.plugins.setCredential(hostId, server.tokenRef, token) }.getOrDefault(false)) return false
+            // Сначала валидируем и сохраняем конфигурацию сервера, чтобы не оставлять «осиротевшие» секреты
+            // в ApiKeyVault / очереди синхронизации при невалидном имени, URL, команде или сбое патч-слоя.
             val ok = withContext(Dispatchers.IO) { runSuspendCatching { mcpServers.put(server) }.isSuccess }
+            if (!ok) return false
+            // Секреты (HTTP-токен и credentialEnv) сохраняются в ApiKeyVault; если Host не запущен,
+            // ставятся в McpSecretSyncQueue для отложенной синхронизации при следующем старте Host.
+            val pendingSecrets = LinkedHashMap<String, String>()
+            if (http && token != null) pendingSecrets[server.tokenRef] = token
+            if (!http) {
+                envSecrets.forEach { (key, value) ->
+                    val ref = mergedEnvRefs[key] ?: return@forEach
+                    pendingSecrets[ref] = value
+                }
+            }
+            for ((ref, secretValue) in pendingSecrets) {
+                if (!ApiKeyVault.save(mcpSyncQueue.vaultKeyFor(ref), secretValue)) {
+                    // Откатываем запись сервера при ошибке Keystore, если это было создание нового сервера.
+                    if (!editing) {
+                        withContext(Dispatchers.IO) { runSuspendCatching { mcpServers.remove(name) } }
+                    }
+                    mcpTick++
+                    return false
+                }
+                val syncedNow = runSuspendCatching {
+                    d.repository.plugins.setCredential(hostId, ref, secretValue)
+                }.getOrDefault(false)
+                withContext(Dispatchers.IO) {
+                    if (syncedNow) mcpSyncQueue.markSynced(ref)
+                    else mcpSyncQueue.enqueue(ref, com.dsh.runtime.host.McpSecretSyncQueue.Action.SET)
+                }
+            }
             mcpTick++
-            return ok
+            return true
         }
 
         override suspend fun mcpRemove(name: String): Boolean {
             val server = mcpList.firstOrNull { it.name == name } ?: return false
             val ok = withContext(Dispatchers.IO) { runSuspendCatching { mcpServers.remove(name) }.isSuccess }
-            // Токен убирается по возможности: без работающего Host он останется в хранилище, но ни одна запись на него не ссылается.
-            if (ok && server.hasToken) runSuspendCatching { d.repository.plugins.unsetCredential(hostId, server.tokenRef) }
+            if (ok) {
+                val refs = buildList {
+                    if (server.hasToken) add(server.tokenRef)
+                    addAll(server.credentialEnv.values)
+                }
+                for (ref in refs) {
+                    ApiKeyVault.delete(mcpSyncQueue.vaultKeyFor(ref))
+                    val removedNow = runSuspendCatching { d.repository.plugins.unsetCredential(hostId, ref) }.getOrDefault(false)
+                    withContext(Dispatchers.IO) {
+                        if (removedNow) mcpSyncQueue.markSynced(ref)
+                        else mcpSyncQueue.enqueue(ref, com.dsh.runtime.host.McpSecretSyncQueue.Action.UNSET)
+                    }
+                }
+            }
             mcpTick++
+            return ok
+        }
+
+        override suspend fun mcpInspect(name: String): com.dsh.core.model.McpLiveInspection? =
+            runSuspendCatching { d.repository.plugins.mcpInspect(hostId, name) }.getOrNull()
+
+        override suspend fun mcpReconnect(name: String): com.dsh.core.model.McpLiveSummary? {
+            val res = runSuspendCatching { d.repository.plugins.mcpReconnect(hostId, name) }.getOrNull()
+            mcpTick++
+            return res
+        }
+
+        override suspend fun mcpTrustProject(sha256: String): Boolean {
+            val saved = withContext(Dispatchers.IO) {
+                runSuspendCatching { mcpProjectTrust.trustProject(d.activeProjectDir, sha256) }.isSuccess
+            }
+            if (!saved) return false
+            runSuspendCatching {
+                d.repository.plugins.mcpReloadProject(hostId, "/workspace/${d.activeProjectDir.name}", sha256)
+            }
+            mcpTick++
+            return true
+        }
+
+        override suspend fun mcpRevokeProject(): Boolean {
+            val revoked = withContext(Dispatchers.IO) {
+                runSuspendCatching { mcpProjectTrust.revokeProject(d.activeProjectDir) }.isSuccess
+            }
+            mcpTick++
+            return revoked
+        }
+
+        override suspend fun saveSubagent(spec: com.dsh.feature.settings.logic.SubagentSpec): Boolean {
+            val ok = withContext(Dispatchers.IO) {
+                com.dsh.feature.settings.logic.SubagentsStore.save(d.layout.dshHomeDir, d.activeProjectDir, spec)
+            }
+            if (ok) {
+                runSuspendCatching {
+                    d.repository.plugins.syncAgentPresets(hostId, "/workspace/${d.activeProjectDir.name}")
+                }
+            }
+            subagentsTick++
+            return ok
+        }
+
+        override suspend fun deleteSubagent(id: String, scope: com.dsh.feature.settings.logic.ConfigScope): Boolean {
+            val ok = withContext(Dispatchers.IO) {
+                com.dsh.feature.settings.logic.SubagentsStore.delete(d.layout.dshHomeDir, d.activeProjectDir, id, scope)
+            }
+            if (ok) {
+                runSuspendCatching {
+                    d.repository.plugins.syncAgentPresets(hostId, "/workspace/${d.activeProjectDir.name}")
+                }
+            }
+            subagentsTick++
+            return ok
+        }
+
+        override suspend fun saveHook(editIndex: Int?, rule: com.dsh.feature.settings.logic.HookRule): Boolean {
+            val ok = withContext(Dispatchers.IO) {
+                val existing = com.dsh.feature.settings.logic.HooksStore.readScope(d.layout.dshHomeDir, d.activeProjectDir, rule.scope).toMutableList()
+                if (editIndex != null && editIndex in existing.indices) {
+                    existing[editIndex] = rule
+                } else {
+                    existing += rule
+                }
+                com.dsh.feature.settings.logic.HooksStore.saveScope(d.layout.dshHomeDir, d.activeProjectDir, rule.scope, existing)
+            }
+            hooksTick++
+            return ok
+        }
+
+        override suspend fun deleteHook(index: Int, scope: com.dsh.feature.settings.logic.ConfigScope): Boolean {
+            val ok = withContext(Dispatchers.IO) {
+                val existing = com.dsh.feature.settings.logic.HooksStore.readScope(d.layout.dshHomeDir, d.activeProjectDir, scope).toMutableList()
+                if (index !in existing.indices) return@withContext false
+                existing.removeAt(index)
+                com.dsh.feature.settings.logic.HooksStore.saveScope(d.layout.dshHomeDir, d.activeProjectDir, scope, existing)
+            }
+            hooksTick++
+            return ok
+        }
+
+        override suspend fun saveSkill(spec: com.dsh.feature.settings.logic.SkillSpec): Boolean {
+            val ok = withContext(Dispatchers.IO) {
+                com.dsh.feature.settings.logic.SkillsStore.save(d.layout.dshHomeDir, d.activeProjectDir, spec)
+            }
+            if (ok) {
+                d.ui.selectedSessionId?.let { sid ->
+                    runSuspendCatching { d.repository.commands.refreshHostSkills(hostId, sid) }
+                }
+            }
+            skillsTick++
+            return ok
+        }
+
+        override suspend fun deleteSkill(id: String, scope: com.dsh.feature.settings.logic.ConfigScope): Boolean {
+            val ok = withContext(Dispatchers.IO) {
+                com.dsh.feature.settings.logic.SkillsStore.delete(d.layout.dshHomeDir, d.activeProjectDir, id, scope)
+            }
+            if (ok) {
+                d.ui.selectedSessionId?.let { sid ->
+                    runSuspendCatching { d.repository.commands.refreshHostSkills(hostId, sid) }
+                }
+            }
+            skillsTick++
             return ok
         }
 
@@ -903,7 +1130,15 @@ private suspend fun fetchDeepSeekBalance(key: String): Pair<KeyState, Pair<Doubl
  * Строки «MCP-серверов»: запись `mcp-<имя>` в Host активна — «работает», упала — «ошибка», ещё нет — «после
  * перезапуска». Перезапуск нужен, когда есть сервер без записи или запись без сервера (удалён после запуска).
  */
-internal fun mcpUi(servers: List<com.dsh.runtime.host.McpServers.Server>, rows: List<com.dsh.core.model.PluginRowInfo>, hostUp: Boolean, restartNeeded: Boolean = false, settled: Boolean = true): com.dsh.feature.settings.ui.McpUi {
+internal fun mcpUi(
+    servers: List<com.dsh.runtime.host.McpServers.Server>,
+    rows: List<com.dsh.core.model.PluginRowInfo>,
+    hostUp: Boolean,
+    restartNeeded: Boolean = false,
+    settled: Boolean = true,
+    projectMcp: com.dsh.core.model.McpProjectReloadInfo? = null,
+    pendingSecretSyncs: Int = 0,
+): com.dsh.feature.settings.ui.McpUi {
     val phases = rows.mapNotNull { r -> r.entryId?.substringAfterLast(':')?.takeIf { it.startsWith("mcp-") }?.let { it to r.phase } }.toMap()
     val list = servers.map { s ->
         val status = when {
@@ -915,10 +1150,18 @@ internal fun mcpUi(servers: List<com.dsh.runtime.host.McpServers.Server>, rows: 
             else -> com.dsh.feature.settings.ui.McpStatus.ERROR
         }
         com.dsh.feature.settings.ui.McpRow(
-            s.name, s.kind == com.dsh.runtime.host.McpServers.HTTP,
-            if (s.kind == com.dsh.runtime.host.McpServers.HTTP) s.url else (listOf(s.command) + s.args).joinToString(" "),
-            s.hasToken, status,
+            name = s.name,
+            http = s.kind == com.dsh.runtime.host.McpServers.HTTP,
+            where = if (s.kind == com.dsh.runtime.host.McpServers.HTTP) s.url else com.dsh.runtime.host.McpServers.formatCommand(s.command, s.args),
+            hasToken = s.hasToken,
+            status = status,
+            credentialEnvKeys = s.credentialEnv.keys.sorted(),
         )
     }
-    return com.dsh.feature.settings.ui.McpUi(list, restartNeeded = restartNeeded)
+    return com.dsh.feature.settings.ui.McpUi(
+        servers = list,
+        restartNeeded = restartNeeded,
+        projectMcp = projectMcp,
+        pendingSecretSyncs = pendingSecretSyncs,
+    )
 }

@@ -18,8 +18,33 @@ import java.net.URI
 object BrowserUrls {
     const val WORKSPACE_HOST = "dsh.workspace"
     const val WORKSPACE_ORIGIN = "https://$WORKSPACE_HOST/"
+    const val CANVAS_HOST = "dsh.canvas"
+    const val CANVAS_ORIGIN = "https://$CANVAS_HOST/"
 
     private val LOOPBACK = setOf("localhost", "127.0.0.1", "[::1]", "::1")
+    private val CANVAS_UUID = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+
+    /** Виртуальный адрес staged-артефакта Live Canvas. */
+    fun canvasUrl(id: String): String {
+        require(CANVAS_UUID.matches(id)) { "Invalid canvas id" }
+        return "${CANVAS_ORIGIN}artifact/$id"
+    }
+
+    /** Извлечь UUID из пути `/artifact/<uuid>` виртуального origin [CANVAS_ORIGIN]. */
+    fun parseCanvasId(path: String?): String? {
+        val clean = path?.trim()?.removePrefix("/") ?: return null
+        if (!clean.startsWith("artifact/")) return null
+        val id = clean.removePrefix("artifact/")
+        return id.takeIf { CANVAS_UUID.matches(it) }
+    }
+
+    /** Проверить, что URL относится к виртуальному origin [CANVAS_ORIGIN] с валидным UUID. */
+    fun isCanvasUrl(url: String): Boolean {
+        val uri = runCatching { URI(url.trim()) }.getOrNull() ?: return false
+        return uri.scheme?.equals("https", ignoreCase = true) == true &&
+            uri.host?.equals(CANVAS_HOST, ignoreCase = true) == true &&
+            parseCanvasId(uri.rawPath) != null
+    }
 
     /** Сервер на этом телефоне (в Linux DSH): ему можно открытый HTTP. */
     fun isLoopback(host: String?): Boolean = host != null && host.lowercase() in LOOPBACK
@@ -138,6 +163,7 @@ object BrowserUrls {
         val uri = runCatching { URI(withScheme) }.getOrNull() ?: return null
         val scheme = uri.scheme?.lowercase() ?: return null
         val host = uri.host ?: return null
+        if (host.equals(WORKSPACE_HOST, ignoreCase = true) || host.equals(CANVAS_HOST, ignoreCase = true)) return null
         if (isWildcardHost(host)) return null
         if (isBlockedInternalPort(uri, blockedPorts)) return null
         return when {
@@ -151,6 +177,7 @@ object BrowserUrls {
     fun allowed(url: String, blockedPorts: Set<Int> = emptySet()): Boolean {
         val uri = runCatching { URI(url.trim()) }.getOrNull() ?: return false
         val host = uri.host ?: return false
+        if (host.equals(WORKSPACE_HOST, ignoreCase = true) || host.equals(CANVAS_HOST, ignoreCase = true)) return false
         if (isWildcardHost(host)) return false
         if (isBlockedInternalPort(uri, blockedPorts)) return false
         return when (uri.scheme?.lowercase()) {

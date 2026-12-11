@@ -75,7 +75,7 @@ import kotlinx.coroutines.ensureActive
 import com.dsh.core.designsystem.kit.DeviceSignInSheetBody
 
 /** Страницы «Настроек» (как `PAGES` в прототипе). */
-enum class StPage { Root, Models, Look, Agent, Host, HostAdd, Storage, Security, Notif, About, Instructions, GitHub, Mcp, McpAdd, Lsp, LspAdd, ProvAdd, ProvKey, Memory }
+enum class StPage { Root, Models, Look, Agent, Host, HostAdd, Storage, Security, Notif, About, Instructions, GitHub, Mcp, McpAdd, Lsp, LspAdd, ProvAdd, ProvKey, Memory, Subagents, Hooks, Skills }
 
 /** Состояние ключа провайдера. */
 enum class KeyState { Ok, Bad, Offline, Unknown, None }
@@ -187,6 +187,12 @@ data class SettingsUi(
     val mcp: McpUi = McpUi(),
     /** Языковые серверы (LSP) для диагностики и навигации по коду. */
     val lsp: LspUi = LspUi(),
+    /** Пользовательские субагенты (`.dsh/agents/<id>.md`). */
+    val subagents: SubagentsUi = SubagentsUi(),
+    /** Хуки жизненного цикла агента (`.dsh/hooks.json`). */
+    val hooks: HooksUi = HooksUi(),
+    /** Навыки агента (`.dsh/skills/<id>/SKILL.md`). */
+    val skills: SkillsUi = SkillsUi(),
     // Оформление
     val theme: String = "system",
     val language: String = "ru",
@@ -278,7 +284,26 @@ interface SettingsActions {
     fun gitHubSignOut() {}
     /** Добавить MCP-сервер: по адресу ([http]) с необязательным токеном или командой в Linux; false — не получилось. */
     suspend fun mcpAdd(http: Boolean, name: String, where: String, token: String?): Boolean = false
+    /** Добавить или обновить MCP-сервер с поддержкой `credentialEnv` секретов. */
+    suspend fun mcpSave(
+        http: Boolean,
+        name: String,
+        where: String,
+        token: String?,
+        envSecrets: Map<String, String> = emptyMap(),
+        editing: Boolean = false,
+    ): Boolean = mcpAdd(http, name, where, token)
     suspend fun mcpRemove(name: String): Boolean = false
+    suspend fun mcpInspect(name: String): com.dsh.core.model.McpLiveInspection? = null
+    suspend fun mcpReconnect(name: String): com.dsh.core.model.McpLiveSummary? = null
+    suspend fun mcpTrustProject(sha256: String): Boolean = false
+    suspend fun mcpRevokeProject(): Boolean = false
+    suspend fun saveSubagent(spec: com.dsh.feature.settings.logic.SubagentSpec): Boolean = false
+    suspend fun deleteSubagent(id: String, scope: com.dsh.feature.settings.logic.ConfigScope): Boolean = false
+    suspend fun saveHook(editIndex: Int?, rule: com.dsh.feature.settings.logic.HookRule): Boolean = false
+    suspend fun deleteHook(index: Int, scope: com.dsh.feature.settings.logic.ConfigScope): Boolean = false
+    suspend fun saveSkill(spec: com.dsh.feature.settings.logic.SkillSpec): Boolean = false
+    suspend fun deleteSkill(id: String, scope: com.dsh.feature.settings.logic.ConfigScope): Boolean = false
     suspend fun lspSetEnabled(id: String, enabled: Boolean): Boolean = false
     suspend fun lspAdd(id: String, name: String, command: String, args: List<String>, extensionToLanguage: Map<String, String>): Boolean = false
     suspend fun lspRemove(id: String): Boolean = false
@@ -332,6 +357,7 @@ private val PageIcon = mapOf(
     StPage.Models to ("key" to Si.c1), StPage.Look to ("sun" to Si.c8), StPage.Agent to ("spark" to Si.c2),
     StPage.Host to ("server" to Si.c3), StPage.Storage to ("hdd2" to Si.c6), StPage.Security to ("shield" to Si.c5),
     StPage.Notif to ("bell" to Si.c4), StPage.About to ("info" to Si.c6), StPage.Mcp to ("puzzle" to Si.c7), StPage.Lsp to ("code" to Si.c2), StPage.Memory to ("mem" to Si.c3),
+    StPage.Subagents to ("cpu" to Si.c2), StPage.Hooks to ("bolt" to Si.c4), StPage.Skills to ("book" to Si.c3),
 )
 
 @Composable
@@ -356,6 +382,9 @@ private fun pageTitle(p: StPage): String = stringResource(
         StPage.ProvAdd -> R.string.st_pv_add
         StPage.ProvKey -> R.string.st_models
         StPage.Memory -> R.string.st_mem
+        StPage.Subagents -> R.string.st_subagents
+        StPage.Hooks -> R.string.st_hooks
+        StPage.Skills -> R.string.st_skills
     },
 )
 
@@ -373,6 +402,9 @@ private fun pageSub(p: StPage, ui: SettingsUi): String? = when (p) {
     StPage.Lsp -> stringResource(R.string.st_lsp_sub)
     StPage.ProvAdd -> stringResource(R.string.st_pv_add_page_sub)
     StPage.Memory -> stringResource(R.string.st_mem_sub)
+    StPage.Subagents -> stringResource(R.string.st_subagents_sub)
+    StPage.Hooks -> stringResource(R.string.st_hooks_sub)
+    StPage.Skills -> stringResource(R.string.st_skills_sub)
     else -> null
 }
 
@@ -408,6 +440,10 @@ fun SettingsHomeScreen(
     val failedMsg = stringResource(R.string.st_inst_failed)
     val signedOutMsg = stringResource(R.string.st_gh_signed_out)
     var sheet by rememberSaveable { mutableStateOf(initialSheet) }
+    var editingMcp by remember { mutableStateOf<McpRow?>(null) }
+    var editingSubagent by remember { mutableStateOf<SubagentRow?>(null) }
+    var editingHook by remember { mutableStateOf<HookRow?>(null) }
+    var editingSkill by remember { mutableStateOf<SkillRow?>(null) }
     // Провайдер страницы «Ключ провайдера» (Claude, OpenAI…).
     var provSel by rememberSaveable { mutableStateOf(initialProvider) }
     var rise by remember { mutableStateOf(true) }
@@ -456,7 +492,26 @@ fun SettingsHomeScreen(
             var lastMcp by remember { mutableStateOf<McpRow?>(null) }
             ui.mcp.servers.firstOrNull { it.name == mcpName }?.let { lastMcp = it }
             KSheet(mcpName != null, onDismiss = { sheet = null }) {
-                lastMcp?.let { r -> McpSheet(r, actions, toast) { sheet = null } }
+                lastMcp?.let { r ->
+                    McpSheet(
+                        row = r,
+                        a = actions,
+                        toast = toast,
+                        onEdit = { target ->
+                            editingMcp = target
+                            stack.push(StPage.McpAdd)
+                        },
+                    ) { sheet = null }
+                }
+            }
+            KSheet(sheet == SUBAGENT_SHEET, onDismiss = { sheet = null }) {
+                SubagentEditorSheet(editingSubagent, actions, toast) { sheet = null }
+            }
+            KSheet(sheet == HOOK_SHEET, onDismiss = { sheet = null }) {
+                HookEditorSheet(editingHook, actions, toast) { sheet = null }
+            }
+            KSheet(sheet == SKILL_SHEET, onDismiss = { sheet = null }) {
+                SkillEditorSheet(editingSkill, actions, toast) { sheet = null }
             }
             val lspId = sheet?.removePrefix(LSP_SHEET)?.takeIf { sheet?.startsWith(LSP_SHEET) == true }
             var lastLsp by remember { mutableStateOf<LspRow?>(null) }
@@ -515,8 +570,29 @@ fun SettingsHomeScreen(
                 StPage.Security -> SecurityPage(ui, actions, toast, stack::push)
                 StPage.Notif -> NotifPage(ui, actions)
                 StPage.About -> AboutPage(ui, actions, toast)
-                StPage.Mcp -> McpPage(ui.mcp, actions, toast, onOpen = { sheet = MCP_SHEET + it }) { stack.push(StPage.McpAdd) }
-                StPage.McpAdd -> McpAddPage(ui.mcp, actions, toast) { stack.pop() }
+                StPage.Mcp -> McpPage(ui.mcp, actions, toast, onOpen = { sheet = MCP_SHEET + it }) {
+                    editingMcp = null
+                    stack.push(StPage.McpAdd)
+                }
+                StPage.McpAdd -> McpAddPage(ui.mcp, actions, toast, editing = editingMcp) {
+                    editingMcp = null
+                    stack.pop()
+                }
+                StPage.Subagents -> SubagentsPage(
+                    ui = ui.subagents,
+                    onEdit = { editingSubagent = it; sheet = SUBAGENT_SHEET },
+                    onAdd = { editingSubagent = null; sheet = SUBAGENT_SHEET },
+                )
+                StPage.Hooks -> HooksPage(
+                    ui = ui.hooks,
+                    onEdit = { editingHook = it; sheet = HOOK_SHEET },
+                    onAdd = { editingHook = null; sheet = HOOK_SHEET },
+                )
+                StPage.Skills -> SkillsPage(
+                    ui = ui.skills,
+                    onEdit = { editingSkill = it; sheet = SKILL_SHEET },
+                    onAdd = { editingSkill = null; sheet = SKILL_SHEET },
+                )
                 StPage.Lsp -> LspPage(ui.lsp, actions, toast, onOpen = { sheet = LSP_SHEET + it }) { stack.push(StPage.LspAdd) }
                 StPage.LspAdd -> LspAddPage(ui.lsp, actions, toast) { stack.pop() }
                 StPage.Memory -> MemoryPage(ui.memory, actions, toast) { id, here -> sheet = MEM_SHEET + (id?.toString() ?: if (here) "newp" else "new") }
@@ -1018,6 +1094,12 @@ private fun AgentPage(
             row { StRow(stringResource(R.string.st_compress), icon = DshGlyphs.Flow, tile = Si.c1, value = stringResource(R.string.st_compress_auto)) }
             row { StRow(stringResource(R.string.st_workspace), icon = DshGlyphs.Folder, tile = Si.c2, value = stringResource(if (ui.workspaceShared) R.string.st_ws_shared else R.string.st_ws_private), chevron = true, onClick = { go(StPage.Storage) }) }
         }
+        GLabel(stringResource(R.string.st_agent_ext_group))
+        Gl {
+            row { StRow(stringResource(R.string.st_subagents), icon = DshGlyphs.Cpu, tile = Si.c2, value = subagentsCount(ui.subagents), chevron = true, onClick = { go(StPage.Subagents) }) }
+            row { StRow(stringResource(R.string.st_hooks), icon = DshGlyphs.Bolt, tile = Si.c4, value = hooksCount(ui.hooks), chevron = true, onClick = { go(StPage.Hooks) }) }
+            row { StRow(stringResource(R.string.st_skills), icon = DshGlyphs.Book, tile = Si.c3, value = skillsCount(ui.skills), chevron = true, onClick = { go(StPage.Skills) }) }
+        }
         InstructionsGroup(ui.instructions, onInstruction)
         AgentLimitsGroup(ui.limits, onLimit)
         WebSearchPart(ui, a, toast, onLimit) { go(StPage.Models) }
@@ -1057,6 +1139,9 @@ private const val HOST_SHEET = "host:"
 /** Лист подключённого провайдера: «prov:<id>». */
 private const val PROV_SHEET = "prov:"
 private const val MEM_SHEET = "mem:"
+private const val SUBAGENT_SHEET = "subagent_edit"
+private const val HOOK_SHEET = "hook_edit"
+private const val SKILL_SHEET = "skill_edit"
 
 // ---------- Host ----------
 

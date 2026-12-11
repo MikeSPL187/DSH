@@ -439,6 +439,22 @@ interface SessionsApi {
      * @param sessionId id сессии.
      */
     fun rawSessionFrames(sessionId: String): List<SessionRawFrame>
+
+    /** Эфемерный поток `session/btw`: 0 записей в Session log, переиспользует контекст сессии. */
+    fun streamBtw(
+        hostId: String,
+        sessionId: String,
+        prompt: String,
+        maxTokens: Int = 1024,
+    ): Flow<SessionBtwChunk> = kotlinx.coroutines.flow.emptyFlow()
+}
+
+/** Кадр эфемерного потока `session/btw`. */
+sealed interface SessionBtwChunk {
+    data class Delta(val text: String) : SessionBtwChunk
+    data class Reasoning(val text: String) : SessionBtwChunk
+    data class Done(val inputTokens: Long? = null, val outputTokens: Long? = null) : SessionBtwChunk
+    data class Error(val message: String) : SessionBtwChunk
 }
 
 /** Весь протокол клиента DSH; реализация — [RemoteClient]. */

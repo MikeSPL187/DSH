@@ -32,4 +32,12 @@
     <string name="br_copy">Copy address</string>
     <string name="br_copied">Address copied</string>
     <string name="br_retry">Retry</string>
+    <string name="br_canvas_title">Live Canvas</string>
+    <string name="br_sub_canvas">isolated offline preview</string>
+    <string name="br_note_canvas">Isolated preview: no network, cookies, or access to internal DSH ports</string>
+    <string name="br_canvas_too_large">Artifact is too large for Canvas (limit 1 MB)</string>
+    <string name="btw_no_key">No API key configured for /btw fallback</string>
+    <string name="btw_bad_key">API key was rejected by provider</string>
+    <string name="btw_no_balance">Insufficient provider balance</string>
+    <string name="btw_offline">Couldn’t reach Host or fallback provider</string>
 </resources>

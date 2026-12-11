@@ -123,6 +123,7 @@ private sealed interface Entry {
     /** Правка файла. */
     data class Edit(val path: String) : Entry
     data object Changes : Entry
+    data object DiffReview : Entry
     data object Search : Entry
     /** Вся история ветки. */
     data object Log : Entry
@@ -157,6 +158,8 @@ private sealed interface Sheet {
     data object EditOutline : Sheet
     /** Выбор определения символа (Go to Definition). */
     data class EditDefinitions(val targets: List<DefinitionTarget>) : Sheet
+    /** Ветки, Pull (FF-only) и Git Worktrees. */
+    data object BranchesWorktrees : Sheet
 }
 
 /** Картинки и PDF не правятся текстом; остальное решает [openForEdit] (не текст — честное объяснение). */
@@ -495,7 +498,20 @@ fun FilesScreen(
                         onOpenPull = { url -> runCatching { uri.openUri(url) } },
                         onCommitOpen = { push(Entry.Commit(it)) },
                         onLog = { push(Entry.Log) },
+                        onOpenDiffReview = { push(Entry.DiffReview) },
+                        onOpenBranchesWorktrees = { sheet = Sheet.BranchesWorktrees },
                     )
+                    Entry.DiffReview -> gitInfo?.let { gi ->
+                        MultiFileDiffReviewScreen(
+                            info = gi,
+                            root = root,
+                            git = git,
+                            version = version,
+                            onRefresh = { refresh() },
+                            onSendComments = onAskText,
+                            onToast = onToast,
+                        )
+                    } ?: Empty(stringResource(R.string.fs_no_changes))
                     Entry.Log -> LogView(git, version, onOpen = { push(Entry.Commit(it)) })
                     is Entry.Commit -> {
                         val prompt = stringResource(R.string.fs_commit_ask_prompt, e.info.short, e.info.subject)
@@ -534,6 +550,7 @@ private fun titles(top: Entry, root: File, rootName: String, git: GitInfo?, dirt
         is Entry.Diff -> stringResource(R.string.fs_diff_title) to top.path
         is Entry.Edit -> File(top.path).name to stringResource(if (dirty) R.string.fe_sub_dirty else R.string.fe_sub)
         Entry.Changes -> stringResource(R.string.fs_changes_title) to (git?.branch?.takeIf { it.isNotEmpty() }?.let { stringResource(R.string.fs_changes_sub, rootName, it) } ?: rootName)
+        Entry.DiffReview -> stringResource(R.string.fs_diff_review_title) to (git?.branch?.takeIf { it.isNotEmpty() }?.let { stringResource(R.string.fs_changes_sub, rootName, it) } ?: rootName)
         Entry.Search -> stringResource(R.string.fs_search_title) to stringResource(R.string.fs_search_sub)
         Entry.Log -> stringResource(R.string.fs_history) to (git?.branch?.takeIf { it.isNotEmpty() }?.let { stringResource(R.string.fs_history_branch, it) } ?: rootName)
         is Entry.Commit -> stringResource(R.string.fs_commit_title) to top.info.short
@@ -1269,21 +1286,42 @@ private fun DiffView(
                 }
             }
             androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(c.termBg).border(1.dp, c.line, RoundedCornerShape(16.dp))) {
-                // Фон строк «+»/«−» — на всю ширину блока (или самой длинной строки), как `.ln` в прототипе.
+                // Фон строк «+»/«−» — на всю ширину блока (или самой длинной строки), как `.ln` в прототипе,
+                // с intra-line LCS подсветкой заменённых фрагментов через общий DiffHighlight.
+                val bodyRows = hunk.drop(1)
+                val pairedRanges = remember(bodyRows) {
+                    val pairs = bodyRows.map { r -> if (r is DiffRow.Line) r.sign to r.text else ' ' to "" }
+                    com.dsh.core.designsystem.DiffHighlight.pairAdjacentLines(pairs)
+                }
                 Column(Modifier.horizontalScroll(rememberScrollState()).widthIn(min = maxWidth).width(androidx.compose.foundation.layout.IntrinsicSize.Max).padding(vertical = 8.dp)) {
-                    hunk.drop(1).forEach { r ->
-                        val (bg, ink, num, text) = when (r) {
-                            is DiffRow.Hunk -> Quad(Color.Transparent, c.t3, "", r.text)
-                            is DiffRow.NoNewline -> Quad(Color.Transparent, c.t3, "", "\\ No newline at end of file")
-                            is DiffRow.Line -> when (r.sign) {
-                                '+' -> Quad(c.okSoft, c.ok, "${r.number}", "+ ${r.text}")
-                                '-' -> Quad(c.dangerSoft, c.danger, "${r.number}", "- ${r.text}")
-                                else -> Quad(Color.Transparent, c.termText, "${r.number}", "  ${r.text}")
+                    bodyRows.forEachIndexed { idx, r ->
+                        when (r) {
+                            is DiffRow.Line -> {
+                                val (bg, ink, hlBg, prefix) = when (r.sign) {
+                                    '+' -> QuadColor(c.okSoft, c.ok, c.ok.copy(alpha = 0.24f), "+ ")
+                                    '-' -> QuadColor(c.dangerSoft, c.danger, c.danger.copy(alpha = 0.24f), "- ")
+                                    else -> QuadColor(Color.Transparent, c.termText, Color.Transparent, "  ")
+                                }
+                                val annotated = com.dsh.core.designsystem.DiffHighlight.renderLine(
+                                    line = r.text,
+                                    changedRanges = pairedRanges[idx].orEmpty(),
+                                    baseColor = ink,
+                                    highlightBg = hlBg,
+                                    prefix = prefix,
+                                )
+                                Row(Modifier.fillMaxWidth().background(bg).padding(end = 14.dp)) {
+                                    Text("${r.number}", style = style.copy(textAlign = TextAlign.End), color = c.t3.copy(alpha = 0.8f), modifier = Modifier.width(38.dp).padding(end = 12.dp))
+                                    Text(annotated, style = style, softWrap = false)
+                                }
                             }
-                        }
-                        Row(Modifier.fillMaxWidth().background(bg).padding(end = 14.dp)) {
-                            Text(num, style = style.copy(textAlign = TextAlign.End), color = c.t3.copy(alpha = 0.8f), modifier = Modifier.width(38.dp).padding(end = 12.dp))
-                            Text(text, style = style, color = ink, softWrap = false)
+                            is DiffRow.NoNewline -> Row(Modifier.fillMaxWidth().padding(end = 14.dp)) {
+                                Text("", style = style.copy(textAlign = TextAlign.End), color = c.t3.copy(alpha = 0.8f), modifier = Modifier.width(38.dp).padding(end = 12.dp))
+                                Text("\\ No newline at end of file", style = style, color = c.t3, softWrap = false)
+                            }
+                            is DiffRow.Hunk -> Row(Modifier.fillMaxWidth().padding(end = 14.dp)) {
+                                Text("", style = style.copy(textAlign = TextAlign.End), color = c.t3.copy(alpha = 0.8f), modifier = Modifier.width(38.dp).padding(end = 12.dp))
+                                Text(r.text, style = style, color = c.t3, softWrap = false)
+                            }
                         }
                     }
                 }
@@ -1307,9 +1345,9 @@ private fun DiffView(
     }
 }
 
-private data class Quad(val bg: Color, val ink: Color, val num: String, val text: String)
+private data class QuadColor(val bg: Color, val ink: Color, val hlBg: Color, val prefix: String)
 
-/** Вкладка «Изменения»: сводка с веткой, «Проверить с агентом», список файлов. */
+/** Вкладка «Изменения»: сводка с веткой, «Проверить с агентом», мультифайловый Diff Review, ветки/worktrees. */
 @Composable
 private fun ChangesView(
     info: GitInfo?,
@@ -1328,6 +1366,8 @@ private fun ChangesView(
     onOpenPull: (String) -> Unit = {},
     onCommitOpen: (CommitInfo) -> Unit = {},
     onLog: () -> Unit = {},
+    onOpenDiffReview: () -> Unit = {},
+    onOpenBranchesWorktrees: () -> Unit = {},
 ) {
     val c = Dsh.colors
     val gitReady = git != null
@@ -1343,6 +1383,15 @@ private fun ChangesView(
             info == null -> Empty(stringResource(if (gitReady) R.string.fs_no_changes else R.string.fs_no_git), icon = if (gitReady) DshGlyphs.Check else null)
             files.isEmpty() -> {
                 Empty(stringResource(R.string.fs_no_changes), icon = DshGlyphs.Check)
+                if (gitReady) {
+                    DshButton(
+                        stringResource(R.string.fs_branches_worktrees_btn),
+                        onOpenBranchesWorktrees,
+                        Modifier.padding(top = 10.dp).fillMaxWidth().height(46.dp),
+                        kind = DshButtonKind.Ghost,
+                        icon = DshGlyphs.Git,
+                    )
+                }
                 val ahead = unpushed?.takeIf { it.first > 0 }
                 val onBase = branchState != null && branchState.branch == branchState.base
                 if (ahead != null) UnpushedCard(ahead.first, ahead.second, target, pushing, signedIn, onPush, onNewBranch = if (onBase && target != null) ({ onNewBranch(ahead.second) }) else null)
@@ -1385,10 +1434,17 @@ private fun ChangesView(
                     val review = stringResource(R.string.fs_review_prompt)
                     Column(Modifier.padding(top = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         DshButton(stringResource(R.string.fs_review), { onReview(review) }, Modifier.fillMaxWidth().height(48.dp), icon = DshGlyphs.Spark)
-                        if (gitReady) DshButton(
-                            stringResource(R.string.fs_cm_go), { onCommit(info) },
-                            Modifier.fillMaxWidth().height(48.dp), kind = DshButtonKind.Ghost, icon = DshGlyphs.xs("git"),
-                        )
+                        DshButton(stringResource(R.string.fs_diff_review_btn), onOpenDiffReview, Modifier.fillMaxWidth().height(46.dp), kind = DshButtonKind.Ghost, icon = DshGlyphs.Eye)
+                        if (gitReady) {
+                            DshButton(
+                                stringResource(R.string.fs_cm_go), { onCommit(info) },
+                                Modifier.fillMaxWidth().height(46.dp), kind = DshButtonKind.Ghost, icon = DshGlyphs.xs("git"),
+                            )
+                            DshButton(
+                                stringResource(R.string.fs_branches_worktrees_btn), onOpenBranchesWorktrees,
+                                Modifier.fillMaxWidth().height(46.dp), kind = DshButtonKind.Ghost, icon = DshGlyphs.Flow,
+                            )
+                        }
                     }
                 }
                 Section(stringResource(R.string.fs_files), "${files.size}")
@@ -1830,6 +1886,7 @@ private fun ColumnScope.SheetBody(
         Sheet.EditDiagnostics -> DiagnosticsSheet(diagnostics, onJumpDiagnostic)
         Sheet.EditOutline -> OutlineSheet(outlineSymbols, outlineBusy, onJumpOutline)
         is Sheet.EditDefinitions -> DefinitionsSheet(sheet.targets, onJumpDefinition)
+        Sheet.BranchesWorktrees -> if (git != null) BranchesAndWorktreesSheet(git, onChanged = refresh, onToast = onToast, onDismiss = onDone)
         is Sheet.Branch -> if (git != null) BranchSheetBody(sheet.suggested, sheet.base, git, onCancel = onDone, onMoved = { onDone(); onMoved() })
         is Sheet.Pull -> if (git != null) PullSheetBody(
             sheet.state, git, pullText, onCancel = onDone, onCreated = onPullCreated, onNeedLogin = onPullLogin, onExists = onPullExists, onToast = onToast,

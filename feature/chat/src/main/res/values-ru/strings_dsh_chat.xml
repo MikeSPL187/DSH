@@ -138,4 +138,13 @@
     <string name="mem_card_label_project_saved">Память проекта %1$s</string>
     <string name="mem_card_auto_done">Запомнено</string>
     <string name="mem_card_undo">Отменить</string>
+    <string name="md_alert_note">Заметка</string>
+    <string name="md_alert_tip">Совет</string>
+    <string name="md_alert_important">Важно</string>
+    <string name="md_alert_warning">Внимание</string>
+    <string name="md_alert_caution">Осторожно</string>
+    <string name="markdown_open_canvas">В Canvas</string>
+    <string name="btw_ephemeral_note">эфемерно · не сохраняется в сессии</string>
+    <string name="btw_thinking">Думаю…</string>
+    <string name="btw_close">Закрыть /btw</string>
 </resources>

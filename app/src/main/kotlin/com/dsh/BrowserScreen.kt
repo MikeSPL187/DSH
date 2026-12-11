@@ -66,8 +66,12 @@ import java.io.ByteArrayInputStream
 import java.io.File
 import java.util.concurrent.atomic.AtomicReference
 
-/** Что открыть во встроенном браузере: адрес и, для файлов рабочей папки, её корень. */
-data class BrowserTarget(val url: String, val workspaceRoot: File? = null)
+/** Что открыть во встроенном браузере: адрес, корень рабочей папки или staged-артефакт Live Canvas. */
+data class BrowserTarget(
+    val url: String,
+    val workspaceRoot: File? = null,
+    val canvasId: String? = null,
+)
 
 /**
  * Встроенный браузер: страницы dev-сервера из Linux DSH (`localhost`), HTTPS-сайты и HTML из рабочей папки.
@@ -99,6 +103,11 @@ fun BrowserScreen(
     }
     var activeWorkspaceRoot by remember(target) { mutableStateOf(initialWorkspaceRoot) }
     val workspaceRootRef = remember(target) { AtomicReference(initialWorkspaceRoot) }
+    val initialCanvasId = remember(target) {
+        target.canvasId?.takeIf { CanvasStage.isValidId(it) && target.url == BrowserUrls.canvasUrl(it) }
+    }
+    val canvasIdRef = remember(target) { AtomicReference(initialCanvasId) }
+    val isDarkCanvas = c.isDark
 
     fun revokeWorkspaceAccess() {
         activeWorkspaceRoot = null
@@ -131,19 +140,28 @@ fun BrowserScreen(
     val host = remember(url) { runCatching { java.net.URI(url).host }.getOrNull() }
     val local = BrowserUrls.isLoopback(host)
     val workspace = host == BrowserUrls.WORKSPACE_HOST
+    val canvasMode = initialCanvasId != null && host == BrowserUrls.CANVAS_HOST
     Column(Modifier.fillMaxSize().background(c.bg)) {
         DshTopBar(
-            title = stringResource(R.string.br_title),
-            subtitle = title.ifBlank { if (workspace) stringResource(R.string.br_sub_workspace) else if (local) stringResource(R.string.br_sub_local) else host.orEmpty() },
+            title = stringResource(if (canvasMode) R.string.br_canvas_title else R.string.br_title),
+            subtitle = title.ifBlank {
+                when {
+                    canvasMode -> stringResource(R.string.br_sub_canvas)
+                    workspace -> stringResource(R.string.br_sub_workspace)
+                    local -> stringResource(R.string.br_sub_local)
+                    else -> host.orEmpty()
+                }
+            },
             onBack = onClose,
             backDescription = stringResource(R.string.br_close),
             modifier = Modifier.statusBarsPadding(),
         ) {
-            // Внешний браузер видит и localhost (сервер в Linux DSH слушает сеть телефона); файлы рабочей папки — нет.
-            if (!workspace) DshIconButton(DshGlyphs.Share, stringResource(R.string.br_external), tint = c.t2) {
+            // Внешний браузер видит и localhost (сервер в Linux DSH слушает сеть телефона); файлы рабочей папки и Canvas — нет.
+            if (!workspace && !canvasMode) DshIconButton(DshGlyphs.Share, stringResource(R.string.br_external), tint = c.t2) {
                 runCatching { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))) }
             }
         }
+        if (!canvasMode) {
         Row(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             val desc = stringResource(R.string.br_address)
             Row(
@@ -162,8 +180,10 @@ fun BrowserScreen(
             if (progress in 1..99) DshIconButton(DshGlyphs.X, stringResource(R.string.br_stop), tint = c.t2) { webView?.stopLoading() }
             else DshIconButton(DshGlyphs.Redo, stringResource(R.string.br_reload), tint = c.t2) { failed = null; webView?.reload() }
         }
+        }
         when {
             refused -> Note(stringResource(R.string.br_refused), c.warn)
+            canvasMode -> Note(stringResource(R.string.br_note_canvas), c.t3)
             workspace -> Note(stringResource(R.string.br_note_workspace), c.t3)
             local -> Note(stringResource(R.string.br_note_local), c.t3)
         }
@@ -171,12 +191,12 @@ fun BrowserScreen(
         Box(Modifier.fillMaxWidth().height(2.dp)) {
             if (progress in 1..99) Box(Modifier.fillMaxWidth(progress / 100f).height(2.dp).background(c.accent))
         }
-        Box(Modifier.weight(1f).fillMaxWidth().background(Color.White)) {
+        Box(Modifier.weight(1f).fillMaxWidth().background(if (canvasMode) c.bg else Color.White)) {
             AndroidView(
                 factory = { context ->
                     WebView(context).apply {
                         settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
+                        settings.domStorageEnabled = !canvasMode
                         settings.allowFileAccess = false
                         settings.allowContentAccess = false
                         @Suppress("DEPRECATION")
@@ -187,10 +207,18 @@ fun BrowserScreen(
                         settings.setGeolocationEnabled(false)
                         settings.mediaPlaybackRequiresUserGesture = true
                         if (android.os.Build.VERSION.SDK_INT >= 26) settings.safeBrowsingEnabled = true
-                        android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
+                        val cookies = android.webkit.CookieManager.getInstance()
+                        cookies.setAcceptThirdPartyCookies(this, false)
+                        cookies.setAcceptCookie(!canvasMode)
                         webViewClient = object : WebViewClient() {
                             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                                 val next = request.url.toString()
+                                val pinnedCanvasId = canvasIdRef.get()
+                                if (pinnedCanvasId != null) {
+                                    // Live Canvas изолирован: разрешён только сам артефакт, любые внешние и loopback-переходы блокируются.
+                                    return !(request.isForMainFrame && isCanvasUri(request.url) && BrowserUrls.parseCanvasId(request.url.encodedPath) == pinnedCanvasId)
+                                }
+                                if (isCanvasUri(request.url)) return true
                                 if (isWorkspaceUri(request.url)) {
                                     return workspaceRootRef.get() == null
                                 }
@@ -205,6 +233,37 @@ fun BrowserScreen(
 
                             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                                 val reqUrl = request.url.toString()
+                                val pinnedCanvasId = canvasIdRef.get()
+                                if (pinnedCanvasId != null) {
+                                    if (request.isForMainFrame && isCanvasUri(request.url) && BrowserUrls.parseCanvasId(request.url.encodedPath) == pinnedCanvasId) {
+                                        val staged = CanvasStage.load(context.cacheDir, pinnedCanvasId)
+                                            ?: return notFoundResponse()
+                                        val html = CanvasHtmlBuilder.buildDocument(staged, forceDark = isDarkCanvas)
+                                        val bytes = html.toByteArray(Charsets.UTF_8)
+                                        return WebResourceResponse(
+                                            "text/html",
+                                            "utf-8",
+                                            200,
+                                            "OK",
+                                            mapOf(
+                                                "Content-Security-Policy" to CanvasStage.CANVAS_CSP,
+                                                "X-Content-Type-Options" to "nosniff",
+                                                "Cross-Origin-Resource-Policy" to "same-origin",
+                                                "Referrer-Policy" to "no-referrer",
+                                                "Cache-Control" to "no-store",
+                                            ),
+                                            ByteArrayInputStream(bytes),
+                                        )
+                                    }
+                                    val lowerCanvas = reqUrl.lowercase()
+                                    if (!request.isForMainFrame && (lowerCanvas.startsWith("data:") || lowerCanvas.startsWith("blob:"))) {
+                                        return null
+                                    }
+                                    return forbiddenResponse()
+                                }
+                                if (isCanvasUri(request.url)) {
+                                    return forbiddenResponse()
+                                }
                                 if (isWorkspaceUri(request.url)) {
                                     val currentRoot = workspaceRootRef.get()
                                         ?: return forbiddenResponse()
@@ -317,6 +376,10 @@ internal fun shownAddress(url: String): String = when {
 private fun isWorkspaceUri(uri: android.net.Uri): Boolean =
     uri.scheme.equals("https", ignoreCase = true) &&
         uri.host.equals(BrowserUrls.WORKSPACE_HOST, ignoreCase = true)
+
+private fun isCanvasUri(uri: android.net.Uri): Boolean =
+    uri.scheme.equals("https", ignoreCase = true) &&
+        uri.host.equals(BrowserUrls.CANVAS_HOST, ignoreCase = true)
 
 private fun notFoundResponse(): WebResourceResponse = WebResourceResponse(
     "text/plain",

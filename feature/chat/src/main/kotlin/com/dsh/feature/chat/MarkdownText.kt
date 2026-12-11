@@ -173,7 +173,110 @@ fun MarkdownMessageText(text: String, color: Color = com.dsh.core.designsystem.D
                     Box(Modifier.width(3.dp).fillMaxHeight().clip(RoundedCornerShape(2.dp)).background(c.s3))
                     Text(inlineMarkdown(block.text, color), style = bodyTextStyle(), color = c.t2, modifier = Modifier.padding(start = 12.dp))
                 }
+                is MarkdownBlock.Alert -> AlertBlock(block.kind, block.body, color)
+                is MarkdownBlock.Math -> MathBlock(block.tex)
             }
+        }
+    }
+}
+
+@Composable
+private fun AlertBlock(kind: MarkdownAlertKind, body: String, textColor: Color) {
+    val c = com.dsh.core.designsystem.Dsh.colors
+    val (accent, softBg, icon, labelRes) = when (kind) {
+        MarkdownAlertKind.NOTE -> AlertStyle(c.accent, c.accentSoft, com.dsh.core.designsystem.DshGlyphs.Info, R.string.md_alert_note)
+        MarkdownAlertKind.TIP -> AlertStyle(c.ok, c.okSoft, com.dsh.core.designsystem.DshGlyphs.Spark, R.string.md_alert_tip)
+        MarkdownAlertKind.IMPORTANT -> AlertStyle(c.accent, c.accentSoft, com.dsh.core.designsystem.DshGlyphs.Bolt, R.string.md_alert_important)
+        MarkdownAlertKind.WARNING -> AlertStyle(c.warn, c.warnSoft, com.dsh.core.designsystem.DshGlyphs.Alert, R.string.md_alert_warning)
+        MarkdownAlertKind.CAUTION -> AlertStyle(c.danger, c.dangerSoft, com.dsh.core.designsystem.DshGlyphs.Shield, R.string.md_alert_caution)
+    }
+    val shape = RoundedCornerShape(14.dp)
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .height(androidx.compose.foundation.layout.IntrinsicSize.Min)
+            .clip(shape)
+            .background(softBg.copy(alpha = 0.55f))
+            .border(1.dp, accent.copy(alpha = 0.28f), shape),
+    ) {
+        Box(Modifier.width(3.5.dp).fillMaxHeight().background(accent))
+        Column(
+            modifier = Modifier.weight(1f).padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                androidx.compose.material3.Icon(icon, null, tint = accent, modifier = Modifier.size(16.dp))
+                Text(
+                    text = stringResource(labelRes),
+                    style = ckBody(13.5.sp, 18.sp, FontWeight.SemiBold),
+                    color = accent,
+                )
+            }
+            if (body.isNotBlank()) {
+                Text(
+                    text = inlineMarkdown(body, textColor),
+                    style = bodyTextStyle(),
+                    color = textColor,
+                )
+            }
+        }
+    }
+}
+
+private data class AlertStyle(
+    val accent: Color,
+    val softBg: Color,
+    val icon: androidx.compose.ui.graphics.vector.ImageVector,
+    val labelRes: Int,
+)
+
+@Composable
+private fun MathBlock(tex: String) {
+    val c = com.dsh.core.designsystem.Dsh.colors
+    val ctx = LocalContext.current
+    val openInCanvas = LocalOpenInCanvas.current
+    val rendered = remember(tex) { TexUnicodeFallback.render(tex) }
+    val copied = stringResource(R.string.markdown_copied)
+    val shape = RoundedCornerShape(16.dp)
+    Column(Modifier.fillMaxWidth().clip(shape).background(c.s1).border(1.dp, c.line, shape)) {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(start = 14.dp, end = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("math", style = ckMono(12.sp, 16.sp), color = c.t3, maxLines = 1, modifier = Modifier.weight(1f))
+            if (openInCanvas != null) {
+                Row(
+                    Modifier
+                        .heightIn(min = 40.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(role = androidx.compose.ui.semantics.Role.Button) {
+                            openInCanvas(CanvasArtifact(kind = "latex", code = tex, title = "LaTeX"))
+                        }
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    androidx.compose.material3.Icon(com.dsh.core.designsystem.DshGlyphs.Eye, null, tint = c.accent, modifier = Modifier.size(18.dp))
+                    Text(stringResource(R.string.markdown_open_canvas), style = ckBody(13.sp, 16.sp, FontWeight.Medium), color = c.accent)
+                }
+            }
+            ChatIconBtn(com.dsh.core.designsystem.DshGlyphs.Copy, stringResource(R.string.markdown_copy), tint = c.t2, iconSize = 18.dp) {
+                (ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager)
+                    .setPrimaryClip(android.content.ClipData.newPlainText("math", tex))
+                android.widget.Toast.makeText(ctx, copied, android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(c.line))
+        Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp)) {
+            Text(
+                text = rendered.ifBlank { tex },
+                style = ckMono(15.sp, 24.sp),
+                color = c.t1,
+                softWrap = false,
+            )
         }
     }
 }
@@ -199,12 +302,30 @@ private fun CodeBlock(code: String, lang: String = "") {
     }
     val shape = RoundedCornerShape(16.dp)
     val runInTerminal = LocalRunInTerminal.current
+    val openInCanvas = LocalOpenInCanvas.current
+    val normalizedLang = lang.trim().lowercase()
     val copied = stringResource(R.string.markdown_copied)
     Column(Modifier.fillMaxWidth().clip(shape).background(c.termBg).border(1.dp, c.line, shape)) {
-        // `.mc-head`: язык, «В терминал» (только команды оболочки — подставить, не запускать), «Копировать».
+        // `.mc-head`: язык, «В терминал» (команды оболочки), «Canvas» (HTML/SVG/Mermaid/TeX), «Копировать».
         Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(start = 14.dp, end = 2.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(lang.ifEmpty { stringResource(R.string.markdown_code) }, style = ckMono(12.sp, 16.sp), color = c.t3, maxLines = 1, modifier = Modifier.weight(1f))
-            if (runInTerminal != null && lang in SHELL_LANGS) {
+            if (openInCanvas != null && normalizedLang in CANVAS_LANGS) {
+                Row(
+                    Modifier
+                        .heightIn(min = 40.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(role = androidx.compose.ui.semantics.Role.Button) {
+                            openInCanvas(CanvasArtifact(kind = normalizedLang, code = code, title = lang.ifBlank { "Canvas" }))
+                        }
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    androidx.compose.material3.Icon(com.dsh.core.designsystem.DshGlyphs.Eye, null, tint = c.accent, modifier = Modifier.size(18.dp))
+                    Text(stringResource(R.string.markdown_open_canvas), style = ckBody(13.sp, 16.sp, FontWeight.Medium), color = c.accent)
+                }
+            }
+            if (runInTerminal != null && normalizedLang in SHELL_LANGS) {
                 Row(
                     Modifier.height(40.dp).clip(RoundedCornerShape(12.dp)).clickable(role = androidx.compose.ui.semantics.Role.Button) { runInTerminal(code) }.padding(horizontal = 10.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -249,11 +370,29 @@ private fun CodeBlock(code: String, lang: String = "") {
 /** Языки блоков кода, которые можно подставить в терминал. */
 private val SHELL_LANGS = setOf("bash", "sh", "shell", "zsh", "console")
 
+/** Языки блоков кода, которые можно открыть в изолированном `:browser` Live Canvas. */
+internal val CANVAS_LANGS = setOf("html", "htm", "svg", "mermaid", "mmd", "latex", "math", "tex", "katex")
+
+/** Артефакт из блока ответа для показа в изолированном `:browser` Live Canvas. */
+data class CanvasArtifact(val kind: String, val code: String, val title: String = "")
+
 /** «В терминал» для блоков кода оболочки: открыть терминал с командой в поле ввода; null — терминала нет. */
 val LocalRunInTerminal = androidx.compose.runtime.staticCompositionLocalOf<((String) -> Unit)?> { null }
 
+/** «Открыть в Canvas» для HTML/SVG/Mermaid/TeX блоков; null — просмотр Canvas недоступен. */
+val LocalOpenInCanvas = androidx.compose.runtime.staticCompositionLocalOf<((CanvasArtifact) -> Unit)?> { null }
+
 private const val MAX_CODE_LINES = 400
 private const val MAX_CODE_LINE = 2000
+
+/** Типы GFM Alerts (`> [!NOTE]`, `> [!TIP]`, `> [!IMPORTANT]`, `> [!WARNING]`, `> [!CAUTION]`). */
+internal enum class MarkdownAlertKind {
+    NOTE,
+    TIP,
+    IMPORTANT,
+    WARNING,
+    CAUTION,
+}
 
 /** Поддерживаемые блоки Markdown. */
 internal sealed interface MarkdownBlock {
@@ -269,6 +408,8 @@ internal sealed interface MarkdownBlock {
     data class Code(val code: String, val lang: String = "") : MarkdownBlock
     data class Table(val rows: List<List<String>>) : MarkdownBlock
     data class Quote(val text: String) : MarkdownBlock
+    data class Alert(val kind: MarkdownAlertKind, val body: String) : MarkdownBlock
+    data class Math(val tex: String) : MarkdownBlock
 }
 
 /** Отметка задачи `- [x]`: квадрат 16 dp, отмечено — акцентом. */
@@ -288,6 +429,7 @@ private val taskRegex = Regex("^\\[([ xX])]\\s+(.*)$")
 private val tableSeparatorRegex = Regex("^\\|?\\s*:?-{2,}:?\\s*(\\|\\s*:?-{2,}:?\\s*)+\\|?$")
 private val singleColTableSeparatorRegex = Regex("^\\|\\s*:?-{2,}:?\\s*\\|$")
 private val fenceOpenRegex = Regex("^\\s*(`{3,}|~{3,})(.*)$")
+private val gfmAlertRegex = Regex("^\\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)]\\s*(.*)$", RegexOption.IGNORE_CASE)
 
 private fun isTableSeparator(line: String): Boolean {
     val t = line.trim()
@@ -368,6 +510,20 @@ internal fun parseMarkdownBlocks(text: String): List<MarkdownBlock> {
                     text = match.groupValues[2].trim(),
                 )
             }
+            trimmed == "$$" || (trimmed.startsWith("$$") && trimmed.endsWith("$$") && trimmed.length > 4) -> {
+                flushParagraph()
+                if (trimmed.length > 4 && trimmed.startsWith("$$") && trimmed.endsWith("$$")) {
+                    blocks += MarkdownBlock.Math(trimmed.substring(2, trimmed.length - 2).trim())
+                } else {
+                    val math = StringBuilder()
+                    index += 1
+                    while (index < lines.size && lines[index].trim() != "$$") {
+                        math.appendLine(lines[index])
+                        index += 1
+                    }
+                    blocks += MarkdownBlock.Math(math.toString().trim())
+                }
+            }
             trimmed.startsWith(">") -> {
                 flushParagraph()
                 val quoteLines = mutableListOf<String>()
@@ -375,7 +531,16 @@ internal fun parseMarkdownBlocks(text: String): List<MarkdownBlock> {
                     quoteLines += lines[index].trim().removePrefix(">").trimStart()
                     index += 1
                 }
-                blocks += MarkdownBlock.Quote(quoteLines.joinToString("\n").trim())
+                val alertMatch = quoteLines.firstOrNull()?.trim()?.let { gfmAlertRegex.matchEntire(it) }
+                if (alertMatch != null) {
+                    val kind = MarkdownAlertKind.valueOf(alertMatch.groupValues[1].uppercase())
+                    val firstRest = alertMatch.groupValues[2].trim()
+                    val tail = quoteLines.drop(1).joinToString("\n").trim()
+                    val body = listOf(firstRest, tail).filter { it.isNotEmpty() }.joinToString("\n")
+                    blocks += MarkdownBlock.Alert(kind = kind, body = body)
+                } else {
+                    blocks += MarkdownBlock.Quote(quoteLines.joinToString("\n").trim())
+                }
                 continue
             }
             index + 1 < lines.size && isTableHeaderCandidate(line, lines[index + 1]) -> {
@@ -479,7 +644,22 @@ internal fun inlineMarkdownOf(
         append(source, last, m.range.first)
         val g = m.groups
         when {
-            g[1] != null -> append(g[1]!!.value) // Literal TeX until a math renderer is available.
+            g[1] != null -> {
+                val rawMath = g[1]!!.value
+                val isDisplay = rawMath.startsWith("$$") || rawMath.startsWith("\\[")
+                val inner = TexUnicodeFallback.stripDelimiters(rawMath)
+                if (isDisplay || TexUnicodeFallback.hasTexConstructs(inner)) {
+                    withStyle(
+                        SpanStyle(
+                            fontFamily = com.dsh.core.designsystem.DshFonts.mono,
+                            fontSize = 13.5.sp,
+                            background = codeBg,
+                        ),
+                    ) { append("\u2009" + TexUnicodeFallback.render(inner) + "\u2009") }
+                } else {
+                    append(rawMath)
+                }
+            }
             g[2] != null -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(g[2]!!.value) }
             // `.msg-ai code`: моноширинный 13,5 на фоне кода.
             g[3] != null -> withStyle(

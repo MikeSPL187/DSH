@@ -308,8 +308,12 @@ fun ModernChatScreen(
     onModelSelected: (provider: String, modelId: String, name: String) -> Unit = { _, _, _ -> },
     selectedPermission: PermissionPreset = PermissionPreset.WORKSPACE_WRITE,
     agentPresetLabel: String = androidx.compose.ui.res.stringResource(com.dsh.feature.chat.R.string.chat_preset_standard_label),
-    /** id выбранного пресета (standard/cordis) — для галочки в меню. */
+    /** id выбранного пресета (standard/cordis или из `.dsh/agents/<id>.md`) — для галочки в меню. */
     agentPresetSelectedId: String = "standard",
+    agentPresets: List<com.dsh.core.model.AgentPresetGroupInfo> = emptyList(),
+    btwState: BtwState? = null,
+    onBtwPrompt: ((String) -> Unit)? = null,
+    onDismissBtw: () -> Unit = {},
     onAgentPresetSelected: (String) -> Unit = {},
     onPermissionSelected: (PermissionPreset) -> Unit = {},
     reasoningLevel: ReasoningLevel = ReasoningLevel.FAST,
@@ -612,10 +616,29 @@ fun ModernChatScreen(
         updateInputValue(TextFieldValue(""))
         SessionDraftStore.clear(draftKey)
         activeCommandToken = null
+        val btwPrompt = parseBtwCommand(text)
+        if (btwPrompt != null && onBtwPrompt != null) {
+            onBtwPrompt(btwPrompt)
+            return
+        }
         stickyToBottom = true
         onSendMessage(text)
     }
     val composerBlock: @Composable () -> Unit = {
+        if (btwState != null) {
+            val btwCtx = androidx.compose.ui.platform.LocalContext.current
+            val btwCopied = stringResource(R.string.ck_copied)
+            BtwOverlayCard(
+                state = btwState,
+                onCopy = {
+                    (btwCtx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager)
+                        .setPrimaryClip(android.content.ClipData.newPlainText("btw", btwState.answer))
+                    android.widget.Toast.makeText(btwCtx, btwCopied, android.widget.Toast.LENGTH_SHORT).show()
+                },
+                onDismiss = onDismissBtw,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            )
+        }
         if (planMode) PlanModeBar(onExit = { onPlanModeChange(false) })
         ClaudeCodeModsPluginUi.BandView(snapshot = bandSnapshot, pressing = bandPressing, onPress = onBandPress)
         if (voiceRecording) VoiceBar(voiceSeconds, voiceLevel, voiceBusy, onVoiceCancel, onVoiceStop)
@@ -1007,7 +1030,7 @@ fun ModernChatScreen(
             body
         }
         agentPresetMenuOpen -> {
-            { PresetSheetBody(agentPresetSelectedId) { id -> agentPresetMenuOpen = false; onAgentPresetSelected(id) } }
+            { PresetSheetBody(agentPresetSelectedId, agentPresets) { id -> agentPresetMenuOpen = false; onAgentPresetSelected(id) } }
         }
         else -> null
     }
@@ -1381,14 +1404,17 @@ private fun StreamingAssistantLeaf(
  * @param presetId пресет Host (standard/cordis/minimal/ptc).
  */
 @Composable
-fun agentPresetLabel(presetId: String): String = stringResource(
-    when (presetId) {
-        "cordis" -> R.string.preset_creative_title
-        "minimal" -> R.string.preset_minimal_title
-        "ptc" -> R.string.preset_ptc_title
-        else -> R.string.preset_standard_title
-    },
-)
+fun agentPresetLabel(
+    presetId: String,
+    customPresets: List<com.dsh.core.model.AgentPresetGroupInfo> = emptyList(),
+): String = when (presetId) {
+    "standard" -> stringResource(R.string.preset_standard_title)
+    "cordis" -> stringResource(R.string.preset_creative_title)
+    "minimal" -> stringResource(R.string.preset_minimal_title)
+    "ptc" -> stringResource(R.string.preset_ptc_title)
+    else -> customPresets.firstOrNull { it.id == presetId }?.name?.takeIf { it.isNotBlank() }
+        ?: presetId.ifBlank { stringResource(R.string.preset_standard_title) }
+}
 
 
 

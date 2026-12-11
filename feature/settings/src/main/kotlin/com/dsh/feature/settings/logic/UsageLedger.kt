@@ -1,6 +1,7 @@
 package com.dsh.feature.settings.logic
 
 import android.content.Context
+import com.dsh.core.model.parseBoundedJson
 import kotlinx.serialization.json.*
 import java.math.BigDecimal
 import java.math.RoundingMode
@@ -92,7 +93,7 @@ object UsageLedger {
     } }).toString()
 
     internal fun decode(raw: String): List<Entry> = runCatching {
-        (Json.parseToJsonElement(raw) as JsonArray).mapNotNull { value -> runCatching {
+        (Json.parseBoundedJson(raw) as JsonArray).mapNotNull { value -> runCatching {
             val e = value.jsonObject
             val c = e["estimate"] as? JsonObject
             val cost = c?.let {

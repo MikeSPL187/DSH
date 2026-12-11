@@ -102,6 +102,21 @@ internal fun HostDataSync(
         // Дальше состояние аккаунта приходит по account/watch.
         repository.subscribeRemoteEvents(hostId)
         repository.hostSettings.syncHostLocale(hostId)
+        // Отложенная синхронизация секретов MCP (`credentialEnv` / токены) и проектных пресетов `.dsh/agents/<id>.md`
+        // выполняется ТОЛЬКО для локального Host, чтобы локальные ключи телефона никогда не уходили на удалённый сервер.
+        if (!remote) {
+            com.dsh.core.model.runSuspendCatching {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    val queue = com.dsh.runtime.host.McpSecretSyncQueue(application.runtimeLayout)
+                    queue.flush(
+                        vault = com.dsh.feature.settings.logic.ApiKeyVault,
+                        setCredential = { ref, value -> repository.plugins.setCredential(hostId, ref, value) },
+                        unsetCredential = { ref -> repository.plugins.unsetCredential(hostId, ref) },
+                    )
+                }
+                repository.plugins.syncAgentPresets(hostId, "/workspace/${runtimeUi.activeWorkspaceName}")
+            }
+        }
     }
 
     // Настройки Host нужны и без открытой сессии — как только Host доступен.

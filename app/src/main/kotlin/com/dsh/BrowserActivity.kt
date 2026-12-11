@@ -39,18 +39,22 @@ class BrowserActivity : ComponentActivity() {
         val workspaceRoot = intent.getStringExtra(EXTRA_WORKSPACE_ROOT)
             ?.takeIf { it.isNotBlank() }
             ?.let(::File)
+        val canvasId = intent.getStringExtra(EXTRA_CANVAS_ID)
+            ?.trim()
+            ?.takeIf { CanvasStage.isValidId(it) }
         val blockedPorts = intent.getIntArrayExtra(EXTRA_BLOCKED_PORTS)
             ?.filter { it in 1..65535 }
             ?.toSet()
             .orEmpty()
 
         val validWorkspaceTarget = workspaceRoot != null && url.startsWith(BrowserUrls.WORKSPACE_ORIGIN)
-        if (url.isBlank() || (!validWorkspaceTarget && !BrowserUrls.allowed(url, blockedPorts))) {
+        val validCanvasTarget = canvasId != null && url == BrowserUrls.canvasUrl(canvasId)
+        if (url.isBlank() || (!validWorkspaceTarget && !validCanvasTarget && !BrowserUrls.allowed(url, blockedPorts))) {
             finish()
             return
         }
 
-        val target = BrowserTarget(url = url, workspaceRoot = workspaceRoot)
+        val target = BrowserTarget(url = url, workspaceRoot = workspaceRoot, canvasId = canvasId)
         setContent {
             val effectiveDark = when (HostTheme.preference) {
                 "dark" -> true
@@ -82,12 +86,14 @@ class BrowserActivity : ComponentActivity() {
     companion object {
         const val EXTRA_URL = "dsh.browser.url"
         const val EXTRA_WORKSPACE_ROOT = "dsh.browser.workspaceRoot"
+        const val EXTRA_CANVAS_ID = "dsh.browser.canvasId"
         const val EXTRA_BLOCKED_PORTS = "dsh.browser.blockedPorts"
 
         fun launch(context: Context, target: BrowserTarget, blockedPorts: Set<Int>) {
             val intent = Intent(context, BrowserActivity::class.java).apply {
                 putExtra(EXTRA_URL, target.url)
                 target.workspaceRoot?.absolutePath?.let { putExtra(EXTRA_WORKSPACE_ROOT, it) }
+                target.canvasId?.let { putExtra(EXTRA_CANVAS_ID, it) }
                 putExtra(EXTRA_BLOCKED_PORTS, blockedPorts.filter { it in 1..65535 }.toIntArray())
                 if (context !is android.app.Activity) {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

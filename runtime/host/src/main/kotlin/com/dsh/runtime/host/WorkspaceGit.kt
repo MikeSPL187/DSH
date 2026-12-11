@@ -19,12 +19,32 @@ import java.util.concurrent.TimeUnit
 class WorkspaceGit(private val layout: RuntimeLayout, private val workspaceRoot: File) {
 
     /** Одно изменённое место: путь от корня проекта, вид и сколько строк добавлено/удалено. */
-    data class Change(val path: String, val kind: Kind, val added: Int, val deleted: Int, val binary: Boolean = false)
+    data class Change(
+        val path: String,
+        val kind: Kind,
+        val added: Int,
+        val deleted: Int,
+        val binary: Boolean = false,
+        val staged: Boolean = false,
+    )
 
     enum class Kind { MODIFIED, ADDED, DELETED, RENAMED }
 
     /** Ветка и незакоммиченные изменения. */
     data class Status(val branch: String, val changes: List<Change>)
+
+    /** Запись `git worktree list --porcelain`. */
+    data class WorktreeInfo(
+        val path: String,
+        val branch: String,
+        val head: String,
+        val bare: Boolean = false,
+        val detached: Boolean = false,
+        val main: Boolean = false,
+    )
+
+    /** Текущая ветка и список локальных веток репозитория. */
+    data class BranchList(val current: String, val branches: List<String>)
 
     /** Строка диффа: заголовок блока, строка с номером или маркер `\ No newline at end of file`. */
     sealed interface DiffLine {
@@ -47,12 +67,14 @@ class WorkspaceGit(private val layout: RuntimeLayout, private val workspaceRoot:
         val hasHead = git(project, "rev-parse", "--verify", "-q", "HEAD") != null
         val numstat = if (hasHead) parseNumstat(git(project, "diff", "--no-ext-diff", "--no-textconv", "--numstat", "-z", "HEAD").orEmpty()) else emptyMap()
         val projectDir = resolveProjectDir(project) ?: return@withContext null
+        val stagedPaths = parseStagedPaths(porcelain)
         val changes = parsePorcelain(porcelain).map { (path, kind) ->
             val stat = numstat[path]
+            val isStaged = path in stagedPaths
             when {
-                stat != null -> Change(path, kind, stat.first, stat.second, binary = stat.first < 0)
-                kind == Kind.ADDED -> Change(path, kind, WorkspacePathGuard.resolveInside(projectDir, path)?.let(::countLines) ?: 0, 0)
-                else -> Change(path, kind, 0, 0)
+                stat != null -> Change(path, kind, stat.first, stat.second, binary = stat.first < 0, staged = isStaged)
+                kind == Kind.ADDED -> Change(path, kind, WorkspacePathGuard.resolveInside(projectDir, path)?.let(::countLines) ?: 0, 0, staged = isStaged)
+                else -> Change(path, kind, 0, 0, staged = isStaged)
             }
         }
         Status(branch, changes)
@@ -101,19 +123,131 @@ class WorkspaceGit(private val layout: RuntimeLayout, private val workspaceRoot:
         git(project, "config", "--global", "user.name", name) != null && git(project, "config", "--global", "user.email", email) != null
     }
 
+    /** Индексировать один файл (`git add -- <path>`). */
+    suspend fun stage(project: String, path: String): Boolean = withContext(Dispatchers.IO) {
+        val projectDir = resolveProjectDir(project) ?: return@withContext false
+        if (WorkspacePathGuard.resolveInside(projectDir, path, allowRoot = false) == null) return@withContext false
+        git(project, "add", "--", path) != null
+    }
+
+    /** Убрать файл из индекса (`git reset HEAD -- <path>` или `git rm --cached`). */
+    suspend fun unstage(project: String, path: String): Boolean = withContext(Dispatchers.IO) {
+        val projectDir = resolveProjectDir(project) ?: return@withContext false
+        if (WorkspacePathGuard.resolveInside(projectDir, path, allowRoot = false) == null) return@withContext false
+        val hasHead = git(project, "rev-parse", "--verify", "-q", "HEAD") != null
+        if (hasHead) {
+            git(project, "reset", "HEAD", "--", path) != null
+        } else {
+            git(project, "rm", "--cached", "-q", "--ignore-unmatch", "--", path) != null
+        }
+    }
+
+    /** Индексировать отдельный ханк в unified-diff формате (`git apply --cached --unidiff-zero -`). */
+    suspend fun stageHunk(project: String, patchText: String): Boolean = withContext(Dispatchers.IO) {
+        val projectDir = resolveProjectDir(project) ?: return@withContext false
+        if (!available() || !repoConfigSafe(projectDir) || patchText.isBlank()) return@withContext false
+        val base = listOf(GIT) + HARDENING + listOf("-c", "core.quotepath=off", "-C", "/workspace/$project")
+        val (code, _) = runWithStdin(
+            base + listOf("apply", "--cached", "--unidiff-zero", "-"),
+            patchText.toByteArray(Charsets.UTF_8),
+        )
+        code == 0
+    }
+
     /**
-     * Закоммитить все изменения проекта (`git add -A`, затем `commit -m`); хуки и подпись выключены [HARDENING].
-     * Сообщение уходит отдельным аргументом, без оболочки. Успех — короткий хэш нового коммита.
+     * Закоммитить изменения проекта (`stagedOnly = false` -> `git add -A`, `stagedOnly = true` -> только индекс);
+     * хуки и подпись выключены [HARDENING]. Успех — короткий хэш нового коммита.
      */
-    suspend fun commit(project: String, message: String): Result<String> = withContext(Dispatchers.IO) {
+    suspend fun commit(project: String, message: String, stagedOnly: Boolean = false): Result<String> = withContext(Dispatchers.IO) {
         val projectDir = resolveProjectDir(project) ?: return@withContext Result.failure(IllegalStateException("git"))
         if (!available() || !repoConfigSafe(projectDir)) return@withContext Result.failure(IllegalStateException("git"))
         val base = listOf(GIT) + HARDENING + listOf("-c", "core.quotepath=off", "-C", "/workspace/$project")
-        val add = run(base + listOf("add", "-A"))
-        if (add.first != 0) return@withContext Result.failure(IllegalStateException(lastLine(add.second, "git add")))
+        if (!stagedOnly) {
+            val add = run(base + listOf("add", "-A"))
+            if (add.first != 0) return@withContext Result.failure(IllegalStateException(lastLine(add.second, "git add")))
+        }
         val done = run(base + listOf("commit", "--no-verify", "-m", message), timeoutSec = 60)
         if (done.first != 0) return@withContext Result.failure(IllegalStateException(lastLine(done.second, "git commit")))
         Result.success(git(project, "rev-parse", "--short", "HEAD")?.trim().orEmpty())
+    }
+
+    /** Список локальных веток и текущая ветка. */
+    suspend fun branches(project: String): BranchList? = withContext(Dispatchers.IO) {
+        if (!available()) return@withContext null
+        val current = git(project, "symbolic-ref", "--short", "HEAD")?.trim().orEmpty()
+        val raw = git(project, "branch", "--format=%(refname:short)") ?: return@withContext null
+        val list = raw.lines().map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        BranchList(current = current, branches = list)
+    }
+
+    /** Переключиться на локальную ветку [branch]. */
+    suspend fun checkout(project: String, branch: String): Result<Unit> = withContext(Dispatchers.IO) {
+        if (!available()) return@withContext Result.failure(IllegalStateException("git"))
+        if (!GitHubPush.validBranch(branch)) return@withContext Result.failure(IllegalArgumentException("bad branch name"))
+        val projectDir = resolveProjectDir(project) ?: return@withContext Result.failure(IllegalArgumentException("invalid project"))
+        if (!repoConfigSafe(projectDir)) return@withContext Result.failure(IllegalStateException("unsafe git config"))
+        val base = listOf(GIT) + HARDENING + listOf("-c", "core.quotepath=off", "-C", "/workspace/$project")
+        val (code, out) = run(base + listOf("switch", branch))
+        if (code != 0) Result.failure(IllegalStateException(lastLine(out, "git switch"))) else Result.success(Unit)
+    }
+
+    /** Создать и активировать новую ветку [branch] от [startPoint] (или HEAD). */
+    suspend fun createBranch(project: String, branch: String, startPoint: String? = null): Result<Unit> = withContext(Dispatchers.IO) {
+        if (!available()) return@withContext Result.failure(IllegalStateException("git"))
+        if (!GitHubPush.validBranch(branch)) return@withContext Result.failure(IllegalArgumentException("bad branch name"))
+        if (startPoint != null && !GitHubPush.validBranch(startPoint) && !HASH.matches(startPoint) && startPoint != "HEAD") {
+            return@withContext Result.failure(IllegalArgumentException("bad start point"))
+        }
+        val projectDir = resolveProjectDir(project) ?: return@withContext Result.failure(IllegalArgumentException("invalid project"))
+        if (!repoConfigSafe(projectDir)) return@withContext Result.failure(IllegalStateException("unsafe git config"))
+        val base = listOf(GIT) + HARDENING + listOf("-c", "core.quotepath=off", "-C", "/workspace/$project")
+        val cmd = if (startPoint.isNullOrBlank()) listOf("checkout", "-b", branch) else listOf("checkout", "-b", branch, startPoint)
+        val (code, out) = run(base + cmd)
+        if (code != 0) Result.failure(IllegalStateException(lastLine(out, "git checkout -b"))) else Result.success(Unit)
+    }
+
+    /** Список всех worktrees проекта (`git worktree list --porcelain`). */
+    suspend fun listWorktrees(project: String): List<WorktreeInfo> = withContext(Dispatchers.IO) {
+        if (!available()) return@withContext emptyList()
+        val raw = git(project, "worktree", "list", "--porcelain") ?: return@withContext emptyList()
+        parseWorktreePorcelain(raw)
+    }
+
+    /** Создать worktree в `<project>/.agents/worktrees/<name>` с новой веткой [name]. */
+    suspend fun createWorktree(project: String, name: String, from: String = "HEAD"): Result<WorktreeInfo> = withContext(Dispatchers.IO) {
+        if (!available()) return@withContext Result.failure(IllegalStateException("git"))
+        if (!GitHubPush.validBranch(name)) return@withContext Result.failure(IllegalArgumentException("bad worktree branch name"))
+        if (from != "HEAD" && !GitHubPush.validBranch(from) && !HASH.matches(from)) {
+            return@withContext Result.failure(IllegalArgumentException("bad worktree start point"))
+        }
+        val projectDir = resolveProjectDir(project) ?: return@withContext Result.failure(IllegalArgumentException("invalid project"))
+        if (!repoConfigSafe(projectDir)) return@withContext Result.failure(IllegalStateException("unsafe git config"))
+        val safeRel = ".agents/worktrees/$name"
+        if (WorkspacePathGuard.resolveInside(projectDir, safeRel, allowRoot = false) == null) {
+            return@withContext Result.failure(IllegalArgumentException("unsafe worktree path"))
+        }
+        val base = listOf(GIT) + HARDENING + listOf("-c", "core.quotepath=off", "-C", "/workspace/$project")
+        val targetPath = "/workspace/$project/$safeRel"
+        val (code, out) = run(base + listOf("worktree", "add", "-b", name, targetPath, from), timeoutSec = 60)
+        if (code != 0) return@withContext Result.failure(IllegalStateException(lastLine(out, "git worktree add")))
+        val created = listWorktrees(project).firstOrNull { it.path == targetPath || it.branch == name }
+            ?: WorktreeInfo(path = targetPath, branch = name, head = git(project, "rev-parse", "HEAD")?.trim().orEmpty())
+        Result.success(created)
+    }
+
+    /** Удалить linked worktree по пути [path] (главный репозиторий защищён от удаления). */
+    suspend fun removeWorktree(project: String, path: String, force: Boolean = false): Result<Unit> = withContext(Dispatchers.IO) {
+        if (!available()) return@withContext Result.failure(IllegalStateException("git"))
+        val projectDir = resolveProjectDir(project) ?: return@withContext Result.failure(IllegalArgumentException("invalid project"))
+        if (!repoConfigSafe(projectDir)) return@withContext Result.failure(IllegalStateException("unsafe git config"))
+        val existing = listWorktrees(project)
+        val match = existing.firstOrNull { it.path == path }
+            ?: return@withContext Result.failure(IllegalArgumentException("worktree not found"))
+        if (match.main) return@withContext Result.failure(IllegalArgumentException("cannot remove main worktree"))
+        val base = listOf(GIT) + HARDENING + listOf("-c", "core.quotepath=off", "-C", "/workspace/$project")
+        val cmd = if (force) listOf("worktree", "remove", "--force", "--", path) else listOf("worktree", "remove", "--", path)
+        val (code, out) = run(base + cmd, timeoutSec = 60)
+        if (code != 0) Result.failure(IllegalStateException(lastLine(out, "git worktree remove"))) else Result.success(Unit)
     }
 
     /** Коммиты, которых нет ни на одном удалённом репозитории, и тема последнего; null — git недоступен. */
@@ -218,7 +352,10 @@ class WorkspaceGit(private val layout: RuntimeLayout, private val workspaceRoot:
         return if (code == 0) out else null
     }
 
-    private fun run(argv: List<String>, timeoutSec: Long = 30): Pair<Int, String> = runCatching {
+    private fun run(argv: List<String>, timeoutSec: Long = 30): Pair<Int, String> =
+        runWithStdin(argv, null, timeoutSec)
+
+    private fun runWithStdin(argv: List<String>, stdinBytes: ByteArray?, timeoutSec: Long = 30): Pair<Int, String> = runCatching {
         val exec = ProotCommandBuilder.buildExec(layout, argv, workspaceRoot.absolutePath)
         val process = ProcessBuilder(exec.command).apply {
             environment().putAll(exec.environment)
@@ -238,12 +375,24 @@ class WorkspaceGit(private val layout: RuntimeLayout, private val workspaceRoot:
                 }
             }
         }, "dsh-git-drain").apply { isDaemon = true; start() }
+        val writer = if (stdinBytes != null) {
+            Thread({
+                runCatching {
+                    process.outputStream.use { it.write(stdinBytes); it.flush() }
+                }
+            }, "dsh-git-stdin").apply { isDaemon = true; start() }
+        } else {
+            runCatching { process.outputStream.close() }
+            null
+        }
         try {
             if (!process.waitFor(timeoutSec, TimeUnit.SECONDS)) {
                 process.destroyForcibly()
+                writer?.join(500)
                 reader.join(1_000)
                 return@runCatching -1 to captured.toString(Charsets.UTF_8.name())
             }
+            writer?.join(1_000)
             reader.join(2_000)
             process.exitValue() to captured.toString(Charsets.UTF_8.name())
         } finally {
@@ -367,6 +516,72 @@ class WorkspaceGit(private val layout: RuntimeLayout, private val workspaceRoot:
                 }
             }
             return out
+        }
+
+        /** Выделить пути, которые имеют изменения в индексе (первый символ porcelain X != ' ' и X != '?'). */
+        fun parseStagedPaths(raw: String): Set<String> {
+            val parts = raw.split('\u0000')
+            val out = LinkedHashSet<String>()
+            var i = 0
+            while (i < parts.size) {
+                val entry = parts[i]
+                if (entry.length < 4) { i++; continue }
+                val x = entry[0]
+                val path = entry.substring(3)
+                if (x != ' ' && x != '?' && x != '!') out += path
+                i += if (x == 'R' || x == 'C') 2 else 1
+            }
+            return out
+        }
+
+        /** Разбор `git worktree list --porcelain` в список [WorktreeInfo]. */
+        fun parseWorktreePorcelain(raw: String): List<WorktreeInfo> {
+            val blocks = raw.replace("\r\n", "\n").split("\n\n").filter { it.isNotBlank() }
+            val result = mutableListOf<WorktreeInfo>()
+            blocks.forEachIndexed { idx, block ->
+                var path = ""
+                var head = ""
+                var branch = ""
+                var bare = false
+                var detached = false
+                for (line in block.lines()) {
+                    when {
+                        line.startsWith("worktree ") -> path = line.removePrefix("worktree ").trim()
+                        line.startsWith("HEAD ") -> head = line.removePrefix("HEAD ").trim()
+                        line.startsWith("branch ") -> branch = line.removePrefix("branch ").trim().removePrefix("refs/heads/")
+                        line == "bare" -> bare = true
+                        line == "detached" -> detached = true
+                    }
+                }
+                if (path.isNotEmpty()) {
+                    result += WorktreeInfo(
+                        path = path,
+                        branch = branch.ifEmpty { if (detached) head.take(7) else "" },
+                        head = head,
+                        bare = bare,
+                        detached = detached,
+                        main = idx == 0,
+                    )
+                }
+            }
+            return result
+        }
+
+        /** Собрать валидный unified-патч одного ханка для `git apply --cached --unidiff-zero -`. */
+        fun buildHunkPatch(path: String, hunk: List<DiffLine>): String {
+            val header = hunk.firstOrNull() as? DiffLine.Hunk ?: return ""
+            return buildString {
+                append("--- a/").append(path).append('\n')
+                append("+++ b/").append(path).append('\n')
+                append(header.text).append('\n')
+                for (row in hunk.drop(1)) {
+                    when (row) {
+                        is DiffLine.Line -> append(row.sign).append(row.text).append('\n')
+                        is DiffLine.NoNewline -> append("\\ No newline at end of file\n")
+                        is DiffLine.Hunk -> Unit
+                    }
+                }
+            }
         }
 
         /** Разбор единого диффа в строки с номерами и маркерами отсутствия финального перевода строки. */

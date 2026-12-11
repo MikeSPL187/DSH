@@ -11,7 +11,7 @@ import com.dsh.runtime.host.WorkspaceGit
 internal class WorkspaceFilesGit(private val git: WorkspaceGit, private val project: String, private val dir: java.io.File) : FilesGit {
 
     override suspend fun status(): GitInfo? = git.status(project)?.let { s ->
-        GitInfo(s.branch, s.changes.map { GitChange(it.path, it.kind.toUi(), it.added, it.deleted) })
+        GitInfo(s.branch, s.changes.map { GitChange(it.path, it.kind.toUi(), it.added, it.deleted, staged = it.staged) })
     }
 
     override suspend fun diff(path: String): List<DiffRow> = git.diff(project, path).map {
@@ -123,6 +123,42 @@ internal class WorkspaceFilesGit(private val git: WorkspaceGit, private val proj
                 is WorkspaceGit.DiffLine.NoNewline -> DiffRow.NoNewline(it.side)
             }
         }
+
+    override suspend fun stage(path: String): Boolean = git.stage(project, path)
+
+    override suspend fun unstage(path: String): Boolean = git.unstage(project, path)
+
+    override suspend fun stageHunk(path: String, hunk: List<DiffRow>): Boolean {
+        val hostLines = hunk.map {
+            when (it) {
+                is DiffRow.Hunk -> WorkspaceGit.DiffLine.Hunk(it.text)
+                is DiffRow.Line -> WorkspaceGit.DiffLine.Line(it.sign, it.number, it.text)
+                is DiffRow.NoNewline -> WorkspaceGit.DiffLine.NoNewline(it.side)
+            }
+        }
+        val patch = WorkspaceGit.buildHunkPatch(path, hostLines)
+        return patch.isNotBlank() && git.stageHunk(project, patch)
+    }
+
+    override suspend fun commitStaged(message: String): Result<String> = git.commit(project, message, stagedOnly = true)
+
+    override suspend fun pull(): Result<Boolean> = GitHubAccount.pull(dir).map { it.updated }
+
+    override suspend fun branches(): com.dsh.feature.files.BranchesInfo? =
+        git.branches(project)?.let { com.dsh.feature.files.BranchesInfo(it.current, it.branches) }
+
+    override suspend fun checkout(branch: String): Result<Unit> = git.checkout(project, branch)
+
+    override suspend fun createBranch(branch: String): Result<Unit> = git.createBranch(project, branch)
+
+    override suspend fun listWorktrees(): List<com.dsh.feature.files.WorktreeRow> =
+        git.listWorktrees(project).map { com.dsh.feature.files.WorktreeRow(it.path, it.branch, it.head, it.main) }
+
+    override suspend fun createWorktree(name: String): Result<com.dsh.feature.files.WorktreeRow> =
+        git.createWorktree(project, name).map { com.dsh.feature.files.WorktreeRow(it.path, it.branch, it.head, it.main) }
+
+    override suspend fun removeWorktree(path: String, force: Boolean): Result<Unit> =
+        git.removeWorktree(project, path, force)
 
     private fun WorkspaceGit.Kind.toUi() = when (this) {
         WorkspaceGit.Kind.MODIFIED -> ChangeKind.MODIFIED
