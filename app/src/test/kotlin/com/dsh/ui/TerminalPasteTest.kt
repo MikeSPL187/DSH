@@ -93,42 +93,48 @@ class TerminalPasteTest {
         m.submit("sudo id")
         m.feed("sudo id\r\n[sudo] password for root: ")
         val stdinSent = mutableListOf<String>()
-        compose.setContent {
-            DshTheme {
-                TerminalScreen(
-                    tabs = listOf(TermTab("bash", "bash", true)),
-                    activeId = "bash",
-                    model = m,
-                    status = TermStatus.Ready,
-                    subtitle = null,
-                    connected = true,
-                    writable = true,
-                    history = listOf("git status", "ls -la"),
-                    fontSize = 12.5f,
-                    toast = rememberToast(),
-                    onBack = {}, onFont = {}, onClear = {}, onSelectTab = {}, onAddTab = {}, onCloseTab = {},
-                    onRun = {}, onStdin = { stdinSent += it }, onRaw = {}, onExplain = {}, onCopy = {},
-                    onRetryStatus = {}, onResize = { _, _ -> },
-                )
+        // Живой блок запускает тикер секунд и спиннер: отключаем autoAdvance, чтобы waitForIdle не крутился бесконечно.
+        compose.mainClock.autoAdvance = false
+        try {
+            compose.setContent {
+                DshTheme {
+                    TerminalScreen(
+                        tabs = listOf(TermTab("bash", "bash", true)),
+                        activeId = "bash",
+                        model = m,
+                        status = TermStatus.Ready,
+                        subtitle = null,
+                        connected = true,
+                        writable = true,
+                        history = listOf("git status", "ls -la"),
+                        fontSize = 12.5f,
+                        toast = rememberToast(),
+                        onBack = {}, onFont = {}, onClear = {}, onSelectTab = {}, onAddTab = {}, onCloseTab = {},
+                        onRun = {}, onStdin = { stdinSent += it }, onRaw = {}, onExplain = {}, onCopy = {},
+                        onRetryStatus = {}, onResize = { _, _ -> },
+                    )
+                }
             }
+            compose.mainClock.advanceTimeBy(300)
+            // Подсказки истории скрыты в режиме пароля:
+            compose.onNode(hasText("git status")).assertDoesNotExist()
+            compose.onNode(hasText("help")).assertDoesNotExist()
+            // Поле ввода помечено Password-семантикой и плейсхолдером секрета:
+            compose.onNode(hasText("Пароль (скрыт)")).assertExists()
+            val field = compose.onNode(hasSetTextAction())
+            field.assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Password))
+            // Многострочная вставка в режиме пароля не раскрывает текст в превью:
+            field.performTextInput("secret-line-1\nsecret-line-2")
+            field.performImeAction()
+            compose.mainClock.advanceTimeBy(300)
+            compose.onNode(hasText("secret-line-1")).assertDoesNotExist()
+            compose.onNode(hasText("secret-line-2")).assertDoesNotExist()
+            compose.onNode(hasText("Выполнить все")).performClick()
+            compose.mainClock.advanceTimeBy(300)
+            assertEquals(listOf("secret-line-1\nsecret-line-2"), stdinSent)
+        } finally {
+            compose.mainClock.autoAdvance = true
         }
-        compose.waitForIdle()
-        // Подсказки истории скрыты в режиме пароля:
-        compose.onNode(hasText("git status")).assertDoesNotExist()
-        compose.onNode(hasText("help")).assertDoesNotExist()
-        // Поле ввода помечено Password-семантикой и плейсхолдером секрета:
-        compose.onNode(hasText("Пароль (скрыт)")).assertExists()
-        val field = compose.onNode(hasSetTextAction())
-        field.assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Password))
-        // Многострочная вставка в режиме пароля не раскрывает текст в превью:
-        field.performTextInput("secret-line-1\nsecret-line-2")
-        field.performImeAction()
-        compose.waitForIdle()
-        compose.onNode(hasText("secret-line-1")).assertDoesNotExist()
-        compose.onNode(hasText("secret-line-2")).assertDoesNotExist()
-        compose.onNode(hasText("Выполнить все")).performClick()
-        compose.waitForIdle()
-        assertEquals(listOf("secret-line-1\nsecret-line-2"), stdinSent)
     }
 
     /** Снимки листа подтверждения: 360/390/412, обе темы → `app/build/ui-sweep/term-paste-*.png`. */

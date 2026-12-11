@@ -1,7 +1,7 @@
 package com.dsh.terminal
 
+import android.app.Application
 import androidx.test.core.app.ApplicationProvider
-import com.dsh.DshApplication
 import com.dsh.core.data.DshDao
 import com.dsh.core.data.DshRepository
 import com.dsh.core.protocol.DshClientProtocol
@@ -34,10 +34,10 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /** Регрессионные тесты Wave 3.4: process-scoped TerminalHub, JSON TermHistory и фильтр секретов. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = DshApplication::class)
+@Config(sdk = [34], application = Application::class)
 class Wave3TerminalHubTest {
 
-    private lateinit var app: DshApplication
+    private lateinit var app: Application
     private lateinit var appScope: CoroutineScope
 
     private class FakeTerminalConnection : TerminalConnection {

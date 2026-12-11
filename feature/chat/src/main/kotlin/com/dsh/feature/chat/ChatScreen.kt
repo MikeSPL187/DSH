@@ -73,7 +73,8 @@ import kotlinx.coroutines.launch
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.mapSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -140,9 +141,9 @@ enum class PermissionPreset(
  * Сохранение черновика [TextFieldValue] в состоянии экрана. Состояние Activity ограничено ~1 МБ:
  * огромная вставка длиннее [MAX_SAVED_DRAFT] в Bundle не пишется.
  */
-private val DraftValueSaver = Saver<TextFieldValue, List<Any>>(
+private val DraftValueSaver = listSaver<TextFieldValue, Any>(
     save = { value ->
-        if (value.text.length > MAX_SAVED_DRAFT) null
+        if (value.text.length > MAX_SAVED_DRAFT) emptyList()
         else listOf(value.text, value.selection.start, value.selection.end)
     },
     restore = { saved ->
@@ -153,9 +154,13 @@ private val DraftValueSaver = Saver<TextFieldValue, List<Any>>(
     },
 )
 
-private val CollapsedTurnsSaver = Saver<androidx.compose.runtime.snapshots.SnapshotStateMap<String, Boolean>, Map<String, Boolean>>(
+private val CollapsedTurnsSaver = mapSaver<androidx.compose.runtime.snapshots.SnapshotStateMap<String, Boolean>>(
     save = { it.toMap() },
-    restore = { map -> androidx.compose.runtime.mutableStateMapOf<String, Boolean>().apply { putAll(map) } },
+    restore = { map ->
+        androidx.compose.runtime.mutableStateMapOf<String, Boolean>().apply {
+            map.forEach { (k, v) -> (v as? Boolean)?.let { put(k, it) } }
+        }
+    },
 )
 
 /** In-memory хранилище черновиков чата по `sessionId` (переживает переключение A -> B -> A, кап 50 сессий). */
