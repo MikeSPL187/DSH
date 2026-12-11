@@ -26,6 +26,8 @@ class ProotCommandBuilderTest {
         assertFalse(launchCmd.any { it.contains("danger-full-access") })
         assertTrue(launchCmd.contains("-L"))
         assertTrue(launchCmd.contains("--kill-on-exit"))
+        assertTrue(launchCmd.contains("/root/.dsh/patches/android-os-shim.cjs"))
+        assertTrue(launchCmd.contains("/root/.dsh/patches/fs-link-fallback.cjs"))
 
         val execCmd = ProotCommandBuilder.buildExec(
             layout = layout,
@@ -50,6 +52,22 @@ class ProotCommandBuilderTest {
                 argv = listOf("/bin/true"),
                 customEnv = mapOf("BAD=KEY" to "1"),
             )
+        }
+    }
+
+    @Test
+    fun `ensureNodePatches writes android-os-shim with networkInterfaces and cpus guards`() {
+        val base = java.nio.file.Files.createTempDirectory("dsh-layout-test").toFile()
+        try {
+            val tmpLayout = RuntimeLayout(baseDir = base, nativeLibraryDir = File(base, "lib"))
+            tmpLayout.ensureNodePatches()
+            assertTrue(tmpLayout.osShimPatch.isFile)
+            val content = tmpLayout.osShimPatch.readText()
+            assertTrue(content.contains("os.networkInterfaces"))
+            assertTrue(content.contains("os.cpus"))
+            assertTrue(content.contains("syncBuiltinESMExports"))
+        } finally {
+            base.deleteRecursively()
         }
     }
 }

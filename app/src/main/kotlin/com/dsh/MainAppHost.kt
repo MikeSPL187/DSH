@@ -928,6 +928,9 @@ fun MainAppHost(
     val filesGit = remember(activeWorkspace, runtimeUi.activeWorkspaceName, activeWorkspaceFolderPath) {
         WorkspaceFilesGit(com.dsh.runtime.host.WorkspaceGit(layout, activeWorkspace), runtimeUi.activeWorkspaceName, java.io.File(activeWorkspaceFolderPath))
     }
+    val filesSearch = remember(activeWorkspace, runtimeUi.activeWorkspaceName) {
+        WorkspaceFilesSearch(com.dsh.runtime.host.WorkspaceSearch(layout, activeWorkspace), runtimeUi.activeWorkspaceName)
+    }
     val filesGitHub = remember {
         object : com.dsh.feature.files.FilesGitHub {
             override fun signedIn() = GitHubAccount.login(context) != null
@@ -977,6 +980,7 @@ fun MainAppHost(
                 if (!shareWorkspaceFile(context, f)) android.widget.Toast.makeText(context, context.getString(R.string.share_failed), android.widget.Toast.LENGTH_LONG).show()
             },
             onDownload = downloadWorkspaceFile,
+            search = filesSearch,
             onImport = { dir ->
                 ui.filesDir = dir
                 filesImportLauncher.launch(arrayOf("*/*"))

@@ -59,3 +59,15 @@ test('external engines and native launchers remain pinned to the npm lockfile', 
   assert.equal(overlayAgent(f.agent, f.packs).packages, 1)
   assert.equal(readFileSync(join(native, 'lib/index.js'), 'utf8'), 'published code')
 })
+
+test('extra first-party packs are installed and verified against tampering', t => {
+  const f = fixture(t)
+  f.pack('@deepseek-ai/dsh-lsp-stdio', 'export const lsp = 1')
+  const result = overlayAgent(f.agent, f.packs, { extraPackages: ['@deepseek-ai/dsh-lsp-stdio'] })
+  assert.equal(result.packages, 2)
+  const installedFile = join(f.agent, 'node_modules/@deepseek-ai/dsh-lsp-stdio/lib/index.js')
+  assert.equal(readFileSync(installedFile, 'utf8'), 'export const lsp = 1')
+  verifyOverlay(f.agent, result)
+  writeFileSync(installedFile, 'tampered')
+  assert.throws(() => verifyOverlay(f.agent, result), /Source overlay was replaced/)
+})

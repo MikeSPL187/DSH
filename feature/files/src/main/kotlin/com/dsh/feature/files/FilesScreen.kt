@@ -57,6 +57,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -107,6 +108,7 @@ import com.dsh.core.designsystem.DshSheetTitle
 import com.dsh.core.designsystem.kit.DeviceSignInSheetBody
 import com.dsh.core.designsystem.DshSourceTiles
 import com.dsh.core.designsystem.pressScale
+import com.dsh.core.model.runSuspendCatching
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -204,6 +206,8 @@ fun FilesScreen(
     onAskText: (String) -> Unit = {},
     /** Save a copy to a user-selected location on the phone. Null hides the action. */
     onDownload: ((File) -> Unit)? = null,
+    /** Быстрый поиск по проекту (ripgrep с .gitignore/glob); null — локальный поиск Kotlin. */
+    search: FilesSearch? = null,
 ) {
     val c = Dsh.colors
     val scope = rememberCoroutineScope()
@@ -404,6 +408,7 @@ fun FilesScreen(
                     )
                     Entry.Search -> SearchView(
                         root, query, version, changedPaths,
+                        search = search,
                         onOpen = { f -> push(if (f.isDirectory) Entry.Dir(relPath(root, f)) else Entry.Doc(relPath(root, f))) },
                         onMore = { sheet = Sheet.Actions(it) },
                         onHit = { path, offset -> editor.reset(path); editor.findAt(query.trim(), offset); push(Entry.Edit(path)) },
@@ -1513,23 +1518,73 @@ private fun SearchView(
     query: String,
     version: Int,
     changed: Map<String, GitChange>,
+    search: FilesSearch?,
     onOpen: (File) -> Unit,
     onMore: (String) -> Unit,
     onHit: (path: String, offset: Int) -> Unit,
 ) {
     val c = Dsh.colors
     val q = query.trim()
+    var glob by rememberSaveable { mutableStateOf("") }
+    val globTrimmed = glob.trim()
     val all by produceState(emptyList<File>(), root, version) { value = withContext(Dispatchers.IO) { walkFiles(root) } }
-    val hits = remember(all, q) { if (q.isEmpty()) emptyList() else all.filter { relPath(root, it).contains(q, ignoreCase = true) }.take(200) }
+    val hits = remember(all, q, globTrimmed) {
+        if (q.isEmpty()) emptyList()
+        else all.filter { f ->
+            val rel = relPath(root, f)
+            rel.contains(q, ignoreCase = true) && (globTrimmed.isEmpty() || globMatches(rel, globTrimmed))
+        }.take(200)
+    }
     // null — ещё ищем (или запрос короче двух знаков).
-    val text by produceState<TextSearch?>(null, all, q) {
+    val text by produceState<TextSearch?>(null, all, q, globTrimmed, search, version) {
         value = null
-        if (q.length < 2 || all.isEmpty()) return@produceState
+        if (q.length < 2) return@produceState
         kotlinx.coroutines.delay(GREP_DELAY_MS)
-        value = withContext(Dispatchers.IO) { searchText(root, all, q, active = { isActive }) }
+        val fast = if (search?.available() == true) {
+            runSuspendCatching { search.search(q, globTrimmed, GREP_MAX_LINES) }.getOrNull()
+        } else null
+        value = fast ?: if (all.isEmpty()) TextSearch(emptyList(), 0, capped = false)
+        else withContext(Dispatchers.IO) { searchText(root, all, q, glob = globTrimmed, active = { isActive }) }
     }
     val searching = q.length >= 2 && text == null
     Column(Modifier.fillMaxSize().background(c.bg).verticalScroll(rememberScrollState()).padding(ViewPadding)) {
+        val globLabel = stringResource(R.string.fs_search_glob_label)
+        val globPh = stringResource(R.string.fs_search_glob_ph)
+        val globClear = stringResource(R.string.fs_search_glob_clear)
+        Row(
+            Modifier.fillMaxWidth().padding(bottom = 10.dp).heightIn(min = 40.dp)
+                .clip(RoundedCornerShape(10.dp)).background(c.bg2)
+                .border(1.dp, c.line, RoundedCornerShape(10.dp))
+                .padding(start = 12.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            BasicTextField(
+                value = glob,
+                onValueChange = { glob = it },
+                singleLine = true,
+                textStyle = TextStyle(fontFamily = DshFonts.mono, fontSize = 13.sp, lineHeight = 18.sp, color = c.t1),
+                cursorBrush = SolidColor(c.accent),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                modifier = Modifier.weight(1f).padding(vertical = 8.dp).semantics { contentDescription = globLabel },
+                decorationBox = { inner ->
+                    if (glob.isEmpty()) {
+                        Text(globPh, style = TextStyle(fontFamily = DshFonts.mono, fontSize = 13.sp, lineHeight = 18.sp), color = c.t3, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    inner()
+                },
+            )
+            if (glob.isNotEmpty()) {
+                Box(
+                    Modifier.size(40.dp).clip(CircleShape)
+                        .clickable(role = Role.Button) { glob = "" }
+                        .semantics { contentDescription = globClear },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(DshGlyphs.Close, contentDescription = null, tint = c.t3, modifier = Modifier.size(16.dp))
+                }
+            }
+        }
         val found = text?.files.orEmpty()
         when {
             q.isEmpty() -> Empty(stringResource(R.string.fs_search_start))

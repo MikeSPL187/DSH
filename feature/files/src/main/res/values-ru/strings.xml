@@ -16,6 +16,9 @@
     <string name="fs_search_title">Поиск</string>
     <string name="fs_search_sub">по всему проекту</string>
     <string name="fs_search_ph">Найти в проекте</string>
+    <string name="fs_search_glob_ph">Маска файлов, напр. *.kt, !**/test/**</string>
+    <string name="fs_search_glob_label">Фильтр файлов (glob)</string>
+    <string name="fs_search_glob_clear">Очистить фильтр</string>
     <string name="fs_search_close">Закрыть поиск</string>
     <string name="fs_search_start">Имя файла или текст внутри файлов</string>
     <string name="fs_found">Файлы</string>

@@ -192,6 +192,9 @@ object ProotCommandBuilder {
         // (Cannot find module .../node-addon-require-builtin/...). С открытыми internals
         // движок сначала пробует require('internal/...') и от дополнения не зависит.
         cmd.add("--expose-internals")
+        // Безопасные fallback для os.networkInterfaces() и os.cpus() в Node 24 под Android/PRoot.
+        cmd.add("--require")
+        cmd.add("/root/.dsh/patches/android-os-shim.cjs")
         // Публикация файлов Node без перемещения источника эмулятором hardlink.
         cmd.add("--require")
         cmd.add("/root/.dsh/patches/fs-link-fallback.cjs")

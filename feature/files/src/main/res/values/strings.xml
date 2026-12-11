@@ -17,6 +17,9 @@
     <string name="fs_search_title">Search</string>
     <string name="fs_search_sub">whole project</string>
     <string name="fs_search_ph">Search the project</string>
+    <string name="fs_search_glob_ph">Filter glob, e.g. *.kt, !**/test/**</string>
+    <string name="fs_search_glob_label">File glob filter</string>
+    <string name="fs_search_glob_clear">Clear filter</string>
     <string name="fs_search_close">Close search</string>
     <string name="fs_search_start">A file name or text inside files</string>
     <string name="fs_found">Files</string>

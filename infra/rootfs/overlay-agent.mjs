@@ -1,7 +1,7 @@
 /** Overlay every installed first-party package, including hoisted and nested dependencies. */
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { existsSync, lstatSync, readFileSync, readdirSync, readlinkSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, writeFileSync } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -12,15 +12,31 @@ const digest = path => {
   return stat.isSymbolicLink() ? `symlink:${readlinkSync(path)}` : createHash('sha256').update(readFileSync(path)).digest('hex')
 }
 
+/** First-party workspace plugins built in agent-build and shipped alongside the core CLI. */
+export const DEFAULT_EXTRA_PACKAGES = [
+  '@deepseek-ai/dsh-lsp',
+  '@deepseek-ai/dsh-lsp-stdio',
+  '@deepseek-ai/dsh-tool-lsp',
+  '@deepseek-ai/dsh-ssh',
+  '@deepseek-ai/dsh-ssh-helper-runtime',
+  '@deepseek-ai/dsh-fs-ssh',
+  '@deepseek-ai/dsh-subprocess-ssh',
+  '@deepseek-ai/dsh-sandbox-ssh',
+  '@deepseek-ai/dsh-hooks-claude-code',
+  '@deepseek-ai/dsh-experimental-worktree',
+  '@deepseek-ai/dsh-experimental-tool-worktree',
+]
+
 /** Keep lockfile dependency metadata; replace executable content with the matching source pack. */
-export function overlayAgent(agentDir, packsDir) {
+export function overlayAgent(agentDir, packsDir, options = {}) {
+  const extraPackages = options.extraPackages ?? []
   const files = {}
   let count = 0
-  function record(dir) {
+  function record(dir, includePackageJson = false) {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      if (retained.has(entry.name)) continue
+      if (retained.has(entry.name) && !(includePackageJson && entry.name === 'package.json')) continue
       const path = join(dir, entry.name)
-      if (entry.isDirectory()) record(path)
+      if (entry.isDirectory()) record(path, includePackageJson)
       else files[relative(agentDir, path)] = digest(path)
     }
   }
@@ -34,6 +50,19 @@ export function overlayAgent(agentDir, packsDir) {
     }
     execFileSync('tar', ['-xzf', pack, '-C', dir, '--strip-components=1', '--no-same-owner', '--exclude=package/package.json'])
     record(dir)
+    count++
+  }
+  function installExtra(name, version) {
+    if (!name.startsWith('@deepseek-ai/') || external(name)) {
+      throw new Error(`Unsupported extra package: ${name}`)
+    }
+    const targetDir = join(agentDir, 'node_modules', name)
+    if (existsSync(join(targetDir, 'package.json'))) return
+    const pack = join(packsDir, `${name.slice(1).replace('/', '-')}-${version}.tgz`)
+    if (!existsSync(pack)) throw new Error(`No source build for extra package: ${name}@${version}`)
+    mkdirSync(targetDir, { recursive: true })
+    execFileSync('tar', ['-xzf', pack, '-C', targetDir, '--strip-components=1', '--no-same-owner'])
+    record(targetDir, true)
     count++
   }
   function dependencies(modules) {
@@ -50,8 +79,12 @@ export function overlayAgent(agentDir, packsDir) {
       }
     }
   }
+  const rootPkg = JSON.parse(readFileSync(join(agentDir, 'package.json'), 'utf8'))
   overlay(agentDir)
   dependencies(join(agentDir, 'node_modules'))
+  for (const name of extraPackages) {
+    installExtra(name, rootPkg.version)
+  }
   return { packages: count, files }
 }
 
@@ -64,13 +97,14 @@ export function verifyOverlay(agentDir, manifest) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const [mode, agentDir, packsOrManifest, destination] = process.argv.slice(2)
+  const [mode, agentDir, packsOrManifest, destination, ...flags] = process.argv.slice(2)
   if (mode === 'install') {
-    const manifest = overlayAgent(agentDir, packsOrManifest)
+    const extraPackages = flags.includes('--extra-default') ? DEFAULT_EXTRA_PACKAGES : []
+    const manifest = overlayAgent(agentDir, packsOrManifest, { extraPackages })
     writeFileSync(destination, JSON.stringify(manifest, null, 2) + '\n')
     console.log(`Replaced ${manifest.packages} first-party packages from source; recorded ${Object.keys(manifest.files).length} files`)
   } else if (mode === 'verify') {
     verifyOverlay(agentDir, JSON.parse(readFileSync(packsOrManifest, 'utf8')))
     console.log('Source overlays survived dependency pruning')
-  } else throw new Error('Expected install <agent> <packs> <manifest> or verify <agent> <manifest>')
+  } else throw new Error('Expected install <agent> <packs> <manifest> [--extra-default] or verify <agent> <manifest>')
 }

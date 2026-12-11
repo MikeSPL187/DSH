@@ -16,6 +16,10 @@ import shutil
 import sys
 
 
+MIN_ARCHIVE_BYTES = 20 * 1024 * 1024
+MAX_ARCHIVE_BYTES = 512 * 1024 * 1024
+
+
 def compress_tar(src_tar: str, dst_bin: str) -> tuple[str, int]:
     with open(src_tar, "rb") as fi, gzip.GzipFile(dst_bin, "wb", compresslevel=6, mtime=0) as fo:
         shutil.copyfileobj(fi, fo, 1024 * 1024)
@@ -28,6 +32,14 @@ def compress_tar(src_tar: str, dst_bin: str) -> tuple[str, int]:
     return sha256.hexdigest().upper(), size
 
 
+def check_archive_bounds(abi: str, size: int, min_bytes: int, max_bytes: int) -> None:
+    if size < min_bytes or size > max_bytes:
+        raise ValueError(
+            f"rootfs archive for {abi} is out of bounds: {size} bytes "
+            f"(expected {min_bytes}..{max_bytes})"
+        )
+
+
 def main():
     if len(sys.argv) < 7:
         sys.exit(__doc__)
@@ -35,8 +47,16 @@ def main():
     out_dir = sys.argv[7] if len(sys.argv) > 7 else "dist"
     os.makedirs(out_dir, exist_ok=True)
 
+    min_bytes = int(os.environ.get("DSH_ROOTFS_MIN_BYTES", MIN_ARCHIVE_BYTES))
+    max_bytes = int(os.environ.get("DSH_ROOTFS_MAX_BYTES", MAX_ARCHIVE_BYTES))
+
     x86_sha, x86_size = compress_tar(x86_tar, os.path.join(out_dir, "rootfs-x86_64.bin"))
-    arm64_sha, _ = compress_tar(arm64_tar, os.path.join(out_dir, "rootfs-arm64-v8a.bin"))
+    arm64_sha, arm64_size = compress_tar(arm64_tar, os.path.join(out_dir, "rootfs-arm64-v8a.bin"))
+    try:
+        check_archive_bounds("x86_64", x86_size, min_bytes, max_bytes)
+        check_archive_bounds("arm64-v8a", arm64_size, min_bytes, max_bytes)
+    except ValueError as err:
+        sys.exit(str(err))
     tag = f"rootfs-v{rootfs_version}"
     base = f"https://github.com/{repository}/releases/download/{tag}"
     manifest = {
@@ -57,13 +77,17 @@ def main():
             "python3",
             "git",
             "curl",
+            "ripgrep",
+            "universal-ctags",
+            "openssh-client",
         ],
         "downloadUrls": {
             "x86_64": f"{base}/rootfs-x86_64.bin",
             "arm64-v8a": f"{base}/rootfs-arm64-v8a.bin",
         },
         "downloadSha256": {"x86_64": x86_sha, "arm64-v8a": arm64_sha},
-        "archiveSizeBytes": x86_size,
+        "archiveSizeBytesByAbi": {"x86_64": x86_size, "arm64-v8a": arm64_size},
+        "archiveSizeBytes": max(x86_size, arm64_size),
         "prootLibrary": "libproot.so",
         # Патчи агента уже в образе: приложение не заменяет его файлы своими копиями.
         "androidPatched": True,
