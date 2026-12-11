@@ -127,7 +127,7 @@ class Wave4CodeIntelUiTest {
         compose.waitForIdle()
         compose.onNode(hasText("1 ош. · 1 пред.")).assertHeightIsAtLeast(40.dp).performClick()
         compose.onNode(hasText("Unresolved reference: foo")).performClick()
-        compose.onNode(hasText("AppService")).performClick()
+        compose.onNode(hasText("AppService") and hasText(":3")).performClick()
         compose.waitForIdle()
         assertEquals(true, openedDiag)
         assertEquals(12, jumpedDiagLine)
