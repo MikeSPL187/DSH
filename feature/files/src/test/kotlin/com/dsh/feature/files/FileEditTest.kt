@@ -65,6 +65,65 @@ class FileEditorHistoryTest {
         e.undo()
         assertEquals("ab x", e.value.text)
     }
+
+    @Test
+    fun `trailing newline does not split every keystroke into a separate undo snapshot`() {
+        val e = FileEditor()
+        fun type(t: String, at: Long) = e.change(androidx.compose.ui.text.input.TextFieldValue(t), now = at)
+        type("foo\nbar\n", 1_000)
+        val initialCount = e.undoCount
+        type("fooa\nbar\n", 1_100)
+        type("fooab\nbar\n", 1_200)
+        type("fooabc\nbar\n", 1_300)
+        // Все символы одного слова в строке 1 схлопнулись в один шаг истории, несмотря на '\n' в конце файла.
+        assertEquals(initialCount + 1, e.undoCount)
+        e.undo()
+        assertEquals("foo\nbar\n", e.value.text)
+    }
+
+    @Test
+    fun `undo history respects 8MB memory budget`() {
+        val e = FileEditor()
+        val chunk = "x".repeat(250_000) // ~500 KB в UTF-16 на один снимок
+        var t = 1_000L
+        repeat(30) { i ->
+            t += 2_000L // > STEP_MS чтобы каждый шаг попал в undoStack
+            e.change(androidx.compose.ui.text.input.TextFieldValue("$chunk-$i"), now = t)
+        }
+        assertTrue("historyBytes=${e.historyBytes} exceeds 8MB budget", e.historyBytes <= FileEditor.MAX_UNDO_BYTES)
+        assertTrue(e.canUndo)
+    }
+
+    @Test
+    fun `matches cache and syntax highlight cache avoid recomputation on cursor and seek changes`() {
+        val e = FileEditor()
+        e.change(androidx.compose.ui.text.input.TextFieldValue("val alpha = 1\nval beta = alpha\n"), now = 1_000)
+        e.findOpen = true
+        e.query = "alpha"
+        assertEquals(listOf(4, 25), e.matches)
+        val afterFirst = e.matchComputations
+        // Смена выделения и seek не пересчитывают findAll.
+        e.seek(0)
+        val v1 = e.seekVersion
+        e.seek(1)
+        assertTrue(e.seekVersion > v1)
+        assertEquals(afterFirst, e.matchComputations)
+
+        val cache = SyntaxHighlightCache()
+        val colors = com.dsh.core.designsystem.DshPorcelain
+        val annotated = androidx.compose.ui.text.AnnotatedString(e.value.text)
+        EditorLook("kt", colors, "alpha", e.matches, 0, cache).filter(annotated)
+        EditorLook("kt", colors, "alpha", e.matches, 1, cache).filter(annotated)
+        assertEquals(1, cache.computeCount)
+
+        // Номера строк и бинарный поиск смещения работают на многострочном тексте.
+        val starts = lineStartOffsetsOf("a\nbb\nccc\n")
+        assertEquals(listOf(0, 2, 5, 9), starts.toList())
+        assertEquals(0, lineIndexForOffset(starts, 1))
+        assertEquals(1, lineIndexForOffset(starts, 2))
+        assertEquals(2, lineIndexForOffset(starts, 7))
+        assertEquals(3, lineIndexForOffset(starts, 9))
+    }
 }
 
 class FindReplaceTest {
