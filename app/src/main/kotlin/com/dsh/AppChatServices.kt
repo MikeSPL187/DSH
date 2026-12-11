@@ -46,9 +46,13 @@ class AppChatServices(
         withSession { sid ->
             scope.launch {
                 // Отказ Host — видно, а не «кнопка просто не нажалась».
-                if (!repository.rateMessage(host, sid, messageId, rating, note)) com.dsh.core.designsystem.kit.DshToast.show(
-                    com.dsh.core.model.Tr.t("Rating was not saved", "Оценка не сохранилась"),
-                )
+                if (!repository.rateMessage(host, sid, messageId, rating, note)) {
+                    android.widget.Toast.makeText(
+                        context,
+                        com.dsh.core.model.Tr.t("Rating was not saved", "Оценка не сохранилась"),
+                        android.widget.Toast.LENGTH_SHORT,
+                    ).show()
+                }
             }
         }
 
