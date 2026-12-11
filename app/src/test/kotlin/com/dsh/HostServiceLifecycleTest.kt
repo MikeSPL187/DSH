@@ -11,7 +11,12 @@ import com.dsh.runtime.host.HostRuntimeHolder
 import com.dsh.runtime.host.HostRuntimeManager
 import com.dsh.runtime.host.HostService
 import com.dsh.runtime.host.HostStopReason
+import com.dsh.runtime.host.RootfsUpdateKind
+import com.dsh.runtime.host.RuntimeStatus
+import com.dsh.runtime.host.UpdateAssessment
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -23,7 +28,6 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
-import java.lang.reflect.Proxy
 
 @RunWith(RobolectricTestRunner::class)
 class HostServiceLifecycleTest {
@@ -126,21 +130,26 @@ class HostServiceLifecycleTest {
         val stopStarted = CompletableDeferred<Unit>()
         val allowStopFinish = CompletableDeferred<Unit>()
         val stopCalls = mutableListOf<HostStopReason>()
-        val fakeManager = Proxy.newProxyInstance(
-            HostRuntimeManager::class.java.classLoader,
-            arrayOf(HostRuntimeManager::class.java),
-        ) { _, method, args ->
-            if (method.name == "stop") {
-                stopCalls += args[0] as HostStopReason
+        val fakeManager = object : HostRuntimeManager {
+            override suspend fun getStatus(): RuntimeStatus = throw UnsupportedOperationException()
+            override suspend fun isRootfsInstalled(): Boolean = false
+            override suspend fun installedRootfsVersion(): String? = null
+            override suspend fun availableRootfsVersion(): String? = null
+            override suspend fun isRootfsUpdateAvailable(): Boolean = false
+            override suspend fun rootfsUpdateKind(): RootfsUpdateKind = throw UnsupportedOperationException()
+            override suspend fun installRootfs(onProgress: (Float, String) -> Unit): Result<Unit> = Result.success(Unit)
+            override suspend fun updateBridgePlugin(version: String, onProgress: (Float, String) -> Unit): Result<String> = Result.success(version)
+            override suspend fun installedBridgeVersion(): String? = null
+            override suspend fun assessUpdates(): UpdateAssessment = throw UnsupportedOperationException()
+            override suspend fun start(workspacePath: String): Result<RuntimeStatus> = throw UnsupportedOperationException()
+            override suspend fun stop(): Result<Unit> = stop(HostStopReason.UI_CLOSED)
+            override suspend fun stop(reason: HostStopReason): Result<Unit> {
+                stopCalls += reason
                 stopStarted.complete(Unit)
-                // Сразу вернуть управление после сигнала не получится в простом Proxy для suspend,
-                // поэтому блокируемся на короткое ожидание пока тест не пришлёт новый startCommand.
-                kotlinx.coroutines.runBlocking { allowStopFinish.await() }
-                Unit
-            } else {
-                null
+                withTimeout(5_000) { allowStopFinish.await() }
+                return Result.success(Unit)
             }
-        } as HostRuntimeManager
+        }
         HostRuntimeHolder.manager = fakeManager
 
         val controller = Robolectric.buildService(HostService::class.java).create()
@@ -148,7 +157,7 @@ class HostServiceLifecycleTest {
         // Сначала пришёл USER_STOP (startId=1), пока manager.stop() выполняется, пришёл новый START (startId=2).
         controller.withIntent(Intent(app, HostService::class.java).setAction(HostService.ACTION_USER_STOP))
             .startCommand(0, 1)
-        kotlinx.coroutines.runBlocking { stopStarted.await() }
+        runBlocking { withTimeout(5_000) { stopStarted.await() } }
         controller.withIntent(Intent(app, HostService::class.java).setAction(HostService.ACTION_START))
             .startCommand(0, 2)
         allowStopFinish.complete(Unit)
