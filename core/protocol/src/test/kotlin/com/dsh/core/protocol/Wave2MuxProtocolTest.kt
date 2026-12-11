@@ -170,7 +170,7 @@ class Wave2MuxProtocolTest {
     @Test
     fun `cancellable Call await cancels OkHttp Call, optString handles JsonNull, runSuspendCatching rethrows CancellationException`() = runBlocking {
         val server = MockWebServer()
-        server.enqueue(MockResponse().setBodyDelay(5, TimeUnit.SECONDS).setBody("late"))
+        server.enqueue(MockResponse().setHeadersDelay(5, TimeUnit.SECONDS).setBody("late"))
         server.start()
         val http = OkHttpClient.Builder().proxy(Proxy.NO_PROXY).build()
         try {
