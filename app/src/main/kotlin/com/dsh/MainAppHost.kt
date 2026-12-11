@@ -153,6 +153,8 @@ fun MainAppHost(
             }
         }
     }
+    val application = remember(context) { context.applicationContext as DshApplication }
+    val status by runner.statusFlow.collectAsState()
     val hostRegistryState by application.remoteHostRegistry.state.collectAsState()
     LaunchedEffect(Unit) {
         val loaded = application.remoteHostRegistry.load()
@@ -496,8 +498,6 @@ fun MainAppHost(
     }
     ToolPolicyEffect(dshRepository)
     val nativePlugins = rememberNativePlugins(runtimeUi, layout, appPluginInstaller, nativePluginRescanFlow, scope)
-
-    val status by runner.statusFlow.collectAsState()
 
     // Инструменты workflow в профиле телефона по умолчанию выключены: включаем через API, как на компьютере.
     LaunchedEffect(ui.activeHostId, status.phase) {

@@ -12,6 +12,7 @@ import com.dsh.core.data.DshRepository
 import com.dsh.core.data.HostWorkspaceInfo
 import com.dsh.core.model.SessionInfo
 import com.dsh.feature.sessions.DshDrawerState
+import com.dsh.feature.sessions.HostSwitcherSheetBody
 import com.dsh.feature.sessions.ProjectSheetBody
 import com.dsh.feature.sessions.SessionSheetBody
 import com.dsh.feature.sessions.WorkspaceFolder
@@ -203,7 +204,7 @@ internal fun AppDrawer(
         activeHost = hosts.firstOrNull { it.id == ui.activeHostId } ?: hosts.firstOrNull(),
         onHostSwitch = if (hosts.isNotEmpty()) ({
             state.sheet = {
-                com.dsh.feature.sessions.HostSwitcherSheetBody(
+                HostSwitcherSheetBody(
                     hosts = hosts,
                     selectedId = ui.activeHostId,
                     onSelect = { h ->
