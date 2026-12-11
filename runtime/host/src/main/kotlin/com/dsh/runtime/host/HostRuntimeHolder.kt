@@ -37,4 +37,8 @@ object HostRuntimeHolder {
     /** UI на переднем плане и не заблокирован биометрией (для чувствительных действий моста). */
     @Volatile
     var isUiInteractive: (() -> Boolean)? = null
+
+    /** Сигнал изменения активности задач (стриминг/джобы/автоматизации) для ленивого WakeLock в [HostService]. */
+    @Volatile
+    var onTaskActivityChanged: (() -> Unit)? = null
 }

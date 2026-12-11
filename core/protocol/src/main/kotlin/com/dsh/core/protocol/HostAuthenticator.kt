@@ -77,7 +77,7 @@ class HostAuthenticator(
             .build()
 
         try {
-            client.newCall(request).execute().use { response ->
+            client.newCall(request).await().use { response ->
                 if (response.code in 200..399) {
                     val cookies = client.cookieJar.loadForRequest(parsedUrl)
                     if (!token.isNullOrEmpty() && cookies.isEmpty()) {

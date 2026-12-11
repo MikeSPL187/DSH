@@ -1,182 +1,82 @@
 package com.dsh.core.protocol
 
+import com.dsh.core.model.runSuspendCatching
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.Response
-import okhttp3.WebSocket
-import okhttp3.WebSocketListener
+import java.util.UUID
 
 /** Фоновые задачи сессии (`job/list`, `job/follow`, `job/kill`). */
 internal class JobsClient(private val conn: HostConnection) : JobsApi {
     private val baseUrl get() = conn.baseUrl
-    private val client get() = conn.client
     private val json get() = conn.json
     private val mediaTypeJson get() = conn.mediaTypeJson
 
-    /** Поток `job/list`: каждый кадр item — полный набор видимых задач. */
+    /** Поток `job/list`: каждый кадр item — полный набор видимых задач поверх общего мультиплексора. */
     override fun jobList(hostId: String, sessionId: String): Flow<List<HostJobInfo>> =
         callbackFlow {
-            val wsUrl = baseUrl.replaceFirst("^http".toRegex(), "ws") + "/api/remote.mux"
-            val streamId = java.util.UUID.randomUUID().toString()
-            val socket = client.newWebSocket(
-                okhttp3.Request.Builder().url(wsUrl).build(),
-                object : okhttp3.WebSocketListener() {
-                    override fun onOpen(webSocket: okhttp3.WebSocket, response: Response) {
-                        val open = buildJsonObject {
-                            put("type", "open")
-                            put("streamId", streamId)
-                            put("endpoint", "job/list")
-                            put("payload", buildJsonObject {
-                                put("args", buildJsonObject {
-                                    put("request", buildJsonObject {
-                                        put("sessionId", sessionId)
-                                    })
-                                })
-                            })
-                        }
-                        webSocket.send(open.toString())
-                    }
-
-                    override fun onMessage(webSocket: okhttp3.WebSocket, text: String) {
-                        runCatching {
-                            val frame = json.parseHostJson(text)
-                                as? kotlinx.serialization.json.JsonObject
-                                ?: return@runCatching
-                            val id = (frame["streamId"]
-                                as? kotlinx.serialization.json.JsonPrimitive)?.content
-                            if (id != streamId) return@runCatching
-                            when ((frame["type"]
-                                as? kotlinx.serialization.json.JsonPrimitive)?.content) {
-                                "item" -> {
-                                    val value = frame["value"]
-                                        as? kotlinx.serialization.json.JsonObject
-                                        ?: return@runCatching
-                                    val jobs = (value["jobs"]
-                                        as? kotlinx.serialization.json.JsonArray)
-                                        ?.mapNotNull { item ->
-                                            parseJobView(item)
-                                        }
-                                    if (jobs != null) trySend(jobs)
-                                }
-                                "error", "end" -> close()
-                            }
-                        }
-                    }
-
-                    override fun onFailure(
-                        webSocket: okhttp3.WebSocket,
-                        t: Throwable,
-                        response: Response?,
-                    ) {
-                        close(t)
-                    }
-
-                    // Host закрыл поток сам (перезапуск, обновление плагина): закрытие нужно подтвердить —
-                    // без ответа OkHttp не доводит рукопожатие до onClosed, и подписка не восстанавливалась (DSH-08).
-                    override fun onClosing(webSocket: okhttp3.WebSocket, code: Int, reason: String) {
-                        webSocket.close(1000, null)
-                    }
-
-                    override fun onClosed(
-                        webSocket: okhttp3.WebSocket,
-                        code: Int,
-                        reason: String,
-                    ) {
-                        close()
-                    }
+            val handle = conn.mux.openStream(
+                hostId = hostId,
+                endpoint = "job/list",
+                payload = buildJsonObject {
+                    put("args", buildJsonObject {
+                        put("request", buildJsonObject {
+                            put("sessionId", sessionId)
+                        })
+                    })
                 },
+                callbacks = MuxStreamCallbacks(
+                    onItem = { valueEl ->
+                        val value = valueEl as? JsonObject ?: return@MuxStreamCallbacks
+                        val jobs = (value["jobs"] as? JsonArray)?.mapNotNull(::parseJobView)
+                        if (jobs != null) trySend(jobs)
+                    },
+                    onError = { _, _ -> close() },
+                    onEnd = { close() },
+                    onTransportClosed = { err -> close(err) },
+                ),
             )
-            awaitClose {
-                runCatching {
-                    socket.send("{\"type\":\"cancel\",\"streamId\":\"$streamId\"}")
-                }
-                runCatching { socket.close(1000, "client closed") }
-            }
+            awaitClose { handle.cancel() }
         }
 
-    /** Поток `job/follow`: кадры opened / output / status передаются как есть. */
+    /** Поток `job/follow`: кадры opened / output / status передаются как есть поверх общего мультиплексора. */
     override fun jobFollow(
         hostId: String,
         sessionId: String?,
         jobId: String,
         from: Long?,
     ): Flow<String> = callbackFlow {
-        val wsUrl = baseUrl.replaceFirst("^http".toRegex(), "ws") + "/api/remote.mux"
-        val streamId = java.util.UUID.randomUUID().toString()
-        val socket = client.newWebSocket(
-            okhttp3.Request.Builder().url(wsUrl).build(),
-            object : okhttp3.WebSocketListener() {
-                override fun onOpen(webSocket: okhttp3.WebSocket, response: Response) {
-                    val open = buildJsonObject {
-                        put("type", "open")
-                        put("streamId", streamId)
-                        put("endpoint", "job/follow")
-                        put("payload", buildJsonObject {
-                            put("args", buildJsonObject {
-                                put("request", buildJsonObject {
-                                    put("jobId", jobId)
-                                    if (sessionId != null) put("sessionId", sessionId)
-                                    if (from != null) put("from", from)
-                                })
-                            })
-                        })
-                    }
-                    webSocket.send(open.toString())
-                }
-
-                override fun onMessage(webSocket: okhttp3.WebSocket, text: String) {
-                    runCatching {
-                        val frame = json.parseHostJson(text)
-                            as? kotlinx.serialization.json.JsonObject
-                            ?: return@runCatching
-                        val id = (frame["streamId"]
-                            as? kotlinx.serialization.json.JsonPrimitive)?.content
-                        if (id != streamId) return@runCatching
-                        when ((frame["type"]
-                            as? kotlinx.serialization.json.JsonPrimitive)?.content) {
-                            "item" -> frame["value"]?.let { trySend(it.toString()) }
-                            "error", "end" -> close()
-                        }
-                    }
-                }
-
-                override fun onFailure(
-                    webSocket: okhttp3.WebSocket,
-                    t: Throwable,
-                    response: Response?,
-                ) {
-                    close(t)
-                }
-
-                // Host закрыл поток сам (перезапуск, обновление плагина): закрытие нужно подтвердить —
-                // без ответа OkHttp не доводит рукопожатие до onClosed, и подписка не восстанавливалась (DSH-08).
-                override fun onClosing(webSocket: okhttp3.WebSocket, code: Int, reason: String) {
-                    webSocket.close(1000, null)
-                }
-
-                override fun onClosed(
-                    webSocket: okhttp3.WebSocket,
-                    code: Int,
-                    reason: String,
-                ) {
-                    close()
-                }
+        val handle = conn.mux.openStream(
+            hostId = hostId,
+            endpoint = "job/follow",
+            payload = buildJsonObject {
+                put("args", buildJsonObject {
+                    put("request", buildJsonObject {
+                        put("jobId", jobId)
+                        if (sessionId != null) put("sessionId", sessionId)
+                        if (from != null) put("from", from)
+                    })
+                })
             },
+            callbacks = MuxStreamCallbacks(
+                onItem = { valueEl ->
+                    valueEl?.let { trySend(it.toString()) }
+                },
+                onError = { _, _ -> close() },
+                onEnd = { close() },
+                onTransportClosed = { err -> close(err) },
+            ),
         )
-        awaitClose {
-            runCatching {
-                socket.send("{\"type\":\"cancel\",\"streamId\":\"$streamId\"}")
-            }
-            runCatching { socket.close(1000, "client closed") }
-        }
+        awaitClose { handle.cancel() }
     }
 
     /** `job/kill`: остановить фоновую задачу вручную. */
@@ -184,10 +84,10 @@ internal class JobsClient(private val conn: HostConnection) : JobsApi {
         hostId: String,
         sessionId: String,
         jobId: String,
-    ): RemoteResult<String> = withContext(kotlinx.coroutines.Dispatchers.IO) {
+    ): RemoteResult<String> = withContext(Dispatchers.IO) {
         val payload = buildJsonObject {
             put("type", "client-request")
-            put("rpcId", java.util.UUID.randomUUID().toString())
+            put("rpcId", UUID.randomUUID().toString())
             put("method", "job/kill")
             put("payload", buildJsonObject {
                 put("args", buildJsonObject {
@@ -197,55 +97,50 @@ internal class JobsClient(private val conn: HostConnection) : JobsApi {
                     })
                 })
             })
-        }
-        try {
-            val request = Request.Builder()
+        }.toString()
+        val buildRequest = {
+            Request.Builder()
                 .url("$baseUrl/api/job/kill")
-                .post(payload.toString().toRequestBody(mediaTypeJson))
+                .post(payload.toRequestBody(mediaTypeJson))
                 .build()
-            client.newCall(request).execute().use { response ->
+        }
+        runSuspendCatching {
+            conn.executeWithAuth(buildRequest, retryOnAuth = true).use { response ->
+                val body = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
                     return@use RemoteResult.Failure("dsh/job-kill-failed", "HTTP ${response.code}")
                 }
-                val root = json.parseHostJson(response.body?.string().orEmpty())
-                    as? kotlinx.serialization.json.JsonObject
-                val result = root?.get("result") as? kotlinx.serialization.json.JsonObject
-                val error = result?.get("error") as? kotlinx.serialization.json.JsonObject
-                if (error != null) {
-                    val code = (error["code"] as? kotlinx.serialization.json.JsonPrimitive)
-                        ?.contentOrNull ?: "dsh/job-kill-failed"
-                    val message = (error["message"] as? kotlinx.serialization.json.JsonPrimitive)
-                        ?.contentOrNull ?: "kill failed"
+                val result = conn.confirmedResult(body)
+                if (result == null) {
+                    val root = runCatching { json.parseHostJson(body) as? JsonObject }.getOrNull()
+                    val error = (root?.get("result") as? JsonObject)?.get("error") as? JsonObject
+                    val code = error?.optString("code") ?: "dsh/job-kill-failed"
+                    val message = error?.optString("message") ?: "kill failed"
                     return@use RemoteResult.Failure(code, message)
                 }
-                val value = result?.get("value") as? kotlinx.serialization.json.JsonObject
-                val outcome = (value?.get("outcome") as? kotlinx.serialization.json.JsonPrimitive)
-                    ?.contentOrNull ?: "requested"
+                val value = result["value"] as? JsonObject
+                val outcome = value?.optString("outcome") ?: "requested"
                 RemoteResult.Success(outcome)
             }
-        } catch (e: Exception) {
+        }.getOrElse { e ->
             RemoteResult.Failure("dsh/job-kill-network", e.message ?: "kill failed")
         }
     }
 
     /** Разбор проекции JobView. */
-    private fun parseJobView(element: kotlinx.serialization.json.JsonElement): HostJobInfo? {
-        val obj = element as? kotlinx.serialization.json.JsonObject ?: return null
-        fun text(key: String): String? =
-            (obj[key] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
-        fun long(key: String): Long? =
-            obj[key]?.toString()?.trim('"')?.toLongOrNull()
-        val id = text("id") ?: return null
+    private fun parseJobView(element: JsonElement): HostJobInfo? {
+        val obj = element as? JsonObject ?: return null
+        val id = obj.optString("id") ?: return null
         return HostJobInfo(
             id = id,
-            kind = text("kind").orEmpty(),
-            label = text("label").orEmpty(),
-            owner = text("owner"),
-            status = text("status") ?: "running",
-            progress = text("progress"),
-            detail = text("detail"),
-            startedAt = long("startedAt") ?: 0L,
-            finishedAt = long("finishedAt"),
+            kind = obj.optString("kind").orEmpty(),
+            label = obj.optString("label").orEmpty(),
+            owner = obj.optString("owner"),
+            status = obj.optString("status") ?: "running",
+            progress = obj.optString("progress"),
+            detail = obj.optString("detail"),
+            startedAt = obj.optLong("startedAt") ?: 0L,
+            finishedAt = obj.optLong("finishedAt"),
         )
     }
 }

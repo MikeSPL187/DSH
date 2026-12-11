@@ -1,6 +1,8 @@
 package com.dsh.core.data
 
+import java.security.InvalidKeyException
 import java.security.KeyStore
+import java.security.UnrecoverableKeyException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -12,20 +14,63 @@ import javax.crypto.spec.GCMParameterSpec
  * Ключ — в Android Keystore (не извлекается и не уходит с устройства с бэкапом), поэтому даже
  * если `dsh_app.db` попадёт в бэкап, будет скопирована с root или в отчёт, токен не прочитать.
  *
+ * Ключ кэшируется в памяти, чтобы не дёргать `KeyStore.load(null)` на каждый вызов; при
+ * `InvalidKeyException` / `UnrecoverableKeyException` кэш инвалидируется и выполняется одна повторная попытка.
+ *
  * Формат: `ks1:` + Base64(IV 12 байт ‖ шифр + тег GCM). Значение без префикса — старый открытый текст:
  * [decrypt] вернёт его как есть, вызывающий зашифрует и перезапишет (разовая миграция).
  */
 class SecretCipher(private val keyProvider: () -> SecretKey) {
 
-    /** Зашифровать; пустая строка остаётся пустой («не задано»). */
-    fun encrypt(plain: String): String {
-        if (plain.isEmpty()) return ""
+    @Volatile
+    private var cachedKey: SecretKey? = null
+    private val keyLock = Any()
+
+    private fun resolveKey(forceReload: Boolean = false): SecretKey {
+        if (!forceReload) {
+            cachedKey?.let { return it }
+        }
+        return synchronized(keyLock) {
+            if (!forceReload) {
+                cachedKey?.let { return@synchronized it }
+            }
+            cachedKey = null
+            keyProvider().also { cachedKey = it }
+        }
+    }
+
+    /** Сбросить закэшированный ключ (например, после ротации или очистки Keystore). */
+    fun invalidateCachedKey() {
+        synchronized(keyLock) {
+            cachedKey = null
+        }
+    }
+
+    private fun encryptWithKey(plain: String, key: SecretKey): String {
         val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, keyProvider())
+        cipher.init(Cipher.ENCRYPT_MODE, key)
         val iv = cipher.iv
         require(iv.size == IV_BYTES) { "unexpected GCM IV size ${iv.size}" }
         val sealed = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
         return PREFIX + java.util.Base64.getEncoder().encodeToString(iv + sealed)
+    }
+
+    private fun decryptWithKey(raw: ByteArray, key: SecretKey): String {
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TAG_BITS, raw, 0, IV_BYTES))
+        return String(cipher.doFinal(raw, IV_BYTES, raw.size - IV_BYTES), Charsets.UTF_8)
+    }
+
+    /** Зашифровать; пустая строка остаётся пустой («не задано»). */
+    fun encrypt(plain: String): String {
+        if (plain.isEmpty()) return ""
+        return try {
+            encryptWithKey(plain, resolveKey())
+        } catch (_: InvalidKeyException) {
+            encryptWithKey(plain, resolveKey(forceReload = true))
+        } catch (_: UnrecoverableKeyException) {
+            encryptWithKey(plain, resolveKey(forceReload = true))
+        }
     }
 
     /**
@@ -38,9 +83,13 @@ class SecretCipher(private val keyProvider: () -> SecretKey) {
         return runCatching {
             val raw = java.util.Base64.getDecoder().decode(stored.removePrefix(PREFIX))
             require(raw.size > IV_BYTES) { "ciphertext too short" }
-            val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(Cipher.DECRYPT_MODE, keyProvider(), GCMParameterSpec(TAG_BITS, raw, 0, IV_BYTES))
-            String(cipher.doFinal(raw, IV_BYTES, raw.size - IV_BYTES), Charsets.UTF_8)
+            try {
+                decryptWithKey(raw, resolveKey())
+            } catch (_: InvalidKeyException) {
+                decryptWithKey(raw, resolveKey(forceReload = true))
+            } catch (_: UnrecoverableKeyException) {
+                decryptWithKey(raw, resolveKey(forceReload = true))
+            }
         }.getOrNull()
     }
 

@@ -127,13 +127,19 @@ object AutomationScheduler {
         val builder = JobInfo.Builder(jobId, ComponentName(context, AutomationJobService::class.java))
             .setMinimumLatency((at - System.currentTimeMillis()).coerceAtLeast(0))
             .setRequiresCharging(a.charge)
-            .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
             .setPersisted(true)
             .setExtras(extras)
-        if (a.wifi && android.os.Build.VERSION.SDK_INT >= 28) {
-            builder.setRequiredNetwork(android.net.NetworkRequest.Builder()
-                .addTransportType(android.net.NetworkCapabilities.TRANSPORT_WIFI)
-                .addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET).build())
+        if (a.wifi && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            builder.setRequiredNetwork(
+                android.net.NetworkRequest.Builder()
+                    .addTransportType(android.net.NetworkCapabilities.TRANSPORT_WIFI)
+                    .addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .build(),
+            )
+        } else {
+            builder.setRequiredNetworkType(
+                if (a.wifi) JobInfo.NETWORK_TYPE_UNMETERED else JobInfo.NETWORK_TYPE_ANY,
+            )
         }
         val accepted = runCatching { js.schedule(builder.build()) == JobScheduler.RESULT_SUCCESS }.getOrDefault(false)
         prefs(context).edit().putBoolean("error/${a.id}", !accepted).apply()
@@ -144,9 +150,9 @@ object AutomationScheduler {
         jobsOf(js, id).forEach(js::cancel)
     }
 
-    /** Пересчитать все задания (после запуска приложения и изменений). */
-    fun rescheduleAll(context: Context) {
-        AutomationStore.items.forEach { if (it.on) schedule(context, it, preservePending = true) else cancel(context, it.id) }
+    /** Пересчитать все задания (после запуска приложения, перезагрузки или обновления). */
+    fun rescheduleAll(context: Context, preservePending: Boolean = true) {
+        AutomationStore.items.forEach { if (it.on) schedule(context, it, preservePending = preservePending) else cancel(context, it.id) }
     }
 
     internal fun idOf(params: JobParameters): String? = params.extras.getString(EXTRA_ID)
@@ -182,10 +188,20 @@ class AutomationJobService : JobService() {
     override fun onDestroy() { jobs.values.toList().forEach { it.cancel() }; jobs.clear(); super.onDestroy() }
 }
 
-/** The persisted jobs survive reboot; wall-clock/time-zone changes need a fresh calculation. */
+/** Перерасчёт расписания при смене часов/пояса, загрузке устройства и обновлении приложения. */
 class AutomationTimeReceiver : android.content.BroadcastReceiver() {
     override fun onReceive(context: Context, intent: android.content.Intent) {
-        AutomationStore.items.forEach { AutomationScheduler.schedule(context, it, clockChanged = true) }
+        when (intent.action) {
+            android.content.Intent.ACTION_TIME_CHANGED,
+            android.content.Intent.ACTION_TIMEZONE_CHANGED,
+            -> AutomationStore.items.forEach {
+                if (it.on) AutomationScheduler.schedule(context, it, clockChanged = true)
+            }
+            android.content.Intent.ACTION_BOOT_COMPLETED ->
+                AutomationScheduler.rescheduleAll(context, preservePending = true)
+            android.content.Intent.ACTION_MY_PACKAGE_REPLACED ->
+                AutomationScheduler.rescheduleAll(context, preservePending = false)
+        }
     }
 }
 
@@ -196,12 +212,16 @@ class AutomationTimeReceiver : android.content.BroadcastReceiver() {
 object AutomationRunner {
     private const val LOCAL_HOST = "local-host"
     private const val TURN_TIMEOUT_MS = 30 * 60_000L
+    internal const val WAKE_LOCK_TIMEOUT_MS = TURN_TIMEOUT_MS + 60_000L
 
     internal data class ActiveRun(val hostId: String, val sessionId: String, val perm: String)
 
     /** Автоматизации, которые сейчас идут в этом процессе. */
     private val active = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val activeSessions = java.util.concurrent.ConcurrentHashMap<String, ActiveRun>()
+
+    fun hasActiveRuns(): Boolean = active.isNotEmpty() || activeSessions.isNotEmpty()
+
     internal fun ownsSession(sessionId: String?): Boolean =
         sessionId != null && activeSessions.values.any { it.sessionId == sessionId }
     internal fun ownsSession(hostId: String, sessionId: String?): Boolean =
@@ -216,26 +236,52 @@ object AutomationRunner {
      */
     internal fun claim(id: String, interrupted: String): Boolean {
         if (!active.add(id)) return false
+        com.dsh.runtime.host.HostRuntimeHolder.onTaskActivityChanged?.invoke()
         AutomationStore.get(id)?.history?.firstOrNull()?.takeIf { it.status == "run" }?.let { stale ->
             AutomationStore.addRun(id, stale.copy(status = "err", result = interrupted))
         }
         return true
     }
 
-    internal fun release(id: String) { active.remove(id) }
+    internal fun release(id: String) {
+        active.remove(id)
+        com.dsh.runtime.host.HostRuntimeHolder.onTaskActivityChanged?.invoke()
+    }
+
+    internal suspend fun <T> withRunWakeLock(context: Context, block: suspend () -> T): T {
+        val lock = runCatching {
+            (context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager)
+                ?.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "dsh:automation-run")
+                ?.apply {
+                    setReferenceCounted(false)
+                    acquire(WAKE_LOCK_TIMEOUT_MS)
+                }
+        }.getOrNull()
+        return try {
+            block()
+        } finally {
+            if (lock != null && lock.isHeld) {
+                runCatching { lock.release() }
+            }
+        }
+    }
 
     suspend fun run(app: DshApplication, id: String, plannedAt: Long = 0): Boolean {
         val a = AutomationStore.get(id) ?: return true
         if (!claim(id, app.getString(R.string.au_run_interrupted))) return false
         try {
             if (plannedAt > 0 && !AutomationScheduler.claimOccurrence(app, id, plannedAt)) return true
-            runClaimed(app, id, a, plannedAt)
+            withRunWakeLock(app) {
+                runClaimed(app, id, a, plannedAt)
+            }
             if (plannedAt > 0) AutomationScheduler.completeOccurrence(app, id, plannedAt)
             return true
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             val sid = activeSessions[id]?.sessionId
             val stopped = sid == null || withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
-                runCatching { app.dshRepository.cancelSession(LOCAL_HOST, sid, AutomationStore.get(id)?.history?.firstOrNull()?.at) }.getOrDefault(false)
+                com.dsh.core.model.runSuspendCatching {
+                    app.dshRepository.cancelSession(LOCAL_HOST, sid, AutomationStore.get(id)?.history?.firstOrNull()?.at)
+                }.getOrDefault(false)
             }
             if (stopped && plannedAt > 0) AutomationScheduler.releaseOccurrence(app, id, plannedAt)
             throw cancelled
@@ -286,7 +332,7 @@ object AutomationRunner {
         // Права — до промпта, и без запасного пути: не удалось — сессия не запускается. Иначе автоматизация
         // «только читать» в фоне, без пользователя, работала бы с правами сессии по умолчанию (вплоть до полного доступа).
         val preset = presetFor(a.perm)
-        if (runCatching { repo.selectPermissionPreset(LOCAL_HOST, sid, preset) }.getOrDefault(false) != true) {
+        if (com.dsh.core.model.runSuspendCatching { repo.selectPermissionPreset(LOCAL_HOST, sid, preset) }.getOrDefault(false) != true) {
             return@withContext Outcome(false, app.getString(R.string.au_run_no_perm), sid, false)
         }
         repo.hostSettings.refreshModelCatalog(LOCAL_HOST)
@@ -307,13 +353,23 @@ object AutomationRunner {
             repo.runStatesFlow.first { it[key]?.terminal == true }[key]
         }
         val done = settled != null
-        if (!done || settled?.status != com.dsh.core.model.RunStatus.SUCCEEDED) runCatching { repo.cancelSession(LOCAL_HOST, sid) }
+        if (!done || settled?.status != com.dsh.core.model.RunStatus.SUCCEEDED) {
+            com.dsh.core.model.runSuspendCatching { repo.cancelSession(LOCAL_HOST, sid) }
+        }
         if (settled != null && settled.status != com.dsh.core.model.RunStatus.SUCCEEDED) {
             return@withContext Outcome(false, settled.message ?: app.getString(R.string.au_run_failed), sid, false)
         }
         val messages = withTimeoutOrNull(10_000) { repo.getMessages(LOCAL_HOST, sid).first { list -> list.any { it.role == MessageRole.ASSISTANT } } }.orEmpty()
-        val answer = messages.lastOrNull { it.role == MessageRole.ASSISTANT }?.content.orEmpty().substringAfterLast('\u0001')
-        val changed = messages.any { m -> m.role == MessageRole.TOOL && Regex("\u0002(?:write|edit|apply_patch|patch|create)[^\u0002]*\u0002ok", RegexOption.IGNORE_CASE).containsMatchIn(m.content) }
+        val answer = messages.lastOrNull { it.role == MessageRole.ASSISTANT }
+            ?.let { com.dsh.core.model.MessageBlocksCodec.visibleText(it.blocks.ifEmpty { com.dsh.core.model.MessageBlocksCodec.decode(it.content, it.role) }) }
+            .orEmpty()
+        val changed = messages.any { m ->
+            if (m.role != MessageRole.TOOL) return@any false
+            val blocks = m.blocks.ifEmpty { com.dsh.core.model.MessageBlocksCodec.decode(m.content, m.role) }
+            blocks.filterIsInstance<com.dsh.core.model.MessageBlock.ToolResult>().any { tr ->
+                !tr.isError && WRITE_TOOL_NAME.containsMatchIn(tr.name)
+            }
+        }
         val summary = answer.lineSequence().map { it.trim().trimStart('#', '-', '*', ' ') }.firstOrNull { it.isNotBlank() }?.take(140)
         when {
             !done -> Outcome(false, app.getString(R.string.au_run_timeout), sid, changed)
@@ -322,6 +378,8 @@ object AutomationRunner {
             else -> Outcome(true, summary, sid, changed)
         }
     }
+
+    private val WRITE_TOOL_NAME = Regex("(?:write|edit|apply_patch|patch|create)", RegexOption.IGNORE_CASE)
 
     /** Пресет прав Host: «только читать» или «править в рабочей папке». */
     private fun presetFor(perm: String): String {
@@ -344,19 +402,28 @@ object AutomationRunner {
     ).joinToString(", ").ifBlank { context.getString(R.string.au_run_phone_busy) }
 
     private fun notifyIfNeeded(context: Context, a: Automation, o: Outcome) {
-        if (DshUserPrefs.notifAuto == "never") return
-        val rule = if (DshUserPrefs.notifAuto == "always" && a.notify == "err") "err" else a.notify
-        val send = when (rule) {
-            "always" -> true
-            "changes" -> !o.ok || o.changed
-            else -> !o.ok
-        }
-        if (!send) return
+        if (!shouldNotifyAutomation(DshUserPrefs.notifAuto, a.notify, o.ok, o.changed)) return
         DshNotifications.notify(
             context,
             context.getString(if (o.ok) R.string.au_run_notif_ok else R.string.au_run_notif_err, a.name),
             o.summary,
         )
+    }
+}
+
+/** Решение об отправке уведомления автоматизации: глобальное правило (`never`/`err`/`always`) + правило задачи (`always`/`changes`/`err`). */
+internal fun shouldNotifyAutomation(
+    globalRule: String,
+    itemRule: String,
+    ok: Boolean,
+    changed: Boolean,
+): Boolean = when (globalRule) {
+    "never" -> false
+    "err" -> !ok
+    else -> when (itemRule) {
+        "always" -> true
+        "changes" -> !ok || changed
+        else -> !ok
     }
 }
 

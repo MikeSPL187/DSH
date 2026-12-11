@@ -64,6 +64,86 @@ class DshMigrationTest {
             assertEquals("detailed", settings.transcriptView)
             assertTrue("new columns get their defaults", settings.notificationsEnabled && settings.notifyOnError)
             assertEquals("", settings.remoteHostUrl)
+            assertCompositeIndexesPresent(db)
+        } finally {
+            db.close()
+            context.deleteDatabase(name)
+        }
+    }
+
+    private fun createV4(name: String) {
+        val file = context.getDatabasePath(name).apply { parentFile?.mkdirs(); delete() }
+        SQLiteDatabase.openOrCreateDatabase(file, null).use { db ->
+            db.execSQL("CREATE TABLE IF NOT EXISTS `sessions` (`hostId` TEXT NOT NULL, `sessionId` TEXT NOT NULL, `title` TEXT, `workspacePath` TEXT, `status` TEXT, `updatedAt` INTEGER, `lastSeq` INTEGER, `archived` INTEGER NOT NULL, `pinned` INTEGER NOT NULL, `model` TEXT, `permissionPreset` TEXT, PRIMARY KEY(`hostId`, `sessionId`))")
+            db.execSQL("CREATE TABLE IF NOT EXISTS `messages` (`hostId` TEXT NOT NULL, `sessionId` TEXT NOT NULL, `messageId` TEXT NOT NULL, `role` TEXT, `seq` INTEGER, `contentJson` TEXT, `createdAt` INTEGER, `status` TEXT, PRIMARY KEY(`hostId`, `sessionId`, `messageId`))")
+            db.execSQL("CREATE TABLE IF NOT EXISTS `app_settings` (`id` TEXT NOT NULL, `defaultModel` TEXT NOT NULL, `defaultReasoningLevel` TEXT NOT NULL, `idleStopMinutes` INTEGER NOT NULL, `keepAliveOnTask` INTEGER NOT NULL, `autoBootRecovery` INTEGER NOT NULL, `highRiskConfirm` INTEGER NOT NULL, `showCodingView` INTEGER NOT NULL, `transcriptView` TEXT NOT NULL, `enableSoundNotice` INTEGER NOT NULL, `notificationsEnabled` INTEGER NOT NULL, `notifyOnTurnComplete` INTEGER NOT NULL, `notifyOnError` INTEGER NOT NULL, `remoteHostUrl` TEXT NOT NULL, `remoteHostToken` TEXT NOT NULL, `workspacePath` TEXT NOT NULL, PRIMARY KEY(`id`))")
+            db.execSQL("INSERT INTO sessions VALUES ('local-host','s1','V4 сессия','/w','idle',100,2,0,1,'deepseek-chat','workspace-write')")
+            db.execSQL("INSERT INTO messages VALUES ('local-host','s1','m1','USER',1,'Запрос',100,'done')")
+            db.execSQL("INSERT INTO messages VALUES ('local-host','s1','m2','ASSISTANT',2,'Ответ',200,'done')")
+            db.execSQL("INSERT INTO app_settings VALUES ('default','deepseek-chat','high',10,1,1,1,1,'compact',0,1,1,1,'https://h','tok','/w')")
+            db.version = 4
+        }
+    }
+
+    private fun assertCompositeIndexesPresent(db: DshDatabase) {
+        val indexes = db.openHelper.readableDatabase
+            .query("SELECT name FROM sqlite_master WHERE type='index'")
+            .use { c -> generateSequence { if (c.moveToNext()) c.getString(0) else null }.toSet() }
+        assertTrue(
+            "missing sessions index, found: $indexes",
+            "index_sessions_hostId_pinned_updatedAt" in indexes,
+        )
+        assertTrue(
+            "missing messages session index, found: $indexes",
+            "index_messages_hostId_sessionId_createdAt_seq" in indexes,
+        )
+        assertTrue(
+            "missing messages role index, found: $indexes",
+            "index_messages_hostId_role_sessionId_createdAt_seq" in indexes,
+        )
+    }
+
+    private fun explainPlan(db: DshDatabase, sql: String): String =
+        db.openHelper.readableDatabase.query("EXPLAIN QUERY PLAN $sql").use { c ->
+            buildList {
+                while (c.moveToNext()) {
+                    add(c.getString(c.columnCount - 1))
+                }
+            }.joinToString("\n")
+        }
+
+    @Test
+    fun migratesV4DatabaseToV5WithIndexesAndQueryPlans() = runBlocking {
+        val name = "migration-v4-v5-test.db"
+        createV4(name)
+        val db = Room.databaseBuilder(context, DshDatabase::class.java, name)
+            .addMigrations(*DshMigrations.ALL)
+            .build()
+        try {
+            val dao = db.dshDao()
+            val messages = dao.getMessages("local-host", "s1").first()
+            assertEquals(listOf("Запрос", "Ответ"), messages.map { it.contentJson })
+            val previews = dao.lastAssistantMessages("local-host").first()
+            assertEquals(listOf(SessionPreviewRow("s1", "Ответ")), previews)
+            assertCompositeIndexesPresent(db)
+
+            val sessionsPlan = explainPlan(
+                db,
+                "SELECT * FROM sessions WHERE hostId = 'local-host' ORDER BY pinned DESC, updatedAt DESC",
+            )
+            assertTrue("expected sessions index in plan:\n$sessionsPlan", sessionsPlan.contains("index_sessions_hostId_pinned_updatedAt"))
+
+            val messagesPlan = explainPlan(
+                db,
+                "SELECT * FROM messages WHERE hostId = 'local-host' AND sessionId = 's1' ORDER BY createdAt DESC, seq DESC, messageId DESC LIMIT 100",
+            )
+            assertTrue("expected messages index in plan:\n$messagesPlan", messagesPlan.contains("index_messages_hostId_sessionId_createdAt_seq"))
+
+            val previewPlan = explainPlan(
+                db,
+                "SELECT sessionId, MAX(createdAt) FROM messages WHERE hostId = 'local-host' AND role = 'ASSISTANT' GROUP BY sessionId",
+            )
+            assertTrue("expected role index in plan:\n$previewPlan", previewPlan.contains("index_messages_hostId_role_sessionId_createdAt_seq"))
         } finally {
             db.close()
             context.deleteDatabase(name)

@@ -7,13 +7,23 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import com.dsh.core.model.runSuspendCatching
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 
 class HostService : Service() {
 
     companion object {
+        private const val TAG = "HostService"
         const val CHANNEL_ID = "dsh_host_runtime_channel"
         const val NOTIFICATION_ID = 1001
         const val ACTION_START = "com.dsh.runtime.host.START"
@@ -50,9 +60,15 @@ class HostService : Service() {
          */
         fun shouldKeepHostInBackground(context: Context): Boolean =
             keepAliveOnTaskRemoved(context) && HostRuntimeHolder.hasRunningTasks?.invoke() == true
+
+        @androidx.annotation.VisibleForTesting
+        @Volatile
+        var startForegroundOverride: ((Service, Int, Notification, Int) -> Unit)? = null
     }
 
     private val idleHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var latestStartId: Int = -1
     private val stopWhenTasksDone = object : Runnable {
         override fun run() {
             if (HostRuntimeHolder.isUiVisible?.invoke() == true) return
@@ -67,28 +83,47 @@ class HostService : Service() {
     private fun watchUntilTasksDone() {
         idleHandler.removeCallbacks(stopWhenTasksDone)
         idleHandler.postDelayed(stopWhenTasksDone, IDLE_CHECK_MS)
+        syncWakeLockOnMain()
     }
 
     /**
      * Настройка обещала «системную блокировку сна на время задач», но WAKE_LOCK не
      * брался ни разу: с выключенным экраном CPU засыпал и долгая задача агента вставала.
-     * Держим PARTIAL_WAKE_LOCK, только пока задача реально идёт; таймаут страхует от утечки.
+     * Держим PARTIAL_WAKE_LOCK, только пока задача реально идёт; при отсутствии задач
+     * таймер полностью останавливается и пробуждается только через [HostRuntimeHolder.onTaskActivityChanged].
      */
     private var wakeLock: android.os.PowerManager.WakeLock? = null
+    private var wakeLockTickScheduled: Boolean = false
+
+    @androidx.annotation.VisibleForTesting
+    fun isWakeLockTickScheduledForTest(): Boolean = wakeLockTickScheduled
+
     private val wakeLockTick = object : Runnable {
         override fun run() {
-            val needed = keepAliveOnTaskRemoved(this@HostService) &&
-                HostRuntimeHolder.hasRunningTasks?.invoke() == true
-            if (needed) {
-                val lock = wakeLock ?: (getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager)
-                    ?.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "dsh:agent-task")
-                    ?.apply { setReferenceCounted(false) }
-                    .also { wakeLock = it }
-                runCatching { lock?.acquire(WAKE_LOCK_TIMEOUT_MS) }
-            } else {
-                releaseWakeLock()
-            }
-            idleHandler.postDelayed(this, IDLE_CHECK_MS)
+            wakeLockTickScheduled = false
+            syncWakeLockOnMain()
+        }
+    }
+    private val taskActivityListener: () -> Unit = {
+        idleHandler.post { syncWakeLockOnMain() }
+    }
+
+    private fun syncWakeLockOnMain() {
+        val needed = keepAliveOnTaskRemoved(this@HostService) &&
+            HostRuntimeHolder.hasRunningTasks?.invoke() == true
+        if (needed) {
+            val lock = wakeLock ?: (getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager)
+                ?.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "dsh:agent-task")
+                ?.apply { setReferenceCounted(false) }
+                .also { wakeLock = it }
+            runCatching { lock?.acquire(WAKE_LOCK_TIMEOUT_MS) }
+            idleHandler.removeCallbacks(wakeLockTick)
+            wakeLockTickScheduled = true
+            idleHandler.postDelayed(wakeLockTick, IDLE_CHECK_MS)
+        } else {
+            releaseWakeLock()
+            idleHandler.removeCallbacks(wakeLockTick)
+            wakeLockTickScheduled = false
         }
     }
 
@@ -96,9 +131,47 @@ class HostService : Service() {
         wakeLock?.let { lock -> if (lock.isHeld) runCatching { lock.release() } }
     }
 
+    @RequiresApi(Build.VERSION_CODES.S)
+    private object Api31 {
+        fun isForegroundStartNotAllowed(e: Throwable): Boolean =
+            e is android.app.ForegroundServiceStartNotAllowedException
+    }
+
+    private fun promoteToForeground(notification: Notification): Boolean {
+        val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+        } else {
+            0
+        }
+        return try {
+            val override = startForegroundOverride
+            if (override != null) {
+                override(this, NOTIFICATION_ID, notification, fgsType)
+            } else {
+                ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fgsType)
+            }
+            true
+        } catch (e: RuntimeException) {
+            val blocked = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && Api31.isForegroundStartNotAllowed(e)) ||
+                e is SecurityException ||
+                e is IllegalStateException
+            if (blocked) {
+                android.util.Log.w(TAG, "Foreground service start not allowed", e)
+                false
+            } else {
+                throw e
+            }
+        }
+    }
+
     override fun onDestroy() {
+        if (HostRuntimeHolder.onTaskActivityChanged === taskActivityListener) {
+            HostRuntimeHolder.onTaskActivityChanged = null
+        }
+        serviceScope.cancel()
         idleHandler.removeCallbacks(stopWhenTasksDone)
         idleHandler.removeCallbacks(wakeLockTick)
+        wakeLockTickScheduled = false
         releaseWakeLock()
         super.onDestroy()
     }
@@ -106,26 +179,27 @@ class HostService : Service() {
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
-        idleHandler.post(wakeLockTick)
+        HostRuntimeHolder.onTaskActivityChanged = taskActivityListener
         // Обязательство startForegroundService выполняем сразу при создании: на медленном
         // устройстве onStartCommand может прийти позже лимита в 5–10 секунд.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            // Android 12+ может запретить foreground из фона: не роняем процесс, сервис
-            // повторит startForeground в onStartCommand.
-            runCatching {
-                startForeground(NOTIFICATION_ID, buildForegroundNotification(getString(R.string.host_service_running)))
-            }
+            // Android 12+ может запретить foreground из фона: не роняем процесс,
+            // onStartCommand корректно остановит сервис при отказе.
+            promoteToForeground(buildForegroundNotification(getString(R.string.host_service_running)))
         }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        latestStartId = startId
         when (intent?.action) {
             ACTION_STOP -> {
-                // stopSelf(startId), а не stopSelf(): если за STOP уже стоит новый
+                // stopSelfResult(startId), а не stopSelf(): если за STOP уже стоит новый
                 // startForegroundService (быстрый перезапуск Host), безусловная остановка
                 // убивала сервис до его startForeground — система роняла процесс
                 // RemoteServiceException (воспроизведено на эмуляторе Android 8).
-                if (stopSelfResult(startId)) stopForeground(STOP_FOREGROUND_REMOVE)
+                if (stopSelfResult(startId)) {
+                    ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                }
                 return START_NOT_STICKY
             }
             ACTION_USER_STOP -> {
@@ -133,8 +207,9 @@ class HostService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_KEEP_WHILE_TASKS -> {
-                runCatching {
-                    startForeground(NOTIFICATION_ID, buildForegroundNotification(getString(R.string.host_service_running)))
+                if (!promoteToForeground(buildForegroundNotification(getString(R.string.host_service_running)))) {
+                    stopSelfResult(startId)
+                    return START_NOT_STICKY
                 }
                 watchUntilTasksDone()
                 return START_NOT_STICKY
@@ -142,7 +217,11 @@ class HostService : Service() {
             else -> {
                 idleHandler.removeCallbacks(stopWhenTasksDone)
                 val notification = buildForegroundNotification(getString(R.string.host_service_running))
-                startForeground(NOTIFICATION_ID, notification)
+                if (!promoteToForeground(notification)) {
+                    stopSelfResult(startId)
+                    return START_NOT_STICKY
+                }
+                syncWakeLockOnMain()
                 return START_NOT_STICKY
             }
         }
@@ -162,15 +241,26 @@ class HostService : Service() {
 
     private fun stopHostAndSelf(startId: Int? = null, reason: HostStopReason = HostStopReason.UI_CLOSED) {
         val manager = HostRuntimeHolder.manager
-        Thread {
-            if (reason != HostStopReason.USER && HostRuntimeHolder.isUiVisible?.invoke() == true) return@Thread
+        val requestedStartId = startId ?: latestStartId
+        serviceScope.launch {
+            if (reason != HostStopReason.USER && HostRuntimeHolder.isUiVisible?.invoke() == true) return@launch
             if (manager != null) {
-                kotlinx.coroutines.runBlocking { runCatching { manager.stop(reason) } }
+                runSuspendCatching { manager.stop(reason) }
             }
-            if (reason != HostStopReason.USER && HostRuntimeHolder.isUiVisible?.invoke() == true) return@Thread
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            if (startId != null) stopSelf(startId) else stopSelf()
-        }.start()
+            idleHandler.post {
+                if (reason != HostStopReason.USER && HostRuntimeHolder.isUiVisible?.invoke() == true) return@post
+                if (requestedStartId > 0 && latestStartId != requestedStartId) return@post
+                val target = if (requestedStartId > 0) requestedStartId else latestStartId
+                if (target > 0) {
+                    if (stopSelfResult(target)) {
+                        ServiceCompat.stopForeground(this@HostService, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                    }
+                } else {
+                    ServiceCompat.stopForeground(this@HostService, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }
+            }
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null

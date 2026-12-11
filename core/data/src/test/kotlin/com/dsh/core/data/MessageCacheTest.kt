@@ -50,9 +50,53 @@ class MessageCacheTest {
         val body = "x".repeat(5_000_000)
         val tool = ChatMessage("h", "s", "t1", MessageRole.TOOL, "\u0002TOOL\u0002t1\u0002bash\u0002ok\u0002$body\u0002{\"command\":\"cat big\"}")
         val stored = storedContent(tool)
-        assertTrue(stored.length < MAX_TOOL_BODY + 200)
-        assertTrue(stored.endsWith("{\"command\":\"cat big\"}"))
+        assertTrue(stored.toByteArray(Charsets.UTF_8).size < 512 * 1024)
+        assertTrue(stored.length < MAX_TOOL_BODY + 2048)
+        val decoded = com.dsh.core.model.MessageBlocksCodec.decode(stored, MessageRole.TOOL)
+        val tr = decoded.single() as com.dsh.core.model.MessageBlock.ToolResult
+        assertEquals("{\"command\":\"cat big\"}", tr.arguments)
+        assertTrue(tr.output.length < MAX_TOOL_BODY + 128)
         val answer = ChatMessage("h", "s", "a1", MessageRole.ASSISTANT, "ok")
-        assertEquals("ok", storedContent(answer))
+        assertEquals("ok", com.dsh.core.model.MessageBlocksCodec.visibleTextFromRaw(storedContent(answer), MessageRole.ASSISTANT))
+    }
+
+    @Test
+    fun lastAssistantMessagesBreaksCreatedAtTiesBySeqAndHandlesNullSeq() = runBlocking {
+        dao.insertSessions(
+            listOf(
+                SessionEntity("h", "s1", "S1", null, null, 1, 0),
+                SessionEntity("h", "s2", "S2", null, null, 1, 0),
+            ),
+        )
+        dao.insertHistoryBatch(
+            listOf(
+                MessageEntity("h", "s1", "m1", "ASSISTANT", 1L, "older-seq", 1000L, "done"),
+                MessageEntity("h", "s1", "m2", "ASSISTANT", 5L, "latest-seq", 1000L, "done"),
+                MessageEntity("h", "s1", "m3", "ASSISTANT", 3L, "middle-seq", 1000L, "done"),
+                MessageEntity("h", "s2", "m4", "ASSISTANT", null, "null-seq-answer", 500L, "done"),
+                MessageEntity("h", "s2", "m5", "USER", 9L, "user-newer", 900L, "done"),
+            ),
+        )
+        val rows = dao.lastAssistantMessages("h").first().associate { it.sessionId to it.content }
+        assertEquals(mapOf("s1" to "latest-seq", "s2" to "null-seq-answer"), rows)
+    }
+
+    @Test
+    fun hugeAssistantContentAndSessionFieldsAreBoundedUnder512Kb() {
+        val huge = "а".repeat(400_000) // ~800 KB UTF-8
+        val answer = ChatMessage("h", "s", "a2", MessageRole.ASSISTANT, huge)
+        val stored = storedContent(answer)
+        assertTrue(stored.toByteArray(Charsets.UTF_8).size < 512 * 1024)
+        assertTrue(com.dsh.core.model.MessageBlocksCodec.visibleTextFromRaw(stored, MessageRole.ASSISTANT).isNotEmpty())
+
+        val info = com.dsh.core.model.SessionInfo(
+            hostId = "h",
+            sessionId = "s1",
+            title = "t".repeat(10_000),
+            workspacePath = "/".repeat(20_000),
+        )
+        val entity = info.mergedInto(null)
+        assertEquals(MAX_SESSION_TITLE_CHARS, entity.title?.length)
+        assertEquals(MAX_WORKSPACE_PATH_CHARS, entity.workspacePath?.length)
     }
 }

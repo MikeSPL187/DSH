@@ -1,10 +1,11 @@
 package com.dsh.core.protocol
 
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 
 /**
- * Клиент Host: единичные вызовы — POST /api (JSON), потоки — WS /api/remote.mux
+ * Клиент Host: единичные вызовы — POST /api (JSON), потоки — единый WS /api/remote.mux
  * (open/item/end/cancel). Собран из клиентов по областям поверх одного [HostConnection].
  */
 class RemoteClient private constructor(private val conn: HostConnection) :
@@ -23,9 +24,13 @@ class RemoteClient private constructor(private val conn: HostConnection) :
     constructor(baseUrl: String, client: OkHttpClient, json: Json = Json { ignoreUnknownKeys = true }) :
         this(HostConnection(baseUrl.trimEnd('/'), client, json))
 
-    /** Привязать адрес, на котором локальный Host реально слушает (порт выбирается при запуске). */
+    /** Живое состояние единого соединения с Host ([ConnectionStateMachine]). */
+    val connectionState: StateFlow<ConnectionState>
+        get() = conn.stateMachine.state
+
+    /** Привязать адрес, на котором локальный Host реально слушает, и закрыть потоки старого адреса. */
     fun updateBaseUrl(newBaseUrl: String) {
-        conn.baseUrl = newBaseUrl.trimEnd('/')
+        conn.updateBaseUrl(newBaseUrl)
     }
 
     /** Текущий адрес Host — для диагностики. */

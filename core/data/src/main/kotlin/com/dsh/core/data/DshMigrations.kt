@@ -28,5 +28,14 @@ object DshMigrations {
         }
     }
 
-    val ALL: Array<Migration> = arrayOf(MIGRATION_2_3, MIGRATION_3_4)
+    /** v4 → v5: составные индексы для сортировки сессий, окна сообщений и превью последнего ответа. */
+    val MIGRATION_4_5 = object : Migration(4, 5) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_messages_hostId_sessionId_createdAt_seq` ON `messages` (`hostId`, `sessionId`, `createdAt`, `seq`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_messages_hostId_role_sessionId_createdAt_seq` ON `messages` (`hostId`, `role`, `sessionId`, `createdAt`, `seq`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_sessions_hostId_pinned_updatedAt` ON `sessions` (`hostId`, `pinned`, `updatedAt`)")
+        }
+    }
+
+    val ALL: Array<Migration> = arrayOf(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
 }

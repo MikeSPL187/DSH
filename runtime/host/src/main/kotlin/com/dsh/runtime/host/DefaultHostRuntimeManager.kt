@@ -225,7 +225,7 @@ class DefaultHostRuntimeManager(
             val pid = dir.name.toIntOrNull() ?: return@forEach
             if (pid == android.os.Process.myPid()) return@forEach
             val cmdline = runCatching { File(dir, "cmdline").readText() }.getOrNull() ?: return@forEach
-            if (cmdline.contains("libproot-userland") || cmdline.contains("dsh/lib/bin.js")) {
+            if (isStaleHostProcessCmdline(cmdline)) {
                 runCatching { android.os.Process.sendSignal(pid, 9) }
             }
         }
@@ -1098,3 +1098,7 @@ class DefaultHostRuntimeManager(
  */
 internal fun shellCommand(argv: List<String>): String =
     argv.joinToString(" ") { arg -> "'" + arg.replace("'", "'\\''") + "'" }
+
+/** Совпадение cmdline устаревшего фонового процесса Host (`libproot.so` из [RuntimeLayout] или `dsh/lib/bin.js`). */
+internal fun isStaleHostProcessCmdline(cmdline: String): Boolean =
+    cmdline.contains("libproot.so") || cmdline.contains("dsh/lib/bin.js")

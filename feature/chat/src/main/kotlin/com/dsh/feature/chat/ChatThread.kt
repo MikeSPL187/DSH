@@ -413,15 +413,34 @@ internal fun toolGlyph(name: String): ImageVector {
     }
 }
 
-/** Разбор сообщения инструмента: `\u0002`-поля (id, имя, статус, тело, аргументы). */
+/** Разбор сообщения инструмента из типизированных блоков ([com.dsh.core.model.MessageBlock]). */
 internal data class ToolMsg(val callId: String, val name: String, val status: String, val body: String, val args: String)
 
 internal fun parseTool(m: ChatMessage): ToolMsg? {
     if (m.role != MessageRole.TOOL) return null
-    val p = m.content.split(2.toChar())
-    if (p.size < 5) return null
-    return if (p.size >= 6) ToolMsg(p[2], p[3], p[4], p[5], p.getOrNull(6).orEmpty())
-    else ToolMsg("", p[2], p[3], p[4], "")
+    val blocks = com.dsh.core.model.MessageBlocksCodec.let { m.blocks.ifEmpty { it.decode(m.content, m.role) } }
+    for (block in blocks) {
+        when (block) {
+            is com.dsh.core.model.MessageBlock.ToolCall ->
+                return ToolMsg(
+                    callId = block.callId,
+                    name = block.name,
+                    status = block.status,
+                    body = block.arguments,
+                    args = block.arguments,
+                )
+            is com.dsh.core.model.MessageBlock.ToolResult ->
+                return ToolMsg(
+                    callId = block.callId,
+                    name = block.name,
+                    status = block.status.ifBlank { if (block.isError) "error" else "ok" },
+                    body = block.output,
+                    args = block.arguments,
+                )
+            else -> Unit
+        }
+    }
+    return null
 }
 
 
@@ -539,14 +558,27 @@ internal fun WorkBlock(
                             if (t.name.contains("ask_user_question") && t.status == "running") askContent(t)
                         }
                     }
-                    m.role == MessageRole.ASSISTANT && m.content.contains('\u0001') -> {
-                        val r = m.content.substringBefore('\u0001')
-                        if (r.isNotBlank()) steps += StepState.Plain to { ReasoningStep(r, translate) }
-                        val a = m.content.substringAfter('\u0001')
-                        if (a.isNotBlank()) steps += StepState.Plain to { Text(a, style = ckBody(15.sp, 22.sp), color = Dsh.colors.t1, modifier = Modifier.padding(vertical = 4.dp)) }
+                    m.role == MessageRole.ASSISTANT -> {
+                        val blocks = com.dsh.core.model.MessageBlocksCodec.let { m.blocks.ifEmpty { it.decode(m.content, m.role) } }
+                        blocks.forEach { block ->
+                            when (block) {
+                                is com.dsh.core.model.MessageBlock.Thinking ->
+                                    if (block.text.isNotBlank()) steps += StepState.Plain to { ReasoningStep(block.text, translate) }
+                                is com.dsh.core.model.MessageBlock.Text ->
+                                    if (block.text.isNotBlank()) steps += StepState.Plain to { Text(block.text, style = ckBody(15.sp, 22.sp), color = Dsh.colors.t1, modifier = Modifier.padding(vertical = 4.dp)) }
+                                is com.dsh.core.model.MessageBlock.Artifact ->
+                                    if (block.path.isNotBlank()) steps += StepState.Ok to {
+                                        Text(
+                                            block.description?.takeIf { it.isNotBlank() }?.let { "${block.path} — $it" } ?: block.path,
+                                            style = ckMono(13.sp, 18.sp),
+                                            color = Dsh.colors.t2,
+                                            modifier = Modifier.padding(vertical = 4.dp),
+                                        )
+                                    }
+                                else -> Unit
+                            }
+                        }
                     }
-                    m.role == MessageRole.ASSISTANT && m.content.isNotBlank() ->
-                        steps += StepState.Plain to { Text(m.content, style = ckBody(15.sp, 22.sp), color = Dsh.colors.t1, modifier = Modifier.padding(vertical = 4.dp)) }
                 }
             }
             if (!done && liveReasoning.isNotBlank()) steps += StepState.Running to { ReasoningStep(liveReasoning, null) }

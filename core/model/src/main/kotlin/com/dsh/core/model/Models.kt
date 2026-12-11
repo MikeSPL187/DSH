@@ -146,7 +146,18 @@ data class ChatMessage(
     val failed: Boolean = false,
     val failureReason: String? = null,
     val retryMessageId: String? = null,
+    val blocks: List<MessageBlock> = emptyList(),
 )
+
+/** Типизированные блоки сообщения (с автоматическим разбором старого формата [ChatMessage.content]). */
+fun ChatMessage.resolvedBlocks(): List<MessageBlock> =
+    blocks.ifEmpty { MessageBlocksCodec.decode(content, role) }
+
+/** Видимый пользователю текст сообщения (строго без блоков рассуждений и инструментов). */
+fun ChatMessage.visibleText(): String = MessageBlocksCodec.visibleText(resolvedBlocks())
+
+/** Текст рассуждений сообщения (`MessageBlock.Thinking`). */
+fun ChatMessage.thinkingText(): String = MessageBlocksCodec.thinkingText(resolvedBlocks())
 
 @Serializable
 enum class SurfaceKind {
