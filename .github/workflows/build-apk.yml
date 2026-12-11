@@ -51,9 +51,13 @@ jobs:
       - name: Verify bridge-plugin digest and run bridge-plugin tests
         run: |
           sh infra/rootfs/prepare-bridge.sh
-          cd third_party/bridge-plugin
-          npm install --no-save --no-audit --no-fund --ignore-scripts
-          node --test --experimental-strip-types tests/*.test.ts
+          rm -rf infra/rootfs/build
+          (
+            cd third_party/bridge-plugin
+            trap 'rm -rf node_modules' EXIT
+            npm install --no-save --no-audit --no-fund --ignore-scripts
+            node --test --experimental-strip-types tests/*.test.ts
+          )
 
       - name: Verify installed dependency resolution
         run: npm ls --package-lock-only --all --prefix infra/rootfs/agent > /dev/null
