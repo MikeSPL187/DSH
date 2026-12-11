@@ -101,4 +101,73 @@ class AgentNetworkProxyTest {
         assertEquals("api.moonshot.cn", hostOf("https://api.moonshot.cn/v1"))
         assertEquals(null, hostOf("not a host"))
     }
+
+    @Test
+    fun dnsRebindingAndPrivateAddressesAreBlocked() {
+        val blockedIps = listOf("127.0.0.1", "::1", "10.0.0.1", "169.254.169.254", "172.16.0.1", "192.168.1.1", "100.64.0.1", "fc00::1")
+        for (ip in blockedIps) {
+            val addr = InetAddress.getByName(ip)
+            assertTrue("Expected $ip to be blocked", AgentNetworkProxy.isBlockedAddress(addr))
+            val proxy = AgentNetworkProxy(
+                decide = { true },
+                resolve = { arrayOf(addr) },
+                connectAddress = { _, _ -> throw AssertionError("Must not connect to blocked IP $ip") },
+            )
+            proxy.start()
+            try {
+                val reply = exchange(proxy, "CONNECT rebind.example:443 HTTP/1.1\r\n${auth(proxy)}\r\n\r\n")
+                assertTrue("Expected 403 for $ip, got: $reply", reply.startsWith("HTTP/1.1 403"))
+            } finally {
+                proxy.stop()
+            }
+        }
+        assertFalse(AgentNetworkProxy.isBlockedAddress(InetAddress.getByName("93.184.216.34")))
+    }
+
+    @Test
+    fun invalidPortsAreRejectedAndHostHeaderIsRewritten() {
+        val captured = StringBuilder()
+        val server = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+        thread(isDaemon = true) {
+            while (!server.isClosed) {
+                val s = runCatching { server.accept() }.getOrNull() ?: break
+                thread(isDaemon = true) {
+                    s.use {
+                        val reader = it.getInputStream().bufferedReader()
+                        val lines = mutableListOf<String>()
+                        while (true) {
+                            val l = reader.readLine() ?: break
+                            if (l.isEmpty()) break
+                            lines += l
+                        }
+                        synchronized(captured) { captured.append(lines.joinToString("\n")) }
+                        it.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK".toByteArray())
+                    }
+                }
+            }
+        }
+        val proxy = AgentNetworkProxy(
+            decide = { true },
+            connect = { _, _ -> Socket("127.0.0.1", server.localPort) },
+        )
+        proxy.start()
+        try {
+            val zeroPort = exchange(proxy, "CONNECT example.com:0 HTTP/1.1\r\n${auth(proxy)}\r\n\r\n")
+            assertTrue(zeroPort, zeroPort.startsWith("HTTP/1.1 400"))
+            val highPort = exchange(proxy, "CONNECT example.com:70000 HTTP/1.1\r\n${auth(proxy)}\r\n\r\n")
+            assertTrue(highPort, highPort.startsWith("HTTP/1.1 400"))
+
+            val reply = exchange(
+                proxy,
+                "GET http://deb.debian.org/debian/dists HTTP/1.1\r\nHost: evil-fronting.example\r\n${auth(proxy)}\r\n\r\n",
+            )
+            assertTrue(reply, reply.startsWith("HTTP/1.1 200"))
+            val headers = synchronized(captured) { captured.toString() }
+            assertTrue(headers, headers.contains("Host: deb.debian.org"))
+            assertFalse(headers, headers.contains("evil-fronting.example"))
+        } finally {
+            proxy.stop()
+            server.close()
+        }
+    }
 }

@@ -689,28 +689,8 @@ class DefaultHostRuntimeManager(
         }
     }
 
-    /** Найти домены, объявленные в JS установленных плагинов (дополнение к предварительному разбору hosts). */
-    private fun scanDeclaredHosts(): List<String> = runCatching {
-        val urlHost = Regex("""https://([A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?)""")
-        val modules = File(layout.rootfsDir, "root/.dsh/profiles/web/node_modules")
-        if (!modules.isDirectory) return@runCatching emptyList()
-        modules.walkTopDown()
-            .maxDepth(3)
-            .filter { file ->
-                file.isFile && file.length() in 1..2_000_000 &&
-                    file.extension.lowercase() in setOf("js", "mjs", "cjs")
-            }
-            .take(240)
-            .flatMap { file ->
-                runCatching {
-                    urlHost.findAll(file.readText().take(400_000))
-                        .map { it.groupValues[1] }
-                        .toList()
-                }.getOrDefault(emptyList())
-            }
-            .filter { host -> host.contains('.') }
-            .toList()
-    }.getOrDefault(emptyList())
+    override val bridgePort: Int get() = bridgeServer?.localPort ?: 0
+    override val proxyPort: Int get() = networkProxy.port
 
     /** Номер последней завершённой попытки запуска и её результат (см. [start]). */
     private val startAttempts = java.util.concurrent.atomic.AtomicLong(0)
@@ -881,18 +861,9 @@ class DefaultHostRuntimeManager(
         )
         // Адреса MCP-серверов, добавленных в настройках: к ним ходит сам Host.
         val mcpHosts = McpServers(layout).list().filter { it.kind == McpServers.HTTP }.mapNotNull { hostOf(it.url) }
-        writeHostsFile(infraHosts + mcpHosts)
+        val allowedHosts = (infraHosts + mcpHosts + AgentNetworkPolicy.userHosts()).distinct().take(160)
+        writeHostsFile(allowedHosts)
         AgentNetworkPolicy.addDynamic(infraHosts + mcpHosts)
-        backgroundScope.launch {
-            runCatching {
-                val declared = scanDeclaredHosts()
-                // Домены, объявленные плагинами Host, нужны им для работы — сеть агента их пропускает.
-                AgentNetworkPolicy.addDynamic(declared)
-                if (declared.isNotEmpty()) {
-                    writeHostsFile((infraHosts + mcpHosts + declared).distinct().take(160))
-                }
-            }
-        }
         // После аварийного выхода может остаться блокировка записи credentials — убрать до запуска.
         File(layout.rootfsDir, "root/.dsh").listFiles()
             ?.filter { it.name.startsWith(".credentials.yaml.lock") }
@@ -900,7 +871,13 @@ class DefaultHostRuntimeManager(
 
         // 1. Запустить локальный BridgeServer и получить порт loopback; токен пишется в DSH_HOME гостя,
         // патчи Host передают его в запросах (см. BridgeAuth).
-        val bridge = BridgeServer(context, layout.bridgeTokenFile, workspacePath = workspacePath)
+        val bridge = BridgeServer(
+            context = context,
+            tokenFile = layout.bridgeTokenFile,
+            workspacePath = workspacePath,
+            proxyEnv = { agentProxyEnv(networkProxy.url) },
+            isUiUnlockedAndForeground = { HostRuntimeHolder.isUiInteractive?.invoke() == true },
+        )
         val bridgePort = bridge.start()
         bridgeServer = bridge
 
@@ -933,9 +910,10 @@ class DefaultHostRuntimeManager(
             userWorkspacePath = workspacePath,
             customEnv = mapOf(
                 "DSH_ANDROID_BRIDGE_PORT" to bridgePort.toString(),
-                // Агент из agent/ включает Android-обходы proot (временные папки, запись без rename, поиск без ripgrep)
-                // только по этому флагу; вне телефона он ведёт себя как upstream.
+                // Агент из MikeSPL187/DSH-agent включает Android-обходы proot только по этому флагу.
                 "DSH_ANDROID" to "1",
+                // Явный сигнал для dsh-sandbox-local, что контур android-consent-policy смонтирован.
+                "DSH_ANDROID_CONSENT_ENFORCED" to "1",
             ) + agentProxyEnv(networkProxy.url)
         )
         val cmd = ProotCommandBuilder.build(launchConfig)

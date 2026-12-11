@@ -87,5 +87,11 @@ interface HostRuntimeManager {
 
     suspend fun stop(): Result<Unit>
     suspend fun stop(reason: HostStopReason): Result<Unit> = stop()
+
+    /** Текущий порт локального BridgeServer (0 — не запущен); используется для блокировки из `:browser`. */
+    val bridgePort: Int get() = 0
+
+    /** Текущий порт локального AgentNetworkProxy (0 — не запущен); используется для блокировки из `:browser`. */
+    val proxyPort: Int get() = 0
 }
 

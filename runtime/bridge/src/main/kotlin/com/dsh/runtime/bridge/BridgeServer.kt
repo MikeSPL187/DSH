@@ -48,10 +48,13 @@ class BridgeServer(
     private val port: Int = 0, // 0 — случайный свободный порт
     private val workspacePath: String? = null,
     private val limits: Limits = Limits(),
+    private val proxyEnv: () -> Map<String, String> = { emptyMap() },
+    private val isUiUnlockedAndForeground: () -> Boolean = { true },
 ) {
     /** Пределы соединений и вывода; тесты могут уменьшить. */
     data class Limits(
         val maxClients: Int = 32,
+        val maxConcurrentProcesses: Int = 4,
         val firstLineTimeoutMs: Int = 15_000,
         val idleTimeoutMs: Int = 60_000,
         val maxLineBytes: Int = 4 * 1024 * 1024,
@@ -61,6 +64,7 @@ class BridgeServer(
 
     private var serverSocket: ServerSocket? = null
     private val clientPermits = Semaphore(limits.maxClients)
+    private val processPermits = Semaphore(limits.maxConcurrentProcesses)
     private val activeClients = ConcurrentHashMap.newKeySet<Socket>()
     private val executor = ThreadPoolExecutor(
         0, limits.maxClients, 30, TimeUnit.SECONDS, SynchronousQueue(),
@@ -149,8 +153,9 @@ class BridgeServer(
                 }
                 var authenticated = false
                 while (isRunning) {
-                    // Таймаут, слишком длинная строка и EOF завершают соединение.
-                    val line = readBoundedLine(input, limits.maxLineBytes) ?: return
+                    // Монотонный дедлайн на чтение всей строки (защита от slow-loris по 1 байту).
+                    val lineTimeout = if (authenticated) limits.idleTimeoutMs else limits.firstLineTimeoutMs
+                    val line = readBoundedLine(s, input, limits.maxLineBytes, lineTimeout) ?: return
                     if (line.isBlank()) continue
                     // Глубокий `[[[[…` в params переполнил бы стек разбора (StackOverflowError роняет процесс) — отказ.
                     val request = if (com.dsh.core.model.jsonTooDeep(line)) null
@@ -176,10 +181,14 @@ class BridgeServer(
         }
     }
 
-    /** Прочитать строку (до `\n`, без `\r`); длиннее [maxBytes] — исключение, EOF без данных — null. */
-    private fun readBoundedLine(input: InputStream, maxBytes: Int): String? {
+    /** Прочитать строку (до `\n`, без `\r`) с монотонным дедлайном; длиннее [maxBytes] — исключение, EOF без данных — null. */
+    private fun readBoundedLine(socket: Socket, input: InputStream, maxBytes: Int, timeoutMs: Int): String? {
+        val deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs.coerceAtLeast(1).toLong())
         val buffer = java.io.ByteArrayOutputStream()
         while (true) {
+            val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime())
+            if (remainingMs <= 0L) throw java.net.SocketTimeoutException("bridge line deadline exceeded")
+            socket.soTimeout = remainingMs.coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
             val next = input.read()
             if (next == -1) {
                 return if (buffer.size() == 0) null else buffer.toString(Charsets.UTF_8.name())
@@ -215,6 +224,12 @@ class BridgeServer(
                 }
 
                 BridgeMethod.GET_CLIPBOARD.methodName -> {
+                    if (!isUiUnlockedAndForeground()) {
+                        return BridgeResponse(
+                            id = request.id,
+                            error = BridgeError(code = UI_LOCKED_CODE, message = "Clipboard requires unlocked foreground UI"),
+                        )
+                    }
                     if (!BridgePolicy.isClipboardReadAllowed(context)) {
                         return BridgeResponse(
                             id = request.id,
@@ -231,6 +246,12 @@ class BridgeServer(
                 }
 
                 BridgeMethod.SET_CLIPBOARD.methodName -> {
+                    if (!isUiUnlockedAndForeground()) {
+                        return BridgeResponse(
+                            id = request.id,
+                            error = BridgeError(code = UI_LOCKED_CODE, message = "Clipboard requires unlocked foreground UI"),
+                        )
+                    }
                     val text = (request.params as? JsonObject)?.get("text")?.jsonPrimitive?.content ?: ""
                     if (text.length > MAX_CLIPBOARD_CHARS) {
                         return BridgeResponse(
@@ -260,7 +281,19 @@ class BridgeServer(
                 }
 
                 BridgeMethod.SHARE_TEXT.methodName -> {
+                    if (!isUiUnlockedAndForeground()) {
+                        return BridgeResponse(
+                            id = request.id,
+                            error = BridgeError(code = UI_LOCKED_CODE, message = "Share requires unlocked foreground UI"),
+                        )
+                    }
                     val text = (request.params as? JsonObject)?.get("text")?.jsonPrimitive?.content ?: ""
+                    if (text.length > MAX_CLIPBOARD_CHARS) {
+                        return BridgeResponse(
+                            id = request.id,
+                            error = BridgeError(code = -32602, message = "shared text longer than $MAX_CLIPBOARD_CHARS characters"),
+                        )
+                    }
                     val intent = Intent(Intent.ACTION_SEND).apply {
                         type = "text/plain"
                         putExtra(Intent.EXTRA_TEXT, text)
@@ -276,15 +309,23 @@ class BridgeServer(
                 BridgeMethod.EXEC_PROOT.methodName -> {
                     val params = request.params as? JsonObject
                     val argv = (params?.get("argv") as? kotlinx.serialization.json.JsonArray)
-                        ?.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.content } ?: emptyList()
-                    val cwd = params?.get("cwd")?.jsonPrimitive?.content ?: "/"
+                        ?.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { p -> p.isString }?.content }
+                        ?: emptyList()
+                    if (argv.isEmpty()) {
+                        return BridgeResponse(id = request.id, error = BridgeError(code = -32602, message = "argv must not be empty"))
+                    }
+                    val rawCwd = params?.get("cwd")?.jsonPrimitive?.content ?: "/workspace"
+                    val cwd = validateGuestCwd(rawCwd)
+                        ?: return BridgeResponse(id = request.id, error = BridgeError(code = -32602, message = "invalid cwd"))
                     val timeoutMs = params?.get("timeoutMs")?.jsonPrimitive?.content?.toLongOrNull() ?: 120_000L
                     BridgeResponse(id = request.id, result = execProot(argv, cwd, timeoutMs))
                 }
                 BridgeMethod.EXEC_SHELL.methodName -> {
                     val params = request.params as? JsonObject
                     val command = params?.get("command")?.jsonPrimitive?.content ?: ""
-                    val cwd = params?.get("cwd")?.jsonPrimitive?.content ?: ""
+                    val rawCwd = params?.get("cwd")?.jsonPrimitive?.content.orEmpty().ifBlank { "/workspace" }
+                    val cwd = validateGuestCwd(rawCwd)
+                        ?: return BridgeResponse(id = request.id, error = BridgeError(code = -32602, message = "invalid cwd"))
                     val timeoutMs = params?.get("timeoutMs")?.jsonPrimitive?.content?.toLongOrNull() ?: 120_000L
                     val result = execShell(command, cwd, timeoutMs)
                     BridgeResponse(id = request.id, result = result)
@@ -313,26 +354,19 @@ class BridgeServer(
      * и нуждается в git/diff/grep из rootfs; раньше использовался `/system/bin/sh` Android —
      * не было git, пути рабочей папки не совпадали, и workspace/changes не видел изменений.
      */
-    private fun execShell(command: String, cwd: String, timeoutMs: Long): JsonObject {
+    internal fun buildProotArgv(argv: List<String>, cwd: String): List<String> {
+        require(argv.isNotEmpty()) { "argv must not be empty" }
+        val safeCwd = requireNotNull(validateGuestCwd(cwd)) { "invalid cwd: $cwd" }
         val nativeLib = context.applicationInfo.nativeLibraryDir
         val rootfs = java.io.File(context.filesDir, "rootfs").absolutePath
         val visibleWorkspace = resolvedWorkspacePath()
         val passwd = java.io.File(context.filesDir, "runtime/etc/passwd").absolutePath
         val group = java.io.File(context.filesDir, "runtime/etc/group").absolutePath
-        val env = mutableListOf(
-            "/usr/bin/env",
-            "-i",
-            "HOME=/root",
-            "DSH_HOME=/root/.dsh",
-            "PATH=/opt/dsh/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-            "LANG=C.UTF-8",
-            "TMPDIR=/root/.dsh/tmp",
-            "/bin/sh",
-            "-lc",
-            command,
-        )
         val proot = mutableListOf(
-            "$nativeLib/libproot.so", "-r", rootfs,
+            "$nativeLib/libproot.so",
+            "-L",
+            "--kill-on-exit",
+            "-r", rootfs,
             "-b", "/proc", "-b", "/dev", "-b", "/sys",
             "-b", "$visibleWorkspace:/workspace",
             "--link2symlink",
@@ -343,33 +377,42 @@ class BridgeServer(
         if (java.io.File(group).isFile) {
             proot.addAll(listOf("-b", "$group:/etc/group"))
         }
-        proot.addAll(listOf("-w", cwd.ifBlank { "/workspace" }))
-        proot.addAll(env)
-        val builder = ProcessBuilder(proot)
+        proot.addAll(listOf("-w", safeCwd))
+        // Всегда запускаем через `/usr/bin/env -i ... -- <argv>`: исключаем инъекцию флагов `-b` в libproot.so
+        // и утечку переменных окружения JVM в гостевой процесс.
+        proot.addAll(
+            listOf(
+                "/usr/bin/env",
+                "-i",
+                "HOME=/root",
+                "DSH_HOME=/root/.dsh",
+                "DSH_PERMISSION_MODE=workspace-write",
+                "PATH=/opt/dsh/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+                "LANG=C.UTF-8",
+                "TMPDIR=/root/.dsh/tmp",
+            ),
+        )
+        proxyEnv().forEach { (k, v) ->
+            if (k.isNotEmpty() && '=' !in k && '\u0000' !in k && '\n' !in k && '\r' !in k && '\u0000' !in v) {
+                proot.add("$k=$v")
+            }
+        }
+        proot.add("--")
+        proot.addAll(argv)
+        return proot
+    }
+
+    private fun execShell(command: String, cwd: String, timeoutMs: Long): JsonObject =
+        execProot(listOf("/bin/sh", "-lc", command), cwd, timeoutMs)
+
+    private fun execProot(argv: List<String>, cwd: String, timeoutMs: Long): JsonObject {
+        val nativeLib = context.applicationInfo.nativeLibraryDir
+        val builder = ProcessBuilder(buildProotArgv(argv, cwd))
         builder.redirectErrorStream(false)
         builder.environment()["PROOT_LOADER"] = "$nativeLib/libproot-loader.so"
-        // libproot.so зависит от libtalloc и других библиотек в nativeLibraryDir; при прямом exec нужно явно задать
-        // LD_LIBRARY_PATH, иначе «CANNOT LINK EXECUTABLE ... libtalloc.so not found».
         builder.environment()["LD_LIBRARY_PATH"] = nativeLib
         builder.environment()["PROOT_TMP_DIR"] =
             java.io.File(context.cacheDir, "proot-tmp").apply { mkdirs() }.absolutePath
-        return runProcess(builder, timeoutMs)
-    }
-    private fun execProot(argv: List<String>, cwd: String, timeoutMs: Long): JsonObject {
-        val nativeLib = context.applicationInfo.nativeLibraryDir
-        val rootfs = java.io.File(context.filesDir, "rootfs").absolutePath
-        val visible = resolvedWorkspacePath()
-        val command = mutableListOf(
-            "$nativeLib/libproot.so", "-r", rootfs,
-            "-b", "/proc", "-b", "/dev", "-b", "/sys",
-            "-b", "$visible:/workspace", "--link2symlink", "-w", cwd
-        )
-        command.addAll(argv)
-        val builder = ProcessBuilder(command)
-        builder.redirectErrorStream(false)
-        builder.environment()["PROOT_LOADER"] = "$nativeLib/libproot-loader.so"
-        builder.environment()["LD_LIBRARY_PATH"] = nativeLib
-        builder.environment()["PROOT_TMP_DIR"] = java.io.File(context.cacheDir, "proot-tmp").apply { mkdirs() }.absolutePath
         return runProcess(builder, timeoutMs)
     }
 
@@ -383,26 +426,41 @@ class BridgeServer(
         }
 
     /**
-     * Запустить процесс и собрать вывод. Вывод обрезается по пределу символов, но канал читается до конца (иначе процесс
-     * встанет на заполненном канале); по таймауту — принудительное завершение; результат читается после окончания потоков чтения, без гонок.
+     * Запустить процесс и собрать вывод с семафором параллельности (до [Limits.maxConcurrentProcesses])
+     * и гарантированной очисткой процесса в `finally`.
      */
     internal fun runProcess(builder: ProcessBuilder, timeoutMs: Long): JsonObject {
+        if (!processPermits.tryAcquire()) {
+            throw IllegalStateException("too many concurrent bridge processes (limit ${limits.maxConcurrentProcesses})")
+        }
         val effectiveTimeout = timeoutMs.coerceIn(1_000, limits.maxProcessTimeoutMs)
-        val process = builder.start()
-        val stdout = BoundedText(limits.maxOutputChars)
-        val stderr = BoundedText(limits.maxOutputChars)
-        val outThread = Thread { stdout.drain(process.inputStream) }.apply { isDaemon = true }
-        val errThread = Thread { stderr.drain(process.errorStream) }.apply { isDaemon = true }
-        outThread.start(); errThread.start()
-        val finished = process.waitFor(effectiveTimeout, TimeUnit.MILLISECONDS)
-        if (!finished) process.destroyForcibly()
-        outThread.join(2_000); errThread.join(2_000)
-        return buildJsonObject {
-            put("exitCode", if (finished) process.exitValue() else -1)
-            put("stdout", stdout.text())
-            put("stderr", stderr.text())
-            put("timedOut", !finished)
-            if (stdout.truncated || stderr.truncated) put("truncated", true)
+        var process: Process? = null
+        try {
+            val started = builder.start()
+            process = started
+            val stdout = BoundedText(limits.maxOutputChars)
+            val stderr = BoundedText(limits.maxOutputChars)
+            val outThread = Thread { stdout.drain(started.inputStream) }.apply { isDaemon = true }
+            val errThread = Thread { stderr.drain(started.errorStream) }.apply { isDaemon = true }
+            outThread.start(); errThread.start()
+            val finished = started.waitFor(effectiveTimeout, TimeUnit.MILLISECONDS)
+            if (!finished) started.destroyForcibly()
+            outThread.join(2_000); errThread.join(2_000)
+            return buildJsonObject {
+                put("exitCode", if (finished) started.exitValue() else -1)
+                put("stdout", stdout.text())
+                put("stderr", stderr.text())
+                put("timedOut", !finished)
+                if (stdout.truncated || stderr.truncated) put("truncated", true)
+            }
+        } finally {
+            process?.let { p ->
+                if (p.isAlive) runCatching { p.destroyForcibly() }
+                runCatching { p.inputStream.close() }
+                runCatching { p.errorStream.close() }
+                runCatching { p.outputStream.close() }
+            }
+            processPermits.release()
         }
     }
 
@@ -433,7 +491,9 @@ class BridgeServer(
         @Synchronized
         fun text(): String =
             if (truncated) builder.toString() + "\n[output truncated at $limit chars]" else builder.toString()
-    }    private fun showNotification(title: String, content: String) {
+    }
+
+    private fun showNotification(title: String, content: String) {
         val channelId = "dsh_bridge_notify"
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -462,6 +522,22 @@ class BridgeServer(
 
 /** Код ошибки моста: чтение буфера обмена запрещено настройкой пользователя. */
 internal const val CLIPBOARD_DENIED_CODE = -32010
+
+/** Код ошибки моста: операция требует открытого и разблокированного UI приложения. */
+internal const val UI_LOCKED_CODE = -32011
+
+/**
+ * Проверка рабочего каталога гостя (`cwd`): абсолютный путь без управляющих символов, `:` и `..`.
+ */
+internal fun validateGuestCwd(raw: String): String? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty() || !trimmed.startsWith("/")) return null
+    if (trimmed.any { it == '\u0000' || it == '\r' || it == '\n' || it == ':' }) return null
+    val segments = trimmed.split('/')
+    if (segments.any { it == ".." }) return null
+    val normalized = "/" + segments.filter { it.isNotEmpty() && it != "." }.joinToString("/")
+    return normalized.ifEmpty { "/" }
+}
 
 /** Тег уведомлений от плагинов Host: их id не пересекаются с уведомлениями самого DSH. */
 const val NOTIFICATION_TAG = "dsh_bridge"
