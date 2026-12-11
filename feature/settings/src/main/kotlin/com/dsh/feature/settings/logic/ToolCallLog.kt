@@ -92,13 +92,31 @@ object ToolCallLog {
  */
 object ToolPolicy {
     private const val PREFS = "dsh_tool_policy"
+    private const val PREFIX_KEY_TAG = "prefix|"
     private var app: Context? = null
     var modes by mutableStateOf<Map<String, String>>(emptyMap())
+        private set
+    var projectPrefixes by mutableStateOf<Map<String, Set<String>>>(emptyMap())
         private set
 
     fun init(context: Context) {
         app = context.applicationContext
-        modes = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).all.mapNotNull { (k, v) -> (v as? String)?.let { k to it } }.toMap()
+        val all = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).all
+        val parsedModes = mutableMapOf<String, String>()
+        val parsedPrefixes = mutableMapOf<String, Set<String>>()
+        all.forEach { (k, v) ->
+            val raw = v as? String ?: return@forEach
+            if (k.startsWith(PREFIX_KEY_TAG)) {
+                val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return@forEach
+                parsedPrefixes[k.removePrefix(PREFIX_KEY_TAG)] = (0 until arr.length()).mapNotNull { i ->
+                    arr.optString(i).takeIf { it.isNotBlank() }
+                }.toSet()
+            } else {
+                parsedModes[k] = raw
+            }
+        }
+        modes = parsedModes
+        projectPrefixes = parsedPrefixes
     }
 
     fun mode(tool: String): String? = modes[tool]
@@ -107,4 +125,61 @@ object ToolPolicy {
         modes = modes + (tool to mode)
         app?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)?.edit()?.putString(tool, mode)?.apply()
     }
+
+    private fun prefixBucket(projectKey: String, tool: String): String =
+        "${projectKey.trim()}|${tool.trim().lowercase()}"
+
+    fun allowProjectPrefix(projectKey: String, tool: String, prefix: String) {
+        val cleanProject = projectKey.trim()
+        val cleanPrefix = prefix.trim()
+        if (cleanProject.isEmpty() || cleanPrefix.isEmpty()) return
+        val bucket = prefixBucket(cleanProject, tool)
+        val next = projectPrefixes[bucket].orEmpty() + cleanPrefix
+        projectPrefixes = projectPrefixes + (bucket to next)
+        val arr = JSONArray().apply { next.sorted().forEach { put(it) } }
+        app?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)?.edit()?.putString(PREFIX_KEY_TAG + bucket, arr.toString())?.apply()
+    }
+
+    fun allowedPrefixes(projectKey: String?, tool: String): Set<String> {
+        if (projectKey.isNullOrBlank()) return emptySet()
+        return projectPrefixes[prefixBucket(projectKey, tool)].orEmpty()
+    }
+
+    fun clearForTests() {
+        modes = emptyMap()
+        projectPrefixes = emptyMap()
+    }
+}
+
+/**
+ * Временные разрешения в рамках одной сессии (хранятся только в памяти процесса,
+ * сбрасываются при закрытии сессии или остановке Host).
+ */
+object SessionApprovalGrants {
+    private val grants = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    private fun key(hostId: String, agentId: String, tool: String): String =
+        "$hostId\u0000$agentId\u0000${tool.trim().lowercase()}"
+
+    fun grant(hostId: String, agentId: String, tool: String) {
+        if (hostId.isBlank() || agentId.isBlank() || tool.isBlank()) return
+        grants.add(key(hostId, agentId, tool))
+    }
+
+    fun isGranted(hostId: String, agentId: String?, tool: String): Boolean {
+        if (agentId.isNullOrBlank()) return false
+        return grants.contains(key(hostId, agentId, tool))
+    }
+
+    fun clearSession(hostId: String, agentId: String) {
+        val prefix = "$hostId\u0000$agentId\u0000"
+        grants.removeIf { it.startsWith(prefix) }
+    }
+
+    fun clearHost(hostId: String) {
+        val prefix = "$hostId\u0000"
+        grants.removeIf { it.startsWith(prefix) }
+    }
+
+    fun clearAll() = grants.clear()
 }

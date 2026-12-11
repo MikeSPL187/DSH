@@ -84,7 +84,9 @@ internal fun ChatRoute(d: ChatDeps) {
     val hostSessionModels by repository.sessionModelFlow.collectAsState()
     val hostCommands by repository.commands.hostCommandsFlow.collectAsState()
     val pendingQuestions by repository.approvals.pendingQuestionsFlow.collectAsState()
-    val hiddenPlan = pendingQuestions.firstOrNull { it.eventId == ui.hiddenPlanReview }?.let { w ->
+    val hiddenPlan = pendingQuestions.firstOrNull {
+        it.hostId == hostId && (it.agentId == null || it.agentId == sessionId) && it.eventId == ui.hiddenPlanReview
+    }?.let { w ->
         (w.request["questions"] as? kotlinx.serialization.json.JsonArray)?.let { planReviewOf(w.eventId, it) }
     }
     val hostSkills by repository.commands.hostSkillsFlow.collectAsState()

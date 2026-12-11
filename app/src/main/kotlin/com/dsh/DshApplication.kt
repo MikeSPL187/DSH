@@ -144,7 +144,15 @@ class DshApplication : Application() {
             dao = database.dshDao(),
             client = defaultClient,
             scope = applicationScope
-        ).also { it.approvals.approvalPolicy = ::toolApprovalPolicy }
+        ).also { repo ->
+            repo.approvals.approvalPolicy = { waterfall ->
+                toolApprovalPolicy(
+                    w = waterfall,
+                    lookupArgs = { h, s, c -> repo.findToolArgs(h, s, c) },
+                    lookupProjectKey = { h, s -> repo.sessionProjectKey(h, s) },
+                )
+            }
+        }
     }
 
     val settingsRepository: DefaultSettingsRepository by lazy {

@@ -111,4 +111,39 @@ class ApprovalRiskTest {
         assertEquals(emptyList<AskQuestion>(), parseAskQuestions(deep))
         assertEquals(ApprovalTier.DESTRUCTIVE, approvalTier("bash", deep))
     }
+
+    @Test
+    fun `shell tools fail closed on null or blank args and catch git and scripting bypasses`() {
+        assertEquals(ApprovalTier.DESTRUCTIVE, approvalTier("bash", null))
+        assertEquals(ApprovalTier.DESTRUCTIVE, approvalTier("bash", ""))
+        assertEquals(ApprovalTier.DESTRUCTIVE, approvalTier("bash", "{}"))
+        assertEquals(ApprovalTier.DESTRUCTIVE, approvalTier("bash", """{"command":"   "}"""))
+        assertEquals(ApprovalTier.DESTRUCTIVE, approvalTier("bash", """{"command":"git push origin +main"}"""))
+        assertEquals(ApprovalTier.DESTRUCTIVE, approvalTier("bash", """{"command":"git push origin :old-branch"}"""))
+        assertEquals(ApprovalTier.DESTRUCTIVE, approvalTier("bash", """{"command":"git -C repo reset --hard HEAD~1"}"""))
+        assertEquals(ApprovalTier.DESTRUCTIVE, approvalTier("bash", """{"command":": > important.txt"}"""))
+        assertEquals(ApprovalTier.DESTRUCTIVE, approvalTier("bash", """{"command":"python3 -c 'from pathlib import Path; Path(\"a\").unlink()'"}"""))
+        assertEquals(ApprovalTier.DESTRUCTIVE, approvalTier("bash", """{"command":"node -e 'fs.promises.rm(\"a\")'"}"""))
+        assertEquals(ApprovalTier.DESTRUCTIVE, approvalTier("apply_patch", """{"patch":"*** Move to: b.txt"}"""))
+        assertEquals(ApprovalTier.DESTRUCTIVE, approvalTier("apply_patch", """{"patch":"--- a/x\n+++ /dev/null\n"}"""))
+    }
+
+    @Test
+    fun `multiline deletionTargets tracks cd before newline flattening`() {
+        val script = "echo start\ncd sub/dir\nrm -rf a.txt b.txt\necho done"
+        val json = """{"command":"echo start\ncd sub/dir\nrm -rf a.txt b.txt\necho done"}"""
+        assertEquals(listOf("sub/dir/a.txt", "sub/dir/b.txt"), deletionTargets("bash", json))
+        assertEquals(listOf("sub/dir/a.txt", "sub/dir/b.txt"), deletionTargets("bash", script))
+    }
+
+    @Test
+    fun `safeCommandPrefix and matchesCommandPrefix enforce single safe segment`() {
+        assertEquals("./gradlew test", safeCommandPrefix("bash", """{"command":"./gradlew test --info"}"""))
+        assertEquals("git status", safeCommandPrefix("bash", """{"command":"git status -s"}"""))
+        assertEquals(null, safeCommandPrefix("bash", """{"command":"git status && rm -rf /"}"""))
+        assertEquals(null, safeCommandPrefix("bash", """{"command":"bash -c ls"}"""))
+        assertEquals(null, safeCommandPrefix("bash", """{"command":"python3 -c 'print(1)'"}"""))
+        assertEquals(true, matchesCommandPrefix("bash", """{"command":"./gradlew test :app:testDebugUnitTest"}""", "./gradlew test"))
+        assertEquals(false, matchesCommandPrefix("bash", """{"command":"./gradlew test && rm -rf ."}""", "./gradlew test"))
+    }
 }

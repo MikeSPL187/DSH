@@ -42,16 +42,26 @@ class ApprovalsRepository internal constructor(
 
     /** Ответ пользователя на запрос одобрения: `allowed-once` или `rejected`. */
     suspend fun respondApprovalWaterfall(hostId: String, eventId: String, approved: Boolean) {
-        _pendingApprovalsFlow.value.firstOrNull { it.eventId == eventId }
+        _pendingApprovalsFlow.value.firstOrNull { it.hostId == hostId && it.eventId == eventId }
             ?.let { _approvalOutcomes.tryEmit(Triple(it, approved, true)) }
-        _pendingApprovalsFlow.update { list -> list.filter { it.eventId != eventId } }
+        _pendingApprovalsFlow.update { list -> list.filterNot { it.hostId == hostId && it.eventId == eventId } }
         client.answerWaterfall(hostId, eventId, approvalAnswer(approved))
     }
 
     /** Ответ на вопрос агента: `{answers:[{id,selected:[label],custom?}]}`. */
     suspend fun respondUserQuestion(hostId: String, eventId: String, answersJson: String) {
-        _pendingQuestionsFlow.update { list -> list.filter { it.eventId != eventId } }
+        _pendingQuestionsFlow.update { list -> list.filterNot { it.hostId == hostId && it.eventId == eventId } }
         client.answerWaterfall(hostId, eventId, answersJson)
+    }
+
+    /** Очистить и отклонить все висящие запросы конкретной сессии (например, при завершении автоматизации). */
+    suspend fun clearSession(hostId: String, agentId: String) {
+        val approvals = _pendingApprovalsFlow.value.filter { it.hostId == hostId && it.agentId == agentId }
+        val questions = _pendingQuestionsFlow.value.filter { it.hostId == hostId && it.agentId == agentId }
+        _pendingApprovalsFlow.update { list -> list.filterNot { it.hostId == hostId && it.agentId == agentId } }
+        _pendingQuestionsFlow.update { list -> list.filterNot { it.hostId == hostId && it.agentId == agentId } }
+        approvals.forEach { runCatching { client.answerWaterfall(it.hostId, it.eventId, approvalAnswer(false)) } }
+        questions.forEach { runCatching { client.answerWaterfall(it.hostId, it.eventId, "{\"answers\":[]}") } }
     }
 
     /** Новый запрос от Host. */
@@ -74,10 +84,10 @@ class ApprovalsRepository internal constructor(
     }
 
     private fun hold(flow: MutableStateFlow<List<ForwardedWaterfall>>, waterfall: ForwardedWaterfall, timeoutMs: Long) {
-        flow.update { list -> list.filter { it.eventId != waterfall.eventId } + waterfall }
+        flow.update { list -> list.filterNot { it.hostId == waterfall.hostId && it.eventId == waterfall.eventId } + waterfall }
         scope.launch {
             delay(timeoutMs)
-            flow.update { list -> list.filter { it.eventId != waterfall.eventId } }
+            flow.update { list -> list.filterNot { it.hostId == waterfall.hostId && it.eventId == waterfall.eventId } }
         }
     }
 
