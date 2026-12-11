@@ -129,7 +129,8 @@ object GitConfigGuard {
     /**
      * Проверить ближайший вверх по дереву git-репозиторий для [dir].
      *
-     * - Символическая ссылка `.git` или `.git`-файл (gitlink/worktree/submodule) отклоняются.
+     * - Символическая ссылка `.git` отклоняется.
+     * - Файл `.git` допускается ТОЛЬКО как валидный linked worktree (см. [isWorktreeSafe]).
      * - Проверяются `.git/config`, `.git/config.worktree` и все `.git/modules/**/config`.
      * - Если `.git` отсутствует вверх по дереву, возвращает `true` (папка вне репозитория).
      */
@@ -141,6 +142,7 @@ object GitConfigGuard {
             val exists = Files.exists(dotGit.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)
             if (exists) {
                 if (WorkspacePathGuard.isSymlink(dotGit)) return false
+                if (dotGit.isFile) return isWorktreeSafe(current)
                 if (!dotGit.isDirectory) return false
                 return isDotGitDirSafe(dotGit)
             }
@@ -149,11 +151,56 @@ object GitConfigGuard {
         return true
     }
 
-    /** Проверить непосредственно папку `.git` внутри [dir] (требует, чтобы `.git` существовала и была папкой). */
+    /**
+     * Проверить linked git worktree: `.git` должен быть обычным файлом `gitdir: <path>`,
+     * указывающим строго внутрь `<main>/.git/worktrees/<id>` без симлинков и выхода из `<main>/.git`,
+     * а конфиги самого worktree и главного `.git` должны проходить проверку безопасности.
+     */
+    fun isWorktreeSafe(dir: File): Boolean {
+        if (WorkspacePathGuard.isSymlink(dir) || !dir.isDirectory) return false
+        val dotGitFile = File(dir, ".git")
+        if (WorkspacePathGuard.isSymlink(dotGitFile) || !dotGitFile.isFile) return false
+        if (dotGitFile.length() > 4096L) return false
+        val raw = runCatching { dotGitFile.readText(Charsets.UTF_8) }.getOrNull() ?: return false
+        val line = raw.lineSequence().firstOrNull { it.isNotBlank() }?.trim() ?: return false
+        if (!line.startsWith("gitdir:")) return false
+        val rawTarget = line.removePrefix("gitdir:").trim()
+        if (rawTarget.isEmpty() || rawTarget.contains('\u0000') || rawTarget.contains('\n') || rawTarget.contains('\r')) return false
+
+        val worktreeGitDir = runCatching {
+            val rawFile = File(rawTarget)
+            val resolved = if (rawFile.isAbsolute) rawFile else File(dir, rawTarget)
+            resolved.canonicalFile
+        }.getOrNull() ?: return false
+
+        if (WorkspacePathGuard.isSymlink(worktreeGitDir) || !worktreeGitDir.isDirectory) return false
+        val worktreesFolder = worktreeGitDir.parentFile ?: return false
+        if (worktreesFolder.name != "worktrees" || WorkspacePathGuard.isSymlink(worktreesFolder)) return false
+        val mainDotGit = worktreesFolder.parentFile ?: return false
+        if (mainDotGit.name != ".git" || WorkspacePathGuard.isSymlink(mainDotGit) || !mainDotGit.isDirectory) return false
+        if (!WorkspacePathGuard.contains(mainDotGit, worktreeGitDir, allowRoot = false)) return false
+
+        // Если присутствует `commondir`, он должен указывать ровно на главный `.git` без escape.
+        val commonDirFile = File(worktreeGitDir, "commondir")
+        if (Files.exists(commonDirFile.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            if (WorkspacePathGuard.isSymlink(commonDirFile) || !commonDirFile.isFile) return false
+            val relCommon = runCatching { commonDirFile.readText(Charsets.UTF_8).trim() }.getOrNull() ?: return false
+            val resolvedCommon = runCatching { File(worktreeGitDir, relCommon).canonicalFile }.getOrNull() ?: return false
+            if (resolvedCommon != mainDotGit.canonicalFile) return false
+        }
+
+        if (!isConfigFileSafe(File(worktreeGitDir, "config"))) return false
+        if (!isConfigFileSafe(File(worktreeGitDir, "config.worktree"))) return false
+        return isDotGitDirSafe(mainDotGit)
+    }
+
+    /** Проверить непосредственно папку `.git` внутри [dir] (поддерживает обычный `.git/` и безопасный worktree). */
     fun isDirectRepoSafe(dir: File): Boolean {
         if (WorkspacePathGuard.isSymlink(dir)) return false
         val dotGit = File(dir, ".git")
-        if (WorkspacePathGuard.isSymlink(dotGit) || !dotGit.isDirectory) return false
+        if (WorkspacePathGuard.isSymlink(dotGit)) return false
+        if (dotGit.isFile) return isWorktreeSafe(dir)
+        if (!dotGit.isDirectory) return false
         return isDotGitDirSafe(dotGit)
     }
 

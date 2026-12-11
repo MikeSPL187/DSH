@@ -1,8 +1,10 @@
 package com.dsh.runtime.host
 
+import com.dsh.core.model.runSuspendCatching
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.eclipse.jgit.api.Git
+import org.eclipse.jgit.api.MergeCommand
 import org.eclipse.jgit.lib.Constants
 import org.eclipse.jgit.lib.ObjectId
 import org.eclipse.jgit.lib.RefUpdate
@@ -205,6 +207,62 @@ object GitHubPush {
                 }
             }
             target
+        }
+    }
+
+    /** Итог изолированного fast-forward `git pull`. */
+    data class PullResult(val branch: String, val updated: Boolean, val head: String)
+
+    /**
+     * Изолированный fast-forward only `git pull` через JGit: проверяет [GitConfigGuard.isRepoSafe]
+     * до сетевой операции, подменяет `core.hooksPath` в памяти и не допускает merge-коммитов.
+     */
+    suspend fun pull(dir: File, token: String? = null): Result<PullResult> = withContext(Dispatchers.IO) {
+        runSuspendCatching {
+            isolate()
+            if (!GitConfigGuard.isRepoSafe(dir) || !GitConfigGuard.isDirectRepoSafe(dir)) {
+                throw PushException(Failure.UnsafeConfig)
+            }
+            val target = target(dir).getOrThrow()
+            Git.open(dir).use { git ->
+                git.repository.config.setString(
+                    "core",
+                    null,
+                    "hooksPath",
+                    File(dir, ".git/dsh-no-hooks-${System.nanoTime()}").absolutePath,
+                )
+                val before = git.repository.resolve(Constants.HEAD)?.name
+                val cmd = git.pull()
+                    .setRemote("origin")
+                    .setRemoteBranchName(target.branch)
+                    .setFastForward(MergeCommand.FastForwardMode.FF_ONLY)
+                    .setTimeout(60)
+                if (!token.isNullOrBlank()) {
+                    cmd.setCredentialsProvider(UsernamePasswordCredentialsProvider("x-access-token", token))
+                }
+                val result = try {
+                    cmd.call()
+                } catch (e: org.eclipse.jgit.api.errors.TransportException) {
+                    val m = e.message.orEmpty()
+                    throw PushException(
+                        if (m.contains("not authorized", true) || m.contains("401") || m.contains("403")) Failure.Auth
+                        else Failure.Other(m),
+                    )
+                }
+                if (!result.isSuccessful) {
+                    val mergeStatus = result.mergeResult?.mergeStatus?.name.orEmpty()
+                    if (mergeStatus.contains("ABORTED", true) || mergeStatus.contains("CONFLICT", true) || mergeStatus.contains("FAILED", true)) {
+                        throw PushException(Failure.Rejected)
+                    }
+                    throw PushException(Failure.Other(mergeStatus.ifBlank { "pull failed" }))
+                }
+                val after = git.repository.resolve(Constants.HEAD)?.name.orEmpty()
+                PullResult(
+                    branch = target.branch,
+                    updated = before != after,
+                    head = after.take(7),
+                )
+            }
         }
     }
 }

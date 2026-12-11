@@ -205,7 +205,7 @@ private fun GrantOptionRow(label: String, selected: Boolean, onClick: () -> Unit
     }
 }
 
-/** Правка построчно: файл и строки «−» на danger-soft, «+» на ok-soft; команда — моноширинным. */
+/** Раскрываемая правка построчно с intra-line LCS подсветкой заменённых фрагментов; команда — моноширинным. */
 @Composable
 private fun ApprovalDiff(toolName: String, args: String?) {
     val c = Dsh.colors
@@ -218,20 +218,116 @@ private fun ApprovalDiff(toolName: String, args: String?) {
     val old = str("old_string").orEmpty()
     val new = str("new_string")?.ifBlank { null } ?: str("content").orEmpty()
     val command = str("command")?.ifBlank { null }
+    var expanded by remember(args) { mutableStateOf(false) }
     val shape = RoundedCornerShape(12.dp)
     Column(Modifier.fillMaxWidth().clip(shape).border(1.dp, c.line, shape)) {
         if (command != null) {
-            Text(command, style = ckMono(12.sp, 20.4.sp), color = c.t1, maxLines = 6, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.fillMaxWidth().background(c.codeBg).padding(horizontal = 10.dp, vertical = 7.dp))
+            val cmdLines = remember(command) { command.lines() }
+            val canExpandCmd = cmdLines.size > 6
+            Text(
+                text = if (expanded) command else cmdLines.take(6).joinToString("\n"),
+                style = ckMono(12.sp, 20.4.sp),
+                color = c.t1,
+                maxLines = if (expanded) 120 else 6,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth().background(c.codeBg).padding(horizontal = 10.dp, vertical = 7.dp),
+            )
+            if (canExpandCmd) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 40.dp)
+                        .background(c.s2)
+                        .clickable(role = Role.Button) { expanded = !expanded }
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    Text(
+                        text = if (expanded) "▲ ${cmdLines.size}" else "▼ +${cmdLines.size - 6}",
+                        style = ckBody(12.5.sp, 16.sp, FontWeight.Medium),
+                        color = c.accent,
+                    )
+                }
+            }
             return@Column
         }
-        Row(Modifier.fillMaxWidth().background(c.s2).padding(horizontal = 10.dp, vertical = 7.dp)) {
-            Text(path ?: toolName, style = ckMono(12.sp, 20.4.sp), color = c.t2, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        val allDels = remember(old) { if (old.isEmpty()) emptyList() else old.lines() }
+        val allAdds = remember(new) { if (new.isEmpty()) emptyList() else new.lines() }
+        val delLimit = if (expanded) 120 else 6
+        val addLimit = if (expanded) 120 else if (old.isEmpty()) 8 else 6
+        val dels = allDels.take(delLimit)
+        val adds = allAdds.take(addLimit)
+        val canExpand = allDels.size > 6 || allAdds.size > (if (old.isEmpty()) 8 else 6)
+        val pairedRanges = remember(dels, adds) {
+            val combined = dels.map { '-' to it } + adds.map { '+' to it }
+            com.dsh.core.designsystem.DiffHighlight.pairAdjacentLines(combined)
         }
-        val dels = old.lines().filter { it.isNotEmpty() }.take(6)
-        val adds = new.lines().filter { it.isNotEmpty() }.take(if (old.isEmpty()) 8 else 6)
-        dels.forEach { Text("− $it", style = ckMono(12.sp, 20.4.sp), color = c.danger, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth().background(c.dangerSoft).padding(horizontal = 10.dp)) }
-        adds.forEach { Text("+ $it", style = ckMono(12.sp, 20.4.sp), color = c.ok, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth().background(c.okSoft).padding(horizontal = 10.dp)) }
+        Row(
+            Modifier.fillMaxWidth().background(c.s2).padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(path ?: toolName, style = ckMono(12.sp, 20.4.sp), color = c.t2, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            if (allAdds.isNotEmpty() || allDels.isNotEmpty()) {
+                Text(
+                    "+${allAdds.size} −${allDels.size}",
+                    style = ckMono(11.5.sp, 16.sp),
+                    color = c.t3,
+                )
+            }
+        }
+        dels.forEachIndexed { idx, line ->
+            val annotated = com.dsh.core.designsystem.DiffHighlight.renderLine(
+                line = line,
+                changedRanges = pairedRanges[idx].orEmpty(),
+                baseColor = c.danger,
+                highlightBg = c.danger.copy(alpha = 0.22f),
+                prefix = "− ",
+            )
+            Text(
+                text = annotated,
+                style = ckMono(12.sp, 20.4.sp),
+                maxLines = if (expanded) Int.MAX_VALUE else 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth().background(c.dangerSoft).padding(horizontal = 10.dp),
+            )
+        }
+        adds.forEachIndexed { idx, line ->
+            val annotated = com.dsh.core.designsystem.DiffHighlight.renderLine(
+                line = line,
+                changedRanges = pairedRanges[dels.size + idx].orEmpty(),
+                baseColor = c.ok,
+                highlightBg = c.ok.copy(alpha = 0.22f),
+                prefix = "+ ",
+            )
+            Text(
+                text = annotated,
+                style = ckMono(12.sp, 20.4.sp),
+                maxLines = if (expanded) Int.MAX_VALUE else 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth().background(c.okSoft).padding(horizontal = 10.dp),
+            )
+        }
+        if (canExpand) {
+            val hidden = (allDels.size - dels.size).coerceAtLeast(0) + (allAdds.size - adds.size).coerceAtLeast(0)
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 40.dp)
+                    .background(c.s2)
+                    .clickable(role = Role.Button) { expanded = !expanded }
+                    .padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                Text(
+                    text = if (expanded) "▲" else "▼ +$hidden",
+                    style = ckBody(12.5.sp, 16.sp, FontWeight.Medium),
+                    color = c.accent,
+                )
+            }
+        }
     }
 }
 

@@ -6,11 +6,23 @@ import java.io.File
 /** Вид изменения файла в git. */
 enum class ChangeKind { MODIFIED, ADDED, DELETED, RENAMED }
 
-/** Незакоммиченное изменение: путь от корня проекта и сколько строк добавлено/удалено. */
-data class GitChange(val path: String, val kind: ChangeKind, val added: Int, val deleted: Int)
+/** Незакоммиченное изменение: путь от корня проекта, строки и флаг индексации (`staged`). */
+data class GitChange(
+    val path: String,
+    val kind: ChangeKind,
+    val added: Int,
+    val deleted: Int,
+    val staged: Boolean = false,
+)
 
 /** Ветка и незакоммиченные изменения проекта. */
 data class GitInfo(val branch: String, val changes: List<GitChange>)
+
+/** Список локальных веток репозитория. */
+data class BranchesInfo(val current: String, val branches: List<String>)
+
+/** Один Git Worktree в UI. */
+data class WorktreeRow(val path: String, val branch: String, val head: String, val main: Boolean = false)
 
 /** Строка диффа: заголовок блока, строка с номером и знаком (`' '`, `'+'`, `'-'`) или маркер `\ No newline`. */
 sealed interface DiffRow {
@@ -67,6 +79,39 @@ interface FilesGit {
 
     /** Разница файла [file] в коммите [hash]. */
     suspend fun commitDiff(hash: String, file: CommitFile): List<DiffRow> = emptyList()
+
+    /** Добавить файл в индекс (selective staging). */
+    suspend fun stage(path: String): Boolean = false
+
+    /** Убрать файл из индекса. */
+    suspend fun unstage(path: String): Boolean = false
+
+    /** Добавить один ханк в индекс. */
+    suspend fun stageHunk(path: String, hunk: List<DiffRow>): Boolean = false
+
+    /** Закоммитить только проиндексированные изменения (`stagedOnly = true`). */
+    suspend fun commitStaged(message: String): Result<String> = commit(message)
+
+    /** Изолированный fast-forward pull; успех — описание результата (`updated` / `up-to-date`). */
+    suspend fun pull(): Result<Boolean> = Result.failure(UnsupportedOperationException())
+
+    /** Локальные ветки и текущая ветка. */
+    suspend fun branches(): BranchesInfo? = null
+
+    /** Переключиться на ветку [branch]. */
+    suspend fun checkout(branch: String): Result<Unit> = Result.failure(UnsupportedOperationException())
+
+    /** Создать и переключиться на новую ветку [branch]. */
+    suspend fun createBranch(branch: String): Result<Unit> = Result.failure(UnsupportedOperationException())
+
+    /** Список Git Worktrees проекта. */
+    suspend fun listWorktrees(): List<WorktreeRow> = emptyList()
+
+    /** Создать новый Worktree с веткой [name]. */
+    suspend fun createWorktree(name: String): Result<WorktreeRow> = Result.failure(UnsupportedOperationException())
+
+    /** Удалить Worktree по [path]. */
+    suspend fun removeWorktree(path: String, force: Boolean = false): Result<Unit> = Result.failure(UnsupportedOperationException())
 }
 
 /**
