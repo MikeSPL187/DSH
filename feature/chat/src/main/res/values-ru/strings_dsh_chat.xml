@@ -144,4 +144,7 @@
     <string name="md_alert_warning">Внимание</string>
     <string name="md_alert_caution">Осторожно</string>
     <string name="markdown_open_canvas">В Canvas</string>
+    <string name="btw_ephemeral_note">эфемерно · не сохраняется в сессии</string>
+    <string name="btw_thinking">Думаю…</string>
+    <string name="btw_close">Закрыть /btw</string>
 </resources>

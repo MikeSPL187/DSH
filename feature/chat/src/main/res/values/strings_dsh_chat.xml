@@ -142,4 +142,7 @@
     <string name="md_alert_warning">Warning</string>
     <string name="md_alert_caution">Caution</string>
     <string name="markdown_open_canvas">Canvas</string>
+    <string name="btw_ephemeral_note">ephemeral · not saved to session</string>
+    <string name="btw_thinking">Thinking…</string>
+    <string name="btw_close">Close /btw</string>
 </resources>

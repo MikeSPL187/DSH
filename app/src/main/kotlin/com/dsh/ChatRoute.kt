@@ -109,6 +109,11 @@ internal fun ChatRoute(d: ChatDeps) {
     val pluginSnapshot by repository.plugins.pluginSnapshotFlow.collectAsState()
     val dynamicPresets = pluginSnapshot?.agentPresets.orEmpty()
     val agentPreset = ui.pendingAgentPreset ?: ui.currentAppSettings.transcriptView
+    var btwState by remember { mutableStateOf<com.dsh.feature.chat.BtwState?>(null) }
+    var btwJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose { btwJob?.cancel() }
+    }
 
     /** Действие над открытой сессией; без сессии ничего не делает. */
     fun withSession(action: suspend (String) -> Unit) {
@@ -277,6 +282,62 @@ internal fun ChatRoute(d: ChatDeps) {
         agentPresetLabel = agentPresetLabel(agentPreset, dynamicPresets),
         agentPresetSelectedId = agentPreset,
         agentPresets = dynamicPresets,
+        btwState = btwState,
+        onDismissBtw = {
+            btwJob?.cancel()
+            btwJob = null
+            btwState = null
+        },
+        onBtwPrompt = { question ->
+            btwJob?.cancel()
+            btwState = com.dsh.feature.chat.BtwState(prompt = question, streaming = true)
+            btwJob = scope.launch {
+                val sid = ui.selectedSessionId
+                val acc = StringBuilder()
+                var rpcSucceeded = false
+                if (!sid.isNullOrBlank()) {
+                    com.dsh.core.model.runSuspendCatching {
+                        repository.streamBtw(hostId, sid, question).collect { chunk ->
+                            when (chunk) {
+                                is com.dsh.core.protocol.SessionBtwChunk.Delta -> {
+                                    acc.append(chunk.text)
+                                    btwState = com.dsh.feature.chat.BtwState(prompt = question, answer = acc.toString(), streaming = true, source = "session/btw")
+                                }
+                                is com.dsh.core.protocol.SessionBtwChunk.Done -> {
+                                    rpcSucceeded = acc.isNotEmpty()
+                                }
+                                is com.dsh.core.protocol.SessionBtwChunk.Error -> Unit
+                                is com.dsh.core.protocol.SessionBtwChunk.Reasoning -> Unit
+                            }
+                        }
+                    }
+                }
+                if (rpcSucceeded || acc.isNotEmpty()) {
+                    btwState = com.dsh.feature.chat.BtwState(prompt = question, answer = acc.toString(), streaming = false, source = "session/btw")
+                    return@launch
+                }
+                // Fallback на модельно-независимый QuickLlm (0 записей в Session).
+                val fallback = com.dsh.ai.QuickLlm.ask(
+                    system = "Answer concisely in the user's language. Ephemeral side question (/btw).",
+                    user = question,
+                    maxTokens = 1024,
+                ) { partial ->
+                    btwState = com.dsh.feature.chat.BtwState(prompt = question, answer = partial, streaming = true, source = "quick-llm")
+                }
+                btwState = when (fallback) {
+                    is com.dsh.ai.DeepSeekQuick.Outcome.Ok ->
+                        com.dsh.feature.chat.BtwState(prompt = question, answer = fallback.text, streaming = false, source = "quick-llm")
+                    com.dsh.ai.DeepSeekQuick.Outcome.NoKey ->
+                        com.dsh.feature.chat.BtwState(prompt = question, streaming = false, error = context.getString(R.string.btw_no_key))
+                    com.dsh.ai.DeepSeekQuick.Outcome.BadKey ->
+                        com.dsh.feature.chat.BtwState(prompt = question, streaming = false, error = context.getString(R.string.btw_bad_key))
+                    com.dsh.ai.DeepSeekQuick.Outcome.NoBalance ->
+                        com.dsh.feature.chat.BtwState(prompt = question, streaming = false, error = context.getString(R.string.btw_no_balance))
+                    com.dsh.ai.DeepSeekQuick.Outcome.Offline ->
+                        com.dsh.feature.chat.BtwState(prompt = question, streaming = false, error = context.getString(R.string.btw_offline))
+                }
+            }
+        },
         onAgentPresetSelected = { preset ->
             // Новый пресет — для новых сессий; текущая остаётся как есть.
             ui.pendingAgentPreset = preset

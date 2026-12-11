@@ -311,6 +311,9 @@ fun ModernChatScreen(
     /** id выбранного пресета (standard/cordis или из `.dsh/agents/*.md`) — для галочки в меню. */
     agentPresetSelectedId: String = "standard",
     agentPresets: List<com.dsh.core.model.AgentPresetGroupInfo> = emptyList(),
+    btwState: BtwState? = null,
+    onBtwPrompt: ((String) -> Unit)? = null,
+    onDismissBtw: () -> Unit = {},
     onAgentPresetSelected: (String) -> Unit = {},
     onPermissionSelected: (PermissionPreset) -> Unit = {},
     reasoningLevel: ReasoningLevel = ReasoningLevel.FAST,
@@ -613,10 +616,29 @@ fun ModernChatScreen(
         updateInputValue(TextFieldValue(""))
         SessionDraftStore.clear(draftKey)
         activeCommandToken = null
+        val btwPrompt = parseBtwCommand(text)
+        if (btwPrompt != null && onBtwPrompt != null) {
+            onBtwPrompt(btwPrompt)
+            return
+        }
         stickyToBottom = true
         onSendMessage(text)
     }
     val composerBlock: @Composable () -> Unit = {
+        if (btwState != null) {
+            val btwCtx = androidx.compose.ui.platform.LocalContext.current
+            val btwCopied = stringResource(R.string.ck_copied)
+            BtwOverlayCard(
+                state = btwState,
+                onCopy = {
+                    (btwCtx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager)
+                        .setPrimaryClip(android.content.ClipData.newPlainText("btw", btwState.answer))
+                    android.widget.Toast.makeText(btwCtx, btwCopied, android.widget.Toast.LENGTH_SHORT).show()
+                },
+                onDismiss = onDismissBtw,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            )
+        }
         if (planMode) PlanModeBar(onExit = { onPlanModeChange(false) })
         ClaudeCodeModsPluginUi.BandView(snapshot = bandSnapshot, pressing = bandPressing, onPress = onBandPress)
         if (voiceRecording) VoiceBar(voiceSeconds, voiceLevel, voiceBusy, onVoiceCancel, onVoiceStop)

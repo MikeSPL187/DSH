@@ -1163,6 +1163,56 @@ internal class SessionsClient(private val conn: HostConnection) : SessionsApi {
         startSessionFollow(sessionId, hostId)
     }
 
+    override fun streamBtw(
+        hostId: String,
+        sessionId: String,
+        prompt: String,
+        maxTokens: Int,
+    ): Flow<SessionBtwChunk> = callbackFlow {
+        val handle = conn.mux.openStream(
+            hostId = hostId,
+            endpoint = "session/btw",
+            payload = buildJsonObject {
+                put("args", buildJsonObject {
+                    put("request", buildJsonObject {
+                        put("sessionId", sessionId)
+                        put("prompt", prompt)
+                        put("maxTokens", maxTokens.coerceIn(64, 4096))
+                    })
+                })
+            },
+            callbacks = MuxStreamCallbacks(
+                onItem = { valueEl ->
+                    val obj = valueEl as? JsonObject ?: return@MuxStreamCallbacks
+                    when (obj.optString("type")) {
+                        "delta" -> obj.optString("text")?.takeIf { it.isNotEmpty() }?.let {
+                            trySend(SessionBtwChunk.Delta(it))
+                        }
+                        "reasoning" -> obj.optString("text")?.takeIf { it.isNotEmpty() }?.let {
+                            trySend(SessionBtwChunk.Reasoning(it))
+                        }
+                        "done" -> {
+                            trySend(
+                                SessionBtwChunk.Done(
+                                    inputTokens = (obj["inputTokens"] as? JsonPrimitive)?.content?.toLongOrNull(),
+                                    outputTokens = (obj["outputTokens"] as? JsonPrimitive)?.content?.toLongOrNull(),
+                                ),
+                            )
+                        }
+                        "error" -> trySend(SessionBtwChunk.Error(obj.optString("message") ?: "session/btw error"))
+                    }
+                },
+                onError = { code, message ->
+                    trySend(SessionBtwChunk.Error(message.ifBlank { code }))
+                    close()
+                },
+                onEnd = { close() },
+                onTransportClosed = { err -> close(err) },
+            ),
+        )
+        awaitClose { handle.cancel() }
+    }
+
     override fun subscribeEvents(hostId: String): Flow<RemoteEvent> = eventBus
 }
 
