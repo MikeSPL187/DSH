@@ -785,7 +785,7 @@ fun MainAppHost(
                             review.eventId,
                             planReviewAnswer(review, feedbackText),
                         )
-                    }.getOrDefault(false)
+                    }.isSuccess
                     if (!ok) {
                         planSubmitting = false
                         android.widget.Toast.makeText(context, sendFailedMsg, android.widget.Toast.LENGTH_SHORT).show()
