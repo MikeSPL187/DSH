@@ -456,12 +456,30 @@ private fun AutoEdit(
     val doneMsg = stringResource(R.string.au_deleted, x.name)
     val copySuffix = stringResource(R.string.au_copy_suffix)
     FsView {
-        if (isNew && (x.name.isBlank() || x.prompt.isBlank())) {
+        var nameDraft by remember(x.id) { mutableStateOf(x.name) }
+        LaunchedEffect(x.name) {
+            if (x.name != nameDraft.trim() && x.name.isNotBlank()) nameDraft = x.name
+        }
+        val shownName = if (isNew) x.name else nameDraft
+        if ((isNew && (x.name.isBlank() || x.prompt.isBlank())) || (!isNew && nameDraft.isBlank())) {
             Text(stringResource(R.string.au_required_fields), style = small(), color = c.t2, modifier = Modifier.padding(bottom = 12.dp))
         }
-        if (isNew) {
-            Input(x.name, { onChange(x.copy(name = it.take(40))) }, stringResource(R.string.au_name_ph), single = true, Modifier.padding(bottom = 0.dp))
-        }
+        Input(
+            shownName,
+            { raw ->
+                val clipped = raw.take(40)
+                if (isNew) {
+                    onChange(x.copy(name = clipped))
+                } else {
+                    nameDraft = clipped
+                    val trimmed = clipped.trim()
+                    if (trimmed.isNotEmpty()) onChange(x.copy(name = trimmed))
+                }
+            },
+            stringResource(R.string.au_name_ph),
+            single = true,
+            Modifier.padding(bottom = 0.dp),
+        )
         GLabel(stringResource(R.string.au_what))
         Input(x.prompt, { onChange(x.copy(prompt = it)) }, stringResource(R.string.au_prompt_ph), single = false)
         val hints = stringArrayResource(R.array.au_hints)

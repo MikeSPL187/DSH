@@ -50,6 +50,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         UserActivity.isForeground = true
+        BiometricLock.refreshAvailability(this)
         BiometricLock.onResume()
         UserActivity.touch()
         nativePluginRescanFlow.value += 1
@@ -145,9 +146,11 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     val locked = biometricGateActive()
-                    // Миниатюра в «Недавних» при включённой блокировке не показывает переписку (Android 13+).
+                    val protectRecents = com.dsh.feature.settings.logic.DshUserPrefs.biometric
+                    // Миниатюра в «Недавних» при включённой блокировке не показывает переписку:
+                    // Android 13+ (API 33) — setRecentsScreenshotEnabled, Android 8–12 (API 26–32) — FLAG_SECURE.
                     androidx.compose.runtime.SideEffect {
-                        if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(!com.dsh.feature.settings.logic.DshUserPrefs.biometric)
+                        applyRecentsProtection(this@MainActivity, protectRecents)
                     }
                     LockedContent(locked) {
                     MainAppHost(
@@ -188,12 +191,26 @@ class MainActivity : ComponentActivity() {
             } else {
                 Thread {
                     kotlinx.coroutines.runBlocking {
-                        if (!UserActivity.isForeground) runCatching { app.runtimeManager.stop(com.dsh.runtime.host.HostStopReason.UI_CLOSED) }
+                        if (!UserActivity.isForeground) {
+                            com.dsh.core.model.runSuspendCatching {
+                                app.runtimeManager.stop(com.dsh.runtime.host.HostStopReason.UI_CLOSED)
+                            }
+                        }
                     }
                 }.start()
             }
         }
         super.onDestroy()
+    }
+}
+
+internal fun applyRecentsProtection(activity: android.app.Activity, protect: Boolean) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        activity.setRecentsScreenshotEnabled(!protect)
+    } else if (protect) {
+        activity.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+    } else {
+        activity.window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
     }
 }
 

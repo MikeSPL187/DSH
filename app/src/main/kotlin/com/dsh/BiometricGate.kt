@@ -66,12 +66,28 @@ object BiometricLock {
             .setAllowedAuthenticators(AUTHENTICATORS)
             .build()
     var locked by mutableStateOf(true)
+    var isAvailable by mutableStateOf(false)
+        private set
     private var pausedAt = 0L
 
-    fun onPause() { pausedAt = System.currentTimeMillis() }
+    /** Монотонный источник времени (устойчив к переводу системных часов); переопределяется в тестах. */
+    internal var clockMs: () -> Long = { android.os.SystemClock.elapsedRealtime() }
+
+    fun refreshAvailability(context: android.content.Context): Boolean =
+        available(context).also { isAvailable = it }
+
+    fun onPause() { pausedAt = clockMs() }
 
     fun onResume() {
-        if (pausedAt > 0 && System.currentTimeMillis() - pausedAt > GRACE_MS) locked = true
+        val elapsed = clockMs() - pausedAt
+        if (pausedAt > 0 && (elapsed < 0 || elapsed > GRACE_MS)) locked = true
+    }
+
+    internal fun resetForTest() {
+        locked = true
+        isAvailable = false
+        pausedAt = 0L
+        clockMs = { android.os.SystemClock.elapsedRealtime() }
     }
 }
 
@@ -79,8 +95,18 @@ object BiometricLock {
 @Composable
 fun biometricGateActive(): Boolean {
     val context = LocalContext.current
-    val available = remember { BiometricLock.available(context) }
-    return DshUserPrefs.biometric && BiometricLock.locked && available
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    androidx.compose.runtime.DisposableEffect(lifecycle, context) {
+        BiometricLock.refreshAvailability(context)
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                BiometricLock.refreshAvailability(context)
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    return DshUserPrefs.biometric && BiometricLock.locked && BiometricLock.isAvailable
 }
 
 /**

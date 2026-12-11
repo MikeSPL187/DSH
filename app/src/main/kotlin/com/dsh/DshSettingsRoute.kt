@@ -378,7 +378,7 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
         },
         rootfsUpdated = rootfsUpdated,
         storage = storage,
-        biometricAvailable = BiometricLock.available(context),
+        biometricAvailable = BiometricLock.isAvailable,
         biometric = DshUserPrefs.biometric,
         trusted = d.trustedNative,
         notifDone = settings.notifyOnTurnComplete,

@@ -214,7 +214,8 @@ class DshApplication : Application() {
         )
         HostRuntimeHolder.manager = runtimeManager
         HostRuntimeHolder.hasRunningTasks = {
-            dshRepository.runningSessionIdsFlow.value.isNotEmpty() ||
+            AutomationRunner.hasActiveRuns() ||
+                dshRepository.runningSessionIdsFlow.value.isNotEmpty() ||
                 chatRunJournal.records.value.any { it.status in ChatRunJournal.ACTIVE } ||
                 dshRepository.tasks.jobsFlow.value.any { it.finishedAt == null } ||
                 dshRepository.approvals.pendingQuestionsFlow.value.isNotEmpty() ||
@@ -229,8 +230,14 @@ class DshApplication : Application() {
         // службы и уведомления. Миграция папки Default — там же, перед прогревом. Автоматизации запускают Host сами.
         applicationScope.launch(Dispatchers.IO) { dshRepository.pruneMessageCache() }
         applicationScope.launch(Dispatchers.IO) {
+            dshRepository.runningSessionIdsFlow.collect {
+                HostRuntimeHolder.onTaskActivityChanged?.invoke()
+            }
+        }
+        applicationScope.launch(Dispatchers.IO) {
             dshRepository.sessionEvents.collect { (host, event) ->
                 chatRunJournal.onEvent(host, event)
+                HostRuntimeHolder.onTaskActivityChanged?.invoke()
                 if (event is com.dsh.core.protocol.RemoteEvent.UsageReported) {
                     com.dsh.feature.settings.logic.UsageLedger.parse(host, event.sessionId, event.at, event.data)?.let {
                         com.dsh.feature.settings.logic.UsageLedger.record(this@DshApplication, it)
