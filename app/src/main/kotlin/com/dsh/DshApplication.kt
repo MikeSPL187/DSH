@@ -168,6 +168,21 @@ class DshApplication : Application() {
     }
 
     override fun onCreate() {
+        val processName = currentProcessName()
+        if (processName.endsWith(":browser")) {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                android.webkit.WebView.setDataDirectorySuffix("browser")
+            }
+            super.onCreate()
+            AppLanguage.applySaved(this)
+            com.dsh.feature.settings.logic.DshUserPrefs.init(this)
+            com.dsh.feature.settings.HostTheme.init(this)
+            com.dsh.core.model.Tr.language = {
+                AppLanguage.selection(this).takeUnless { it == "system" }
+                    ?: resources.configuration.locales[0]?.language ?: java.util.Locale.getDefault().language
+            }
+            return
+        }
         // Сначала запись сбоев, поверх — защита от EOF: проглоченный разрыв не даёт отчёта о сбое.
         TestCrashRecorder.install(this)
         installTransportEofGuard()
@@ -178,6 +193,7 @@ class DshApplication : Application() {
         com.dsh.feature.settings.HostTheme.init(this)
         com.dsh.feature.settings.logic.ToolCallLog.init(this)
         com.dsh.feature.settings.logic.ToolPolicy.init(this)
+        com.dsh.plugin.nativehost.NativePluginAuditLog.init(this)
         com.dsh.runtime.host.AgentNetworkPolicy.init(this)
         com.dsh.feature.settings.logic.AutomationStore.init(this)
         AutomationScheduler.rescheduleAll(this)
@@ -225,6 +241,15 @@ class DshApplication : Application() {
         applicationScope.launch(Dispatchers.IO) {
             com.dsh.core.data.AgentMemory.init(java.io.File(filesDir, "agent-memory.json"), java.io.File(runtimeLayout.agentsHomeDir, "AGENTS.md"))
         }
+    }
+
+    private fun currentProcessName(): String {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            return Application.getProcessName().orEmpty()
+        }
+        return runCatching {
+            java.io.File("/proc/self/cmdline").readText().substringBefore('\u0000').trim()
+        }.getOrDefault("")
     }
 }
 

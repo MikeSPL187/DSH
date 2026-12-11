@@ -29,16 +29,16 @@ export function createNativePluginsProvider(options) {
         readOnly: true,
         ops: {
             /** Every native-companion declaration: `{ companions: [...] }`. */
-            list: () => ({ companions: options.companions.list() }),
+            list: async () => ({ companions: await options.companions.list() }),
             /**
              * One plugin's declaration: `for { pluginId }` → the declaration, or
              * `null` when this plugin ships no native half.
              */
-            for: (args) => {
+            for: async (args) => {
                 const pluginId = optionalString(args, 'pluginId');
                 if (pluginId === undefined)
                     return { companion: null };
-                const found = options.companions.list().find((c) => c.pluginId === pluginId);
+                const found = (await options.companions.list()).find((c) => c.pluginId === pluginId);
                 return { companion: found ?? null };
             },
         },

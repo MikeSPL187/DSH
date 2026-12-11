@@ -38,11 +38,18 @@ class SurfaceCatalogStore {
     private val json = Json { ignoreUnknownKeys = true }
 
     fun updateCatalogFromJson(rawJson: String) {
+        if (rawJson.length > MAX_CATALOG_BYTES || com.dsh.core.model.jsonTooDeep(rawJson)) return
         try {
             val catalog = json.decodeFromString<SurfaceCatalog>(rawJson)
-            _catalogFlow.value = catalog
+            _catalogFlow.value = catalog.copy(
+                surfaces = catalog.surfaces.filter { it.pluginId.isNotBlank() && it.slot.isNotBlank() },
+            )
         } catch (_: Exception) {
         }
+    }
+
+    private companion object {
+        const val MAX_CATALOG_BYTES = 512 * 1024
     }
 
     /**

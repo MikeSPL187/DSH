@@ -51,7 +51,7 @@ export const Config = z.object({
     maxRenderDepth: z.natural().min(1).max(64).default(DEFAULT_RENDER_BUDGET.maxDepth),
     maxRenderNodes: z.natural().min(1).max(100_000).default(DEFAULT_RENDER_BUDGET.maxNodes),
     maxRenderBytes: z.natural().min(4096).max(16 * 1024 * 1024).default(DEFAULT_RENDER_BUDGET.maxBytes),
-    localeTags: z.array(z.string()).default(['zh', 'en']),
+    localeTags: z.array(z.string()).default(['zh', 'en', 'ru']),
     rpcAllowlist: z.array(z.object({
         namespace: z.string().required(),
         method: z.string().required(),
@@ -83,11 +83,8 @@ function hostVersion() {
 function admissionOf(ctx, request) {
     const connection = ctx.get('connection');
     if (connection === undefined || typeof connection.requestRejection !== 'function') {
-        // Without the connection service there is no session to check. The bridge
-        // still serves, because a loopback-only Host with no browser auth has no
-        // session to require; the profile opts into the stricter behavior by
-        // composing the connection service.
-        return undefined;
+        // Fail closed when requireHostSession is enabled and the Host connection fence is unavailable.
+        return 503;
     }
     return connection.requestRejection({ headers: request.headers });
 }
@@ -321,9 +318,9 @@ function assembleProviders(ctx, config, events, mobileUi) {
  * @returns the declarations; empty when no plugin ships a native half or the
  *   plugin manager is unavailable.
  */
-function collectNativeCompanions(ctx) {
+async function collectNativeCompanions(ctx) {
     const manager = ctx.get('pluginManager');
-    const bundles = manager?.listBundles?.();
+    const bundles = await manager?.listBundles?.();
     if (!Array.isArray(bundles))
         return [];
     const out = [];
@@ -416,14 +413,40 @@ export function apply(ctx, config) {
         kind: 'exact',
         path: EVENTS_PATH,
         handler: (req, res) => {
+            if (config.requireHostSession) {
+                const rejection = admissionOf(ctx, req);
+                if (rejection !== undefined) {
+                    writeReply(res, {
+                        status: rejection,
+                        body: { ok: false, error: { code: 'auth/required', message: 'the Host refused this caller' } },
+                    });
+                    return;
+                }
+            }
             if (req.method !== 'POST') {
                 res.statusCode = 405;
                 res.end();
                 return;
             }
+            const essence = String(req.headers['content-type']).split(';', 1)[0]?.trim().toLowerCase();
+            if (essence !== 'application/json') {
+                writeReply(res, {
+                    status: 400,
+                    body: { ok: false, error: { code: 'request/malformed', message: 'content-type must be application/json' } },
+                });
+                return;
+            }
             const chunks = [];
             let size = 0;
+            req.on('error', () => {
+                if (!res.writableEnded) {
+                    res.statusCode = 400;
+                    res.end();
+                }
+            });
             req.on('data', (chunk) => {
+                if (res.writableEnded)
+                    return;
                 size += chunk.length;
                 // A toast is one line; anything larger is not this channel's job.
                 if (size > MAX_EVENT_BODY_BYTES) {
@@ -464,6 +487,16 @@ export function apply(ctx, config) {
         kind: 'prefix',
         path: BRIDGE_BASE_PATH,
         handler: (req, res) => {
+            if (config.requireHostSession) {
+                const rejection = admissionOf(ctx, req);
+                if (rejection !== undefined) {
+                    writeReply(res, {
+                        status: rejection,
+                        body: { ok: false, error: { code: 'auth/required', message: 'the Host refused this caller' } },
+                    });
+                    return;
+                }
+            }
             if (req.url === BRIDGE_BASE_PATH || req.url === `${BRIDGE_BASE_PATH}/`) {
                 writeReply(res, {
                     status: 200,

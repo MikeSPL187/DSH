@@ -44,4 +44,16 @@ object PluginCapabilities {
 
     /** 注册设置 section / 插件页详情入口。 */
     const val PAGE_ENTRY = "pageEntry"
+
+    /** Все допустимые стандартные возможности плагина. */
+    val ALL: Set<String> = setOf(
+        OPEN_URL,
+        STORAGE,
+        NOTIFY,
+        SHARE,
+        CLIPBOARD,
+        WORKSPACE,
+        TOOL_RENDER,
+        PAGE_ENTRY,
+    )
 }

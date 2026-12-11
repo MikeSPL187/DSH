@@ -195,7 +195,7 @@ export function createClientSlotsProvider(options) {
         const modules = options.installModules?.();
         if (modules === undefined)
             return [];
-        const tags = localeTags.length === 0 ? ['zh', 'en'] : localeTags;
+        const tags = localeTags.length === 0 ? ['zh', 'en', 'ru'] : localeTags;
         const registrations = [];
         for (const item of OFFICIAL_PLUGIN_ITEMS) {
             let text;
@@ -681,7 +681,7 @@ async function localeDictionaries(dir, tags) {
     if (dir === undefined)
         return [];
     const out = [];
-    for (const tag of tags.length === 0 ? ['zh', 'en'] : tags) {
+    for (const tag of tags.length === 0 ? ['zh', 'en', 'ru'] : tags) {
         const candidate = join(dir, 'locale', `${tag}.json`);
         try {
             out.push(JSON.parse(await readFile(candidate, 'utf8')));

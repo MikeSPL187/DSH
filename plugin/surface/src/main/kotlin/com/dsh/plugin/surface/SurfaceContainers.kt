@@ -99,6 +99,12 @@ fun SurfaceSheet(
                         loadSurface(surfaceSlot = item.slot, pluginId = item.pluginId, isolated = true, token = token)
                     }
                 },
+                onRelease = { web ->
+                    runCatching {
+                        web.stopLoading()
+                        web.destroy()
+                    }
+                },
                 modifier = Modifier
                     .fillMaxSize()
                     .clip(RoundedCornerShape(8.dp))
@@ -216,6 +222,12 @@ fun PluginOverlayContainer(
                             allowedPort = hostPort
                         ).apply {
                             loadSurface(surfaceSlot = item.slot, pluginId = item.pluginId, isolated = true, token = token)
+                        }
+                    },
+                    onRelease = { web ->
+                        runCatching {
+                            web.stopLoading()
+                            web.destroy()
                         }
                     },
                     modifier = Modifier.fillMaxSize()

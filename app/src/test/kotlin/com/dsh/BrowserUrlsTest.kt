@@ -34,9 +34,37 @@ class BrowserUrlsTest {
         assertTrue(BrowserUrls.allowed("https://example.com"))
         assertTrue(BrowserUrls.allowed("http://localhost:3000/x"))
         assertTrue(BrowserUrls.allowed("http://[::1]:3000"))
+        assertFalse(BrowserUrls.allowed("http://0.0.0.0:3000"))
+        assertFalse(BrowserUrls.allowed("https://0.0.0.0:3000"))
         assertFalse(BrowserUrls.allowed("http://192.168.1.5:3000"))
         assertFalse(BrowserUrls.allowed("content://media/1"))
         assertFalse(BrowserUrls.allowed("market://details?id=x"))
+    }
+
+    @Test
+    fun `blocked internal ports are rejected on loopback for both http and https`() {
+        val blocked = setOf(18080, 18081, 18082)
+        assertNull(BrowserUrls.normalize("127.0.0.1:18080", blocked))
+        assertNull(BrowserUrls.normalize("localhost:18081/rpc", blocked))
+        assertNull(BrowserUrls.normalize("https://127.0.0.1:18082/secret", blocked))
+        assertNull(BrowserUrls.normalize("https://[::1]:18080/", blocked))
+        assertFalse(BrowserUrls.allowed("http://127.0.0.1:18080/api", blocked))
+        assertFalse(BrowserUrls.allowed("http://localhost:18081/bridge", blocked))
+        assertFalse(BrowserUrls.allowed("https://localhost:18082/proxy", blocked))
+        assertFalse(BrowserUrls.allowed("https://localhost.:18080/", blocked))
+        assertFalse(BrowserUrls.allowed("https://sub.localhost:18080/", blocked))
+        assertFalse(BrowserUrls.allowed("https://127.0.0.2:18080/", blocked))
+        assertFalse(BrowserUrls.allowed("https://[::ffff:127.0.0.1]:18080/", blocked))
+        assertFalse(BrowserUrls.allowed("https://[::ffff:7f00:1]:18080/", blocked))
+        assertFalse(BrowserUrls.allowed("https://[0:0:0:0:0:0:0:1]:18080/", blocked))
+        assertFalse(BrowserUrls.allowed("https://[::0]:18080/", blocked))
+        assertFalse(BrowserUrls.allowed("https://0:18080/", blocked))
+        assertFalse(BrowserUrls.allowed("https://2130706433:18080/", blocked))
+        assertFalse(BrowserUrls.allowed("https://0x7f000001:18080/", blocked))
+        assertFalse(BrowserUrls.allowed("https://0177.0.0.1:18080/", blocked))
+        assertEquals("http://127.0.0.1:5173", BrowserUrls.normalize("127.0.0.1:5173", blocked))
+        assertTrue(BrowserUrls.allowed("http://127.0.0.1:5173", blocked))
+        assertTrue(BrowserUrls.allowed("https://example.com:18080/", blocked))
     }
 
     @Test
@@ -67,11 +95,12 @@ class BrowserUrlsTest {
         java.nio.file.Files.createSymbolicLink(File(site, "index.html").toPath(), private.toPath())
         assertNull(BrowserUrls.resolveWorkspace(root, "/site/"))
         assertNull(BrowserUrls.resolveWorkspace(root, "/site/index.html"))
-        // Ссылка внутри рабочей папки остаётся рабочей.
+        // WorkspacePathGuard отклоняет симлинки и внутри рабочей папки; обычные файлы доступны.
         val docs = File(root, "docs").apply { mkdirs() }
         File(docs, "page.html").writeText("<p>ok</p>")
         java.nio.file.Files.createSymbolicLink(File(docs, "index.html").toPath(), File(docs, "page.html").toPath())
-        assertEquals("page.html", BrowserUrls.resolveWorkspace(root, "/docs/")?.name)
+        assertNull(BrowserUrls.resolveWorkspace(root, "/docs/"))
+        assertEquals("page.html", BrowserUrls.resolveWorkspace(root, "/docs/page.html")?.name)
     }
 
     @Test

@@ -771,16 +771,18 @@ fun MainAppHost(
         )
     }
 
-    // Встроенный браузер — поверх текущей страницы; «Назад» возвращает туда, откуда открыли.
-    androidx.compose.animation.AnimatedVisibility(
-        visible = ui.browser != null,
-        enter = androidx.compose.animation.slideInHorizontally(com.dsh.core.designsystem.DshMotion.smooth()) { it },
-        exit = androidx.compose.animation.slideOutHorizontally(com.dsh.core.designsystem.DshMotion.smooth()) { it },
-    ) {
-        // Цель запоминается на время анимации ухода: ui.browser к этому моменту уже null.
-        val target = remember { mutableStateOf<BrowserTarget?>(null) }
-        ui.browser?.let { target.value = it }
-        target.value?.let { t -> androidx.compose.runtime.key(t) { BrowserScreen(t, onClose = { ui.browser = null }) } }
+    // Встроенный браузер открывается в изолированном процессе `:browser` (свой WebView data dir
+    // и блокировка внутренних портов DSH: localHostPort, bridgePort, proxyPort).
+    LaunchedEffect(ui.browser) {
+        val target = ui.browser ?: return@LaunchedEffect
+        ui.browser = null
+        val blockedPorts = setOf(
+            dshApplication.localHostPort,
+            status.port ?: 0,
+            runtimeManager.bridgePort,
+            runtimeManager.proxyPort,
+        ).filter { it in 1..65535 }.toSet()
+        runCatching { BrowserActivity.launch(context, target, blockedPorts) }
     }
 
     // Вывод фонового процесса (job/follow).
@@ -1348,7 +1350,7 @@ fun MainAppHost(
         ui.activeSheetSurface?.let { item ->
             SurfaceSheet(
                 item = item,
-                hostPort = status.port ?: 8080,
+                hostPort = status.port ?: 0,
                 token = status.token,
                 onDismissRequest = { ui.activeSheetSurface = null }
             )
@@ -1358,7 +1360,7 @@ fun MainAppHost(
         ui.activeOverlaySurface?.let { item ->
             PluginOverlayContainer(
                 item = item,
-                hostPort = status.port ?: 8080,
+                hostPort = status.port ?: 0,
                 token = status.token,
                 onClose = { ui.activeOverlaySurface = null }
             )

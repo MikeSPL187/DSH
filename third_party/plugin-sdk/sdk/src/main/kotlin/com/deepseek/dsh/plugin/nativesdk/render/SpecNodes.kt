@@ -326,7 +326,7 @@ object SpecNodes {
             color = theme.colorPrimary,
             modifier = Modifier
                 .padding(vertical = 2.dp)
-                .clickable { host.openUrl(url) },
+                .clickable { runCatching { host.openUrl(url) } },
         )
     }
 

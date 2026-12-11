@@ -60,9 +60,11 @@ android {
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
             manifestPlaceholders["bindPluginPermission"] = "app.dsh.mobile.debug.permission.BIND_PLUGIN"
+            buildConfigField("String", "BIND_PLUGIN_PERMISSION", "\"app.dsh.mobile.debug.permission.BIND_PLUGIN\"")
         }
         release {
             manifestPlaceholders["bindPluginPermission"] = "com.deepseek.dsh.permission.BIND_PLUGIN"
+            buildConfigField("String", "BIND_PLUGIN_PERMISSION", "\"com.deepseek.dsh.permission.BIND_PLUGIN\"")
             // Аудит F-18: R8 включён. Публичная поверхность, с которой линкуются нативные
             // плагины (SDK, Compose, AndroidX, Kotlin), сохранена в proguard-rules.pro;
             // релиз проверен на эмуляторе вместе с загрузкой companion-плагина.
@@ -86,6 +88,7 @@ android {
             isDebuggable = false
             matchingFallbacks += listOf("release")
             manifestPlaceholders["bindPluginPermission"] = "app.dsh.mobile.benchmark.permission.BIND_PLUGIN"
+            buildConfigField("String", "BIND_PLUGIN_PERMISSION", "\"app.dsh.mobile.benchmark.permission.BIND_PLUGIN\"")
         }
     }
 

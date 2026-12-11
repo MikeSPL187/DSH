@@ -6,6 +6,6 @@ package com.dsh.plugin.nativehost
  * ниже или равна — работаем с проверкой возможностей.
  */
 object NativeAbi {
-    /** Версия ABI нативного SDK в приложении. */
-    const val CURRENT: Int = 1
+    /** Версия ABI нативного SDK в приложении (v2: строго IPC Bound Service + DshUiSpec). */
+    const val CURRENT: Int = 2
 }

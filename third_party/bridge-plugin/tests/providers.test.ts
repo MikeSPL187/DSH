@@ -936,3 +936,55 @@ test('native-plugins/for finds one companion or answers null', async () => {
   assert.equal(absent.companion, null)
 })
 
+test('native-plugins supports async companion sources', async () => {
+  const provider = createNativePluginsProvider({
+    companions: {
+      list: async () => [
+        { pluginId: 'async.companion', name: 'Async Companion', capabilities: ['storage'] },
+      ],
+    },
+  })
+  const listed = await provider.ops.list!({}, sink()) as { companions: { pluginId: string }[] }
+  assert.deepEqual(listed.companions.map(c => c.pluginId), ['async.companion'])
+  const found = await provider.ops.for!({ pluginId: 'async.companion' }, sink()) as { companion: { name: string } | null }
+  assert.equal(found.companion?.name, 'Async Companion')
+})
+
+test('client-assets/locale flattens nested objects without top-level leaf strings and supports ru tag', async () => {
+  const { mkdtemp, mkdir, writeFile } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const root = await mkdtemp(join(tmpdir(), 'dsh-bridge-locale-'))
+  cleanup.push(() => rm(root, { recursive: true, force: true }))
+  await mkdir(join(root, 'lib'), { recursive: true })
+  await mkdir(join(root, 'locale'), { recursive: true })
+  await writeFile(join(root, 'lib', 'client.js'), 'export {}')
+  await writeFile(join(root, 'locale', 'ru.json'), JSON.stringify({
+    section: {
+      nested: {
+        title: 'Заголовок',
+        subtitle: 'Подзаголовок',
+      },
+    },
+  }))
+  const provider = createClientAssetsProvider({
+    maxModuleBytes: 1024,
+    localeTags: ['zh', 'en', 'ru'],
+    clientModules: () => ({
+      graph: () => undefined,
+      clientPath: (id) => (id === 'nested-plugin' ? join(root, 'lib', 'client.js') : undefined),
+    }),
+  })
+  const ru = await provider.ops.locale!({ namespace: 'nested-plugin', locale: 'ru' }, sink()) as {
+    locale: string
+    available: string[]
+    dictionary: Record<string, string>
+  }
+  assert.equal(ru.locale, 'ru')
+  assert.deepEqual(ru.available, ['ru'])
+  assert.deepEqual(ru.dictionary, {
+    'section.nested.title': 'Заголовок',
+    'section.nested.subtitle': 'Подзаголовок',
+  })
+})
+

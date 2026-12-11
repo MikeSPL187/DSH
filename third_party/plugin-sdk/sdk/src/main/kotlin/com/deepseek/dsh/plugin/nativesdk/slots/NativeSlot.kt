@@ -182,6 +182,7 @@ abstract class SlotContribution {
  * App 在每个落点的宿主容器里查询 [resolve]，把仲裁后的贡献逐个渲染。
  */
 object SlotRegistry {
+    private val lock = Any()
     private val contributions = mutableListOf<SlotContribution>()
 
     /** 注册表版本：插件 APK 异步装载完成后，已组合的落点容器需要重组一次。 */
@@ -189,12 +190,14 @@ object SlotRegistry {
 
     /** 注册一个落点贡献。内置 UI 与插件都在初始化时调用。 */
     fun register(contribution: SlotContribution) {
-        contributions.removeAll {
-            it.slot == contribution.slot && it.isOfficial == contribution.isOfficial &&
-                it.supportedTypes == contribution.supportedTypes
+        synchronized(lock) {
+            contributions.removeAll {
+                it.slot == contribution.slot && it.isOfficial == contribution.isOfficial &&
+                    it.supportedTypes == contribution.supportedTypes
+            }
+            contributions.add(contribution)
+            contributions.sortBy { it.order }
         }
-        contributions.add(contribution)
-        contributions.sortBy { it.order }
         revision++
     }
 
@@ -207,7 +210,7 @@ object SlotRegistry {
     fun resolve(slot: NativeSlot): List<SlotContribution> {
         @Suppress("UNUSED_VARIABLE")
         val observed = revision
-        val all = contributions.filter { it.slot == slot }
+        val all = synchronized(lock) { contributions.filter { it.slot == slot } }
         if (all.isEmpty()) return emptyList()
         val override = all.firstOrNull { it.mode == RenderMode.OVERRIDE && !it.isOfficial }
         if (override != null) return listOf(override)
@@ -216,11 +219,13 @@ object SlotRegistry {
 
     /** 取一个落点的全部贡献（不仲裁；诊断/调试用）。 */
     fun forSlot(slot: NativeSlot): List<SlotContribution> =
-        contributions.filter { it.slot == slot }
+        synchronized(lock) { contributions.filter { it.slot == slot } }
 
     /** 卸载一个插件的全部贡献（插件 APK 卸载时调用）；内置默认回退可见。 */
     fun unregisterAll(predicate: (SlotContribution) -> Boolean) {
-        contributions.removeAll(predicate)
+        synchronized(lock) {
+            contributions.removeAll(predicate)
+        }
         revision++
     }
 }

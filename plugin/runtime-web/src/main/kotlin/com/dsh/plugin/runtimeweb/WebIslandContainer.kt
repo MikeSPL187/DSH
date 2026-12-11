@@ -35,7 +35,7 @@ import kotlinx.serialization.json.Json
 class WebIslandContainer(
     context: Context,
     private val allowedHost: String = "127.0.0.1",
-    private val allowedPort: Int = 8080,
+    private val allowedPort: Int = 0,
     private val onBridgeMessage: ((String, String) -> Unit)? = null,
     private val onLoadingChanged: ((Boolean) -> Unit)? = null,
     private val onFailed: ((String) -> Unit)? = null,
@@ -81,6 +81,12 @@ class WebIslandContainer(
             javaScriptEnabled = true
             allowFileAccess = false
             allowContentAccess = false
+            @Suppress("DEPRECATION")
+            allowFileAccessFromFileURLs = false
+            @Suppress("DEPRECATION")
+            allowUniversalAccessFromFileURLs = false
+            setGeolocationEnabled(false)
+            if (android.os.Build.VERSION.SDK_INT >= 26) safeBrowsingEnabled = true
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             domStorageEnabled = true
             cacheMode = WebSettings.LOAD_DEFAULT
@@ -218,7 +224,7 @@ class WebIslandContainer(
     private inner class JsBridge {
         @JavascriptInterface
         fun postMessage(jsonString: String) {
-            if (jsonString.length > MAX_BRIDGE_MESSAGE_CHARS) return
+            if (jsonString.length > MAX_BRIDGE_MESSAGE_CHARS || com.dsh.core.model.jsonTooDeep(jsonString)) return
             try {
                 val envelope = Json.decodeFromString<BridgeEnvelope>(jsonString)
                 onBridgeMessage?.invoke(envelope.type, envelope.payload?.toString() ?: "")

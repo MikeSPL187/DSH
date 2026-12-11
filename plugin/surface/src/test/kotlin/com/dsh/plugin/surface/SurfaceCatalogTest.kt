@@ -72,4 +72,28 @@ class SurfaceCatalogTest {
         assertEquals("dsh-context", catalog.surfaces[0].pluginId)
         assertEquals("Context settings", catalog.surfaces[0].title)
     }
+
+    @Test
+    fun testRejectsOverlyDeepAndBlankCatalogEntries() {
+        val store = SurfaceCatalogStore()
+        val deep = "[".repeat(300) + "]".repeat(300)
+        store.updateCatalogFromJson(deep)
+        assertEquals("local", store.catalogFlow.value.clientId)
+
+        val withBlank = """
+            {
+                "clientId": "filtered-client",
+                "dshVersion": "4.0.0",
+                "surfaces": [
+                    { "pluginId": "", "slot": "settings.page", "order": 0, "kind": "PAGE" },
+                    { "pluginId": "valid-plugin", "slot": "", "order": 1, "kind": "PAGE" },
+                    { "pluginId": "valid-plugin", "slot": "settings.page", "order": 2, "kind": "PAGE" }
+                ]
+            }
+        """.trimIndent()
+        store.updateCatalogFromJson(withBlank)
+        assertEquals("filtered-client", store.catalogFlow.value.clientId)
+        assertEquals(1, store.catalogFlow.value.surfaces.size)
+        assertEquals("valid-plugin", store.catalogFlow.value.surfaces.single().pluginId)
+    }
 }
