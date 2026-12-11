@@ -143,7 +143,7 @@ enum class PermissionPreset(
  */
 private val DraftValueSaver = listSaver<TextFieldValue, Any>(
     save = { value ->
-        if (value.text.length > MAX_SAVED_DRAFT) emptyList()
+        if (value.text.length > MAX_SAVED_DRAFT || SecretMask.ranges(value.text).isNotEmpty()) emptyList()
         else listOf(value.text, value.selection.start, value.selection.end)
     },
     restore = { saved ->
@@ -177,7 +177,8 @@ internal object SessionDraftStore {
     }
 
     fun put(sessionKey: String, value: TextFieldValue) = synchronized(lock) {
-        if (value.text.isEmpty()) drafts.remove(sessionKey) else drafts[sessionKey] = value
+        if (value.text.isEmpty() || SecretMask.ranges(value.text).isNotEmpty()) drafts.remove(sessionKey)
+        else drafts[sessionKey] = value
     }
 
     fun clear(sessionKey: String) = synchronized(lock) {
@@ -423,16 +424,19 @@ fun ModernChatScreen(
             }
         }
     }
-    val draftKey = sessionId?.takeIf { it.isNotBlank() } ?: "__new__"
+    val persistedDraftKey = sessionId?.takeIf { it.isNotBlank() }
+    val draftKey = persistedDraftKey ?: "__new__"
     // «Запомнить» из меню сообщения: лист факта с текстом сообщения.
     var rememberText by remember { mutableStateOf(if (initialSheet == "remember") messages.firstOrNull { it.role == MessageRole.USER }?.visibleText() else null) }
     // Черновик изолирован по sessionId и переживает переключение сессий и пересоздание экрана (DSH-10).
     var inputValue by rememberSaveable(draftKey, stateSaver = DraftValueSaver) {
-        mutableStateOf(SessionDraftStore.get(draftKey))
+        mutableStateOf(persistedDraftKey?.let { SessionDraftStore.get(it) } ?: TextFieldValue(""))
     }
     fun updateInputValue(next: TextFieldValue) {
         inputValue = next
-        SessionDraftStore.put(draftKey, next)
+        if (persistedDraftKey != null) {
+            SessionDraftStore.put(persistedDraftKey, next)
+        }
     }
     fun updateInputText(nextText: String) {
         updateInputValue(TextFieldValue(nextText, TextRange(nextText.length)))
