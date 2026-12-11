@@ -1,6 +1,11 @@
 package com.dsh.feature.settings.logic
 
 import com.dsh.core.designsystem.kit.*
+import com.dsh.core.model.ChatMessage
+import com.dsh.core.model.MessageBlock
+import com.dsh.core.model.MessageBlocksCodec
+import com.dsh.core.model.MessageRole
+import com.dsh.core.model.resolvedBlocks
 import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -40,17 +45,50 @@ object ToolCallLog {
         }.getOrDefault(emptyList())
     }
 
-    /** Разобрать сообщение `TOOL`; возвращает true, если журнал изменился. */
+    /** Разобрать типизированное сообщение `TOOL`; возвращает true, если журнал изменился. */
+    fun ingest(message: ChatMessage): Boolean {
+        if (message.role != MessageRole.TOOL) return false
+        var changed = false
+        for (block in message.resolvedBlocks()) {
+            when (block) {
+                is MessageBlock.ToolCall -> {
+                    started[block.callId] = message.createdAt
+                }
+                is MessageBlock.ToolResult -> {
+                    val s = if (block.isError || block.status.equals("error", true)) "err" else "ok"
+                    if (entries.none { it.callId == block.callId && it.status == s }) {
+                        val start = started.remove(block.callId)
+                        add(Entry(block.callId, block.name, message.createdAt, start?.let { message.createdAt - it }, s, summarize(block.output)))
+                        changed = true
+                    }
+                }
+                else -> Unit
+            }
+        }
+        return changed
+    }
+
+    /** Разобрать строковое сообщение `TOOL` (включая старый `\u0002`-формат); возвращает true, если журнал изменился. */
     fun ingest(content: String, at: Long = System.currentTimeMillis()): Boolean {
-        val parts = content.split('\u0002')
-        if (parts.size < 5 || parts[1] != "TOOL") return false
-        val id = parts[2]; val name = parts[3]; val status = parts[4]; val body = parts.getOrNull(5).orEmpty()
-        if (status == "running") { started[id] = at; return false }
-        val s = if (status == "error") "err" else "ok"
-        if (entries.any { it.callId == id && it.status == s }) return false
-        val start = started.remove(id)
-        add(Entry(id, name, at, start?.let { at - it }, s, summarize(body)))
-        return true
+        val blocks = MessageBlocksCodec.decode(content, MessageRole.TOOL)
+        var changed = false
+        for (block in blocks) {
+            when (block) {
+                is MessageBlock.ToolCall -> {
+                    started[block.callId] = at
+                }
+                is MessageBlock.ToolResult -> {
+                    val s = if (block.isError || block.status.equals("error", true)) "err" else "ok"
+                    if (entries.none { it.callId == block.callId && it.status == s }) {
+                        val start = started.remove(block.callId)
+                        add(Entry(block.callId, block.name, at, start?.let { at - it }, s, summarize(block.output)))
+                        changed = true
+                    }
+                }
+                else -> Unit
+            }
+        }
+        return changed
     }
 
     /** Запрос одобрения: разрешён ли и кто ответил. */

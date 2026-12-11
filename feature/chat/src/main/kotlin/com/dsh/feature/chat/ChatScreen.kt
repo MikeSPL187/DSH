@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.WindowInsetsSides
 
 import com.dsh.core.designsystem.kit.MemoryFactSheet
+import com.dsh.core.model.resolvedBlocks
+import com.dsh.core.model.visibleText
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
@@ -328,8 +330,8 @@ fun ModernChatScreen(
     val memory by com.dsh.core.data.AgentMemory.state.collectAsState()
     val memProject by com.dsh.core.data.AgentMemory.project.collectAsState()
     val memProposals = remember(messages) {
-        messages.filter { it.role == MessageRole.ASSISTANT && it.content.contains("<dsh-memory") }
-            .associate { m -> m.messageId to com.dsh.core.data.AgentMemory.proposals(m.content) }
+        messages.filter { it.role == MessageRole.ASSISTANT && it.visibleText().contains("<dsh-memory") }
+            .associate { m -> m.messageId to com.dsh.core.data.AgentMemory.proposals(m.visibleText()) }
             .filterValues { it.isNotEmpty() }
     }
     // «Сохранять без вопроса»: только ответы после включения — старые сессии память не пополняют.
@@ -346,12 +348,28 @@ fun ModernChatScreen(
     }
     @Suppress("NAME_SHADOWING")
     val messages = remember(messages) {
-        messages.map { m -> if (m.role == MessageRole.ASSISTANT && m.content.contains("<dsh-mem")) m.copy(content = com.dsh.core.data.AgentMemory.strip(m.content)) else m }
+        messages.map { m ->
+            if (m.role == MessageRole.ASSISTANT && m.visibleText().contains("<dsh-mem")) {
+                val strippedBlocks = m.resolvedBlocks().map { block ->
+                    if (block is com.dsh.core.model.MessageBlock.Text) {
+                        block.copy(text = com.dsh.core.data.AgentMemory.strip(block.text))
+                    } else {
+                        block
+                    }
+                }
+                m.copy(
+                    content = com.dsh.core.model.MessageBlocksCodec.visibleText(strippedBlocks),
+                    blocks = strippedBlocks,
+                )
+            } else {
+                m
+            }
+        }
     }
     @Suppress("NAME_SHADOWING")
     val streamingText = remember(streamingText) { com.dsh.core.data.AgentMemory.strip(streamingText) }
     // «Запомнить» из меню сообщения: лист факта с текстом сообщения.
-    var rememberText by remember { mutableStateOf(if (initialSheet == "remember") messages.firstOrNull { it.role == MessageRole.USER }?.content else null) }
+    var rememberText by remember { mutableStateOf(if (initialSheet == "remember") messages.firstOrNull { it.role == MessageRole.USER }?.visibleText() else null) }
     // Черновик переживает пересоздание экрана и процесса (DSH-10): набранный запрос не пропадает.
     var inputText by rememberSaveable(stateSaver = DraftSaver) { mutableStateOf("") }
     // Распознанный текст — в черновик: в веб-версии вставка идёт в позицию курсора до записи;
@@ -374,8 +392,8 @@ fun ModernChatScreen(
     var contextOpen by remember { mutableStateOf(initialSheet == "context") }
     var trajectoryOpen by remember { mutableStateOf(false) }
     var actionMessage by remember { mutableStateOf(if (initialSheet == "msg") messages.firstOrNull { it.role == MessageRole.USER } else if (initialSheet == "msg-ai") messages.firstOrNull { it.role == MessageRole.ASSISTANT } else null) }
-    // «Выделить текст»: лист с полным текстом сообщения.
-    var selectText by remember { mutableStateOf(if (initialSheet == "select") messages.firstOrNull { it.role == MessageRole.ASSISTANT }?.content else null) }
+    // «Выделить текст»: лист с полным видимым текстом сообщения (без рассуждений).
+    var selectText by remember { mutableStateOf(if (initialSheet == "select") messages.firstOrNull { it.role == MessageRole.ASSISTANT }?.visibleText() else null) }
     val reader = rememberSpeechReader()
     var variantFor by remember { mutableStateOf(if (initialSheet == "variant") messages.firstOrNull { it.role == MessageRole.USER } else null) }
     var variantsOpen by remember { mutableStateOf(initialSheet == "variants") }
@@ -841,12 +859,12 @@ fun ModernChatScreen(
                     onDismiss = { actionMessage = null },
                     onRewind = { actionMessage = null; rewindMessage = m },
                     onEdit = if (m.seq > 0L) ({ actionMessage = null; services.rewindConversation(m) }) else null,
-                    onSelect = { actionMessage = null; selectText = m.content },
-                    onRemember = if (memory.on) ({ actionMessage = null; rememberText = m.content.substringAfter('\u0001') }) else null,
+                    onSelect = { actionMessage = null; selectText = m.visibleText() },
+                    onRemember = if (memory.on) ({ actionMessage = null; rememberText = m.visibleText() }) else null,
                     onSpeak = {
                         actionMessage = null
                         if (reader.speaking) reader.stop()
-                        else reader.speak(m.content) { android.widget.Toast.makeText(ctx, ctx.getString(R.string.tts_unavailable), android.widget.Toast.LENGTH_LONG).show() }
+                        else reader.speak(m.visibleText()) { android.widget.Toast.makeText(ctx, ctx.getString(R.string.tts_unavailable), android.widget.Toast.LENGTH_LONG).show() }
                     },
                     speaking = reader.speaking,
                     onUndo = if (canUndo) ({
@@ -988,7 +1006,7 @@ fun ModernChatScreen(
                                         if (m.messageId == finalAnswerId) changes?.let { ch ->
                                             ChangedFilesCard(summary = ch, onOpenDiff = { index -> changeDiffIndex = index })
                                         }
-                                        val answer = m.content.substringAfter('\u0001')
+                                        val answer = m.visibleText()
                                         if (answer.trimStart().startsWith("⚠️")) {
                                             RunErrorCard(answer.trimStart().removePrefix("⚠️").trim())
                                             androidx.compose.material3.TextButton(onClick = {

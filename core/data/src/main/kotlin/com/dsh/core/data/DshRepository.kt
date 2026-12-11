@@ -1,9 +1,12 @@
 package com.dsh.core.data
 
 import com.dsh.core.protocol.parseHostJson
+import com.dsh.core.model.BoundedLruCache
 import com.dsh.core.model.ChatMessage
 import com.dsh.core.model.ComposerStats
 import com.dsh.core.model.GoalInfo
+import com.dsh.core.model.MessageBlock
+import com.dsh.core.model.MessageBlocksCodec
 import com.dsh.core.model.MessageFeedbackInfo
 import com.dsh.core.model.MessageRole
 import com.dsh.core.model.QueuedMessageInfo
@@ -11,6 +14,8 @@ import com.dsh.core.model.SessionInfo
 import com.dsh.core.model.TodoEntryInfo
 import com.dsh.core.model.Tr
 import com.dsh.core.model.WorkflowRunInfo
+import com.dsh.core.model.resolvedBlocks
+import com.dsh.core.model.runSuspendCatching
 import com.dsh.core.protocol.AttachmentImageRef
 import com.dsh.core.protocol.ChangesDiffInfo
 import com.dsh.core.protocol.ChangesSummaryInfo
@@ -132,12 +137,8 @@ class DshRepository(
      * (их ведёт workspace/follow), модель, курсор истории `lastSeq`, а при пустом названии — локальное.
      * Простая замена строки обнуляла бы всё это при каждом обновлении списка.
      */
-    /** Кэш последних аргументов инструментов по `(hostId, sessionId, callId)` для fail-closed оценки риска. */
-    private val recentToolArgs = java.util.Collections.synchronizedMap(
-        object : LinkedHashMap<String, String>(64, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > 256
-        },
-    )
+    /** Кэш последних аргументов инструментов по `(SessionKey, callId)` для fail-closed оценки риска. */
+    private val recentToolArgs = BoundedLruCache<Pair<SessionKey, String>, String>(maxSize = 256)
 
     /** Кэш `workspacePath` по `(hostId, sessionId)` для привязки гранулярных правил к проекту. */
     private val sessionWorkspaces = java.util.concurrent.ConcurrentHashMap<String, String>()
@@ -145,9 +146,9 @@ class DshRepository(
     fun findToolArgs(hostId: String, sessionId: String?, callId: String?): String? {
         if (callId.isNullOrBlank()) return null
         if (!sessionId.isNullOrBlank()) {
-            recentToolArgs["$hostId\u0000$sessionId\u0000$callId"]?.let { return it }
+            recentToolArgs.get(SessionKey(hostId, sessionId) to callId)?.let { return it }
         }
-        return recentToolArgs["$hostId\u0000*\u0000$callId"]
+        return recentToolArgs.get(SessionKey(hostId, "*") to callId)
     }
 
     fun sessionProjectKey(hostId: String, sessionId: String?): String? {
@@ -157,13 +158,20 @@ class DshRepository(
 
     private fun recordToolArgs(message: ChatMessage) {
         if (message.role != MessageRole.TOOL) return
-        val parts = message.content.split('\u0002')
-        if (parts.size < 7 || parts[1] != "TOOL") return
-        val callId = parts[2]
-        val args = parts[6]
-        if (callId.isNotBlank() && args.isNotBlank()) {
-            recentToolArgs["${message.hostId}\u0000${message.sessionId}\u0000$callId"] = args
-            recentToolArgs["${message.hostId}\u0000*\u0000$callId"] = args
+        val sessionKey = SessionKey(message.hostId, message.sessionId)
+        val wildcardKey = SessionKey(message.hostId, "*")
+        for (block in message.resolvedBlocks()) {
+            when (block) {
+                is MessageBlock.ToolCall -> if (block.callId.isNotBlank() && block.arguments.isNotBlank()) {
+                    recentToolArgs.put(sessionKey to block.callId, block.arguments)
+                    recentToolArgs.put(wildcardKey to block.callId, block.arguments)
+                }
+                is MessageBlock.ToolResult -> if (block.callId.isNotBlank() && block.arguments.isNotBlank()) {
+                    recentToolArgs.put(sessionKey to block.callId, block.arguments)
+                    recentToolArgs.put(wildcardKey to block.callId, block.arguments)
+                }
+                else -> Unit
+            }
         }
     }
 
@@ -336,30 +344,38 @@ class DshRepository(
     fun getMessages(hostId: String, sessionId: String): Flow<List<ChatMessage>> =
         dao.getMessages(hostId, sessionId).map { entities ->
             // Старые версии сохраняли служебные вставки Host и дубли «своё сообщение + эхо Host».
-            val cleaned = entities.filterNot { it.role == "USER" && isInjectedContextMessage(it.contentJson.orEmpty()) }
+            val cleaned = entities.filterNot { entity ->
+                entity.role == "USER" &&
+                    isInjectedContextMessage(MessageBlocksCodec.visibleTextFromRaw(entity.contentJson, MessageRole.USER))
+            }
             var previous: MessageEntity? = null
             cleaned.filter { entity ->
                 val prev = previous
                 previous = entity
                 prev == null || !isLegacyEchoPair(prev, entity)
             }.map { entity ->
+                val role = runCatching { MessageRole.valueOf(entity.role ?: "USER") }.getOrDefault(MessageRole.USER)
+                val blocks = MessageBlocksCodec.decode(entity.contentJson, role)
+                val visible = MessageBlocksCodec.visibleText(blocks)
                 ChatMessage(
                     hostId = entity.hostId,
                     sessionId = entity.sessionId,
                     messageId = entity.messageId,
-                    role = runCatching { MessageRole.valueOf(entity.role ?: "USER") }.getOrDefault(MessageRole.USER),
-                    content = entity.contentJson ?: "",
+                    role = role,
+                    content = visible,
                     seq = entity.seq ?: 0L,
                     createdAt = entity.createdAt ?: System.currentTimeMillis(),
+                    blocks = blocks,
                 )
             }
         }
 
-    /** Первая строка последнего ответа агента по каждой сессии, без разметки Markdown. */
+    /** Первая строка последнего ответа агента по каждой сессии, без разметки Markdown и без рассуждений. */
     fun sessionPreviews(hostId: String): Flow<Map<String, String>> =
         dao.lastAssistantMessages(hostId).map { rows ->
             rows.mapNotNull { row ->
-                val line = row.content.orEmpty().lineSequence()
+                val visible = MessageBlocksCodec.visibleTextFromRaw(row.content, MessageRole.ASSISTANT)
+                val line = visible.lineSequence()
                     .map { it.replace(MARKDOWN_MARKS, "").replace(MARKDOWN_LINK, "$1").trim() }
                     .firstOrNull { it.isNotEmpty() && !it.startsWith("```") }
                 line?.let { row.sessionId to it.take(120) }
@@ -387,7 +403,7 @@ class DshRepository(
      * Это только кэш: история остаётся у Host и догружается прокруткой.
      */
     suspend fun pruneMessageCache() = kotlinx.coroutines.withContext(Dispatchers.IO) {
-        runCatching {
+        runSuspendCatching {
             dao.deleteOrphanMessages()
             dao.sessionsWithMoreMessagesThan(MESSAGE_KEEP).forEach { dao.trimSessionMessages(it.hostId, it.sessionId, MESSAGE_KEEP) }
         }
@@ -397,11 +413,28 @@ class DshRepository(
     suspend fun loadOlderMessages(hostId: String, sessionId: String): Boolean =
         (client.loadOlderHistory(hostId, sessionId) as? RemoteResult.Success)?.data ?: false
 
-    // ── Открытая сессия ───────────────────────────────────────────────────────
+    // ── Открытая сессия и посессионное состояние стримов/проекций ──────────────
 
-    // Selection and both stream buffers use one monitor; no cross-buffer lock ordering.
+    private class SessionTransientState {
+        val streamText = StringBuilder()
+        val streamReasoning = StringBuilder()
+        var todos: List<TodoEntryInfo> = emptyList()
+        var goal: GoalInfo? = null
+        var subagents: List<com.dsh.core.model.SubagentInfo> = emptyList()
+        var queuedMessages: List<QueuedMessageInfo> = emptyList()
+        var changesSeq: Long = 0L
+        var changes: ChangesSummaryInfo? = null
+        var deliverables: List<PresentedFileInfo> = emptyList()
+        var workflowRuns: List<WorkflowRunInfo> = emptyList()
+        var messageImages: Map<String, List<AttachmentImageRef>> = emptyMap()
+        var messageFeedback: Map<String, MessageFeedbackInfo> = emptyMap()
+    }
+
+    // Selection, per-session maps, and both stream buffers share one monitor; no cross-buffer lock ordering.
     private val viewedSessionLock = Any()
+    @Volatile private var viewedHostId: String? = null
     @Volatile private var viewedSessionId: String? = null
+    private val transientBySession = LinkedHashMap<SessionKey, SessionTransientState>(32, 0.75f, true)
 
     /** Текст ответа, который печатается сейчас (база при переподключении + живые фрагменты). */
     private val streamingText = StreamingTextBuffer(scope, viewedSessionLock)
@@ -454,24 +487,94 @@ class DshRepository(
         scope.launch(Dispatchers.IO) { refreshMessageFeedback(hostId, sessionId) }
     }
 
-    /** Пользователь смотрит [sessionId] (null — ни одну): состояние прошлой сессии сбрасывается. */
-    fun markSessionViewed(sessionId: String?) = synchronized(viewedSessionLock) {
-        if (sessionId != viewedSessionId) {
-            streamingText.clear()
-            streamingReasoning.clear()
-            _todosFlow.value = emptyList()
-            _goalFlow.value = null
-            _subagentsFlow.value = emptyList()
-            _deliverablesFlow.value = emptyList()
-            _changesFlow.value = null
-            changesSeq = 0L
-            _queuedMessagesFlow.value = emptyList()
-            _messageFeedbackFlow.value = emptyMap()
-            _messageImagesFlow.value = emptyMap()
-            _workflowRunsFlow.value = emptyMap()
-        }
+    /** Пользователь смотрит сессию [sessionId] (совместимость без hostId). */
+    fun markSessionViewed(sessionId: String?) = markSessionViewedInternal(hostId = null, sessionId = sessionId)
+
+    /** Пользователь смотрит сессию ([hostId], [sessionId]): мгновенно восстанавливает накопленные стримы и проекции. */
+    fun markSessionViewed(hostId: String, sessionId: String?) =
+        markSessionViewedInternal(hostId = hostId, sessionId = sessionId)
+
+    private fun markSessionViewedInternal(hostId: String?, sessionId: String?) = synchronized(viewedSessionLock) {
+        val changed = hostId != viewedHostId || sessionId != viewedSessionId
+        viewedHostId = hostId
         viewedSessionId = sessionId
+        if (changed) {
+            val restored = resolveTransientStateLocked(hostId, sessionId)
+            if (restored != null && sessionId != null) {
+                streamingText.restore(restored.streamText.toString())
+                streamingReasoning.restore(restored.streamReasoning.toString())
+                _todosFlow.value = restored.todos
+                _goalFlow.value = restored.goal
+                _subagentsFlow.value = restored.subagents
+                _deliverablesFlow.value = restored.deliverables
+                _changesFlow.value = restored.changes
+                changesSeq = restored.changesSeq
+                _queuedMessagesFlow.value = restored.queuedMessages
+                _messageFeedbackFlow.value = restored.messageFeedback
+                _messageImagesFlow.value = restored.messageImages
+                _workflowRunsFlow.value = if (restored.workflowRuns.isEmpty()) emptyMap() else mapOf(sessionId to restored.workflowRuns)
+            } else {
+                streamingText.clear()
+                streamingReasoning.clear()
+                _todosFlow.value = emptyList()
+                _goalFlow.value = null
+                _subagentsFlow.value = emptyList()
+                _deliverablesFlow.value = emptyList()
+                _changesFlow.value = null
+                changesSeq = 0L
+                _queuedMessagesFlow.value = emptyList()
+                _messageFeedbackFlow.value = emptyMap()
+                _messageImagesFlow.value = emptyMap()
+                _workflowRunsFlow.value = emptyMap()
+            }
+        }
         if (sessionId != null) unreadSessionIdsFlow.update { it - sessionId }
+    }
+
+    private fun resolveTransientStateLocked(hostId: String?, sessionId: String?): SessionTransientState? {
+        if (sessionId == null) return null
+        if (hostId != null) return transientBySession[SessionKey(hostId, sessionId)]
+        var matched: SessionTransientState? = null
+        for ((key, state) in transientBySession) {
+            if (key.sessionId == sessionId) matched = state
+        }
+        return matched
+    }
+
+    private fun stateForLocked(key: SessionKey): SessionTransientState {
+        transientBySession[key]?.let { return it }
+        val created = SessionTransientState()
+        transientBySession[key] = created
+        trimTransientStatesLocked()
+        return created
+    }
+
+    private fun trimTransientStatesLocked() {
+        if (transientBySession.size <= MAX_SESSION_TRANSIENT_STATES) return
+        val running = runningSessionIdsFlow.value
+        val it = transientBySession.entries.iterator()
+        while (transientBySession.size > MAX_SESSION_TRANSIENT_STATES && it.hasNext()) {
+            val (key, _) = it.next()
+            val isViewed = matchesViewedLocked(key.hostId, key.sessionId)
+            val isRunning = key.sessionId in running
+            if (!isViewed && !isRunning) {
+                it.remove()
+            }
+        }
+    }
+
+    private fun matchesViewedLocked(hostId: String, sessionId: String): Boolean {
+        if (viewedSessionId != sessionId) return false
+        val expectedHost = viewedHostId
+        return expectedHost == null || expectedHost == hostId
+    }
+
+    private fun appendBounded(sb: StringBuilder, delta: String, baseline: Boolean) {
+        if (baseline) sb.setLength(0)
+        sb.append(delta)
+        if (sb.length > MAX_STREAM_BUFFER_CHARS) {
+            sb.delete(0, sb.length - MAX_STREAM_BUFFER_CHARS)
+        }
     }
 
     /**
@@ -499,7 +602,9 @@ class DshRepository(
 
     /** Построчное сравнение файла [index] из последних изменений (`changes.diff`). */
     suspend fun loadChangeDiff(hostId: String, sessionId: String, index: Int): ChangesDiffInfo? {
-        val seq = changesSeq.takeIf { it > 0L } ?: return null
+        val seq = synchronized(viewedSessionLock) {
+            transientBySession[SessionKey(hostId, sessionId)]?.changesSeq ?: changesSeq
+        }.takeIf { it > 0L } ?: return null
         return (client.fetchChangesDiff(hostId, sessionId, seq, index) as? RemoteResult.Success)?.data
     }
 
@@ -575,7 +680,12 @@ class DshRepository(
 
     suspend fun refreshMessageFeedback(hostId: String, sessionId: String) {
         val feedback = listMessageFeedback(hostId, sessionId)
-        forViewedSession(sessionId) { _messageFeedbackFlow.value = feedback }
+        synchronized(viewedSessionLock) {
+            stateForLocked(SessionKey(hostId, sessionId)).messageFeedback = feedback
+            if (matchesViewedLocked(hostId, sessionId)) {
+                _messageFeedbackFlow.value = feedback
+            }
+        }
     }
 
     private suspend fun listMessageFeedback(hostId: String, sessionId: String): Map<String, MessageFeedbackInfo> {
@@ -613,7 +723,7 @@ class DshRepository(
         scope.launch(Dispatchers.IO) { keepSubscribed { client.watchAccount(hostId).collect(account::onAccountView) } }
         scope.launch(Dispatchers.IO) { keepSubscribed { client.forwardedWaterfalls(hostId).collect { approvals.onWaterfall(hostId, it) } } }
         scope.launch(Dispatchers.IO) { keepSubscribed { client.forwardedEventPayloads(hostId).collect(plugins::onEventPayload) } }
-        scope.launch(Dispatchers.IO) { keepSubscribed { client.sessionControl(hostId).collect(::onControlFrame) } }
+        scope.launch(Dispatchers.IO) { keepSubscribed { client.sessionControl(hostId).collect { onControlFrame(hostId, it) } } }
         scope.launch(Dispatchers.IO) {
             keepSubscribed { client.workspaceFollow(hostId).collect { frame ->
                 val root = runCatching { hostJson.parseHostJson(frame) as? JsonObject }.getOrNull()
@@ -646,52 +756,110 @@ class DshRepository(
                     else states + (key to event.state)
                 }
                 runningSessionIdsFlow.update { it - event.sessionId }
+                synchronized(viewedSessionLock) {
+                    transientBySession[key]?.let {
+                        it.streamText.setLength(0)
+                        it.streamReasoning.setLength(0)
+                    }
+                    if (matchesViewedLocked(hostId, event.sessionId)) clearStreaming()
+                }
             }
             is RemoteEvent.SessionRunning -> {
-                if (event.seq > 0 && (runStatesFlow.value[SessionKey(hostId, event.sessionId)]?.seq ?: -1) > event.seq) return
+                val key = SessionKey(hostId, event.sessionId)
+                if (event.seq > 0 && (runStatesFlow.value[key]?.seq ?: -1) > event.seq) return
                 if (event.running && event.seq > 0) {
-                    val key = SessionKey(hostId, event.sessionId)
                     runStatesFlow.update { states ->
                         if ((states[key]?.seq ?: -1) >= event.seq) states else states + (key to com.dsh.core.model.RunState(com.dsh.core.model.RunStatus.RUNNING, event.seq, event.at))
                     }
                 }
                 runningSessionIdsFlow.update { if (event.running) it + event.sessionId else it - event.sessionId }
                 if (!event.running) {
-                    if (!forViewedSession(event.sessionId) { clearStreaming() }) {
+                    val wasViewed = synchronized(viewedSessionLock) {
+                        transientBySession[key]?.let {
+                            it.streamText.setLength(0)
+                            it.streamReasoning.setLength(0)
+                        }
+                        if (matchesViewedLocked(hostId, event.sessionId)) {
+                            clearStreaming()
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    if (!wasViewed) {
                         unreadSessionIdsFlow.update { it + event.sessionId }
                     }
                 }
             }
             is RemoteEvent.MessageDelta -> {
                 runningSessionIdsFlow.update { it + event.sessionId }
-                forViewedSession(event.sessionId) { streamingText.append(event.delta, event.baseline) }
-            }
-            is RemoteEvent.ReasoningDelta -> {
-                runningSessionIdsFlow.update { it + event.sessionId }
-                forViewedSession(event.sessionId) { streamingReasoning.append(event.delta, event.baseline) }
-            }
-            is RemoteEvent.WorkflowRunUpdated -> forViewedSession(event.sessionId) {
-                _workflowRunsFlow.update { all ->
-                    val runs = all[event.sessionId].orEmpty().toMutableList()
-                    val index = runs.indexOfFirst { it.runId == event.run.runId }
-                    if (index >= 0) runs[index] = event.run else runs += event.run
-                    all + (event.sessionId to runs)
-                }
-            }
-            is RemoteEvent.UserImages -> forViewedSession(event.sessionId) {
-                _messageImagesFlow.update { it + (event.messageId to event.images) }
-            }
-            is RemoteEvent.ChangesAnnounced -> forViewedSession(event.sessionId) {
-                changesSeq = event.seq
-                scope.launch(Dispatchers.IO) {
-                    val summary = (client.fetchChangesSummary(hostId, event.sessionId, event.seq) as? RemoteResult.Success)?.data
-                    if (summary != null) forViewedSession(event.sessionId) {
-                        if (changesSeq == event.seq) _changesFlow.value = summary
+                synchronized(viewedSessionLock) {
+                    val state = stateForLocked(SessionKey(hostId, event.sessionId))
+                    appendBounded(state.streamText, event.delta, event.baseline)
+                    if (matchesViewedLocked(hostId, event.sessionId)) {
+                        streamingText.append(event.delta, event.baseline)
                     }
                 }
             }
-            is RemoteEvent.DeliverablesPresented -> forViewedSession(event.sessionId) {
-                _deliverablesFlow.update { (it + event.files).distinctBy { file -> file.path } }
+            is RemoteEvent.ReasoningDelta -> {
+                runningSessionIdsFlow.update { it + event.sessionId }
+                synchronized(viewedSessionLock) {
+                    val state = stateForLocked(SessionKey(hostId, event.sessionId))
+                    appendBounded(state.streamReasoning, event.delta, event.baseline)
+                    if (matchesViewedLocked(hostId, event.sessionId)) {
+                        streamingReasoning.append(event.delta, event.baseline)
+                    }
+                }
+            }
+            is RemoteEvent.WorkflowRunUpdated -> synchronized(viewedSessionLock) {
+                val state = stateForLocked(SessionKey(hostId, event.sessionId))
+                val runs = state.workflowRuns.toMutableList()
+                val index = runs.indexOfFirst { it.runId == event.run.runId }
+                if (index >= 0) runs[index] = event.run else runs += event.run
+                state.workflowRuns = runs
+                if (matchesViewedLocked(hostId, event.sessionId)) {
+                    _workflowRunsFlow.update { all -> all + (event.sessionId to runs) }
+                }
+            }
+            is RemoteEvent.UserImages -> synchronized(viewedSessionLock) {
+                val state = stateForLocked(SessionKey(hostId, event.sessionId))
+                val updated = state.messageImages + (event.messageId to event.images)
+                state.messageImages = updated
+                if (matchesViewedLocked(hostId, event.sessionId)) {
+                    _messageImagesFlow.value = updated
+                }
+            }
+            is RemoteEvent.ChangesAnnounced -> {
+                val key = SessionKey(hostId, event.sessionId)
+                synchronized(viewedSessionLock) {
+                    stateForLocked(key).changesSeq = event.seq
+                    if (matchesViewedLocked(hostId, event.sessionId)) {
+                        changesSeq = event.seq
+                    }
+                }
+                scope.launch(Dispatchers.IO) {
+                    val summary = (client.fetchChangesSummary(hostId, event.sessionId, event.seq) as? RemoteResult.Success)?.data
+                    if (summary != null) {
+                        synchronized(viewedSessionLock) {
+                            val state = stateForLocked(key)
+                            if (state.changesSeq == event.seq) {
+                                state.changes = summary
+                                if (matchesViewedLocked(hostId, event.sessionId)) {
+                                    changesSeq = event.seq
+                                    _changesFlow.value = summary
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            is RemoteEvent.DeliverablesPresented -> synchronized(viewedSessionLock) {
+                val state = stateForLocked(SessionKey(hostId, event.sessionId))
+                val merged = (state.deliverables + event.files).distinctBy { file -> file.path }
+                state.deliverables = merged
+                if (matchesViewedLocked(hostId, event.sessionId)) {
+                    _deliverablesFlow.value = merged
+                }
             }
             is RemoteEvent.HistoryBatch -> {
                 if (event.messages.isNotEmpty()) {
@@ -718,7 +886,14 @@ class DshRepository(
                 val message = event.message
                 recordToolArgs(message)
                 if (message.role == MessageRole.ASSISTANT) {
-                    forViewedSession(message.sessionId) { clearStreaming() }
+                    val key = SessionKey(message.hostId, message.sessionId)
+                    synchronized(viewedSessionLock) {
+                        transientBySession[key]?.let {
+                            it.streamText.setLength(0)
+                            it.streamReasoning.setLength(0)
+                        }
+                        if (matchesViewedLocked(message.hostId, message.sessionId)) clearStreaming()
+                    }
                 }
                 _doneMessages.tryEmit(message)
                 dao.touchSession(message.hostId, message.sessionId, System.currentTimeMillis())
@@ -756,19 +931,30 @@ class DshRepository(
         }
     }
 
-    /** Кадр `session/control`: модели всех сессий и проекции открытой. */
-    private fun onControlFrame(text: String) {
+    /** Кадр `session/control`: модели и проекции всех сессий (`Map<SessionKey, ...>`). */
+    private fun onControlFrame(hostId: String, text: String) {
         val root = runCatching { hostJson.parseHostJson(text) as? JsonObject }.getOrNull() ?: return
         when (root.str("type")) {
             "baseline" -> {
                 val projections = (root["value"] as? JsonObject)?.get("projections") as? JsonObject ?: return
                 _sessionModelFlow.value = projections.mapNotNull { (sessionId, projection) ->
                     val values = (projection as? JsonObject)?.get("values") as? JsonObject
-                    forViewedSession(sessionId) {
-                        _todosFlow.value = parseTodos(values?.get("todos"))
-                        _goalFlow.value = parseGoal(values?.get("goal"))
-                        _subagentsFlow.value = parseSubagents(values?.get("subagentCatalog"))
-                        _queuedMessagesFlow.value = parseQueue(values?.get("inbox"))
+                    val todos = parseTodos(values?.get("todos"))
+                    val goal = parseGoal(values?.get("goal"))
+                    val subagents = parseSubagents(values?.get("subagentCatalog"))
+                    val queue = parseQueue(values?.get("inbox"))
+                    synchronized(viewedSessionLock) {
+                        val state = stateForLocked(SessionKey(hostId, sessionId))
+                        state.todos = todos
+                        state.goal = goal
+                        state.subagents = subagents
+                        state.queuedMessages = queue
+                        if (matchesViewedLocked(hostId, sessionId)) {
+                            _todosFlow.value = todos
+                            _goalFlow.value = goal
+                            _subagentsFlow.value = subagents
+                            _queuedMessagesFlow.value = queue
+                        }
                     }
                     parseSelectedModel(values?.get("modelSelection"))?.let { sessionId to it }
                 }.toMap()
@@ -780,23 +966,38 @@ class DshRepository(
                     "modelSelection" -> parseSelectedModel(value)?.let { model ->
                         _sessionModelFlow.update { it + (sessionId to model) }
                     }
-                    "todos" -> forViewedSession(sessionId) { _todosFlow.value = parseTodos(value) }
-                    "goal" -> forViewedSession(sessionId) { _goalFlow.value = parseGoal(value) }
-                    "subagentCatalog" -> forViewedSession(sessionId) { _subagentsFlow.value = parseSubagents(value) }
-                    "inbox" -> forViewedSession(sessionId) { _queuedMessagesFlow.value = parseQueue(value) }
+                    "todos" -> {
+                        val parsed = parseTodos(value)
+                        synchronized(viewedSessionLock) {
+                            stateForLocked(SessionKey(hostId, sessionId)).todos = parsed
+                            if (matchesViewedLocked(hostId, sessionId)) _todosFlow.value = parsed
+                        }
+                    }
+                    "goal" -> {
+                        val parsed = parseGoal(value)
+                        synchronized(viewedSessionLock) {
+                            stateForLocked(SessionKey(hostId, sessionId)).goal = parsed
+                            if (matchesViewedLocked(hostId, sessionId)) _goalFlow.value = parsed
+                        }
+                    }
+                    "subagentCatalog" -> {
+                        val parsed = parseSubagents(value)
+                        synchronized(viewedSessionLock) {
+                            stateForLocked(SessionKey(hostId, sessionId)).subagents = parsed
+                            if (matchesViewedLocked(hostId, sessionId)) _subagentsFlow.value = parsed
+                        }
+                    }
+                    "inbox" -> {
+                        val parsed = parseQueue(value)
+                        synchronized(viewedSessionLock) {
+                            stateForLocked(SessionKey(hostId, sessionId)).queuedMessages = parsed
+                            if (matchesViewedLocked(hostId, sessionId)) _queuedMessagesFlow.value = parsed
+                        }
+                    }
                 }
             }
         }
     }
-
-    /** Select/check and stream mutation share one owner, including after suspending event delivery. */
-    private inline fun forViewedSession(sessionId: String, action: () -> Unit): Boolean =
-        synchronized(viewedSessionLock) {
-            if (sessionId != viewedSessionId) false else {
-                action()
-                true
-            }
-        }
 
     private fun clearStreaming() {
         streamingText.clear()
@@ -804,6 +1005,8 @@ class DshRepository(
     }
 
     private companion object {
+        const val MAX_SESSION_TRANSIENT_STATES = 32
+        const val MAX_STREAM_BUFFER_CHARS = 256 * 1024
         val MARKDOWN_MARKS = Regex("[*_`#>]+")
         // Адрес со сбалансированными скобками (`[f](f.py#print("hi"))`) — как в чате; иначе в превью оставалась «)».
         val MARKDOWN_LINK = Regex("\\[([^\\]]*)]\\((?:[^()]|\\([^()]*\\))*\\)")
@@ -856,22 +1059,17 @@ private fun SessionInfo.toEntity(archived: Boolean = this.archived, pinned: Bool
  * с id Host — это два настоящих сообщения (пользователь намеренно повторил «continue»), они остаются (DSH-09).
  */
 internal fun isLegacyEchoPair(prev: MessageEntity, next: MessageEntity): Boolean =
-    prev.role == "USER" && next.role == "USER" && prev.contentJson == next.contentJson &&
+    prev.role == "USER" && next.role == "USER" &&
+        MessageBlocksCodec.visibleTextFromRaw(prev.contentJson, MessageRole.USER) ==
+        MessageBlocksCodec.visibleTextFromRaw(next.contentJson, MessageRole.USER) &&
         kotlin.math.abs((next.createdAt ?: 0L) - (prev.createdAt ?: 0L)) < 1_500 &&
         (isLocalMessageId(prev.messageId) || isLocalMessageId(next.messageId))
 
 private fun isLocalMessageId(id: String): Boolean = id.startsWith("msg_") || id.startsWith("local_")
 
 /** Вывод инструмента в кэше — не больше [MAX_TOOL_BODY] символов (G-17): чат показывает его в листе, целиком он у Host. */
-internal const val MAX_TOOL_BODY = 64 * 1024
+internal const val MAX_TOOL_BODY = MessageBlocksCodec.MAX_TOOL_OUTPUT_CHARS
 
-/** Текст сообщения для кэша: у вызова инструмента (`\u0002TOOL\u0002id\u0002имя\u0002статус\u0002вывод\u0002аргументы`) обрезается вывод. */
-internal fun storedContent(message: ChatMessage): String {
-    val content = message.content
-    if (message.role != MessageRole.TOOL || content.length <= MAX_TOOL_BODY) return content
-    val parts = content.split('\u0002').toMutableList()
-    if (parts.size > 5 && parts[5].length > MAX_TOOL_BODY) {
-        parts[5] = parts[5].take(MAX_TOOL_BODY) + "\n… " + Tr.t("output truncated", "вывод обрезан")
-    }
-    return parts.joinToString("\u0002")
-}
+/** Содержимое сообщения для кэша Room: типизированный JSON [MessageBlock] строго `< 512 КБ`. */
+internal fun storedContent(message: ChatMessage): String =
+    MessageBlocksCodec.encode(message.resolvedBlocks())

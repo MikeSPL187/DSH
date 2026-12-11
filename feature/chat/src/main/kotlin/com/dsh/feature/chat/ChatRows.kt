@@ -2,7 +2,11 @@ package com.dsh.feature.chat
 
 import com.dsh.core.protocol.parseHostJson
 import com.dsh.core.model.ChatMessage
+import com.dsh.core.model.MessageBlock
 import com.dsh.core.model.MessageRole
+import com.dsh.core.model.resolvedBlocks
+import com.dsh.core.model.thinkingText
+import com.dsh.core.model.visibleText
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -29,8 +33,8 @@ internal sealed interface ChatRow {
 /**
  * Лента чата по ходам. Ход — сообщение пользователя и следующие за ним сообщения агента
  * и инструментов. После вопроса идёт ход работы (инструменты, рассуждения, промежуточные ответы),
- * затем итоговый ответ — последнее сообщение ассистента с содержимым. Рассуждение итогового ответа
- * (до `\u0001`) уходит в ход работы.
+ * затем итоговый ответ — последнее сообщение ассистента с содержимым. Блоки рассуждений
+ * ([MessageBlock.Thinking]) итогового ответа уходят в ход работы.
  *
  * Промежуточный текст и рассуждения не завершают активный запрос. Ход закрыт,
  * если после него есть следующий вопрос либо агент уже не работает и есть ответ
@@ -45,21 +49,36 @@ internal fun buildChatRows(messages: List<ChatMessage>, isThinking: Boolean): Li
         val workAt = rows.size
         val process = mutableListOf<ChatMessage>()
         var finalAnswer: ChatMessage? = null
-        val finalIndex = turn.indexOfLast { it.role == MessageRole.ASSISTANT && it.content.isNotBlank() }
+        val finalIndex = turn.indexOfLast {
+            it.role == MessageRole.ASSISTANT && (it.visibleText().isNotBlank() || it.thinkingText().isNotBlank())
+        }
         turn.forEachIndexed { index, message ->
             when {
                 message.role == MessageRole.TOOL -> process.add(message)
                 message.role == MessageRole.ASSISTANT && index == finalIndex -> {
-                    val sep = message.content.indexOf('\u0001')
-                    if (sep < 0) {
-                        finalAnswer = message
-                    } else {
-                        val reasoning = message.content.substring(0, sep)
-                        val answer = message.content.substring(sep + 1)
-                        if (reasoning.isNotBlank()) {
-                            process.add(message.copy(messageId = message.messageId + REASONING_SUFFIX, content = reasoning + '\u0001'))
+                    val blocks = message.resolvedBlocks()
+                    val reasoning = message.thinkingText()
+                    val answer = message.visibleText()
+                    val nonThinking = blocks.filterNot { it is MessageBlock.Thinking }
+                    if (reasoning.isBlank()) {
+                        if (answer.isNotBlank()) {
+                            finalAnswer = message.copy(content = answer, blocks = nonThinking)
                         }
-                        if (answer.isNotBlank()) finalAnswer = message.copy(messageId = message.messageId + ANSWER_SUFFIX, content = answer)
+                    } else {
+                        process.add(
+                            message.copy(
+                                messageId = message.messageId + REASONING_SUFFIX,
+                                content = "",
+                                blocks = listOf(MessageBlock.Thinking(reasoning)),
+                            ),
+                        )
+                        if (answer.isNotBlank()) {
+                            finalAnswer = message.copy(
+                                messageId = message.messageId + ANSWER_SUFFIX,
+                                content = answer,
+                                blocks = nonThinking,
+                            )
+                        }
                     }
                 }
                 message.role == MessageRole.ASSISTANT -> process.add(message)
@@ -89,7 +108,7 @@ internal fun buildChatRows(messages: List<ChatMessage>, isThinking: Boolean): Li
         while (end < messages.size && messages[end].role != MessageRole.USER) end++
         val turn = messages.subList(index + 1, end)
         val running = turn.any { parseTool(it)?.status == "running" }
-        val answered = turn.any { it.role == MessageRole.ASSISTANT && it.content.substringAfter('\u0001').isNotBlank() }
+        val answered = turn.any { it.role == MessageRole.ASSISTANT && it.visibleText().isNotBlank() }
         val closed = user != null && (end < messages.size || (!isThinking && (answered || !running)))
         appendTurn(user, turn, closed)
         index = end

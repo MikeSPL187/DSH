@@ -2,6 +2,7 @@ package com.dsh.feature.chat
 
 import com.dsh.core.model.ChatMessage
 import com.dsh.core.model.MessageRole
+import com.dsh.core.model.visibleText
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -20,7 +21,7 @@ object SessionTranscript {
     data class Counts(val messages: Int, val steps: Int)
 
     fun counts(messages: List<ChatMessage>): Counts = Counts(
-        messages.count { (it.role == MessageRole.USER || it.role == MessageRole.ASSISTANT) && it.content.isNotBlank() },
+        messages.count { (it.role == MessageRole.USER || it.role == MessageRole.ASSISTANT) && it.visibleText().isNotBlank() },
         messages.count { it.role == MessageRole.TOOL && parseTool(it) != null },
     )
 
@@ -31,7 +32,7 @@ object SessionTranscript {
         for (m in messages.sortedWith(compareBy<ChatMessage> { it.seq }.thenBy { it.createdAt })) {
             when (m.role) {
                 MessageRole.USER, MessageRole.ASSISTANT -> {
-                    val text = m.content.trim().takeIf { it.isNotEmpty() } ?: continue
+                    val text = m.visibleText().trim().takeIf { it.isNotEmpty() } ?: continue
                     append('\n')
                     quoting = false
                     append("**").append(if (m.role == MessageRole.USER) labels.you else labels.agent).append(":** ")

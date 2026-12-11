@@ -312,8 +312,16 @@ object AutomationRunner {
             return@withContext Outcome(false, settled.message ?: app.getString(R.string.au_run_failed), sid, false)
         }
         val messages = withTimeoutOrNull(10_000) { repo.getMessages(LOCAL_HOST, sid).first { list -> list.any { it.role == MessageRole.ASSISTANT } } }.orEmpty()
-        val answer = messages.lastOrNull { it.role == MessageRole.ASSISTANT }?.content.orEmpty().substringAfterLast('\u0001')
-        val changed = messages.any { m -> m.role == MessageRole.TOOL && Regex("\u0002(?:write|edit|apply_patch|patch|create)[^\u0002]*\u0002ok", RegexOption.IGNORE_CASE).containsMatchIn(m.content) }
+        val answer = messages.lastOrNull { it.role == MessageRole.ASSISTANT }
+            ?.let { com.dsh.core.model.MessageBlocksCodec.visibleText(it.blocks.ifEmpty { com.dsh.core.model.MessageBlocksCodec.decode(it.content, it.role) }) }
+            .orEmpty()
+        val changed = messages.any { m ->
+            if (m.role != MessageRole.TOOL) return@any false
+            val blocks = m.blocks.ifEmpty { com.dsh.core.model.MessageBlocksCodec.decode(m.content, m.role) }
+            blocks.filterIsInstance<com.dsh.core.model.MessageBlock.ToolResult>().any { tr ->
+                !tr.isError && WRITE_TOOL_NAME.containsMatchIn(tr.name)
+            }
+        }
         val summary = answer.lineSequence().map { it.trim().trimStart('#', '-', '*', ' ') }.firstOrNull { it.isNotBlank() }?.take(140)
         when {
             !done -> Outcome(false, app.getString(R.string.au_run_timeout), sid, changed)
@@ -322,6 +330,8 @@ object AutomationRunner {
             else -> Outcome(true, summary, sid, changed)
         }
     }
+
+    private val WRITE_TOOL_NAME = Regex("(?:write|edit|apply_patch|patch|create)", RegexOption.IGNORE_CASE)
 
     /** Пресет прав Host: «только читать» или «править в рабочей папке». */
     private fun presetFor(perm: String): String {

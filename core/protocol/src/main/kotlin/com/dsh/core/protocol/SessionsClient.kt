@@ -3,6 +3,7 @@ package com.dsh.core.protocol
 import com.dsh.core.model.BoundedLruCache
 import com.dsh.core.model.ChatMessage
 import com.dsh.core.model.ComposerStats
+import com.dsh.core.model.MessageBlock
 import com.dsh.core.model.MessageRole
 import com.dsh.core.model.RunState
 import com.dsh.core.model.RunStatus
@@ -656,8 +657,9 @@ internal class SessionsClient(private val conn: HostConnection) : SessionsApi {
         content: String,
         at: Long = System.currentTimeMillis(),
         batchSink: MutableList<ChatMessage>? = null,
+        blocks: List<MessageBlock> = emptyList(),
     ) {
-        if (content.isBlank()) return
+        if (content.isBlank() && blocks.isEmpty()) return
         val message = ChatMessage(
             hostId = hostId,
             sessionId = sessionId,
@@ -666,6 +668,7 @@ internal class SessionsClient(private val conn: HostConnection) : SessionsApi {
             content = content,
             seq = seq,
             createdAt = at,
+            blocks = blocks,
         )
         if (batchSink != null) {
             batchSink.add(message)
@@ -761,8 +764,8 @@ internal class SessionsClient(private val conn: HostConnection) : SessionsApi {
         val at = event.optLong("time") ?: System.currentTimeMillis()
         val sessionKey = SessionKey(hostId, sessionId)
 
-        fun emitMsg(messageId: String, role: MessageRole, content: String) {
-            emitDurableMessage(sessionId, hostId, seq, messageId, role, content, at, batchSink)
+        fun emitMsg(messageId: String, role: MessageRole, content: String, blocks: List<MessageBlock> = emptyList()) {
+            emitDurableMessage(sessionId, hostId, seq, messageId, role, content, at, batchSink, blocks)
         }
 
         val usageKey = "$sessionId/${data["turn"]}/${data["step"]}"
@@ -787,7 +790,8 @@ internal class SessionsClient(private val conn: HostConnection) : SessionsApi {
                     if (obj.optString("type") == "text") obj.optString("text") else null
                 }?.joinToString("").orEmpty()
                 val userMessageId = "user_$seq"
-                emitMsg(userMessageId, MessageRole.USER, body)
+                val userBlocks = if (body.isNotBlank()) listOf(MessageBlock.Text(body)) else emptyList()
+                emitMsg(userMessageId, MessageRole.USER, body, userBlocks)
                 val imageRefs = blocks?.mapNotNull { part ->
                     val obj = part as? JsonObject ?: return@mapNotNull null
                     if (obj.optString("type") != "image") return@mapNotNull null
@@ -846,7 +850,7 @@ internal class SessionsClient(private val conn: HostConnection) : SessionsApi {
                 )
                 if (!message.isNullOrBlank()) {
                     val full = "⚠️ ${friendlyRunError(code, message)}"
-                    emitMsg("error_turn_$seq", MessageRole.ASSISTANT, full)
+                    emitMsg("error_turn_$seq", MessageRole.ASSISTANT, full, listOf(MessageBlock.Text(full)))
                 }
             }
 
@@ -864,13 +868,12 @@ internal class SessionsClient(private val conn: HostConnection) : SessionsApi {
                     val obj = part as? JsonObject ?: return@mapNotNull null
                     if (obj.optString("type") == "text") obj.optString("text") else null
                 }?.joinToString("").orEmpty()
-                val content = when {
-                    reasoning.isBlank() -> answer
-                    answer.isBlank() -> reasoning + "\u0001"
-                    else -> reasoning + "\u0001" + answer
+                val typedBlocks = buildList {
+                    if (reasoning.isNotBlank()) add(MessageBlock.Thinking(reasoning))
+                    if (answer.isNotBlank()) add(MessageBlock.Text(answer))
                 }
                 val assistantId = message.optString("id") ?: "assistant_$seq"
-                emitMsg(assistantId, MessageRole.ASSISTANT, content)
+                emitMsg(assistantId, MessageRole.ASSISTANT, answer, typedBlocks)
             }
 
             "tool/call" -> {
@@ -881,7 +884,15 @@ internal class SessionsClient(private val conn: HostConnection) : SessionsApi {
                 emitMsg(
                     "tool_$callId",
                     MessageRole.TOOL,
-                    "\u0002TOOL\u0002$callId\u0002$name\u0002running\u0002$args\u0002$args",
+                    "",
+                    listOf(
+                        MessageBlock.ToolCall(
+                            callId = callId,
+                            name = name,
+                            arguments = args,
+                            status = "running",
+                        ),
+                    ),
                 )
             }
 
@@ -919,7 +930,17 @@ internal class SessionsClient(private val conn: HostConnection) : SessionsApi {
                 emitMsg(
                     "tool_$callId",
                     MessageRole.TOOL,
-                    "\u0002TOOL\u0002$callId\u0002$name\u0002${if (failed) "error" else "ok"}\u0002$body\u0002${meta?.args.orEmpty()}",
+                    "",
+                    listOf(
+                        MessageBlock.ToolResult(
+                            callId = callId,
+                            name = name,
+                            output = body,
+                            isError = failed,
+                            arguments = meta?.args.orEmpty(),
+                            status = if (failed) "error" else "ok",
+                        ),
+                    ),
                 )
             }
         }

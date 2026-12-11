@@ -192,7 +192,9 @@ fun MainAppHost(
     val liveSessionIds by dshRepository.liveSessionIdsFlow.collectAsState()
     val runningSessionIds by dshRepository.runningSessionIdsFlow.collectAsState()
     val unreadSessionIds by dshRepository.unreadSessionIdsFlow.collectAsState()
-    LaunchedEffect(ui.selectedSessionId) { dshRepository.markSessionViewed(ui.selectedSessionId) }
+    LaunchedEffect(ui.activeHostId, ui.selectedSessionId) {
+        dshRepository.markSessionViewed(ui.activeHostId, ui.selectedSessionId)
+    }
 
     LaunchedEffect(sessions, liveSessionIds) {
         val journal = (context.applicationContext as DshApplication).chatRunJournal
@@ -665,9 +667,19 @@ fun MainAppHost(
         val callArgs = remember(waterfall.hostId, waterfall.agentId, callId, waterfall.request, if (sameSession) messages else emptyList()) {
             toolArgsText(waterfall.request["args"] ?: waterfall.request["arguments"])
                 ?: dshRepository.findToolArgs(waterfall.hostId, waterfall.agentId, callId)
-                ?: if (!sameSession || callId.isNullOrBlank()) null else messages.lastOrNull { m ->
-                    m.role == com.dsh.core.model.MessageRole.TOOL && m.content.split(2.toChar()).getOrNull(2) == callId
-                }?.content?.split(2.toChar())?.getOrNull(6)
+                ?: if (!sameSession || callId.isNullOrBlank()) null else messages.asReversed().firstNotNullOfOrNull { m ->
+                    if (m.role != com.dsh.core.model.MessageRole.TOOL) return@firstNotNullOfOrNull null
+                    val blocks = m.blocks.ifEmpty { com.dsh.core.model.MessageBlocksCodec.decode(m.content, m.role) }
+                    blocks.firstNotNullOfOrNull { block ->
+                        when (block) {
+                            is com.dsh.core.model.MessageBlock.ToolCall ->
+                                block.arguments.takeIf { block.callId == callId && it.isNotBlank() }
+                            is com.dsh.core.model.MessageBlock.ToolResult ->
+                                block.arguments.takeIf { block.callId == callId && it.isNotBlank() }
+                            else -> null
+                        }
+                    }
+                }
         }
         val local = waterfall.hostId == com.dsh.core.model.HostDescriptor.Local().id
         val workspacePath = sessions.find { it.hostId == waterfall.hostId && it.sessionId == waterfall.agentId }?.workspacePath

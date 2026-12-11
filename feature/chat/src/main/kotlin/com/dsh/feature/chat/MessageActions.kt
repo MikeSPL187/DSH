@@ -4,6 +4,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.res.stringResource
 import com.dsh.core.model.ChatMessage
 import com.dsh.core.model.MessageRole
+import com.dsh.core.model.visibleText
 
 
 /**
@@ -27,9 +28,10 @@ fun androidx.compose.foundation.layout.ColumnScope.MessageActionsBody(
     /** «Запомнить»: лист факта памяти с текстом сообщения; null — память выключена. */
     onRemember: (() -> Unit)? = null,
 ) {
+    val visible = message.visibleText()
     com.dsh.core.designsystem.DshSheetTitle(stringResource(R.string.message_actions_title))
     com.dsh.core.designsystem.DshSheetList {
-        com.dsh.core.designsystem.DshSheetItem(com.dsh.core.designsystem.DshGlyphs.Copy, stringResource(R.string.message_action_copy), { onCopy(message.content); onDismiss() }, first = true)
+        com.dsh.core.designsystem.DshSheetItem(com.dsh.core.designsystem.DshGlyphs.Copy, stringResource(R.string.message_action_copy), { onCopy(visible); onDismiss() }, first = true)
         if (onEdit != null && message.role == MessageRole.USER) {
             com.dsh.core.designsystem.DshSheetItem(com.dsh.core.designsystem.DshGlyphs.Pencil, stringResource(R.string.message_action_edit), onEdit, sub = stringResource(R.string.message_action_edit_sub))
         }
@@ -46,7 +48,7 @@ fun androidx.compose.foundation.layout.ColumnScope.MessageActionsBody(
                 sub = stringResource(R.string.message_action_fork_sub),
             )
         }
-        if (onRemember != null && message.content.isNotBlank()) {
+        if (onRemember != null && visible.isNotBlank()) {
             com.dsh.core.designsystem.DshSheetItem(
                 com.dsh.core.designsystem.DshGlyphs.Mem, stringResource(R.string.message_action_remember), onRemember,
                 sub = stringResource(R.string.message_action_remember_sub),

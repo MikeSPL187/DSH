@@ -50,9 +50,13 @@ class MessageCacheTest {
         val body = "x".repeat(5_000_000)
         val tool = ChatMessage("h", "s", "t1", MessageRole.TOOL, "\u0002TOOL\u0002t1\u0002bash\u0002ok\u0002$body\u0002{\"command\":\"cat big\"}")
         val stored = storedContent(tool)
-        assertTrue(stored.length < MAX_TOOL_BODY + 200)
-        assertTrue(stored.endsWith("{\"command\":\"cat big\"}"))
+        assertTrue(stored.toByteArray(Charsets.UTF_8).size < 512 * 1024)
+        assertTrue(stored.length < MAX_TOOL_BODY + 2048)
+        val decoded = com.dsh.core.model.MessageBlocksCodec.decode(stored, MessageRole.TOOL)
+        val tr = decoded.single() as com.dsh.core.model.MessageBlock.ToolResult
+        assertEquals("{\"command\":\"cat big\"}", tr.arguments)
+        assertTrue(tr.output.length < MAX_TOOL_BODY + 128)
         val answer = ChatMessage("h", "s", "a1", MessageRole.ASSISTANT, "ok")
-        assertEquals("ok", storedContent(answer))
+        assertEquals("ok", com.dsh.core.model.MessageBlocksCodec.visibleTextFromRaw(storedContent(answer), MessageRole.ASSISTANT))
     }
 }

@@ -40,11 +40,15 @@ internal class StreamingTextBuffer(
     }
 
     /** A session switch or terminal event must invalidate every pending presentation. */
-    fun clear() = synchronized(lock) {
+    fun clear() = restore("")
+
+    /** Мгновенно восстановить снимок другой сессии при переключении A -> B -> A. */
+    fun restore(snapshot: String) = synchronized(lock) {
         generation++
         pending?.cancel()
         pending = null
         text.setLength(0)
-        mutable.value = ""
+        text.append(snapshot)
+        mutable.value = snapshot
     }
 }

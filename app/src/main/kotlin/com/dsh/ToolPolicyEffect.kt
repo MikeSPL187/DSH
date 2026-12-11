@@ -19,7 +19,7 @@ internal fun ToolPolicyEffect(repository: DshRepository) {
             }
         }
         repository.doneMessages.collect { m ->
-            if (m.role == com.dsh.core.model.MessageRole.TOOL) com.dsh.feature.settings.logic.ToolCallLog.ingest(m.content, m.createdAt)
+            if (m.role == com.dsh.core.model.MessageRole.TOOL) com.dsh.feature.settings.logic.ToolCallLog.ingest(m)
         }
     }
 }
