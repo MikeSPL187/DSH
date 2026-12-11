@@ -32,4 +32,8 @@
     <string name="br_copy">Copy address</string>
     <string name="br_copied">Address copied</string>
     <string name="br_retry">Retry</string>
+    <string name="br_canvas_title">Live Canvas</string>
+    <string name="br_sub_canvas">isolated offline preview</string>
+    <string name="br_note_canvas">Isolated preview: no network, cookies, or access to internal DSH ports</string>
+    <string name="br_canvas_too_large">Artifact is too large for Canvas (limit 1 MB)</string>
 </resources>

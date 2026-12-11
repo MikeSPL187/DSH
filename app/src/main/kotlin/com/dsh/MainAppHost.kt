@@ -1077,9 +1077,38 @@ fun MainAppHost(
     }
     // «В терминал» у блока кода оболочки в ответе: терминал с командой в поле ввода (запускает сам человек).
     val runInTerminal: ((String) -> Unit)? = if (terminalSupported) ({ code -> terminalPrefill = code; ui.activePage = ActivePage.TERMINAL }) else null
+    val isDarkTheme = com.dsh.core.designsystem.Dsh.colors.isDark
+    val openInCanvas: (com.dsh.feature.chat.CanvasArtifact) -> Unit = remember(context, ui, scope, isDarkTheme) {
+        { artifact ->
+            scope.launch {
+                val staged = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    CanvasStage.stage(
+                        cacheDir = context.cacheDir,
+                        kind = artifact.kind,
+                        code = artifact.code,
+                        title = artifact.title,
+                        dark = isDarkTheme,
+                    )
+                }
+                if (staged == null) {
+                    android.widget.Toast.makeText(
+                        context,
+                        context.getString(R.string.br_canvas_too_large),
+                        android.widget.Toast.LENGTH_SHORT,
+                    ).show()
+                } else {
+                    ui.browser = BrowserTarget(
+                        url = BrowserUrls.canvasUrl(staged.id),
+                        canvasId = staged.id,
+                    )
+                }
+            }
+        }
+    }
     androidx.compose.runtime.CompositionLocalProvider(
         com.dsh.feature.chat.LocalChatServices provides chatServices,
         com.dsh.feature.chat.LocalRunInTerminal provides runInTerminal,
+        com.dsh.feature.chat.LocalOpenInCanvas provides openInCanvas,
     ) {
     val activePlanOverlay = pendingQuestions.firstOrNull { w ->
         w.hostId == ui.activeHostId && (w.agentId == null || w.agentId == ui.selectedSessionId) && !AutomationRunner.ownsSession(w.hostId, w.agentId)

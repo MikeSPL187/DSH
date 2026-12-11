@@ -32,4 +32,8 @@
     <string name="br_copy">Скопировать адрес</string>
     <string name="br_copied">Адрес скопирован</string>
     <string name="br_retry">Повторить</string>
+    <string name="br_canvas_title">Live Canvas</string>
+    <string name="br_sub_canvas">изолированный офлайн-предпросмотр</string>
+    <string name="br_note_canvas">Изолированный предпросмотр: без сети, cookies и доступа к внутренним портам DSH</string>
+    <string name="br_canvas_too_large">Артефакт слишком велик для Canvas (лимит 1 МБ)</string>
 </resources>
