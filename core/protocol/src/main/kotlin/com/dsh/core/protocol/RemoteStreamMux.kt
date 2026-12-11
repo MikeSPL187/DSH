@@ -118,7 +118,12 @@ internal class RemoteStreamMux(
         }
 
         if (blockedByAuth) {
-            callbacks.onTransportClosed(IllegalStateException("Authentication rejected for ${conn.baseUrl}"))
+            val base = conn.baseUrl
+            muxScope.launch {
+                runCatching {
+                    callbacks.onTransportClosed(IllegalStateException("Authentication rejected for $base"))
+                }
+            }
         } else if (immediateSocket != null) {
             val sent = sendOpenFrame(immediateSocket, entry)
             if (sent) {

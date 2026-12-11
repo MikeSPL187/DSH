@@ -105,7 +105,12 @@ internal class HostConnection(
         if (first.code != 401 && first.code != 403) {
             return first
         }
-        val renewed = runSuspendCatching { renewAuthentication(epoch) }.getOrDefault(false)
+        val renewed = try {
+            runSuspendCatching { renewAuthentication(epoch) }.getOrDefault(false)
+        } catch (e: Throwable) {
+            runCatching { first.close() }
+            throw e
+        }
         if (!retryOnAuth || !renewed) {
             return first
         }

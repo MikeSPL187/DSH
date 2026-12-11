@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dsh.core.model.ChatMessage
 import com.dsh.core.model.MessageRole
+import com.dsh.core.model.visibleText
 import com.dsh.feature.files.FilesScreen
 import com.dsh.feature.files.WorkspaceManager
 import com.dsh.plugin.surface.PluginOverlayContainer
@@ -257,7 +258,7 @@ fun MainAppHost(
             val settings = ui.currentAppSettings
             val title = sessions.find { it.sessionId == ui.selectedSessionId }?.title ?: context.getString(R.string.notify_session)
             val failed = latestMessages.lastOrNull()?.let {
-                it.role == MessageRole.ASSISTANT && it.content.trimStart().startsWith("⚠️")
+                it.role == MessageRole.ASSISTANT && it.visibleText().trimStart().startsWith("⚠️")
             } == true
             if (settings.notificationsEnabled) {
                 if (failed && settings.notifyOnError) {

@@ -2,9 +2,11 @@ package com.dsh.core.model
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.decodeFromJsonElement
 
 /**
@@ -163,10 +165,15 @@ object MessageBlocksCodec {
     fun decode(raw: String?, role: MessageRole): List<MessageBlock> {
         if (raw.isNullOrEmpty()) return emptyList()
         val trimmed = raw.trimStart()
-        if (trimmed.startsWith("{") && trimmed.contains("\"blocks\"")) {
+        if (trimmed.startsWith("{") && trimmed.contains("\"blocks\"") && trimmed.contains("\"v\"")) {
             val decoded = runCatching {
                 val element = codecJson.parseBoundedJson(raw)
-                codecJson.decodeFromJsonElement<MessageContentEnvelope>(element)
+                val obj = element as? JsonObject ?: return@runCatching null
+                val version = obj["v"] as? JsonPrimitive ?: return@runCatching null
+                if (obj.keys != setOf("v", "blocks") || version.isString || version.content != "1" || obj["blocks"] !is JsonArray) {
+                    return@runCatching null
+                }
+                codecJson.decodeFromJsonElement<MessageContentEnvelope>(obj)
             }.getOrNull()
             if (decoded != null && decoded.v == 1) {
                 return decoded.blocks

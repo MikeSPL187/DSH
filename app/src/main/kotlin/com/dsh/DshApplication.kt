@@ -235,6 +235,16 @@ class DshApplication : Application() {
             }
         }
         applicationScope.launch(Dispatchers.IO) {
+            dshRepository.tasks.jobsFlow.collect {
+                HostRuntimeHolder.onTaskActivityChanged?.invoke()
+            }
+        }
+        applicationScope.launch(Dispatchers.IO) {
+            dshRepository.approvals.pendingQuestionsFlow.collect {
+                HostRuntimeHolder.onTaskActivityChanged?.invoke()
+            }
+        }
+        applicationScope.launch(Dispatchers.IO) {
             dshRepository.sessionEvents.collect { (host, event) ->
                 chatRunJournal.onEvent(host, event)
                 HostRuntimeHolder.onTaskActivityChanged?.invoke()

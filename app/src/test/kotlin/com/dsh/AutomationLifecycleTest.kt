@@ -4,7 +4,6 @@ import android.app.Application
 import android.app.job.JobInfo
 import android.app.job.JobScheduler
 import android.content.Intent
-import android.os.PowerManager
 import androidx.test.core.app.ApplicationProvider
 import com.dsh.feature.settings.logic.AutoFreq
 import com.dsh.feature.settings.logic.Automation
@@ -99,7 +98,10 @@ class AutomationLifecycleTest {
         val latest = ShadowPowerManager.getLatestWakeLock()
         assertNotNull(latest)
         assertFalse("WakeLock must be released in finally on cancellation", latest.isHeld)
-        assertEquals(PowerManager.PARTIAL_WAKE_LOCK, Shadows.shadowOf(latest).levelAndFlags)
+        val shadow = Shadows.shadowOf(latest)
+        assertEquals("dsh:automation-run", shadow.tag)
+        assertEquals(1, shadow.timesHeld)
+        assertFalse(shadow.isReferenceCounted)
     }
 
     @Test

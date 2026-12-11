@@ -279,4 +279,80 @@ class Wave2MuxProtocolTest {
         assertEquals("bash", lru.get(k1)?.name)
         assertEquals("write", lru.get(k3)?.name)
     }
+
+    @Test
+    fun `waterfall answer cancels pending timeout coroutine and terminal open fails on HTTP 500 or WS drop`() = runBlocking {
+        val server = MockWebServer()
+        val failWsUpgrade = java.util.concurrent.atomic.AtomicBoolean(false)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.path == "/api/remote.mux") {
+                    if (failWsUpgrade.get()) {
+                        return MockResponse().setResponseCode(500).setBody("ws rejected")
+                    }
+                    return MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                        override fun onMessage(webSocket: WebSocket, text: String) {
+                            val frame = Json.parseHostJson(text) as? JsonObject ?: return
+                            val sid = frame.optString("streamId") ?: return
+                            if (frame.optString("endpoint") == "\$events") {
+                                webSocket.send("""{"type":"item","streamId":"$sid","value":{"type":"ready","clientId":"cid-1"}}""")
+                                webSocket.send(
+                                    """{"type":"item","streamId":"$sid","value":{"type":"waterfall","eventId":"wf-1","event":"approval/request","agentId":"a1","request":{"tool":"bash"}}}""",
+                                )
+                            }
+                        }
+                    })
+                }
+                val body = request.body.readUtf8()
+                return when {
+                    body.contains("\"terminal/create\"") && body.contains("s-http500") ->
+                        MockResponse().setResponseCode(500).setBody("internal error")
+                    body.contains("\"terminal/create\"") ->
+                        MockResponse().setResponseCode(200).setBody("""{"result":{"ok":true,"value":{"terminalId":"term-1"}}}""")
+                    body.contains("\"\$events/result\"") ->
+                        MockResponse().setResponseCode(200).setBody("""{"result":{"ok":true}}""")
+                    else ->
+                        MockResponse().setResponseCode(200).setBody("""{"result":{"ok":true}}""")
+                }
+            }
+        }
+        server.start()
+        val baseUrl = server.url("/").toString().trimEnd('/')
+        val http = OkHttpClient.Builder().proxy(Proxy.NO_PROXY).build()
+        val conn = HostConnection(baseUrl, http, Json { ignoreUnknownKeys = true })
+        val eventsClient = HostEventsClient(conn)
+        val terminalConn = HostConnection(baseUrl, http, Json { ignoreUnknownKeys = true })
+        val terminalClient = TerminalClient(terminalConn)
+        var eventsJob: kotlinx.coroutines.Job? = null
+        try {
+            // 1. Waterfall timeout регистрируется до tryEmit и отменяется при ответе.
+            val wfDeferred = async(start = CoroutineStart.UNDISPATCHED) {
+                withTimeout(5_000) { eventsClient.forwardedWaterfalls("local").first() }
+            }
+            eventsJob = launch(Dispatchers.IO) {
+                eventsClient.forwardedHostEvents("local").collect {}
+            }
+            val wf = wfDeferred.await()
+            assertEquals("wf-1", wf.eventId)
+            assertEquals(1, eventsClient.activeTimeoutCount())
+            eventsClient.answerWaterfall("local", "wf-1", "{}")
+            assertEquals(0, eventsClient.activeTimeoutCount())
+
+            // 2. TerminalClient.openTerminal возвращает Failure при HTTP 500 от terminal/create.
+            val http500 = terminalClient.openTerminal("local", "s-http500", 80, 24)
+            assertTrue("HTTP 500 must return Failure, got $http500", http500 is RemoteResult.Failure)
+
+            // 3. TerminalClient.openTerminal возвращает Failure при отказе WS upgrade для terminal/attach.
+            failWsUpgrade.set(true)
+            val wsErr = terminalClient.openTerminal("local", "s-wserr", 80, 24)
+            assertTrue("WS error during attach must return Failure, got $wsErr", wsErr is RemoteResult.Failure)
+        } finally {
+            eventsJob?.cancelAndJoin()
+            conn.updateBaseUrl("")
+            terminalConn.updateBaseUrl("")
+            http.dispatcher.executorService.shutdownNow()
+            http.connectionPool.evictAll()
+            runCatching { server.shutdown() }
+        }
+    }
 }

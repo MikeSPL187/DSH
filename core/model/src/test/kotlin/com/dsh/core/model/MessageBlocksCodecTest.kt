@@ -67,4 +67,15 @@ class MessageBlocksCodecTest {
         assertEquals("Clean preview", MessageBlocksCodec.visibleTextFromRaw(encoded, MessageRole.ASSISTANT))
         assertEquals("Clean preview", MessageBlocksCodec.visibleTextFromRaw("private\u0001Clean preview", MessageRole.ASSISTANT))
     }
+
+    @Test
+    fun `plain json with blocks key but without strict v1 envelope stays literal text`() {
+        val raw = """{"blocks":[]}"""
+        val decoded = MessageBlocksCodec.decode(raw, MessageRole.USER)
+        assertEquals(listOf(MessageBlock.Text(raw)), decoded)
+        assertEquals(raw, MessageBlocksCodec.visibleTextFromRaw(raw, MessageRole.USER))
+
+        val extraKeys = """{"v":1,"blocks":[],"extra":true}"""
+        assertEquals(listOf(MessageBlock.Text(extraKeys)), MessageBlocksCodec.decode(extraKeys, MessageRole.ASSISTANT))
+    }
 }

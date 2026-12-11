@@ -1,6 +1,5 @@
 package com.dsh.runtime.host
 
-import android.app.ForegroundServiceStartNotAllowedException
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -133,8 +132,10 @@ class HostService : Service() {
     }
 
     @RequiresApi(Build.VERSION_CODES.S)
-    private fun isForegroundStartNotAllowed(e: Throwable): Boolean =
-        e is ForegroundServiceStartNotAllowedException
+    private object Api31 {
+        fun isForegroundStartNotAllowed(e: Throwable): Boolean =
+            e is android.app.ForegroundServiceStartNotAllowedException
+    }
 
     private fun promoteToForeground(notification: Notification): Boolean {
         val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -151,7 +152,7 @@ class HostService : Service() {
             }
             true
         } catch (e: RuntimeException) {
-            val blocked = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && isForegroundStartNotAllowed(e)) ||
+            val blocked = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && Api31.isForegroundStartNotAllowed(e)) ||
                 e is SecurityException ||
                 e is IllegalStateException
             if (blocked) {

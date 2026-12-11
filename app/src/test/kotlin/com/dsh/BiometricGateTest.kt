@@ -92,8 +92,15 @@ class BiometricGateTest {
     @Config(sdk = [34], application = Application::class)
     fun refreshAvailabilityUpdatesObservableState() {
         val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<Application>()
-        val result = BiometricLock.refreshAvailability(app)
-        assertFalse("in default Robolectric environment without enrolled biometrics it is false", result)
+        val manager = app.getSystemService(android.hardware.biometrics.BiometricManager::class.java)
+        val shadow = org.robolectric.shadow.api.Shadow.extract<org.robolectric.shadows.ShadowBiometricManager>(manager)
+
+        shadow.setCanAuthenticate(true)
+        assertTrue(BiometricLock.refreshAvailability(app))
+        assertTrue(BiometricLock.isAvailable)
+
+        shadow.setCanAuthenticate(false)
+        assertFalse(BiometricLock.refreshAvailability(app))
         assertFalse(BiometricLock.isAvailable)
     }
 }

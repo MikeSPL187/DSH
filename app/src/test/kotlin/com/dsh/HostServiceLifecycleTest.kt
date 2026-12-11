@@ -1,10 +1,11 @@
 package com.dsh
 
 import android.app.Application
-import android.app.ForegroundServiceStartNotAllowedException
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.os.Build
 import android.os.Looper
+import androidx.annotation.RequiresApi
 import androidx.test.core.app.ApplicationProvider
 import com.dsh.runtime.host.HostRuntimeHolder
 import com.dsh.runtime.host.HostRuntimeManager
@@ -82,7 +83,7 @@ class HostServiceLifecycleTest {
     @Config(sdk = [34], application = Application::class)
     fun catchesForegroundServiceStartNotAllowedExceptionAndStopsCleanly() {
         HostService.startForegroundOverride = { _, _, _, _ ->
-            throw ForegroundServiceStartNotAllowedException("background start denied")
+            throw Api31FgsFactory.denied("background start denied")
         }
         val controller = Robolectric.buildService(HostService::class.java).create()
         val service = controller.get()
@@ -152,16 +153,20 @@ class HostServiceLifecycleTest {
             .startCommand(0, 2)
         allowStopFinish.complete(Unit)
 
-        // Дадим serviceScope завершить post на Main Looper.
-        val deadline = System.currentTimeMillis() + 3000L
+        // Дадим serviceScope завершить post на Main Looper без лишней задержки.
+        val deadline = System.currentTimeMillis() + 300L
         while (System.currentTimeMillis() < deadline) {
             Shadows.shadowOf(Looper.getMainLooper()).idle()
-            Thread.sleep(20)
+            Thread.sleep(15)
         }
         assertEquals(listOf(HostStopReason.USER), stopCalls)
-        // Robolectric ShadowService: stopSelfResult(1) после startId=2 возвращает false, но в ShadowService
-        // isStoppedBySelf может выставляться только когда stopSelfResult вернул true.
         assertFalse("stale startId=1 must not stop service restarted with startId=2", Shadows.shadowOf(service).isStoppedBySelf)
         controller.destroy()
     }
+}
+
+@RequiresApi(Build.VERSION_CODES.S)
+private object Api31FgsFactory {
+    fun denied(message: String): RuntimeException =
+        android.app.ForegroundServiceStartNotAllowedException(message)
 }

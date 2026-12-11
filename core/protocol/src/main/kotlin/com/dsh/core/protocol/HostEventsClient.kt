@@ -122,15 +122,6 @@ internal class HostEventsClient(private val conn: HostConnection) : HostEventsAp
                             val request = value["request"] as? JsonObject ?: JsonObject(emptyMap())
                             val agentId = value.optString("agentId")
                             if (event == "approval/request" || event == "user-questions/request") {
-                                waterfallBus.tryEmit(
-                                    ForwardedWaterfall(
-                                        hostId = hostId,
-                                        event = event,
-                                        eventId = eventId,
-                                        agentId = agentId,
-                                        request = request,
-                                    ),
-                                )
                                 val timeout = if (event == "user-questions/request") {
                                     QUESTION_TIMEOUT_MS
                                 } else {
@@ -142,6 +133,18 @@ internal class HostEventsClient(private val conn: HostConnection) : HostEventsAp
                                     answerForwardedEvent(eventId, null)
                                 }
                                 pendingTimeouts.put(eventId, timeoutJob)?.cancel()
+                                waterfallBus.tryEmit(
+                                    ForwardedWaterfall(
+                                        hostId = hostId,
+                                        event = event,
+                                        eventId = eventId,
+                                        agentId = agentId,
+                                        request = request,
+                                    ),
+                                )
+                                if (answeredWaterfalls.get(eventId) == true) {
+                                    pendingTimeouts.remove(eventId)?.cancel()
+                                }
                             } else {
                                 answerForwardedEvent(eventId, null)
                             }

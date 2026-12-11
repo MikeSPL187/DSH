@@ -38,6 +38,8 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.ConcurrentLinkedDeque
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -527,8 +529,14 @@ internal class SessionsClient(private val conn: HostConnection) : SessionsApi {
         if (followHandles[key] != null) return
         followReconnectJobs.remove(key)?.cancel()
 
-        lateinit var handle: MuxStreamHandle
-        handle = conn.mux.openStream(
+        val handleRef = AtomicReference<MuxStreamHandle?>(null)
+        val closedBeforeRegister = AtomicBoolean(false)
+        fun onTerminal() {
+            closedBeforeRegister.set(true)
+            handleRef.get()?.let { followHandles.remove(key, it) }
+            scheduleFollowReconnect(key)
+        }
+        val handle = conn.mux.openStream(
             hostId = hostId,
             endpoint = "session/follow",
             payload = buildJsonObject {
@@ -552,23 +560,21 @@ internal class SessionsClient(private val conn: HostConnection) : SessionsApi {
                     recordRawFrame(sessionId, itemType, value.toString())
                     handleFollowValue(sessionId, hostId, value)
                 },
-                onError = { _, _ ->
-                    followHandles.remove(key, handle)
-                    scheduleFollowReconnect(key)
-                },
-                onEnd = {
-                    followHandles.remove(key, handle)
-                    scheduleFollowReconnect(key)
-                },
-                onTransportClosed = {
-                    followHandles.remove(key, handle)
-                    scheduleFollowReconnect(key)
-                },
+                onError = { _, _ -> onTerminal() },
+                onEnd = { onTerminal() },
+                onTransportClosed = { onTerminal() },
             ),
         )
+        handleRef.set(handle)
+        if (closedBeforeRegister.get()) {
+            followHandles.remove(key, handle)
+            return
+        }
         val existing = followHandles.putIfAbsent(key, handle)
         if (existing != null) {
             handle.cancel()
+        } else if (closedBeforeRegister.get()) {
+            followHandles.remove(key, handle)
         }
     }
 
