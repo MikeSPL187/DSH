@@ -1,34 +1,37 @@
 package com.dsh.core.protocol
 
+import com.dsh.core.model.runSuspendCatching
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.Response
-import okhttp3.WebSocket
-import okhttp3.WebSocketListener
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /** Терминалы Host (`terminal/...`): окружение, открытие PTY, закрытие. */
 internal class TerminalClient(private val conn: HostConnection) : TerminalApi {
     private val baseUrl get() = conn.baseUrl
-    private val client get() = conn.client
-    private val json get() = conn.json
     private val mediaTypeJson get() = conn.mediaTypeJson
 
-    /** Открыть (или переиспользовать) терминал и подключиться. */
+    /** Открыть (или переиспользовать) терминал и подключиться через общий мультиплексор `/api/remote.mux`. */
     override suspend fun openTerminal(
         hostId: String,
         sessionId: String,
         cols: Int,
         rows: Int,
         terminalId: String,
-    ): RemoteResult<TerminalConnection> = withContext(kotlinx.coroutines.Dispatchers.IO) {
-        // create для уже открытого id ничего не меняет — вызываем всегда.
+    ): RemoteResult<TerminalConnection> = withContext(Dispatchers.IO) {
         val createPayload = buildJsonObject {
             put("type", "client-request")
-            put("rpcId", java.util.UUID.randomUUID().toString())
+            put("rpcId", UUID.randomUUID().toString())
             put("method", "terminal/create")
             put("payload", buildJsonObject {
                 put("args", buildJsonObject {
@@ -40,147 +43,135 @@ internal class TerminalClient(private val conn: HostConnection) : TerminalApi {
                     })
                 })
             })
-        }
-        try {
-            val request = Request.Builder()
+        }.toString()
+        val buildCreateRequest = {
+            Request.Builder()
                 .url("$baseUrl/api/terminal/create")
-                .post(createPayload.toString().toRequestBody(mediaTypeJson))
+                .post(createPayload.toRequestBody(mediaTypeJson))
                 .build()
-            client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    return@use RemoteResult.Failure("dsh/terminal-create", "HTTP ${response.code}")
+        }
+        val createError = runSuspendCatching {
+            conn.executeWithAuth(buildCreateRequest, retryOnAuth = true).use { response ->
+                val body = response.body?.string().orEmpty()
+                when {
+                    !response.isSuccessful -> RemoteResult.Failure(
+                        "dsh/terminal-create",
+                        conn.extractRpcError(body) ?: "HTTP ${response.code}",
+                    )
+                    conn.confirmedResult(body) == null -> RemoteResult.Failure(
+                        "dsh/terminal-create",
+                        conn.extractRpcError(body) ?: "terminal/create did not confirm ok=true",
+                    )
+                    else -> null
                 }
             }
-        } catch (e: Exception) {
-            return@withContext RemoteResult.Failure(
-                "dsh/terminal-create-network",
-                e.message ?: "terminal create failed",
-            )
+        }.getOrElse { e ->
+            RemoteResult.Failure("dsh/terminal-create-network", e.message ?: "terminal create failed")
         }
-        val wsUrl = baseUrl.replaceFirst("^http".toRegex(), "ws") + "/api/remote.mux"
-        val streamId = java.util.UUID.randomUUID().toString()
-        // replay: снимок терминала приходит сразу после подключения и не должен теряться
-        // до начала collect, иначе экран навсегда застрянет на «Connecting…».
-        val frames = kotlinx.coroutines.flow.MutableSharedFlow<String>(
+        if (createError != null) return@withContext createError
+
+        val frames = MutableSharedFlow<String>(
             replay = 16,
             extraBufferCapacity = 240,
         )
-        val sequence = java.util.concurrent.atomic.AtomicInteger(1)
-        lateinit var socket: okhttp3.WebSocket
-        var closed = false
+        val sequence = AtomicInteger(1)
+        val closed = AtomicBoolean(false)
+        val opened = CompletableDeferred<Unit>()
+        lateinit var streamHandle: MuxStreamHandle
+
+        streamHandle = conn.mux.openStream(
+            hostId = hostId,
+            endpoint = "terminal/attach",
+            payload = buildJsonObject {
+                put("args", buildJsonObject {
+                    put("agentId", sessionId)
+                    put("id", terminalId)
+                })
+            },
+            callbacks = MuxStreamCallbacks(
+                onOpen = {
+                    opened.complete(Unit)
+                },
+                onItem = { value ->
+                    value?.let { frames.tryEmit(it.toString()) }
+                },
+                onError = { _, message ->
+                    if (!opened.isCompleted) {
+                        opened.completeExceptionally(IllegalStateException(message))
+                    }
+                    frames.tryEmit(
+                        buildJsonObject {
+                            put("type", "error")
+                            put("message", message)
+                        }.toString(),
+                    )
+                    frames.tryEmit("{\"type\":\"closed\"}")
+                },
+                onEnd = {
+                    if (!opened.isCompleted) {
+                        opened.completeExceptionally(IllegalStateException("terminal stream ended before open"))
+                    }
+                    frames.tryEmit("{\"type\":\"closed\"}")
+                },
+                onTransportClosed = { err ->
+                    if (!opened.isCompleted) {
+                        opened.completeExceptionally(err ?: IllegalStateException("terminal socket failed"))
+                    }
+                    if (err != null) {
+                        frames.tryEmit(
+                            "{\"type\":\"error\",\"message\":" +
+                                JsonPrimitive(err.message ?: "terminal socket failed").toString() +
+                                "}",
+                        )
+                    }
+                    frames.tryEmit("{\"type\":\"closed\"}")
+                },
+            ),
+        )
+
         val handle = object : TerminalConnection {
             override val frames: Flow<String> = frames
+
             override fun write(data: String) {
-                if (closed) return
+                if (closed.get()) return
                 val seq = sequence.getAndIncrement()
-                val item = buildJsonObject {
-                    put("type", "item")
-                    put("streamId", streamId)
-                    put("value", buildJsonObject {
+                streamHandle.sendItem(
+                    buildJsonObject {
                         put("type", "write")
                         put("sequence", seq)
                         put("data", data)
-                    })
-                }
-                runCatching { socket.send(item.toString()) }
+                    },
+                )
             }
 
             override fun resize(cols: Int, rows: Int) {
-                if (closed) return
+                if (closed.get()) return
                 val seq = sequence.getAndIncrement()
-                val item = buildJsonObject {
-                    put("type", "item")
-                    put("streamId", streamId)
-                    put("value", buildJsonObject {
+                streamHandle.sendItem(
+                    buildJsonObject {
                         put("type", "resize")
                         put("sequence", seq)
                         put("cols", cols)
                         put("rows", rows)
-                    })
-                }
-                runCatching { socket.send(item.toString()) }
+                    },
+                )
             }
 
             override fun close() {
-                closed = true
-                runCatching { socket.send("{\"type\":\"cancel\",\"streamId\":\"$streamId\"}") }
-                runCatching { socket.close(1000, "client closed") }
+                if (!closed.compareAndSet(false, true)) return
+                streamHandle.cancel()
             }
         }
-        val opened = kotlinx.coroutines.CompletableDeferred<Unit>()
-        socket = client.newWebSocket(
-            okhttp3.Request.Builder().url(wsUrl).build(),
-            object : okhttp3.WebSocketListener() {
-                override fun onOpen(webSocket: okhttp3.WebSocket, response: Response) {
-                    val open = buildJsonObject {
-                        put("type", "open")
-                        put("streamId", streamId)
-                        put("endpoint", "terminal/attach")
-                        put("payload", buildJsonObject {
-                            put("args", buildJsonObject {
-                                put("agentId", sessionId)
-                                put("id", terminalId)
-                            })
-                        })
-                    }
-                    webSocket.send(open.toString())
-                    opened.complete(Unit)
-                }
 
-                override fun onMessage(webSocket: okhttp3.WebSocket, text: String) {
-                    runCatching {
-                        val frame = json.parseHostJson(text)
-                            as? kotlinx.serialization.json.JsonObject
-                            ?: return@runCatching
-                        val id = (frame["streamId"]
-                            as? kotlinx.serialization.json.JsonPrimitive)?.content
-                        if (id != streamId) return@runCatching
-                        when ((frame["type"]
-                            as? kotlinx.serialization.json.JsonPrimitive)?.content) {
-                            "item" -> frame["value"]?.let { frames.tryEmit(it.toString()) }
-                            "error" -> {
-                                frames.tryEmit(
-                                    "{\"type\":\"error\",\"message\":"
-                                        + (frame["error"]?.toString() ?: "\"unknown\"") + "}",
-                                )
-                                frames.tryEmit("{\"type\":\"closed\"}")
-                            }
-                            "end" -> frames.tryEmit("{\"type\":\"closed\"}")
-                        }
-                    }
-                }
-
-                override fun onFailure(
-                    webSocket: okhttp3.WebSocket,
-                    t: Throwable,
-                    response: Response?,
-                ) {
-                    frames.tryEmit(
-                        "{\"type\":\"error\",\"message\":"
-                            + kotlinx.serialization.json.JsonPrimitive(
-                                t.message ?: "terminal socket failed",
-                            ).toString()
-                            + "}",
-                    )
-                    frames.tryEmit("{\"type\":\"closed\"}")
-                }
-
-                // Host закрыл поток сам (перезапуск, обновление плагина): закрытие нужно подтвердить —
-                // без ответа OkHttp не доводит рукопожатие до onClosed, и подписка не восстанавливалась (DSH-08).
-                override fun onClosing(webSocket: okhttp3.WebSocket, code: Int, reason: String) {
-                    webSocket.close(1000, null)
-                }
-
-                override fun onClosed(
-                    webSocket: okhttp3.WebSocket,
-                    code: Int,
-                    reason: String,
-                ) {
-                    frames.tryEmit("{\"type\":\"closed\"}")
-                }
-            },
-        )
-        kotlinx.coroutines.withTimeoutOrNull(5_000) { opened.await() }
+        val openResult = runSuspendCatching {
+            withTimeoutOrNull(TERMINAL_OPEN_TIMEOUT_MS) { opened.await() }
+        }
+        val openedOk = openResult.isSuccess && openResult.getOrNull() != null
+        if (!openedOk) {
+            handle.close()
+            val reason = openResult.exceptionOrNull()?.message ?: "terminal open timed out"
+            return@withContext RemoteResult.Failure("dsh/terminal-open-failed", reason)
+        }
         RemoteResult.Success(handle)
     }
 
@@ -189,10 +180,10 @@ internal class TerminalClient(private val conn: HostConnection) : TerminalApi {
         hostId: String,
         sessionId: String,
         id: String,
-    ): RemoteResult<Boolean> = withContext(kotlinx.coroutines.Dispatchers.IO) {
+    ): RemoteResult<Boolean> = withContext(Dispatchers.IO) {
         val payload = buildJsonObject {
             put("type", "client-request")
-            put("rpcId", java.util.UUID.randomUUID().toString())
+            put("rpcId", UUID.randomUUID().toString())
             put("method", "terminal/close")
             put("payload", buildJsonObject {
                 put("args", buildJsonObject {
@@ -200,17 +191,24 @@ internal class TerminalClient(private val conn: HostConnection) : TerminalApi {
                     put("id", id)
                 })
             })
-        }
-        try {
-            val request = Request.Builder()
+        }.toString()
+        val buildRequest = {
+            Request.Builder()
                 .url("$baseUrl/api/terminal/close")
-                .post(payload.toString().toRequestBody(mediaTypeJson))
+                .post(payload.toRequestBody(mediaTypeJson))
                 .build()
-            client.newCall(request).execute().use { response ->
-                RemoteResult.Success(response.isSuccessful)
+        }
+        runSuspendCatching {
+            conn.executeWithAuth(buildRequest, retryOnAuth = true).use { response ->
+                val ok = response.isSuccessful && conn.confirmedResult(response.body?.string().orEmpty()) != null
+                RemoteResult.Success(ok)
             }
-        } catch (_: Exception) {
+        }.getOrElse {
             RemoteResult.Success(false)
         }
+    }
+
+    private companion object {
+        const val TERMINAL_OPEN_TIMEOUT_MS = 5_000L
     }
 }

@@ -2,81 +2,96 @@ package com.dsh.core.protocol
 
 import com.dsh.core.model.ModelCatalogInfo
 import com.dsh.core.model.ModelItem
-import com.dsh.core.model.ModelReasoningEffort
 import com.dsh.core.model.ModelProviderGroup
+import com.dsh.core.model.ModelReasoningEffort
+import com.dsh.core.model.runSuspendCatching
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.util.UUID
 
 /** Настройки Host и каталог моделей (`settings/...`, `llm/...`). */
 internal class SettingsClient(private val conn: HostConnection) : SettingsApi {
     private val baseUrl get() = conn.baseUrl
-    private val client get() = conn.client
-    private val json get() = conn.json
     private val mediaTypeJson get() = conn.mediaTypeJson
 
-    override suspend fun getModelCatalog(hostId: String): RemoteResult<ModelCatalogInfo> = withContext(kotlinx.coroutines.Dispatchers.IO) {
+    override suspend fun getModelCatalog(hostId: String): RemoteResult<ModelCatalogInfo> = withContext(Dispatchers.IO) {
         val payload = buildJsonObject {
             put("type", "client-request")
-            put("rpcId", java.util.UUID.randomUUID().toString())
+            put("rpcId", UUID.randomUUID().toString())
             put("method", "session/modelCatalog")
             put("payload", buildJsonObject { put("args", buildJsonObject {}) })
         }.toString()
-        val request = Request.Builder()
-            .url("$baseUrl/api/session/modelCatalog")
-            .post(payload.toRequestBody(mediaTypeJson))
-            .build()
-        try {
-            client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    return@withContext RemoteResult.Failure("dsh/model/catalog-http", "HTTP ${response.code}")
-                }
+        val buildRequest = {
+            Request.Builder()
+                .url("$baseUrl/api/session/modelCatalog")
+                .post(payload.toRequestBody(mediaTypeJson))
+                .build()
+        }
+        runSuspendCatching {
+            conn.executeWithAuth(buildRequest, retryOnAuth = true).use { response ->
                 val bodyStr = response.body?.string() ?: "{}"
-                val root = json.parseHostJson(bodyStr) as? kotlinx.serialization.json.JsonObject
-                val value = (root?.get("result") as? kotlinx.serialization.json.JsonObject)
-                    ?.get("value") as? kotlinx.serialization.json.JsonObject
-                    ?: return@withContext RemoteResult.Failure("dsh/model/catalog-malformed", "Missing catalog value")
-                val groups = (value["groups"] as? kotlinx.serialization.json.JsonArray)?.mapNotNull { g ->
-                    val obj = g as? kotlinx.serialization.json.JsonObject ?: return@mapNotNull null
-                    val models = (obj["models"] as? kotlinx.serialization.json.JsonArray)?.mapNotNull { m ->
-                        val mo = m as? kotlinx.serialization.json.JsonObject ?: return@mapNotNull null
-                        val id = mo["id"]?.toString()?.trim('"') ?: return@mapNotNull null
-                        val reasoning = mo["reasoning"] as? kotlinx.serialization.json.JsonObject
-                        val efforts = (reasoning?.get("efforts") as? kotlinx.serialization.json.JsonArray)
+                if (!response.isSuccessful) {
+                    return@use RemoteResult.Failure("dsh/model/catalog-http", "HTTP ${response.code}")
+                }
+                val result = conn.confirmedResult(bodyStr)
+                    ?: return@use RemoteResult.Failure(
+                        "dsh/model/catalog-rejected",
+                        conn.extractRpcError(bodyStr) ?: "Catalog request rejected by Host",
+                    )
+                val value = result["value"] as? JsonObject
+                    ?: return@use RemoteResult.Failure("dsh/model/catalog-malformed", "Missing catalog value")
+                val groups = (value["groups"] as? JsonArray)?.mapNotNull { g ->
+                    val obj = g as? JsonObject ?: return@mapNotNull null
+                    val models = (obj["models"] as? JsonArray)?.mapNotNull { m ->
+                        val mo = m as? JsonObject ?: return@mapNotNull null
+                        val id = mo.optString("id") ?: return@mapNotNull null
+                        val reasoning = mo["reasoning"] as? JsonObject
+                        val efforts = (reasoning?.get("efforts") as? JsonArray)
                             ?.mapNotNull { e ->
-                                val eo = e as? kotlinx.serialization.json.JsonObject ?: return@mapNotNull null
-                                val eid = eo["id"]?.toString()?.trim('"') ?: return@mapNotNull null
+                                val eo = e as? JsonObject ?: return@mapNotNull null
+                                val eid = eo.optString("id") ?: return@mapNotNull null
                                 ModelReasoningEffort(
                                     id = eid,
-                                    name = eo["name"]?.toString()?.trim('"') ?: eid,
-                                    description = eo["description"]?.toString()?.trim('"'),
+                                    name = eo.optString("name") ?: eid,
+                                    description = eo.optString("description"),
                                 )
                             } ?: emptyList()
                         ModelItem(
                             id = id,
-                            name = mo["name"]?.toString()?.trim('"') ?: id,
-                            description = mo["description"]?.toString()?.trim('"'),
+                            name = mo.optString("name") ?: id,
+                            description = mo.optString("description"),
                             reasoningEfforts = efforts,
-                            defaultReasoningEffort = reasoning?.get("defaultEffort")?.toString()?.trim('"'),
+                            defaultReasoningEffort = reasoning?.optString("defaultEffort"),
                         )
                     } ?: emptyList()
                     ModelProviderGroup(
-                        id = obj["id"]?.toString()?.trim('"') ?: "",
-                        name = obj["name"]?.toString()?.trim('"') ?: "",
+                        id = obj.optString("id").orEmpty(),
+                        name = obj.optString("name").orEmpty(),
                         models = models,
                     )
                 } ?: emptyList()
-                val default = value["default"] as? kotlinx.serialization.json.JsonObject
-                val defaultModel = default?.get("model")?.toString()?.trim('"') ?: ""
-                val routable = (value["routableProviders"] as? kotlinx.serialization.json.JsonArray)
-                    ?.mapNotNull { it.toString().trim('"') } ?: emptyList()
-                RemoteResult.Success(ModelCatalogInfo(routableProviders = routable, groups = groups, defaultModel = defaultModel))
+                val default = value["default"] as? JsonObject
+                val defaultModel = default?.optString("model").orEmpty()
+                val routable = (value["routableProviders"] as? JsonArray)
+                    ?.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }
+                    ?: emptyList()
+                RemoteResult.Success(
+                    ModelCatalogInfo(
+                        routableProviders = routable,
+                        groups = groups,
+                        defaultModel = defaultModel,
+                    ),
+                )
             }
-        } catch (e: Exception) {
+        }.getOrElse { e ->
             RemoteResult.Failure("dsh/model/catalog-error", e.message ?: "catalog failed")
         }
     }
-
 }

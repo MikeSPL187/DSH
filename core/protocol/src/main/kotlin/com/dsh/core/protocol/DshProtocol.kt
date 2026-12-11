@@ -70,6 +70,10 @@ sealed interface RemoteEvent {
     @Serializable
     data class MessageDone(val sessionId: String, val message: ChatMessage) : RemoteEvent
 
+    /** Пакет исторических сообщений (из `snapshot` или `session/page`): вставляется одной транзакцией без перезаписи `updatedAt`. */
+    @Serializable
+    data class HistoryBatch(val sessionId: String, val messages: List<ChatMessage>) : RemoteEvent
+
     @Serializable
     data class SessionUpdated(val session: SessionInfo) : RemoteEvent
     data class SessionRunning(val sessionId: String, val running: Boolean, val seq: Long = 0, val at: Long = 0) : RemoteEvent

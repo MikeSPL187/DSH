@@ -693,6 +693,25 @@ class DshRepository(
             is RemoteEvent.DeliverablesPresented -> forViewedSession(event.sessionId) {
                 _deliverablesFlow.update { (it + event.files).distinctBy { file -> file.path } }
             }
+            is RemoteEvent.HistoryBatch -> {
+                if (event.messages.isNotEmpty()) {
+                    val entities = event.messages.map { message ->
+                        recordToolArgs(message)
+                        MessageEntity(
+                            hostId = message.hostId,
+                            sessionId = message.sessionId,
+                            messageId = message.messageId,
+                            role = message.role.name,
+                            seq = message.seq,
+                            contentJson = storedContent(message),
+                            createdAt = message.createdAt,
+                            status = "done",
+                        )
+                    }
+                    // Исторический пакет вставляется без dao.touchSession(...), чтобы не перезаписывать updatedAt.
+                    entities.chunked(200).forEach { chunk -> dao.insertMessages(chunk) }
+                }
+            }
             is RemoteEvent.MessageDone -> {
                 // «Идёт ход» решают только turn/start и turn/end: иначе сообщение после
                 // turn/end вернуло бы сессию в работу, и кнопка «Стоп» залипла бы.

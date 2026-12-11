@@ -1,31 +1,37 @@
 package com.dsh.core.protocol
 
+import com.dsh.core.model.runSuspendCatching
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 
 /** Изменения файлов сессии и выгрузка журнала сессии. */
 internal class ChangesClient(private val conn: HostConnection) : ChangesApi {
     private val baseUrl get() = conn.baseUrl
-    private val client get() = conn.client
     private val json get() = conn.json
 
     /** `/api/session.export`: ZIP с журналом сессии. */
     override suspend fun downloadSessionExport(
         hostId: String,
         sessionId: String,
-    ): RemoteResult<ByteArray> = withContext(kotlinx.coroutines.Dispatchers.IO) {
-        runCatching {
-            val request = Request.Builder()
-                .url("$baseUrl/api/session.export?sessionId=$sessionId&includeDescendants=true")
-                .get()
-                .build()
-            client.newCall(request).execute().use { response ->
+    ): RemoteResult<ByteArray> = withContext(Dispatchers.IO) {
+        val url = baseUrl.toHttpUrlOrNull()?.newBuilder()
+            ?.addPathSegment("api")
+            ?.addPathSegment("session.export")
+            ?.addQueryParameter("sessionId", sessionId)
+            ?.addQueryParameter("includeDescendants", "true")
+            ?.build()
+            ?: return@withContext RemoteResult.Failure("dsh/session-export", "Invalid baseUrl")
+        val buildRequest = { Request.Builder().url(url).get().build() }
+        runSuspendCatching {
+            conn.executeWithAuth(buildRequest, retryOnAuth = true).use { response ->
                 if (!response.isSuccessful) {
-                    return@use RemoteResult.Failure(
-                        "dsh/session-export",
-                        "HTTP ${response.code}",
-                    )
+                    return@use RemoteResult.Failure("dsh/session-export", "HTTP ${response.code}")
                 }
                 RemoteResult.Success(response.body?.bytes() ?: ByteArray(0))
             }
@@ -39,52 +45,43 @@ internal class ChangesClient(private val conn: HostConnection) : ChangesApi {
         hostId: String,
         sessionId: String,
         seq: Long,
-    ): RemoteResult<ChangesSummaryInfo> = withContext(kotlinx.coroutines.Dispatchers.IO) {
-        runCatching {
-            val request = Request.Builder()
-                .url("$baseUrl/api/changes.summary?sessionId=$sessionId&seq=$seq")
-                .get()
-                .build()
-            client.newCall(request).execute().use { response ->
+    ): RemoteResult<ChangesSummaryInfo> = withContext(Dispatchers.IO) {
+        val url = baseUrl.toHttpUrlOrNull()?.newBuilder()
+            ?.addPathSegment("api")
+            ?.addPathSegment("changes.summary")
+            ?.addQueryParameter("sessionId", sessionId)
+            ?.addQueryParameter("seq", seq.toString())
+            ?.build()
+            ?: return@withContext RemoteResult.Failure("dsh/changes-summary", "Invalid baseUrl")
+        val buildRequest = { Request.Builder().url(url).get().build() }
+        runSuspendCatching {
+            conn.executeWithAuth(buildRequest, retryOnAuth = true).use { response ->
                 if (!response.isSuccessful) {
-                    return@use RemoteResult.Failure(
-                        "dsh/changes-summary",
-                        "HTTP ${response.code}",
-                    )
+                    return@use RemoteResult.Failure("dsh/changes-summary", "HTTP ${response.code}")
                 }
-                val value = json.parseHostJson(response.body?.string().orEmpty())
-                    as? kotlinx.serialization.json.JsonObject
+                val value = json.parseHostJson(response.body?.string().orEmpty()) as? JsonObject
                     ?: return@use RemoteResult.Failure("dsh/changes-summary", "malformed")
-                val files = (value["files"] as? kotlinx.serialization.json.JsonArray)
-                    ?.mapNotNull { item ->
-                        val obj = item as? kotlinx.serialization.json.JsonObject
-                            ?: return@mapNotNull null
-                        fun text(key: String) = (obj[key]
-                            as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
-                        fun number(key: String) = (obj[key]
-                            as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
-                            ?.toIntOrNull() ?: 0
-                        val path = text("path") ?: return@mapNotNull null
-                        ChangedFileInfo(
-                            path = path,
-                            display = text("display") ?: path,
-                            added = number("added"),
-                            deleted = number("deleted"),
-                            binary = text("binary") == "true",
-                            oversized = text("oversized") == "true",
-                        )
-                    } ?: emptyList()
-                fun number(key: String) = (value[key]
-                    as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
-                    ?.toIntOrNull() ?: 0
+                val files = (value["files"] as? JsonArray)?.mapNotNull { item ->
+                    val obj = item as? JsonObject ?: return@mapNotNull null
+                    val path = obj.optString("path") ?: return@mapNotNull null
+                    ChangedFileInfo(
+                        path = path,
+                        display = obj.optString("display") ?: path,
+                        added = obj.optInt("added") ?: 0,
+                        deleted = obj.optInt("deleted") ?: 0,
+                        binary = obj.optBoolean("binary") ?: false,
+                        oversized = obj.optBoolean("oversized") ?: false,
+                    )
+                } ?: emptyList()
+                val total = value.optInt("total")?.takeIf { it > 0 } ?: files.size
                 RemoteResult.Success(
                     ChangesSummaryInfo(
-                        turn = number("turn"),
+                        turn = value.optInt("turn") ?: 0,
                         seq = seq,
                         files = files,
-                        total = number("total").takeIf { it > 0 } ?: files.size,
-                        added = number("added"),
-                        deleted = number("deleted"),
+                        total = total,
+                        added = value.optInt("added") ?: 0,
+                        deleted = value.optInt("deleted") ?: 0,
                     ),
                 )
             }
@@ -99,50 +96,45 @@ internal class ChangesClient(private val conn: HostConnection) : ChangesApi {
         sessionId: String,
         seq: Long,
         index: Int,
-    ): RemoteResult<ChangesDiffInfo> = withContext(kotlinx.coroutines.Dispatchers.IO) {
-        runCatching {
-            val request = Request.Builder()
-                .url("$baseUrl/api/changes.diff?sessionId=$sessionId&seq=$seq&index=$index")
-                .get()
-                .build()
-            client.newCall(request).execute().use { response ->
+    ): RemoteResult<ChangesDiffInfo> = withContext(Dispatchers.IO) {
+        val url = baseUrl.toHttpUrlOrNull()?.newBuilder()
+            ?.addPathSegment("api")
+            ?.addPathSegment("changes.diff")
+            ?.addQueryParameter("sessionId", sessionId)
+            ?.addQueryParameter("seq", seq.toString())
+            ?.addQueryParameter("index", index.toString())
+            ?.build()
+            ?: return@withContext RemoteResult.Failure("dsh/changes-diff", "Invalid baseUrl")
+        val buildRequest = { Request.Builder().url(url).get().build() }
+        runSuspendCatching {
+            conn.executeWithAuth(buildRequest, retryOnAuth = true).use { response ->
                 if (!response.isSuccessful) {
                     return@use RemoteResult.Failure("dsh/changes-diff", "HTTP ${response.code}")
                 }
-                val value = json.parseHostJson(response.body?.string().orEmpty())
-                    as? kotlinx.serialization.json.JsonObject
+                val value = json.parseHostJson(response.body?.string().orEmpty()) as? JsonObject
                     ?: return@use RemoteResult.Failure("dsh/changes-diff", "malformed")
-                fun text(key: String) = (value[key]
-                    as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
-                fun flag(key: String) = text(key) == "true"
-                val hunks = (value["hunks"] as? kotlinx.serialization.json.JsonArray)
-                    ?.mapNotNull { item ->
-                        val obj = item as? kotlinx.serialization.json.JsonObject
-                            ?: return@mapNotNull null
-                        fun num(key: String) = (obj[key]
-                            as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
-                            ?.toIntOrNull() ?: 0
-                        DiffHunkInfo(
-                            oldStart = num("oldStart"),
-                            oldLines = num("oldLines"),
-                            newStart = num("newStart"),
-                            newLines = num("newLines"),
-                            lines = (obj["lines"] as? kotlinx.serialization.json.JsonArray)
-                                ?.mapNotNull { line ->
-                                    (line as? kotlinx.serialization.json.JsonPrimitive)
-                                        ?.contentOrNull
-                                } ?: emptyList(),
-                        )
-                    } ?: emptyList()
+                val hunks = (value["hunks"] as? JsonArray)?.mapNotNull { item ->
+                    val obj = item as? JsonObject ?: return@mapNotNull null
+                    DiffHunkInfo(
+                        oldStart = obj.optInt("oldStart") ?: 0,
+                        oldLines = obj.optInt("oldLines") ?: 0,
+                        newStart = obj.optInt("newStart") ?: 0,
+                        newLines = obj.optInt("newLines") ?: 0,
+                        lines = (obj["lines"] as? JsonArray)
+                            ?.mapNotNull { line -> (line as? JsonPrimitive)?.contentOrNull }
+                            ?: emptyList(),
+                    )
+                } ?: emptyList()
+                val path = value.optString("path").orEmpty()
                 RemoteResult.Success(
                     ChangesDiffInfo(
-                        kind = text("kind") ?: "text",
-                        path = text("path") ?: "",
-                        display = text("display") ?: text("path").orEmpty(),
+                        kind = value.optString("kind") ?: "text",
+                        path = path,
+                        display = value.optString("display") ?: path,
                         hunks = hunks,
-                        before = flag("before"),
-                        after = flag("after"),
-                        coarse = flag("coarse"),
+                        before = value.optBoolean("before") ?: false,
+                        after = value.optBoolean("after") ?: false,
+                        coarse = value.optBoolean("coarse") ?: false,
                     ),
                 )
             }

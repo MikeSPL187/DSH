@@ -4,313 +4,296 @@ import com.dsh.core.model.AgentPresetGroupInfo
 import com.dsh.core.model.BuiltInPluginInfo
 import com.dsh.core.model.PluginBundleItem
 import com.dsh.core.model.PluginComponentInfo
-import com.dsh.core.model.PluginRowInfo
 import com.dsh.core.model.PluginConfigItem
 import com.dsh.core.model.PluginInventorySnapshotInfo
 import com.dsh.core.model.PluginManagerSnapshot
+import com.dsh.core.model.PluginRowInfo
+import com.dsh.core.model.Tr
+import com.dsh.core.model.runSuspendCatching
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.util.Locale
+import java.util.UUID
 
 /** Плагины Host: инвентарь, менеджер, строки, установка, включение, RPC плагина. */
 internal class PluginsClient(private val conn: HostConnection) : PluginsApi {
     private val baseUrl get() = conn.baseUrl
-    private val client get() = conn.client
     private val json get() = conn.json
     private val mediaTypeJson get() = conn.mediaTypeJson
-    private suspend fun rpcRaw(hostId: String, method: String, argsJson: String) = conn.rpcRaw(hostId, method, argsJson)
 
     override suspend fun getPluginInventorySnapshot(
-        hostId: String
-    ): RemoteResult<PluginInventorySnapshotInfo> = withContext(kotlinx.coroutines.Dispatchers.IO) {
+        hostId: String,
+    ): RemoteResult<PluginInventorySnapshotInfo> = withContext(Dispatchers.IO) {
         val payload = buildJsonObject {
             put("type", "client-request")
-            put("rpcId", java.util.UUID.randomUUID().toString())
+            put("rpcId", UUID.randomUUID().toString())
             put("method", "pluginInventory/list")
             put("payload", buildJsonObject {
                 put("args", buildJsonObject {})
             })
         }.toString()
 
-        val request = Request.Builder()
-            .url("$baseUrl/api/pluginInventory/list")
-            .post(payload.toRequestBody(mediaTypeJson))
-            .build()
+        val buildRequest = {
+            Request.Builder()
+                .url("$baseUrl/api/pluginInventory/list")
+                .post(payload.toRequestBody(mediaTypeJson))
+                .build()
+        }
 
-        try {
-            client.newCall(request).execute().use { response ->
-                if (response.isSuccessful) {
-                    val bodyStr = response.body?.string() ?: "{}"
-                    val jsonElem = json.parseHostJson(bodyStr)
-                    val snapshotObj = if (jsonElem is kotlinx.serialization.json.JsonObject) {
-                        jsonElem["result"]?.let { res ->
-                            if (res is kotlinx.serialization.json.JsonObject) {
-                                res["value"] as? kotlinx.serialization.json.JsonObject
-                            } else null
-                        } ?: jsonElem
-                    } else null
-
-                    if (snapshotObj != null) {
-                        val entriesArr = snapshotObj["entries"] as? kotlinx.serialization.json.JsonArray
-                        val parsedEntries = entriesArr?.mapNotNull { item ->
-                            if (item is kotlinx.serialization.json.JsonObject) {
-                                val moduleName = item["moduleName"]?.toString()?.trim('"') ?: return@mapNotNull null
-                                val entryId = item["entryId"]?.toString()?.trim('"')
-                                val meta = item["meta"] as? kotlinx.serialization.json.JsonObject
-                                val title = localizedJsonText(meta?.get("title"))
-                                    ?: localizedJsonText(meta?.get("name"))
-                                    ?: moduleName.substringAfterLast("/")
-                                val description = localizedJsonText(meta?.get("description"))
-                                    ?: com.dsh.core.model.Tr.t("Global system plugins", "Глобальные системные плагины")
-                                val enabled = item["enabled"]?.toString()?.toBooleanStrictOrNull() ?: true
-                                val phase = item["fiberPhase"]?.toString()?.trim('"') ?: "active"
-                                BuiltInPluginInfo(
-                                    title = title,
-                                    packageName = moduleName,
-                                    description = description,
-                                    enabled = enabled,
-                                    phase = phase,
-                                    entryId = entryId
-                                )
-                            } else null
-                        } ?: emptyList()
-
-                        val presetsArr = snapshotObj["agentPresets"] as? kotlinx.serialization.json.JsonArray
-                        val parsedPresets = presetsArr?.mapNotNull { presetItem ->
-                            if (presetItem is kotlinx.serialization.json.JsonObject) {
-                                val id = presetItem["id"]?.toString()?.trim('"') ?: return@mapNotNull null
-                                val name = presetItem["name"]?.toString()?.trim('"') ?: id
-                                val isDefault = presetItem["isDefault"]?.toString()?.toBooleanStrictOrNull() ?: false
-                                val broken = presetItem["broken"]?.toString()?.trim('"')
-                                val rowsArr = presetItem["rows"] as? kotlinx.serialization.json.JsonArray
-                                val rows = rowsArr?.mapNotNull { rowItem ->
-                                    if (rowItem is kotlinx.serialization.json.JsonObject) {
-                                        val mod = rowItem["moduleName"]?.toString()?.trim('"') ?: return@mapNotNull null
-                                        val eid = rowItem["entryId"]?.toString()?.trim('"')
-                                        val rMeta = rowItem["meta"] as? kotlinx.serialization.json.JsonObject
-                                        val title = localizedJsonText(rMeta?.get("title"))
-                                            ?: localizedJsonText(rMeta?.get("name"))
-                                            ?: mod.substringAfterLast("/")
-                                        val desc = localizedJsonText(rMeta?.get("description"))
-                                            ?: com.dsh.core.model.Tr.t("Composed per session by the agent preset", "Собирается для каждой сессии пресетом агента")
-                                        val enabled = rowItem["enabled"]?.toString()?.toBooleanStrictOrNull() ?: true
-                                        val phase = rowItem["fiberPhase"]?.toString()?.trim('"') ?: "active"
-                                        val cond = rowItem["condition"]?.toString()?.trim('"')
-                                        BuiltInPluginInfo(
-                                            title = title,
-                                            packageName = mod,
-                                            description = desc,
-                                            enabled = enabled,
-                                            phase = phase,
-                                            entryId = eid,
-                                            presetId = id,
-                                            condition = cond
-                                        )
-                                    } else null
-                                } ?: emptyList()
-
-                                AgentPresetGroupInfo(
-                                    id = id,
-                                    name = name,
-                                    description = localizedJsonText(presetItem["description"] as? kotlinx.serialization.json.JsonObject),
-                                    isDefault = isDefault,
-                                    broken = broken,
-                                    rows = rows
-                                )
-                            } else null
-                        } ?: emptyList()
-
-                        return@withContext RemoteResult.Success(
-                            PluginInventorySnapshotInfo(
-                                managementAvailable = snapshotObj["managementAvailable"]?.toString()?.toBooleanStrictOrNull() ?: false,
-                                entries = parsedEntries,
-                                agentPresets = parsedPresets
-                            )
-                        )
-                    }
+        runSuspendCatching {
+            conn.executeWithAuth(buildRequest, retryOnAuth = true).use { response ->
+                val bodyStr = response.body?.string() ?: "{}"
+                if (!response.isSuccessful) {
+                    return@use RemoteResult.Failure("dsh/plugin/inventory", "HTTP ${response.code}")
                 }
-            }
-        } catch (_: Exception) {}
+                val result = conn.confirmedResult(bodyStr)
+                    ?: return@use RemoteResult.Failure(
+                        "dsh/plugin/inventory-rejected",
+                        conn.extractRpcError(bodyStr) ?: "pluginInventory/list rejected by Host",
+                    )
+                val snapshotObj = result["value"] as? JsonObject
+                    ?: return@use RemoteResult.Failure("dsh/plugin/inventory-malformed", "Missing inventory value")
 
-        RemoteResult.Success(
-            PluginInventorySnapshotInfo(
-                managementAvailable = false,
-                entries = emptyList(),
-                agentPresets = emptyList()
-            )
-        )
+                val entriesArr = snapshotObj["entries"] as? JsonArray
+                val parsedEntries = entriesArr?.mapNotNull { item ->
+                    val obj = item as? JsonObject ?: return@mapNotNull null
+                    val moduleName = obj.optString("moduleName") ?: return@mapNotNull null
+                    val entryId = obj.optString("entryId")
+                    val meta = obj["meta"] as? JsonObject
+                    val title = localizedJsonText(meta?.get("title"))
+                        ?: localizedJsonText(meta?.get("name"))
+                        ?: moduleName.substringAfterLast("/")
+                    val description = localizedJsonText(meta?.get("description"))
+                        ?: Tr.t("Global system plugins", "Глобальные системные плагины")
+                    BuiltInPluginInfo(
+                        title = title,
+                        packageName = moduleName,
+                        description = description,
+                        enabled = obj.optBoolean("enabled") ?: true,
+                        phase = obj.optString("fiberPhase") ?: "active",
+                        entryId = entryId,
+                    )
+                } ?: emptyList()
+
+                val presetsArr = snapshotObj["agentPresets"] as? JsonArray
+                val parsedPresets = presetsArr?.mapNotNull { presetItem ->
+                    val obj = presetItem as? JsonObject ?: return@mapNotNull null
+                    val id = obj.optString("id") ?: return@mapNotNull null
+                    val name = obj.optString("name") ?: id
+                    val rows = (obj["rows"] as? JsonArray)?.mapNotNull { rowItem ->
+                        val rowObj = rowItem as? JsonObject ?: return@mapNotNull null
+                        val mod = rowObj.optString("moduleName") ?: return@mapNotNull null
+                        val rMeta = rowObj["meta"] as? JsonObject
+                        BuiltInPluginInfo(
+                            title = localizedJsonText(rMeta?.get("title"))
+                                ?: localizedJsonText(rMeta?.get("name"))
+                                ?: mod.substringAfterLast("/"),
+                            packageName = mod,
+                            description = localizedJsonText(rMeta?.get("description"))
+                                ?: Tr.t("Composed per session by the agent preset", "Собирается для каждой сессии пресетом агента"),
+                            enabled = rowObj.optBoolean("enabled") ?: true,
+                            phase = rowObj.optString("fiberPhase") ?: "active",
+                            entryId = rowObj.optString("entryId"),
+                            presetId = id,
+                            condition = rowObj.optString("condition"),
+                        )
+                    } ?: emptyList()
+
+                    AgentPresetGroupInfo(
+                        id = id,
+                        name = name,
+                        description = localizedJsonText(obj["description"]),
+                        isDefault = obj.optBoolean("isDefault") ?: false,
+                        broken = obj.optString("broken"),
+                        rows = rows,
+                    )
+                } ?: emptyList()
+
+                RemoteResult.Success(
+                    PluginInventorySnapshotInfo(
+                        managementAvailable = snapshotObj.optBoolean("managementAvailable") ?: false,
+                        entries = parsedEntries,
+                        agentPresets = parsedPresets,
+                    ),
+                )
+            }
+        }.getOrElse { e ->
+            RemoteResult.Failure("dsh/plugin/inventory-network", e.message ?: "inventory failed")
+        }
     }
 
     override suspend fun getPluginManagerSnapshot(
-        hostId: String
-    ): RemoteResult<PluginManagerSnapshot> = withContext(kotlinx.coroutines.Dispatchers.IO) {
+        hostId: String,
+    ): RemoteResult<PluginManagerSnapshot> = withContext(Dispatchers.IO) {
         val payload = buildJsonObject {
             put("type", "client-request")
-            put("rpcId", java.util.UUID.randomUUID().toString())
+            put("rpcId", UUID.randomUUID().toString())
             put("method", "pluginManager/listBundles")
             put("payload", buildJsonObject {
                 put("args", buildJsonObject {})
             })
         }.toString()
 
-        val request = Request.Builder()
-            .url("$baseUrl/api/pluginManager/listBundles")
-            .post(payload.toRequestBody(mediaTypeJson))
-            .build()
+        val buildRequest = {
+            Request.Builder()
+                .url("$baseUrl/api/pluginManager/listBundles")
+                .post(payload.toRequestBody(mediaTypeJson))
+                .build()
+        }
 
-        // Host не дал базовую конфигурацию — список пуст, ничего не придумываем.
         val basicConfigs = emptyList<PluginConfigItem>()
 
-        try {
-            client.newCall(request).execute().use { response ->
-                if (response.isSuccessful) {
-                    val bodyStr = response.body?.string() ?: "{}"
-                    val jsonElem = json.parseHostJson(bodyStr)
-                    val bundles = if (jsonElem is kotlinx.serialization.json.JsonObject) {
-                        jsonElem["result"]?.let { r ->
-                            if (r is kotlinx.serialization.json.JsonObject) r["value"] as? kotlinx.serialization.json.JsonArray else null
-                        } ?: jsonElem["bundles"] as? kotlinx.serialization.json.JsonArray
-                    } else if (jsonElem is kotlinx.serialization.json.JsonArray) jsonElem else null
+        runSuspendCatching {
+            conn.executeWithAuth(buildRequest, retryOnAuth = true).use { response ->
+                val bodyStr = response.body?.string() ?: "{}"
+                if (!response.isSuccessful) {
+                    return@use RemoteResult.Failure("dsh/plugin/bundles", "HTTP ${response.code}")
+                }
+                val result = conn.confirmedResult(bodyStr)
+                    ?: return@use RemoteResult.Failure(
+                        "dsh/plugin/bundles-rejected",
+                        conn.extractRpcError(bodyStr) ?: "pluginManager/listBundles rejected by Host",
+                    )
+                val bundles = result["value"] as? JsonArray
+                    ?: return@use RemoteResult.Failure("dsh/plugin/bundles-malformed", "Missing bundles array")
 
-                    if (bundles != null) {
-                        val experimentalList = mutableListOf<PluginBundleItem>()
-                        val installedList = mutableListOf<PluginBundleItem>()
+                val experimentalList = mutableListOf<PluginBundleItem>()
+                val installedList = mutableListOf<PluginBundleItem>()
 
-                        bundles.forEach { bElem ->
-                            if (bElem is kotlinx.serialization.json.JsonObject) {
-                                val name = bElem["name"]?.toString()?.trim('"') ?: return@forEach
-                                val meta = bElem["meta"] as? kotlinx.serialization.json.JsonObject
-                                val title = localizedJsonText(meta?.get("title"))
-                                    ?: localizedJsonText(meta?.get("name"))
-                                    ?: localizedJsonText(bElem["title"])
-                                    ?: name.substringAfterLast("/")
-                                val description = localizedJsonText(meta?.get("description"))
-                                    ?: localizedJsonText(bElem["description"])
-                                    ?: ""
-                                val enabled = bElem["enabled"]?.toString()?.toBooleanStrictOrNull() ?: false
-                                val isExperimental = name.contains("experimental") ||
-                                    (meta?.get("beta")?.toString()?.toBooleanStrictOrNull() ?: false)
+                bundles.forEach { bElem ->
+                    val obj = bElem as? JsonObject ?: return@forEach
+                    val name = obj.optString("name") ?: return@forEach
+                    val meta = obj["meta"] as? JsonObject
+                    val title = localizedJsonText(meta?.get("title"))
+                        ?: localizedJsonText(meta?.get("name"))
+                        ?: localizedJsonText(obj["title"])
+                        ?: name.substringAfterLast("/")
+                    val description = localizedJsonText(meta?.get("description"))
+                        ?: localizedJsonText(obj["description"])
+                        ?: ""
+                    val enabled = obj.optBoolean("enabled") ?: false
+                    val isExperimental = name.contains("experimental") || (meta?.optBoolean("beta") ?: false)
 
-                                val componentRows = (bElem["rows"] as? kotlinx.serialization.json.JsonArray)?.mapNotNull { row ->
-                                    val rowObj = row as? kotlinx.serialization.json.JsonObject ?: return@mapNotNull null
-                                    val module = rowObj["moduleName"]?.toString()?.trim('"') ?: return@mapNotNull null
-                                    val rowMeta = rowObj["meta"] as? kotlinx.serialization.json.JsonObject
-                                    PluginComponentInfo(
-                                        rowId = rowObj["rowId"]?.toString()?.trim('"') ?: module,
-                                        moduleName = module,
-                                        title = localizedJsonText(rowMeta?.get("title"))
-                                            ?: localizedJsonText(rowMeta?.get("name"))
-                                            ?: module.substringAfterLast("/"),
-                                        description = localizedJsonText(rowMeta?.get("description")).orEmpty(),
-                                        enabled = rowObj["entryId"] != null,
-                                        phase = "active",
-                                        entryId = rowObj["entryId"]?.toString()?.trim('"'),
-                                    )
-                                }.orEmpty()
-                                val item = PluginBundleItem(
-                                    packageName = name,
-                                    title = title,
-                                    description = description,
-                                    isExperimental = (bElem["official"]?.toString() == "true" && bElem["optional"]?.toString() == "true"),
-                                    enabled = enabled,
-                                    iconKey = when {
-                                        name.contains("team") -> "team"
-                                        name.contains("voice") -> "voice"
-                                        name.contains("auto-review") -> "shield"
-                                        name.contains("inspector") -> "debug"
-                                        else -> "default"
-                                    },
-                                    version = bElem["version"]?.toString()?.trim('"'),
-                                    official = bElem["official"]?.toString() == "true",
-                                    installed = bElem["installed"]?.toString() == "true",
-                                    // `installation` — пришёл с установкой; `installed` — поставил пользователь;
-                                    // `missing` — объявлен, но на устройстве нет. В «Установленных» — только второй вид.
-                                    availability = bElem["availability"]?.toString()?.trim('"') ?: "",
-                                    removable = bElem["removable"]?.toString() != "false",
-                                    error = (bElem["error"] as? kotlinx.serialization.json.JsonObject)?.get("code")?.toString()?.trim('"'),
-                                    rows = componentRows,
-                                    iconData = localizedJsonText((bElem["meta"] as? kotlinx.serialization.json.JsonObject)?.get("icon")),
-                                )
-                                // В «Установленных» — только сторонние: официальные пакеты (official) и
-                                // базовые profile bundle сюда не попадают — они в экспериментальных или скрыты.
-                                val isOfficial = bElem["official"]?.toString() == "true"
-                                val isBuiltinProfile = name in setOf(
-                                    "@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app",
-                                    "@deepseek-ai/dsh-headless", "@deepseek-ai/dsh-sdk-app",
-                                    "@deepseek-ai/dsh-acp-app", "@deepseek-ai/dsh-sdk-minimal",
-                                )
-                                if (isExperimental) {
-                                    experimentalList.add(item)
-                                } else if (!isOfficial && !isBuiltinProfile) {
-                                    installedList.add(item)
-                                }
-                            }
-                        }
+                    val componentRows = (obj["rows"] as? JsonArray)?.mapNotNull { row ->
+                        val rowObj = row as? JsonObject ?: return@mapNotNull null
+                        val module = rowObj.optString("moduleName") ?: return@mapNotNull null
+                        val rowMeta = rowObj["meta"] as? JsonObject
+                        val entryId = rowObj.optString("entryId")
+                        PluginComponentInfo(
+                            rowId = rowObj.optString("rowId") ?: module,
+                            moduleName = module,
+                            title = localizedJsonText(rowMeta?.get("title"))
+                                ?: localizedJsonText(rowMeta?.get("name"))
+                                ?: module.substringAfterLast("/"),
+                            description = localizedJsonText(rowMeta?.get("description")).orEmpty(),
+                            enabled = entryId != null && rowObj["entryId"] !is JsonNull,
+                            phase = "active",
+                            entryId = entryId,
+                        )
+                    }.orEmpty()
 
-                        if (experimentalList.isNotEmpty() || installedList.isNotEmpty()) {
-                            return@withContext RemoteResult.Success(
-                                PluginManagerSnapshot(
-                                    basicConfigs = basicConfigs,
-                                    experimentalBundles = experimentalList,
-                                    installedBundles = installedList
-                                )
-                            )
-                        }
+                    val official = obj.optBoolean("official") ?: false
+                    val optional = obj.optBoolean("optional") ?: false
+                    val item = PluginBundleItem(
+                        packageName = name,
+                        title = title,
+                        description = description,
+                        isExperimental = official && optional,
+                        enabled = enabled,
+                        iconKey = when {
+                            name.contains("team") -> "team"
+                            name.contains("voice") -> "voice"
+                            name.contains("auto-review") -> "shield"
+                            name.contains("inspector") -> "debug"
+                            else -> "default"
+                        },
+                        version = obj.optString("version"),
+                        official = official,
+                        installed = obj.optBoolean("installed") ?: false,
+                        availability = obj.optString("availability").orEmpty(),
+                        removable = obj.optBoolean("removable") != false,
+                        error = (obj["error"] as? JsonObject)?.optString("code"),
+                        rows = componentRows,
+                        iconData = localizedJsonText(meta?.get("icon")),
+                    )
+                    val isBuiltinProfile = name in setOf(
+                        "@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app",
+                        "@deepseek-ai/dsh-headless", "@deepseek-ai/dsh-sdk-app",
+                        "@deepseek-ai/dsh-acp-app", "@deepseek-ai/dsh-sdk-minimal",
+                    )
+                    if (isExperimental) {
+                        experimentalList.add(item)
+                    } else if (!official && !isBuiltinProfile) {
+                        installedList.add(item)
                     }
                 }
-            }
-        } catch (_: Exception) {}
 
-        // Host не дал данные менеджера плагинов — пустой снимок, без демо-плагинов.
-        RemoteResult.Success(
-            PluginManagerSnapshot(
-                basicConfigs = emptyList(),
-                experimentalBundles = emptyList(),
-                installedBundles = emptyList()
-            )
-        )
+                RemoteResult.Success(
+                    PluginManagerSnapshot(
+                        basicConfigs = basicConfigs,
+                        experimentalBundles = experimentalList,
+                        installedBundles = installedList,
+                    ),
+                )
+            }
+        }.getOrElse { e ->
+            RemoteResult.Failure("dsh/plugin/bundles-network", e.message ?: "listBundles failed")
+        }
     }
 
     override suspend fun getPluginRows(hostId: String): RemoteResult<List<PluginRowInfo>> =
-        withContext(kotlinx.coroutines.Dispatchers.IO) {
+        withContext(Dispatchers.IO) {
             val payload = buildJsonObject {
                 put("type", "client-request")
-                put("rpcId", java.util.UUID.randomUUID().toString())
+                put("rpcId", UUID.randomUUID().toString())
                 put("method", "pluginManager/listPlugins")
                 put("payload", buildJsonObject { put("args", buildJsonObject {}) })
             }.toString()
-            val request = Request.Builder()
-                .url("$baseUrl/api/pluginManager/listPlugins")
-                .post(payload.toRequestBody(mediaTypeJson))
-                .build()
-            try {
-                client.newCall(request).execute().use { response ->
+            val buildRequest = {
+                Request.Builder()
+                    .url("$baseUrl/api/pluginManager/listPlugins")
+                    .post(payload.toRequestBody(mediaTypeJson))
+                    .build()
+            }
+            runSuspendCatching {
+                conn.executeWithAuth(buildRequest, retryOnAuth = true).use { response ->
                     val body = response.body?.string().orEmpty()
-                    if (!response.isSuccessful) return@withContext RemoteResult.Failure("dsh/plugin/list", "HTTP ${response.code}")
-                    val root = json.parseHostJson(body) as? kotlinx.serialization.json.JsonObject ?: return@withContext RemoteResult.Success(emptyList())
-                    val arr = (root["result"] as? kotlinx.serialization.json.JsonObject)?.get("value") as? kotlinx.serialization.json.JsonArray
-                        ?: root["rows"] as? kotlinx.serialization.json.JsonArray
-                        ?: return@withContext RemoteResult.Success(emptyList())
+                    if (!response.isSuccessful) return@use RemoteResult.Failure("dsh/plugin/list", "HTTP ${response.code}")
+                    val result = conn.confirmedResult(body)
+                        ?: return@use RemoteResult.Failure(
+                            "dsh/plugin/list-rejected",
+                            conn.extractRpcError(body) ?: "pluginManager/listPlugins rejected by Host",
+                        )
+                    val arr = result["value"] as? JsonArray
+                        ?: return@use RemoteResult.Success(emptyList())
                     val rows = arr.mapNotNull { item ->
-                        val obj = item as? kotlinx.serialization.json.JsonObject ?: return@mapNotNull null
-                        val module = obj["moduleName"]?.toString()?.trim('"') ?: return@mapNotNull null
-                        val meta = obj["meta"] as? kotlinx.serialization.json.JsonObject
+                        val obj = item as? JsonObject ?: return@mapNotNull null
+                        val module = obj.optString("moduleName") ?: return@mapNotNull null
+                        val meta = obj["meta"] as? JsonObject
                         PluginRowInfo(
-                            entryId = obj["entryId"]?.toString()?.trim('"'),
+                            entryId = obj.optString("entryId"),
                             moduleName = module,
-                            title = localizedJsonText(meta?.get("title")) ?: localizedJsonText(meta?.get("name")) ?: module.substringAfterLast("/"),
+                            title = localizedJsonText(meta?.get("title"))
+                                ?: localizedJsonText(meta?.get("name"))
+                                ?: module.substringAfterLast("/"),
                             description = localizedJsonText(meta?.get("description")).orEmpty(),
-                            enabled = obj["enabled"]?.toString() != "false",
-                            phase = obj["phase"]?.toString()?.trim('"') ?: obj["fiberPhase"]?.toString()?.trim('"') ?: "active",
+                            enabled = obj.optBoolean("enabled") != false,
+                            phase = obj.optString("phase") ?: obj.optString("fiberPhase") ?: "active",
                             iconData = localizedJsonText(meta?.get("icon")),
                         )
                     }
                     RemoteResult.Success(rows)
                 }
-            } catch (e: Exception) {
+            }.getOrElse { e ->
                 RemoteResult.Failure("dsh/plugin/list", e.message ?: "list failed")
             }
         }
@@ -319,10 +302,10 @@ internal class PluginsClient(private val conn: HostConnection) : PluginsApi {
         hostId: String,
         packageName: String,
         requestId: String?,
-    ): RemoteResult<Boolean> = withContext(kotlinx.coroutines.Dispatchers.IO) {
+    ): RemoteResult<Boolean> = withContext(Dispatchers.IO) {
         val payload = buildJsonObject {
             put("type", "client-request")
-            put("rpcId", java.util.UUID.randomUUID().toString())
+            put("rpcId", UUID.randomUUID().toString())
             put("method", "pluginManager/installBundle")
             put("payload", buildJsonObject {
                 put("args", buildJsonObject {
@@ -334,51 +317,50 @@ internal class PluginsClient(private val conn: HostConnection) : PluginsApi {
             })
         }.toString()
 
-        val request = Request.Builder()
-            .url("$baseUrl/api/pluginManager/installBundle")
-            .post(payload.toRequestBody(mediaTypeJson))
-            .build()
+        val buildRequest = {
+            Request.Builder()
+                .url("$baseUrl/api/pluginManager/installBundle")
+                .post(payload.toRequestBody(mediaTypeJson))
+                .build()
+        }
 
-        try {
-            client.newCall(request).execute().use { response ->
-                if (response.isSuccessful) {
-                    val bodyStr = response.body?.string() ?: "{}"
-                    val jsonElem = json.parseHostJson(bodyStr)
-                    val resultObj = (jsonElem as? kotlinx.serialization.json.JsonObject)?.get("result") as? kotlinx.serialization.json.JsonObject
-                    val ok = resultObj?.get("ok")?.toString()?.toBooleanStrictOrNull() ?: false
-                    val valueObj = resultObj?.get("value") as? kotlinx.serialization.json.JsonObject
-                    val errorObj = valueObj?.get("error") as? kotlinx.serialization.json.JsonObject
-                    val application = valueObj?.get("application")?.toString()?.trim('"')
-                    // Ошибка установки бывает двух видов: RPC вернул ok=false, или RPC успешен,
-                    // но в ChangeResult application=failed (с error или только error.code). Оба — ошибка.
-                    val failed = !ok || errorObj != null || application == "failed"
-                    if (failed) {
-                        val diag = errorObj?.get("diagnostic")?.toString()?.trim('"')
-                            ?.takeIf { it.isNotBlank() }
-                            ?: errorObj?.get("message")?.toString()?.trim('"')
-                                ?.takeIf { it.isNotBlank() }
-                            ?: errorObj?.get("code")?.toString()?.trim('"')
-                            ?: com.dsh.core.model.Tr.t("Installation failed", "Установка не удалась")
-                        RemoteResult.Failure("dsh/plugin/install-failed", diag)
-                    } else {
-                        RemoteResult.Success(true)
-                    }
+        runSuspendCatching {
+            conn.executeWithAuth(buildRequest, retryOnAuth = true).use { response ->
+                val bodyStr = response.body?.string() ?: "{}"
+                if (!response.isSuccessful) {
+                    return@use RemoteResult.Failure("dsh/plugin/install-failed", "HTTP ${response.code}")
+                }
+                val resultObj = conn.confirmedResult(bodyStr)
+                val valueObj = resultObj?.get("value") as? JsonObject
+                val errorObj = valueObj?.get("error") as? JsonObject
+                val application = valueObj?.optString("application")
+                val failed = resultObj == null || errorObj != null || application == "failed"
+                if (failed) {
+                    val diag = errorObj?.optString("diagnostic")?.takeIf { it.isNotBlank() }
+                        ?: errorObj?.optString("message")?.takeIf { it.isNotBlank() }
+                        ?: errorObj?.optString("code")?.takeIf { it.isNotBlank() }
+                        ?: conn.extractRpcError(bodyStr)
+                        ?: Tr.t("Installation failed", "Установка не удалась")
+                    RemoteResult.Failure("dsh/plugin/install-failed", diag)
                 } else {
-                    RemoteResult.Failure("dsh/plugin/install-failed", "HTTP ${response.code}")
+                    RemoteResult.Success(true)
                 }
             }
-        } catch (e: Exception) {
-            RemoteResult.Failure("dsh/plugin/install-error", e.message ?: com.dsh.core.model.Tr.t("Network error while installing the plugin", "Сетевая ошибка при установке плагина"))
+        }.getOrElse { e ->
+            RemoteResult.Failure(
+                "dsh/plugin/install-error",
+                e.message ?: Tr.t("Network error while installing the plugin", "Сетевая ошибка при установке плагина"),
+            )
         }
     }
 
     override suspend fun uninstallPlugin(
         hostId: String,
-        packageName: String
-    ): RemoteResult<Boolean> = withContext(kotlinx.coroutines.Dispatchers.IO) {
+        packageName: String,
+    ): RemoteResult<Boolean> = withContext(Dispatchers.IO) {
         val payload = buildJsonObject {
             put("type", "client-request")
-            put("rpcId", java.util.UUID.randomUUID().toString())
+            put("rpcId", UUID.randomUUID().toString())
             put("method", "pluginManager/removeBundle")
             put("payload", buildJsonObject {
                 put("args", buildJsonObject {
@@ -387,32 +369,49 @@ internal class PluginsClient(private val conn: HostConnection) : PluginsApi {
             })
         }.toString()
 
-        val request = Request.Builder()
-            .url("$baseUrl/api/pluginManager/removeBundle")
-            .post(payload.toRequestBody(mediaTypeJson))
-            .build()
+        val buildRequest = {
+            Request.Builder()
+                .url("$baseUrl/api/pluginManager/removeBundle")
+                .post(payload.toRequestBody(mediaTypeJson))
+                .build()
+        }
 
-        try {
-            client.newCall(request).execute().use { response ->
-                if (response.isSuccessful) {
-                    RemoteResult.Success(true)
+        runSuspendCatching {
+            conn.executeWithAuth(buildRequest, retryOnAuth = true).use { response ->
+                val bodyStr = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    return@use RemoteResult.Failure("dsh/plugin/uninstall-failed", "HTTP ${response.code}")
+                }
+                val resultObj = conn.confirmedResult(bodyStr)
+                val valueObj = resultObj?.get("value") as? JsonObject
+                val errorObj = valueObj?.get("error") as? JsonObject
+                val application = valueObj?.optString("application")
+                if (resultObj == null || errorObj != null || application == "failed") {
+                    val msg = errorObj?.optString("message")
+                        ?: errorObj?.optString("code")
+                        ?: conn.extractRpcError(bodyStr)
+                        ?: "removeBundle rejected by Host"
+                    RemoteResult.Failure("dsh/plugin/uninstall-failed", msg)
                 } else {
-                    RemoteResult.Failure("dsh/plugin/uninstall-failed", "HTTP ${response.code}")
+                    RemoteResult.Success(true)
                 }
             }
-        } catch (e: Exception) {
-            RemoteResult.Failure("dsh/plugin/uninstall-error", e.message ?: com.dsh.core.model.Tr.t("Network error while removing the plugin", "Сетевая ошибка при удалении плагина"))
+        }.getOrElse { e ->
+            RemoteResult.Failure(
+                "dsh/plugin/uninstall-error",
+                e.message ?: Tr.t("Network error while removing the plugin", "Сетевая ошибка при удалении плагина"),
+            )
         }
     }
 
     override suspend fun setBundleEnabled(
         hostId: String,
         packageName: String,
-        enabled: Boolean
-    ): RemoteResult<Boolean> = withContext(kotlinx.coroutines.Dispatchers.IO) {
+        enabled: Boolean,
+    ): RemoteResult<Boolean> = withContext(Dispatchers.IO) {
         val payload = buildJsonObject {
             put("type", "client-request")
-            put("rpcId", java.util.UUID.randomUUID().toString())
+            put("rpcId", UUID.randomUUID().toString())
             put("method", "pluginManager/setBundleEnabled")
             put("payload", buildJsonObject {
                 put("args", buildJsonObject {
@@ -422,17 +421,33 @@ internal class PluginsClient(private val conn: HostConnection) : PluginsApi {
             })
         }.toString()
 
-        val request = Request.Builder()
-            .url("$baseUrl/api/pluginManager/setBundleEnabled")
-            .post(payload.toRequestBody(mediaTypeJson))
-            .build()
+        val buildRequest = {
+            Request.Builder()
+                .url("$baseUrl/api/pluginManager/setBundleEnabled")
+                .post(payload.toRequestBody(mediaTypeJson))
+                .build()
+        }
 
-        // Сбой сети — не «переключено»: иначе выключенный пользователем плагин показывался бы выключенным, оставаясь включённым.
-        try {
-            client.newCall(request).execute().use { response ->
-                RemoteResult.Success(response.isSuccessful)
+        runSuspendCatching {
+            conn.executeWithAuth(buildRequest, retryOnAuth = true).use { response ->
+                val body = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    return@use RemoteResult.Failure("dsh/plugin/set-bundle-enabled", "HTTP ${response.code}")
+                }
+                val result = conn.confirmedResult(body)
+                val valueObj = result?.get("value") as? JsonObject
+                val errorObj = valueObj?.get("error") as? JsonObject
+                val application = valueObj?.optString("application")
+                if (result == null || errorObj != null || application == "failed") {
+                    RemoteResult.Failure(
+                        "dsh/plugin/set-bundle-enabled",
+                        errorObj?.optString("message") ?: conn.extractRpcError(body) ?: "setBundleEnabled rejected",
+                    )
+                } else {
+                    RemoteResult.Success(true)
+                }
             }
-        } catch (e: Exception) {
+        }.getOrElse { e ->
             RemoteResult.Failure("dsh/plugin/set-bundle-enabled", e.message ?: "network error")
         }
     }
@@ -440,11 +455,11 @@ internal class PluginsClient(private val conn: HostConnection) : PluginsApi {
     override suspend fun setPluginEnabled(
         hostId: String,
         entryId: String,
-        enabled: Boolean
-    ): RemoteResult<Boolean> = withContext(kotlinx.coroutines.Dispatchers.IO) {
+        enabled: Boolean,
+    ): RemoteResult<Boolean> = withContext(Dispatchers.IO) {
         val payload = buildJsonObject {
             put("type", "client-request")
-            put("rpcId", java.util.UUID.randomUUID().toString())
+            put("rpcId", UUID.randomUUID().toString())
             put("method", "pluginManager/setPluginEnabled")
             put("payload", buildJsonObject {
                 put("args", buildJsonObject {
@@ -454,25 +469,34 @@ internal class PluginsClient(private val conn: HostConnection) : PluginsApi {
             })
         }.toString()
 
-        val request = Request.Builder()
-            .url("$baseUrl/api/pluginManager/setPluginEnabled")
-            .post(payload.toRequestBody(mediaTypeJson))
-            .build()
+        val buildRequest = {
+            Request.Builder()
+                .url("$baseUrl/api/pluginManager/setPluginEnabled")
+                .post(payload.toRequestBody(mediaTypeJson))
+                .build()
+        }
 
-        try {
-            client.newCall(request).execute().use { response ->
+        runSuspendCatching {
+            conn.executeWithAuth(buildRequest, retryOnAuth = true).use { response ->
                 val body = response.body?.string().orEmpty()
-                // Для неизвестного плагина или строки только для чтения Host вернёт ok:false — это ошибка.
-                val ok = response.isSuccessful &&
-                    !body.contains("\"ok\":false")
-                if (ok) RemoteResult.Success(true)
-                else RemoteResult.Failure(
-                    "dsh/plugin/set-enabled-failed",
-                    body.take(300).ifBlank { "HTTP ${response.code}" },
-                )
+                if (!response.isSuccessful) {
+                    return@use RemoteResult.Failure("dsh/plugin/set-enabled-failed", "HTTP ${response.code}")
+                }
+                val result = conn.confirmedResult(body)
+                val valueObj = result?.get("value") as? JsonObject
+                val errorObj = valueObj?.get("error") as? JsonObject
+                val application = valueObj?.optString("application")
+                if (result == null || errorObj != null || application == "failed") {
+                    RemoteResult.Failure(
+                        "dsh/plugin/set-enabled-failed",
+                        errorObj?.optString("message") ?: conn.extractRpcError(body) ?: body.take(300).ifBlank { "rejected" },
+                    )
+                } else {
+                    RemoteResult.Success(true)
+                }
             }
-        } catch (error: Exception) {
-            RemoteResult.Failure("dsh/plugin/set-enabled-error", error.message ?: com.dsh.core.model.Tr.t("Network error", "Сетевая ошибка"))
+        }.getOrElse { error ->
+            RemoteResult.Failure("dsh/plugin/set-enabled-error", error.message ?: Tr.t("Network error", "Сетевая ошибка"))
         }
     }
 
@@ -480,40 +504,40 @@ internal class PluginsClient(private val conn: HostConnection) : PluginsApi {
         hostId: String,
         method: String,
         payloadJson: String,
-    ): RemoteResult<String> = withContext(kotlinx.coroutines.Dispatchers.IO) {
-        // A plugin route takes its own payload verbatim; unlike `rpcRaw` there is
-        // no `{args}` wrapper, because the plugin reads `envelopeRequest.payload`.
+    ): RemoteResult<String> = withContext(Dispatchers.IO) {
         val body = buildJsonObject {
             put("type", "client-request")
-            put("rpcId", java.util.UUID.randomUUID().toString())
+            put("rpcId", UUID.randomUUID().toString())
             put("method", method)
             put(
                 "payload",
                 runCatching { json.parseHostJson(payloadJson) }.getOrNull() ?: buildJsonObject {},
             )
         }.toString()
-        val request = Request.Builder()
-            .url("$baseUrl/api/$method")
-            .post(body.toRequestBody(mediaTypeJson))
-            .build()
-        try {
-            client.newCall(request).execute().use { response ->
+        val buildRequest = {
+            Request.Builder()
+                .url("$baseUrl/api/$method")
+                .post(body.toRequestBody(mediaTypeJson))
+                .build()
+        }
+        runSuspendCatching {
+            conn.executeWithAuth(buildRequest, retryOnAuth = true).use { response ->
                 val text = response.body?.string().orEmpty()
                 if (response.isSuccessful) RemoteResult.Success(text)
                 else RemoteResult.Failure("dsh/rpc-failed", "HTTP ${response.code}: ${text.take(200)}")
             }
-        } catch (e: Exception) {
+        }.getOrElse { e ->
             RemoteResult.Failure("dsh/rpc-network", e.message ?: "plugin rpc failed")
         }
     }
 }
 
 /** Текст из JSON: строка или словарь `{язык: текст}` (язык устройства, затем en). */
-private fun localizedJsonText(element: kotlinx.serialization.json.JsonElement?): String? = when (element) {
-    is kotlinx.serialization.json.JsonPrimitive -> element.content
-    is kotlinx.serialization.json.JsonObject -> {
-        listOf(java.util.Locale.getDefault().language, "en").firstNotNullOfOrNull { key ->
-            (element[key] as? kotlinx.serialization.json.JsonPrimitive)?.content
+private fun localizedJsonText(element: JsonElement?): String? = when (element) {
+    is JsonPrimitive -> element.takeIf { it.isString }?.content
+    is JsonObject -> {
+        listOf(Locale.getDefault().language, "en").firstNotNullOfOrNull { key ->
+            element.optString(key)
         }
     }
     else -> null
