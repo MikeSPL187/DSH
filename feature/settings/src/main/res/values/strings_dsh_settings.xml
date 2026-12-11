@@ -30,6 +30,7 @@
         <item>version licenses log bug report updates</item>
         <item>mcp server tools connect model context protocol</item>
         <item>memory remember forget facts about me preferences память</item>
+        <item>lsp language server diagnostics outline go to definition typescript python kotlin rust go clangd</item>
     </string-array>
     <string name="st_prof_key">Own %1$s key · API</string>
     <string name="st_prof_nokey">No key connected — tap to add one</string>
@@ -512,4 +513,49 @@
     <string name="st_ssh_helper">Remote helper path</string>
     <string name="st_ssh_hash">Helper SHA-256</string>
     <string name="st_ssh_node">Remote Node path</string>
+    <string name="st_lsp">Language servers (LSP)</string>
+    <string name="st_lsp_sub">Diagnostics, outline and definitions</string>
+    <string name="st_lsp_new">New LSP server</string>
+    <string name="st_lsp_none">none</string>
+    <plurals name="st_lsp_count">
+        <item quantity="one">%d active</item>
+        <item quantity="other">%d active</item>
+    </plurals>
+    <string name="st_lsp_servers">Configured servers</string>
+    <string name="st_lsp_empty">No language servers configured</string>
+    <string name="st_lsp_add">Add custom LSP server</string>
+    <string name="st_lsp_note">Only enabled servers whose executable is installed in Linux are mounted on Host startup. Install tools like typescript-language-server, pyright, gopls or clangd in Terminal.</string>
+    <string name="st_lsp_active">active</string>
+    <string name="st_lsp_off">disabled</string>
+    <string name="st_lsp_missing">not installed</string>
+    <string name="st_lsp_cmd">Command</string>
+    <string name="st_lsp_exts">Extensions</string>
+    <string name="st_lsp_state">Status</string>
+    <string name="st_lsp_state_active">Mounted · ready for Host and File Editor</string>
+    <string name="st_lsp_state_off">Disabled by user</string>
+    <string name="st_lsp_state_missing">Binary not found in Linux (skipped on Host boot)</string>
+    <string name="st_lsp_enable">Enable</string>
+    <string name="st_lsp_disable">Disable</string>
+    <string name="st_lsp_enabled_toast">Server enabled · restart Host if needed</string>
+    <string name="st_lsp_disabled_toast">Server disabled · restart Host if needed</string>
+    <string name="st_lsp_toggle_failed">Couldn’t update LSP server</string>
+    <string name="st_lsp_delete">Delete</string>
+    <string name="st_lsp_delete_confirm">Really delete?</string>
+    <string name="st_lsp_removed">LSP server removed</string>
+    <string name="st_lsp_remove_failed">Couldn’t remove LSP server</string>
+    <string name="st_lsp_id">Server ID</string>
+    <string name="st_lsp_id_hint">Latin letters, digits, “-” and “_”, 1–32 characters.</string>
+    <string name="st_lsp_name">Display name</string>
+    <string name="st_lsp_cmd_hint">Executable and arguments separated by spaces, no shell.</string>
+    <string name="st_lsp_exts_label">File extensions</string>
+    <string name="st_lsp_exts_hint">Comma-separated extensions, e.g. .zig, .zon</string>
+    <string name="st_lsp_lang_label">LSP language ID</string>
+    <string name="st_lsp_add_go">Add LSP server</string>
+    <string name="st_lsp_added">LSP server added</string>
+    <string name="st_lsp_add_failed">Couldn’t add LSP server</string>
+    <string name="st_lsp_bad_id">ID: Latin letters, digits, “-” and “_” only</string>
+    <string name="st_lsp_taken">A server with this ID already exists</string>
+    <string name="st_lsp_bad_cmd">Invalid command name or path</string>
+    <string name="st_lsp_bad_exts">Enter valid extensions like .zig, .lua</string>
+    <string name="st_lsp_bad_lang">Enter a valid LSP language ID (e.g. zig)</string>
 </resources>

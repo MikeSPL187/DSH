@@ -235,4 +235,16 @@
     <string name="fs_hunk_done">Fragment reverted</string>
     <string name="fs_hunk_stale">The file changed — refresh the changes and try again</string>
     <string name="fs_empty_file">The file is empty</string>
+    <string name="fe_outline">Outline</string>
+    <string name="fe_outline_empty">No symbols found in this file</string>
+    <string name="fe_outline_loading">Building outline…</string>
+    <string name="fe_definition">Go to Definition</string>
+    <string name="fe_def_title">Definitions</string>
+    <string name="fe_def_not_found">Definition not found</string>
+    <string name="fe_diag_title">Diagnostics</string>
+    <string name="fe_diag_none">No issues</string>
+    <string name="fe_diag_summary">%1$d err · %2$d warn</string>
+    <string name="fe_diag_err">error</string>
+    <string name="fe_diag_warn">warning</string>
+    <string name="fe_diag_info">info</string>
 </resources>

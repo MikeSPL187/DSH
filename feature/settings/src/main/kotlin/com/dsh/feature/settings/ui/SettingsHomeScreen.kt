@@ -75,7 +75,7 @@ import kotlinx.coroutines.ensureActive
 import com.dsh.core.designsystem.kit.DeviceSignInSheetBody
 
 /** Страницы «Настроек» (как `PAGES` в прототипе). */
-enum class StPage { Root, Models, Look, Agent, Host, HostAdd, Storage, Security, Notif, About, Instructions, GitHub, Mcp, McpAdd, ProvAdd, ProvKey, Memory }
+enum class StPage { Root, Models, Look, Agent, Host, HostAdd, Storage, Security, Notif, About, Instructions, GitHub, Mcp, McpAdd, Lsp, LspAdd, ProvAdd, ProvKey, Memory }
 
 /** Состояние ключа провайдера. */
 enum class KeyState { Ok, Bad, Offline, Unknown, None }
@@ -185,6 +185,8 @@ data class SettingsUi(
     val memory: MemoryUi = MemoryUi(),
     /** MCP-серверы Host, добавленные в приложении. */
     val mcp: McpUi = McpUi(),
+    /** Языковые серверы (LSP) для диагностики и навигации по коду. */
+    val lsp: LspUi = LspUi(),
     // Оформление
     val theme: String = "system",
     val language: String = "ru",
@@ -277,6 +279,9 @@ interface SettingsActions {
     /** Добавить MCP-сервер: по адресу ([http]) с необязательным токеном или командой в Linux; false — не получилось. */
     suspend fun mcpAdd(http: Boolean, name: String, where: String, token: String?): Boolean = false
     suspend fun mcpRemove(name: String): Boolean = false
+    suspend fun lspSetEnabled(id: String, enabled: Boolean): Boolean = false
+    suspend fun lspAdd(id: String, name: String, command: String, args: List<String>, extensionToLanguage: Map<String, String>): Boolean = false
+    suspend fun lspRemove(id: String): Boolean = false
     suspend fun restartHost(): Boolean = true
     suspend fun setHostRunning(run: Boolean): Boolean = true
     fun setSleep(minutes: Int) {}
@@ -326,7 +331,7 @@ private object NoActions : SettingsActions
 private val PageIcon = mapOf(
     StPage.Models to ("key" to Si.c1), StPage.Look to ("sun" to Si.c8), StPage.Agent to ("spark" to Si.c2),
     StPage.Host to ("server" to Si.c3), StPage.Storage to ("hdd2" to Si.c6), StPage.Security to ("shield" to Si.c5),
-    StPage.Notif to ("bell" to Si.c4), StPage.About to ("info" to Si.c6), StPage.Mcp to ("puzzle" to Si.c7), StPage.Memory to ("mem" to Si.c3),
+    StPage.Notif to ("bell" to Si.c4), StPage.About to ("info" to Si.c6), StPage.Mcp to ("puzzle" to Si.c7), StPage.Lsp to ("code" to Si.c2), StPage.Memory to ("mem" to Si.c3),
 )
 
 @Composable
@@ -346,6 +351,8 @@ private fun pageTitle(p: StPage): String = stringResource(
         StPage.GitHub -> R.string.st_gh
         StPage.Mcp -> R.string.st_mcp
         StPage.McpAdd -> R.string.st_mcp_new
+        StPage.Lsp -> R.string.st_lsp
+        StPage.LspAdd -> R.string.st_lsp_new
         StPage.ProvAdd -> R.string.st_pv_add
         StPage.ProvKey -> R.string.st_models
         StPage.Memory -> R.string.st_mem
@@ -363,6 +370,7 @@ private fun pageSub(p: StPage, ui: SettingsUi): String? = when (p) {
     StPage.Security -> stringResource(R.string.st_security_sub)
     StPage.GitHub -> stringResource(R.string.st_gh_sub)
     StPage.Mcp -> stringResource(R.string.st_mcp_sub)
+    StPage.Lsp -> stringResource(R.string.st_lsp_sub)
     StPage.ProvAdd -> stringResource(R.string.st_pv_add_page_sub)
     StPage.Memory -> stringResource(R.string.st_mem_sub)
     else -> null
@@ -450,6 +458,12 @@ fun SettingsHomeScreen(
             KSheet(mcpName != null, onDismiss = { sheet = null }) {
                 lastMcp?.let { r -> McpSheet(r, actions, toast) { sheet = null } }
             }
+            val lspId = sheet?.removePrefix(LSP_SHEET)?.takeIf { sheet?.startsWith(LSP_SHEET) == true }
+            var lastLsp by remember { mutableStateOf<LspRow?>(null) }
+            ui.lsp.servers.firstOrNull { it.id == lspId }?.let { lastLsp = it }
+            KSheet(lspId != null, onDismiss = { sheet = null }) {
+                lastLsp?.let { r -> LspSheet(r, actions, toast) { sheet = null } }
+            }
             // Лист подключённого провайдера держит последнюю строку, чтобы не пропасть посреди анимации закрытия.
             val provId = sheet?.removePrefix(PROV_SHEET)?.takeIf { sheet?.startsWith(PROV_SHEET) == true }
             var lastProv by remember { mutableStateOf<ProviderRow?>(null) }
@@ -503,6 +517,8 @@ fun SettingsHomeScreen(
                 StPage.About -> AboutPage(ui, actions, toast)
                 StPage.Mcp -> McpPage(ui.mcp, actions, toast, onOpen = { sheet = MCP_SHEET + it }) { stack.push(StPage.McpAdd) }
                 StPage.McpAdd -> McpAddPage(ui.mcp, actions, toast) { stack.pop() }
+                StPage.Lsp -> LspPage(ui.lsp, actions, toast, onOpen = { sheet = LSP_SHEET + it }) { stack.push(StPage.LspAdd) }
+                StPage.LspAdd -> LspAddPage(ui.lsp, actions, toast) { stack.pop() }
                 StPage.Memory -> MemoryPage(ui.memory, actions, toast) { id, here -> sheet = MEM_SHEET + (id?.toString() ?: if (here) "newp" else "new") }
                 StPage.GitHub -> GitHubPage(ui.github, onSignIn = { sheet = "github" }) { actions.gitHubSignOut(); toast.show(signedOutMsg) }
                 StPage.Instructions -> {
@@ -524,7 +540,7 @@ private fun RootPage(ui: SettingsUi, a: SettingsActions, go: (StPage) -> Unit) {
     FsView {
         FsSearch(query, { query = it }, stringResource(R.string.st_search), Modifier.padding(bottom = 12.dp).rise(0))
         if (query.isNotBlank()) {
-            val pages = listOf(StPage.Models, StPage.Look, StPage.Agent, StPage.Host, StPage.Storage, StPage.Security, StPage.Notif, StPage.About, StPage.Mcp, StPage.Memory)
+            val pages = listOf(StPage.Models, StPage.Look, StPage.Agent, StPage.Host, StPage.Storage, StPage.Security, StPage.Notif, StPage.About, StPage.Mcp, StPage.Memory, StPage.Lsp)
             val titles = pages.map { pageTitle(it) }
             val hits = pages.indices.filter { i -> (titles[i] + " " + index.getOrElse(i) { "" }).lowercase().contains(query.trim().lowercase()) }
             if (hits.isEmpty()) FsEmpty(stringResource(R.string.st_nothing))
@@ -548,6 +564,7 @@ private fun RootPage(ui: SettingsUi, a: SettingsActions, go: (StPage) -> Unit) {
             row { StRow(pageTitle(StPage.GitHub), icon = DshGlyphs.get("git"), tile = Si.c6, value = ui.github.login?.let { if (it.isEmpty()) stringResource(R.string.st_gh_on) else "@$it" } ?: stringResource(R.string.st_gh_off), chevron = true, onClick = { go(StPage.GitHub) }) }
             row { PageRow(StPage.Memory, pageTitle(StPage.Memory), memoryValue(ui.memory)) { go(StPage.Memory) } }
             row { PageRow(StPage.Mcp, pageTitle(StPage.Mcp), mcpCount(ui.mcp)) { go(StPage.Mcp) } }
+            row { PageRow(StPage.Lsp, pageTitle(StPage.Lsp), lspCount(ui.lsp)) { go(StPage.Lsp) } }
             row { StRow(stringResource(R.string.st_plugins), icon = DshGlyphs.Puzzle, tile = Si.c8, value = ui.pluginsOn?.let { pluralStringResource(R.plurals.st_plugins_on, it, it) } ?: "—", chevron = true, onClick = a::openPlugins) }
             row { StRow(stringResource(R.string.st_automation), icon = DshGlyphs.Clock, tile = Si.c7, value = pluralStringResource(R.plurals.st_auto_on, ui.automationsOn, ui.automationsOn), chevron = true, onClick = a::openAutomation) }
         }
@@ -1034,6 +1051,7 @@ private const val LIMIT_SHEET = "limit:"
 
 /** Префикс листа MCP-сервера: `mcp:github`. */
 private const val MCP_SHEET = "mcp:"
+private const val LSP_SHEET = "lsp:"
 private const val HOST_SHEET = "host:"
 
 /** Лист подключённого провайдера: «prov:<id>». */

@@ -236,4 +236,16 @@
     <string name="fs_hunk_done">Фрагмент отменён</string>
     <string name="fs_hunk_stale">Файл изменился — обновите изменения и попробуйте снова</string>
     <string name="fs_empty_file">Файл пуст</string>
+    <string name="fe_outline">Структура</string>
+    <string name="fe_outline_empty">В этом файле символы не найдены</string>
+    <string name="fe_outline_loading">Строим структуру…</string>
+    <string name="fe_definition">К определению</string>
+    <string name="fe_def_title">Определения</string>
+    <string name="fe_def_not_found">Определение не найдено</string>
+    <string name="fe_diag_title">Диагностика</string>
+    <string name="fe_diag_none">Ошибок нет</string>
+    <string name="fe_diag_summary">%1$d ош. · %2$d пред.</string>
+    <string name="fe_diag_err">ошибка</string>
+    <string name="fe_diag_warn">предупреждение</string>
+    <string name="fe_diag_info">инфо</string>
 </resources>

@@ -931,6 +931,15 @@ fun MainAppHost(
     val filesSearch = remember(activeWorkspace, runtimeUi.activeWorkspaceName) {
         WorkspaceFilesSearch(com.dsh.runtime.host.WorkspaceSearch(layout, activeWorkspace), runtimeUi.activeWorkspaceName)
     }
+    val workspaceCodeIntel = remember(activeWorkspace, runtimeUi.activeWorkspaceName) {
+        com.dsh.runtime.host.WorkspaceCodeIntel(layout, activeWorkspace, runtimeUi.activeWorkspaceName)
+    }
+    androidx.compose.runtime.DisposableEffect(workspaceCodeIntel) {
+        onDispose { workspaceCodeIntel.close() }
+    }
+    val filesCodeIntel = remember(workspaceCodeIntel) {
+        WorkspaceFilesCodeIntel(workspaceCodeIntel)
+    }
     val filesGitHub = remember {
         object : com.dsh.feature.files.FilesGitHub {
             override fun signedIn() = GitHubAccount.login(context) != null
@@ -981,6 +990,7 @@ fun MainAppHost(
             },
             onDownload = downloadWorkspaceFile,
             search = filesSearch,
+            codeIntel = filesCodeIntel,
             onImport = { dir ->
                 ui.filesDir = dir
                 filesImportLauncher.launch(arrayOf("*/*"))

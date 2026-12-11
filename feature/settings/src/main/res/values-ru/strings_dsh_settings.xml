@@ -30,6 +30,7 @@
         <item>версия лицензии журнал отчёт об ошибке обновления</item>
         <item>mcp сервер инструменты подключить tools model context protocol</item>
         <item>память запомнить забыть факты о себе предпочтения memory</item>
+        <item>lsp языковые серверы диагностика структура переход к определению outline typescript python kotlin rust go clangd</item>
     </string-array>
     <string name="st_prof_key">Свой ключ %1$s · по API</string>
     <string name="st_prof_nokey">Ключ не подключён — нажмите, чтобы добавить</string>
@@ -524,4 +525,51 @@
     <string name="st_ssh_helper">Путь к хелперу на сервере</string>
     <string name="st_ssh_hash">SHA-256 хелпера</string>
     <string name="st_ssh_node">Путь к Node на сервере</string>
+    <string name="st_lsp">Языковые серверы (LSP)</string>
+    <string name="st_lsp_sub">Диагностики, структура и определения</string>
+    <string name="st_lsp_new">Новый LSP-сервер</string>
+    <string name="st_lsp_none">нет</string>
+    <plurals name="st_lsp_count">
+        <item quantity="one">%d активен</item>
+        <item quantity="few">%d активны</item>
+        <item quantity="many">%d активны</item>
+        <item quantity="other">%d активны</item>
+    </plurals>
+    <string name="st_lsp_servers">Настроенные серверы</string>
+    <string name="st_lsp_empty">Языковые серверы не настроены</string>
+    <string name="st_lsp_add">Добавить свой LSP-сервер</string>
+    <string name="st_lsp_note">При запуске Host монтируются только включённые серверы, бинарник которых установлен в Linux. Установите нужные пакеты (typescript-language-server, pyright, gopls, clangd) в Терминале.</string>
+    <string name="st_lsp_active">активен</string>
+    <string name="st_lsp_off">выкл.</string>
+    <string name="st_lsp_missing">не установлен</string>
+    <string name="st_lsp_cmd">Команда</string>
+    <string name="st_lsp_exts">Расширения</string>
+    <string name="st_lsp_state">Состояние</string>
+    <string name="st_lsp_state_active">Подключён · работает в Host и редакторе</string>
+    <string name="st_lsp_state_off">Выключен пользователем</string>
+    <string name="st_lsp_state_missing">Бинарник не найден в Linux (пропускается при старте Host)</string>
+    <string name="st_lsp_enable">Включить</string>
+    <string name="st_lsp_disable">Выключить</string>
+    <string name="st_lsp_enabled_toast">Сервер включён · при необходимости перезапустите Host</string>
+    <string name="st_lsp_disabled_toast">Сервер выключен · при необходимости перезапустите Host</string>
+    <string name="st_lsp_toggle_failed">Не удалось обновить LSP-сервер</string>
+    <string name="st_lsp_delete">Удалить</string>
+    <string name="st_lsp_delete_confirm">Точно удалить?</string>
+    <string name="st_lsp_removed">LSP-сервер удалён</string>
+    <string name="st_lsp_remove_failed">Не удалось удалить LSP-сервер</string>
+    <string name="st_lsp_id">ID сервера</string>
+    <string name="st_lsp_id_hint">Латиница, цифры, «-» и «_», от 1 до 32 символов.</string>
+    <string name="st_lsp_name">Название</string>
+    <string name="st_lsp_cmd_hint">Исполняемый файл и аргументы через пробел, без оболочки.</string>
+    <string name="st_lsp_exts_label">Расширения файлов</string>
+    <string name="st_lsp_exts_hint">Через запятую, например: .zig, .zon</string>
+    <string name="st_lsp_lang_label">Language ID в LSP</string>
+    <string name="st_lsp_add_go">Добавить LSP-сервер</string>
+    <string name="st_lsp_added">LSP-сервер добавлен</string>
+    <string name="st_lsp_add_failed">Не удалось добавить LSP-сервер</string>
+    <string name="st_lsp_bad_id">ID: только латиница, цифры, «-» и «_»</string>
+    <string name="st_lsp_taken">Сервер с таким ID уже есть</string>
+    <string name="st_lsp_bad_cmd">Некорректное имя команды или путь</string>
+    <string name="st_lsp_bad_exts">Укажите корректные расширения, например .zig, .lua</string>
+    <string name="st_lsp_bad_lang">Укажите корректный language ID (например, zig)</string>
 </resources>

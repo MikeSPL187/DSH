@@ -175,6 +175,28 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
     val mcpRestartNeeded by androidx.compose.runtime.produceState(false, mcpTick, status?.phase, status?.pid) {
         value = withContext(Dispatchers.IO) { mcpServers.restartNeeded() }
     }
+    val lspServers = remember { com.dsh.runtime.host.LspServers(d.layout) }
+    var lspTick by remember { mutableIntStateOf(0) }
+    val lspUi by androidx.compose.runtime.produceState(com.dsh.feature.settings.ui.LspUi(), lspTick, status?.phase, status?.pid) {
+        value = withContext(Dispatchers.IO) {
+            val rows = lspServers.list().map { s ->
+                com.dsh.feature.settings.ui.LspRow(
+                    id = s.id,
+                    name = s.name,
+                    command = s.command,
+                    args = s.args,
+                    extensions = s.extensions,
+                    enabled = s.enabled,
+                    installed = lspServers.isCommandInstalled(s.command),
+                    builtin = s.builtin,
+                )
+            }
+            com.dsh.feature.settings.ui.LspUi(
+                servers = rows,
+                restartNeeded = lspServers.restartNeeded(),
+            )
+        }
+    }
     val pluginRows by d.repository.plugins.pluginRowsFlow.collectAsState()
     val hostUp = status?.phase == RuntimePhase.RUNNING
     LaunchedEffect(hostId, hostUp, limitsTick) {
@@ -373,6 +395,7 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
         webSearch = webSearch,
         mcp = mcpUi(mcpList, pluginRows, hostUp = status?.phase == RuntimePhase.RUNNING,
             restartNeeded = mcpRestartNeeded, settled = mcpChecksCompleted),
+        lsp = lspUi,
         memory = com.dsh.feature.settings.ui.MemoryUi(
             on = memory.on, auto = memory.auto, projectName = memProject?.let { java.io.File(it).name },
             rows = memory.facts.map {
@@ -639,6 +662,44 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
             // Токен убирается по возможности: без работающего Host он останется в хранилище, но ни одна запись на него не ссылается.
             if (ok && server.hasToken) runSuspendCatching { d.repository.plugins.unsetCredential(hostId, server.tokenRef) }
             mcpTick++
+            return ok
+        }
+
+        override suspend fun lspSetEnabled(id: String, enabled: Boolean): Boolean {
+            val ok = withContext(Dispatchers.IO) { runSuspendCatching { lspServers.setEnabled(id, enabled) }.getOrDefault(false) }
+            lspTick++
+            return ok
+        }
+
+        override suspend fun lspAdd(
+            id: String,
+            name: String,
+            command: String,
+            args: List<String>,
+            extensionToLanguage: Map<String, String>,
+        ): Boolean {
+            val ok = withContext(Dispatchers.IO) {
+                runSuspendCatching {
+                    lspServers.put(
+                        com.dsh.runtime.host.LspServers.Server(
+                            id = id,
+                            name = name,
+                            command = command,
+                            args = args,
+                            extensionToLanguage = extensionToLanguage,
+                            enabled = true,
+                            builtin = false,
+                        ),
+                    )
+                }.isSuccess
+            }
+            lspTick++
+            return ok
+        }
+
+        override suspend fun lspRemove(id: String): Boolean {
+            val ok = withContext(Dispatchers.IO) { runSuspendCatching { lspServers.remove(id) }.getOrDefault(false) }
+            lspTick++
             return ok
         }
 
