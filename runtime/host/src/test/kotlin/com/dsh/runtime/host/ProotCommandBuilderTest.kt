@@ -1,0 +1,55 @@
+package com.dsh.runtime.host
+
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+
+class ProotCommandBuilderTest {
+    private val layout = RuntimeLayout(
+        baseDir = File("/tmp/dsh-test-base"),
+        nativeLibraryDir = File("/tmp/dsh-test-native"),
+    )
+
+    @Test
+    fun `build and buildExec never emit danger-full-access`() {
+        val launchCmd = ProotCommandBuilder.build(
+            ProotCommandBuilder.LaunchConfig(
+                layout = layout,
+                userWorkspacePath = "/tmp",
+                port = 18080,
+                customEnv = mapOf("DSH_ANDROID_CONSENT_ENFORCED" to "1"),
+            ),
+        )
+        assertTrue(launchCmd.contains("DSH_PERMISSION_MODE=workspace-write"))
+        assertFalse(launchCmd.any { it.contains("danger-full-access") })
+        assertTrue(launchCmd.contains("-L"))
+        assertTrue(launchCmd.contains("--kill-on-exit"))
+
+        val execCmd = ProotCommandBuilder.buildExec(
+            layout = layout,
+            argv = listOf("/bin/sh", "-c", "true"),
+            customEnv = mapOf("HTTP_PROXY" to "http://127.0.0.1:9999"),
+        ).command
+        assertTrue(execCmd.contains("DSH_PERMISSION_MODE=workspace-write"))
+        assertFalse(execCmd.any { it.contains("danger-full-access") })
+        assertTrue(execCmd.contains("-L"))
+        assertTrue(execCmd.contains("--kill-on-exit"))
+        assertTrue(execCmd.contains("HTTP_PROXY=http://127.0.0.1:9999"))
+    }
+
+    @Test
+    fun `buildExec rejects empty argv and invalid env keys`() {
+        assertThrows(IllegalArgumentException::class.java) {
+            ProotCommandBuilder.buildExec(layout = layout, argv = emptyList())
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            ProotCommandBuilder.buildExec(
+                layout = layout,
+                argv = listOf("/bin/true"),
+                customEnv = mapOf("BAD=KEY" to "1"),
+            )
+        }
+    }
+}

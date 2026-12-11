@@ -36,7 +36,7 @@ import {
 } from './providers/package-inventory.ts'
 import { createHostSlotsProvider, type SlotBundleFace, type SlotInventoryFace, type SettingsFace } from './providers/host-slots.ts'
 import { createRpcProvider, type GatewayFace, type RpcAllowEntry } from './providers/rpc.ts'
-import { createNativePluginsProvider } from './providers/native-plugins.ts'
+import { createNativePluginsProvider, type NativeCompanionDeclaration } from './providers/native-plugins.ts'
 import { DEFAULT_RENDER_BUDGET } from './slots/render-tree.ts'
 
 /** Cordis function-plugin name. */
@@ -111,7 +111,7 @@ export const Config: z<Config> = z.object({
   maxRenderDepth: z.natural().min(1).max(64).default(DEFAULT_RENDER_BUDGET.maxDepth),
   maxRenderNodes: z.natural().min(1).max(100_000).default(DEFAULT_RENDER_BUDGET.maxNodes),
   maxRenderBytes: z.natural().min(4096).max(16 * 1024 * 1024).default(DEFAULT_RENDER_BUDGET.maxBytes),
-  localeTags: z.array(z.string()).default(['zh', 'en']),
+  localeTags: z.array(z.string()).default(['zh', 'en', 'ru']),
   rpcAllowlist: z.array(z.object({
     namespace: z.string().required(),
     method: z.string().required(),
@@ -144,11 +144,8 @@ function hostVersion(): string | null {
 function admissionOf(ctx: Context, request: IncomingMessage): number | undefined {
   const connection = ctx.get('connection') as HostConnection | undefined
   if (connection === undefined || typeof connection.requestRejection !== 'function') {
-    // Without the connection service there is no session to check. The bridge
-    // still serves, because a loopback-only Host with no browser auth has no
-    // session to require; the profile opts into the stricter behavior by
-    // composing the connection service.
-    return undefined
+    // Fail closed when requireHostSession is enabled and the Host connection fence is unavailable.
+    return 503
   }
   return connection.requestRejection({ headers: request.headers })
 }
@@ -394,15 +391,15 @@ function assembleProviders(
  * @returns the declarations; empty when no plugin ships a native half or the
  *   plugin manager is unavailable.
  */
-function collectNativeCompanions(ctx: Context): import('./providers/native-plugins.ts').NativeCompanionDeclaration[] {
+async function collectNativeCompanions(ctx: Context): Promise<NativeCompanionDeclaration[]> {
   interface BundleRecord {
     name?: string
     meta?: unknown
   }
   const manager = ctx.get('pluginManager') as { listBundles?: () => unknown } | undefined
-  const bundles = manager?.listBundles?.()
+  const bundles = await manager?.listBundles?.()
   if (!Array.isArray(bundles)) return []
-  const out: import('./providers/native-plugins.ts').NativeCompanionDeclaration[] = []
+  const out: NativeCompanionDeclaration[] = []
   for (const raw of bundles as readonly BundleRecord[]) {
     const meta = raw?.meta
     if (typeof meta !== 'object' || meta === null) continue
@@ -496,14 +493,39 @@ export function apply(ctx: Context, config: Config): void {
     kind: 'exact',
     path: EVENTS_PATH,
     handler: (req: IncomingMessage, res: ServerResponse): void => {
+      if (config.requireHostSession) {
+        const rejection = admissionOf(ctx, req)
+        if (rejection !== undefined) {
+          writeReply(res, {
+            status: rejection,
+            body: { ok: false, error: { code: 'auth/required', message: 'the Host refused this caller' } },
+          })
+          return
+        }
+      }
       if (req.method !== 'POST') {
         res.statusCode = 405
         res.end()
         return
       }
+      const essence = String(req.headers['content-type']).split(';', 1)[0]?.trim().toLowerCase()
+      if (essence !== 'application/json') {
+        writeReply(res, {
+          status: 400,
+          body: { ok: false, error: { code: 'request/malformed', message: 'content-type must be application/json' } },
+        })
+        return
+      }
       const chunks: Buffer[] = []
       let size = 0
+      req.on('error', () => {
+        if (!res.writableEnded) {
+          res.statusCode = 400
+          res.end()
+        }
+      })
       req.on('data', (chunk: Buffer) => {
+        if (res.writableEnded) return
         size += chunk.length
         // A toast is one line; anything larger is not this channel's job.
         if (size > MAX_EVENT_BODY_BYTES) {
@@ -546,6 +568,16 @@ export function apply(ctx: Context, config: Config): void {
     kind: 'prefix',
     path: BRIDGE_BASE_PATH,
     handler: (req: IncomingMessage, res: ServerResponse) => {
+      if (config.requireHostSession) {
+        const rejection = admissionOf(ctx, req)
+        if (rejection !== undefined) {
+          writeReply(res, {
+            status: rejection,
+            body: { ok: false, error: { code: 'auth/required', message: 'the Host refused this caller' } },
+          })
+          return
+        }
+      }
       if (req.url === BRIDGE_BASE_PATH || req.url === `${BRIDGE_BASE_PATH}/`) {
         writeReply(res, {
           status: 200,

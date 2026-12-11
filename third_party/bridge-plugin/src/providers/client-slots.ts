@@ -288,7 +288,7 @@ export function createClientSlotsProvider(options: ClientSlotsOptions): Provider
   ): Promise<SlotRegistration[]> => {
     const modules = options.installModules?.()
     if (modules === undefined) return []
-    const tags = localeTags.length === 0 ? ['zh', 'en'] : localeTags
+    const tags = localeTags.length === 0 ? ['zh', 'en', 'ru'] : localeTags
     const registrations: SlotRegistration[] = []
     for (const item of OFFICIAL_PLUGIN_ITEMS) {
       let text
@@ -775,7 +775,7 @@ async function localeDictionaries(
 ): Promise<readonly Readonly<Record<string, unknown>>[]> {
   if (dir === undefined) return []
   const out: Readonly<Record<string, unknown>>[] = []
-  for (const tag of tags.length === 0 ? ['zh', 'en'] : tags) {
+  for (const tag of tags.length === 0 ? ['zh', 'en', 'ru'] : tags) {
     const candidate = join(dir, 'locale', `${tag}.json`)
     try {
       out.push(JSON.parse(await readFile(candidate, 'utf8')) as Record<string, unknown>)

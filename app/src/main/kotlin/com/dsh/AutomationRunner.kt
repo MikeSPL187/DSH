@@ -197,10 +197,17 @@ object AutomationRunner {
     private const val LOCAL_HOST = "local-host"
     private const val TURN_TIMEOUT_MS = 30 * 60_000L
 
+    internal data class ActiveRun(val hostId: String, val sessionId: String, val perm: String)
+
     /** Автоматизации, которые сейчас идут в этом процессе. */
     private val active = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
-    private val activeSessions = java.util.concurrent.ConcurrentHashMap<String, String>()
-    internal fun ownsSession(sessionId: String?): Boolean = sessionId != null && activeSessions.containsValue(sessionId)
+    private val activeSessions = java.util.concurrent.ConcurrentHashMap<String, ActiveRun>()
+    internal fun ownsSession(sessionId: String?): Boolean =
+        sessionId != null && activeSessions.values.any { it.sessionId == sessionId }
+    internal fun ownsSession(hostId: String, sessionId: String?): Boolean =
+        sessionId != null && activeSessions.values.any { it.hostId == hostId && it.sessionId == sessionId }
+    internal fun permissionOf(hostId: String, sessionId: String?): String? =
+        if (sessionId == null) null else activeSessions.values.firstOrNull { it.hostId == hostId && it.sessionId == sessionId }?.perm
 
     /**
      * Занять запуск [id]; false — он уже идёт. Запись «run» в истории без живого запуска осталась от убитого
@@ -226,7 +233,7 @@ object AutomationRunner {
             if (plannedAt > 0) AutomationScheduler.completeOccurrence(app, id, plannedAt)
             return true
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
-            val sid = activeSessions[id]
+            val sid = activeSessions[id]?.sessionId
             val stopped = sid == null || withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
                 runCatching { app.dshRepository.cancelSession(LOCAL_HOST, sid, AutomationStore.get(id)?.history?.firstOrNull()?.at) }.getOrDefault(false)
             }
@@ -275,7 +282,7 @@ object AutomationRunner {
             return@withContext Outcome(false, app.getString(R.string.au_run_no_session, it.message ?: ""), null, false)
         }
         val sid = session.sessionId
-        activeSessions[a.id] = sid
+        activeSessions[a.id] = ActiveRun(LOCAL_HOST, sid, a.perm)
         // Права — до промпта, и без запасного пути: не удалось — сессия не запускается. Иначе автоматизация
         // «только читать» в фоне, без пользователя, работала бы с правами сессии по умолчанию (вплоть до полного доступа).
         val preset = presetFor(a.perm)

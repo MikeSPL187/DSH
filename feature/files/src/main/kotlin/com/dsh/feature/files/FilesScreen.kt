@@ -245,7 +245,7 @@ fun FilesScreen(
         editor.saving = true
         val text = editor.value.text
         scope.launch {
-            val r = withContext(Dispatchers.IO) { saveEdit(file(path), text, doc.crlf, doc.stamp, force) }
+            val r = withContext(Dispatchers.IO) { saveEdit(file(path), text, doc.crlf, doc.stamp, force, root = root) }
             editor.saving = false
             r.onSuccess { res ->
                 when (res) {
@@ -418,9 +418,9 @@ fun FilesScreen(
 private fun titles(top: Entry, root: File, rootName: String, git: GitInfo?, dirty: Boolean = false): Pair<String, String> {
     return when (top) {
         is Entry.Dir -> if (top.path.isEmpty()) {
-            stringResource(R.string.fs_title) to "$rootName · ${objects(listDir(root).size)}"
+            stringResource(R.string.fs_title) to "$rootName · ${objects(listDir(root, root).size)}"
         } else {
-            File(top.path).name to objects(listDir(File(root, top.path)).size)
+            File(top.path).name to objects(listDir(File(root, top.path), root).size)
         }
         is Entry.Doc -> {
             val f = File(root, top.path)
@@ -758,7 +758,7 @@ private fun DirView(
         } else {
             itemsIndexed(entries, key = { _, entry -> entry.file.absolutePath }, contentType = { _, _ -> "file-row" }) { index, entry ->
                 val childCount by produceState<Int?>(null, entry, version) {
-                    if (entry.directory) value = withContext(Dispatchers.IO) { listDir(entry.file).size }
+                    if (entry.directory) value = withContext(Dispatchers.IO) { listDir(entry.file, root).size }
                 }
                 val changedCount = remember(changed, entry.relativePath) {
                     val prefix = entry.relativePath + "/"
@@ -1170,6 +1170,7 @@ private fun DiffView(
                     hunk.drop(1).forEach { r ->
                         val (bg, ink, num, text) = when (r) {
                             is DiffRow.Hunk -> Quad(Color.Transparent, c.t3, "", r.text)
+                            is DiffRow.NoNewline -> Quad(Color.Transparent, c.t3, "", "\\ No newline at end of file")
                             is DiffRow.Line -> when (r.sign) {
                                 '+' -> Quad(c.okSoft, c.ok, "${r.number}", "+ ${r.text}")
                                 '-' -> Quad(c.dangerSoft, c.danger, "${r.number}", "- ${r.text}")
@@ -1762,7 +1763,7 @@ private fun ColumnScope.SheetBody(
                 DshButton(stringResource(R.string.fs_cancel), onDone, Modifier.weight(1f), kind = DshButtonKind.Ghost)
                 DshButton(stringResource(R.string.fs_delete), {
                     scope.launch {
-                        val ok = withContext(Dispatchers.IO) { deleteTree(f) }
+                        val ok = withContext(Dispatchers.IO) { deleteTree(f, root = root) }
                         // Часть дерева могла удалиться и при отказе — список перечитывается в любом случае.
                         refresh()
                         onToast(if (ok) deleted else deleteFailed)

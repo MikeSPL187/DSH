@@ -1,5 +1,6 @@
 package com.dsh.feature.files
 
+import com.dsh.core.model.WorkspacePathGuard
 import java.io.File
 
 /** Вид изменения файла в git. */
@@ -11,10 +12,12 @@ data class GitChange(val path: String, val kind: ChangeKind, val added: Int, val
 /** Ветка и незакоммиченные изменения проекта. */
 data class GitInfo(val branch: String, val changes: List<GitChange>)
 
-/** Строка диффа: заголовок блока или строка с номером и знаком (`' '`, `'+'`, `'-'`). */
+/** Строка диффа: заголовок блока, строка с номером и знаком (`' '`, `'+'`, `'-'`) или маркер `\ No newline`. */
 sealed interface DiffRow {
     data class Hunk(val text: String) : DiffRow
     data class Line(val sign: Char, val number: Int, val text: String) : DiffRow
+    /** Маркер `\ No newline at end of file` на стороне [side] (`'+'`, `'-'` или `' '`). */
+    data class NoNewline(val side: Char) : DiffRow
 }
 
 /**
@@ -176,18 +179,23 @@ internal fun walkFiles(root: File, limit: Int = 4000, maxDirs: Int = 20_000): Li
 
 /**
  * Удалить файл или папку целиком, не заходя в символические ссылки: ссылка удаляется как ссылка.
- * `File.deleteRecursively()` идёт по ссылкам на папки — удаление папки проекта с `node_modules` от pnpm
- * или ссылкой на общую память стёрло бы файлы вне рабочей папки.
+ * При заданном [root] отказывает в удалении самого корня или пути за пределами [root] (включая через промежуточные симлинки).
  * @return true, если пути больше нет.
  */
-internal fun deleteTree(file: File): Boolean {
-    val root = file.toPath()
+internal fun deleteTree(file: File, root: File? = null): Boolean {
+    if (root != null) {
+        val parent = file.parentFile ?: return false
+        if (!WorkspacePathGuard.contains(root, parent, allowRoot = true)) return false
+        if (!WorkspacePathGuard.isSafeSegment(file.name)) return false
+        if (!WorkspacePathGuard.isSymlink(file) && !WorkspacePathGuard.contains(root, file, allowRoot = false)) return false
+    }
+    val target = file.toPath()
     val noFollow = java.nio.file.LinkOption.NOFOLLOW_LINKS
-    if (!java.nio.file.Files.exists(root, noFollow)) return true
+    if (!java.nio.file.Files.exists(target, noFollow)) return true
     return runCatching {
-        if (java.nio.file.Files.isDirectory(root, noFollow)) {
+        if (java.nio.file.Files.isDirectory(target, noFollow)) {
             // walkFileTree по умолчанию не ходит по ссылкам: ссылка приходит в visitFile как обычный файл.
-            java.nio.file.Files.walkFileTree(root, object : java.nio.file.SimpleFileVisitor<java.nio.file.Path>() {
+            java.nio.file.Files.walkFileTree(target, object : java.nio.file.SimpleFileVisitor<java.nio.file.Path>() {
                 override fun visitFile(path: java.nio.file.Path, attrs: java.nio.file.attribute.BasicFileAttributes) =
                     java.nio.file.FileVisitResult.CONTINUE.also { java.nio.file.Files.deleteIfExists(path) }
 
@@ -198,17 +206,27 @@ internal fun deleteTree(file: File): Boolean {
                     java.nio.file.FileVisitResult.CONTINUE.also { java.nio.file.Files.deleteIfExists(dir) }
             })
         } else {
-            java.nio.file.Files.deleteIfExists(root)
+            java.nio.file.Files.deleteIfExists(target)
         }
-        !java.nio.file.Files.exists(root, noFollow)
+        !java.nio.file.Files.exists(target, noFollow)
     }.getOrDefault(false)
 }
 
-/** Содержимое папки: сначала папки, потом файлы, скрытые — в конце; по имени без учёта регистра. */
-internal fun listDir(dir: File): List<File> =
-    (dir.listFiles()?.toList() ?: emptyList())
-        .filter { it.name != ".git" }
+/**
+ * Содержимое папки: сначала папки, потом файлы, скрытые — в конце; по имени без учёта регистра.
+ * Папки-симлинки (и при заданном [root] любые выходы за пределы [root] / симлинки) исключаются.
+ */
+internal fun listDir(dir: File, root: File? = null): List<File> {
+    if (WorkspacePathGuard.isSymlink(dir)) return emptyList()
+    if (root != null && !WorkspacePathGuard.contains(root, dir, allowRoot = true)) return emptyList()
+    return (dir.listFiles()?.toList() ?: emptyList())
+        .filter { entry ->
+            if (entry.name == ".git") return@filter false
+            if (WorkspacePathGuard.isSymlink(entry)) return@filter false
+            root == null || WorkspacePathGuard.contains(root, entry, allowRoot = false)
+        }
         .sortedWith(compareBy<File>({ !it.isDirectory }, { it.name.startsWith(".") }, { it.name.lowercase() }))
+}
 
 /** Похоже ли содержимое на текст: нет нулевых байтов в начале файла. */
 internal fun looksText(file: File): Boolean = runCatching {
@@ -236,7 +254,9 @@ internal fun readViewText(
     maxLineChars: Int = MAX_VIEW_LINE_CHARS,
     maxChars: Int = MAX_VIEW_CHARS,
     maxRead: Long = MAX_VIEW_READ,
+    root: File? = null,
 ): ViewText {
+    if (!WorkspacePathGuard.isSafeTarget(file, root)) return ViewText(emptyList(), truncated = false)
     val lines = ArrayList<String>()
     val line = StringBuilder()
     var cut = false
@@ -305,9 +325,9 @@ class EditException(val problem: EditProblem) : Exception(problem.name)
 
 internal fun stampOf(file: File): Pair<Long, Long> = file.length() to file.lastModified()
 
-/** Открыть для правки: только текст в строгом UTF-8 до [MAX_EDIT_BYTES] — иначе сохранение испортило бы файл. */
-internal fun openForEdit(file: File): Result<EditDoc> = runCatching {
-    if (!file.isFile) throw EditException(EditProblem.UNREADABLE)
+/** Открыть для правки: только обычный файл внутри [root] (если задан), строгий UTF-8 до [MAX_EDIT_BYTES]. */
+internal fun openForEdit(file: File, root: File? = null): Result<EditDoc> = runCatching {
+    if (!WorkspacePathGuard.isSafeTarget(file, root) || !file.isFile) throw EditException(EditProblem.UNREADABLE)
     if (file.length() > MAX_EDIT_BYTES) throw EditException(EditProblem.TOO_BIG)
     val stamp = stampOf(file)
     val bytes = runCatching { file.readBytes() }.getOrElse { throw EditException(EditProblem.UNREADABLE) }
@@ -335,7 +355,15 @@ sealed interface SaveResult {
  * Записать [text] атомарно (временный файл рядом и переименование), с прежними переводами строк и правом на
  * запуск. [expected] — отпечаток при открытии: не совпал и не [force] — [SaveResult.Conflict], файл не тронут.
  */
-internal fun saveEdit(file: File, text: String, crlf: Boolean, expected: Pair<Long, Long>?, force: Boolean = false): Result<SaveResult> = runCatching {
+internal fun saveEdit(
+    file: File,
+    text: String,
+    crlf: Boolean,
+    expected: Pair<Long, Long>?,
+    force: Boolean = false,
+    root: File? = null,
+): Result<SaveResult> = runCatching {
+    if (!WorkspacePathGuard.isSafeTarget(file, root)) throw EditException(EditProblem.UNREADABLE)
     if (!force && expected != null && file.exists() && stampOf(file) != expected) return@runCatching SaveResult.Conflict
     val out = if (crlf) text.replace("\r\n", "\n").replace("\n", "\r\n") else text
     val exec = file.canExecute()
@@ -376,30 +404,74 @@ internal fun hunksOf(rows: List<DiffRow>): List<List<DiffRow>> {
     return out
 }
 
-/** Начало и число строк фрагмента в новой версии (`+c,d`); нет заголовка — null. */
-internal fun hunkNewRange(header: String): Pair<Int, Int>? {
-    val m = Regex("""\+(\d+)(?:,(\d+))?""").find(header) ?: return null
-    return m.groupValues[1].toInt() to (m.groupValues[2].ifEmpty { "1" }).toInt()
+/** Диапазоны строк старой и новой версий из заголовка `@@ -oldStart,oldCount +newStart,newCount @@`. */
+internal data class HunkRange(val oldStart: Int, val oldCount: Int, val newStart: Int, val newCount: Int)
+
+private val HUNK_HEADER_RE = Regex("""^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@""")
+
+/** Разобрать оба диапазона заголовка ханка; при неверном формате — null. */
+internal fun parseHunkHeader(header: String): HunkRange? {
+    val m = HUNK_HEADER_RE.find(header) ?: return null
+    return HunkRange(
+        oldStart = m.groupValues[1].toIntOrNull() ?: return null,
+        oldCount = m.groupValues[2].ifEmpty { "1" }.toIntOrNull() ?: return null,
+        newStart = m.groupValues[3].toIntOrNull() ?: return null,
+        newCount = m.groupValues[4].ifEmpty { "1" }.toIntOrNull() ?: return null,
+    )
 }
+
+/** Начало и число строк фрагмента в новой версии (`+c,d`); нет заголовка — null. */
+internal fun hunkNewRange(header: String): Pair<Int, Int>? =
+    parseHunkHeader(header)?.let { it.newStart to it.newCount }
 
 /**
  * Текст [text] (переводы строк — `\n`) с отменённым фрагментом [hunk]: его новые строки (контекст и «+»)
- * заменяются старыми (контекст и «−»). null — файл уже не такой, как в диффе (фрагмент не совпал).
+ * заменяются старыми (контекст и «−»).
+ *
+ * Проверяет оба счётчика (`oldSide.size == oldCount && newSide.size == newCount`, защищая от обрезки на
+ * `MAX_LINES = 2000`), требует пустой файл для `+0,0` и сохраняет признак `\ No newline at end of file`.
+ * Возвращает `null`, если файл уже не совпадает с диффом или ханк обрезан.
  */
 internal fun revertHunk(text: String, hunk: List<DiffRow>): String? {
     val header = hunk.firstOrNull() as? DiffRow.Hunk ?: return null
-    val (start, count) = hunkNewRange(header.text) ?: return null
+    val range = parseHunkHeader(header.text) ?: return null
     val lines = hunk.filterIsInstance<DiffRow.Line>()
     val newSide = lines.filter { it.sign != '-' }.map { it.text }
     val oldSide = lines.filter { it.sign != '+' }.map { it.text }
-    if (newSide.size != count) return null
-    val all = text.split('\n').toMutableList()
-    // `+c,0` — вставка после строки c; иначе строки c…c+d−1 (с единицы).
-    val from = if (count == 0) start else start - 1
-    if (from < 0 || from + count > all.size || all.subList(from, from + count) != newSide) return null
-    repeat(count) { all.removeAt(from) }
-    all.addAll(from, oldSide)
-    return all.joinToString("\n")
+    if (oldSide.size != range.oldCount || newSide.size != range.newCount) return null
+
+    val hadTrailingNewline = text.endsWith('\n')
+    val logical: MutableList<String> = when {
+        text.isEmpty() -> mutableListOf()
+        hadTrailingNewline -> text.dropLast(1).split('\n').toMutableList()
+        else -> text.split('\n').toMutableList()
+    }
+
+    val from = when {
+        range.newStart == 0 && range.newCount == 0 -> {
+            if (text.isNotEmpty()) return null
+            0
+        }
+        range.newCount == 0 -> range.newStart
+        else -> range.newStart - 1
+    }
+    if (from < 0 || from + range.newCount > logical.size) return null
+    if (logical.subList(from, from + range.newCount) != newSide) return null
+
+    val touchesEndOfFile = from + range.newCount == logical.size
+    repeat(range.newCount) { logical.removeAt(from) }
+    logical.addAll(from, oldSide)
+    if (logical.isEmpty()) return ""
+
+    val noNewlines = hunk.filterIsInstance<DiffRow.NoNewline>().map { it.side }.toSet()
+    val resultTrailingNewline = when {
+        !touchesEndOfFile -> hadTrailingNewline
+        '-' in noNewlines || ' ' in noNewlines -> false
+        '+' in noNewlines -> true
+        range.newStart == 0 && range.newCount == 0 -> true
+        else -> hadTrailingNewline
+    }
+    return logical.joinToString("\n") + if (resultTrailingNewline) "\n" else ""
 }
 
 // ── Поиск по тексту во всём проекте ──
@@ -489,6 +561,6 @@ internal data class DirectoryEntry(
     val modified: Long,
 )
 
-internal fun directoryEntries(root: File, dir: File): List<DirectoryEntry> = listDir(dir).map { file ->
+internal fun directoryEntries(root: File, dir: File): List<DirectoryEntry> = listDir(dir, root).map { file ->
     DirectoryEntry(file, relPath(root, file), file.isDirectory, file.length(), file.lastModified())
 }

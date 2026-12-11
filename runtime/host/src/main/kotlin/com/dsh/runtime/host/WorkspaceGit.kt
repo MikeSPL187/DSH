@@ -1,7 +1,9 @@
 package com.dsh.runtime.host
 
+import com.dsh.core.model.WorkspacePathGuard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.TimeUnit
 
@@ -24,11 +26,13 @@ class WorkspaceGit(private val layout: RuntimeLayout, private val workspaceRoot:
     /** Ветка и незакоммиченные изменения. */
     data class Status(val branch: String, val changes: List<Change>)
 
-    /** Строка диффа: заголовок блока или строка с номером. */
+    /** Строка диффа: заголовок блока, строка с номером или маркер `\ No newline at end of file`. */
     sealed interface DiffLine {
         data class Hunk(val text: String) : DiffLine
         /** [sign] — `' '`, `'+'` или `'-'`; [number] — номер строки (для `-` — в старой версии). */
         data class Line(val sign: Char, val number: Int, val text: String) : DiffLine
+        /** Отсутствие `\n` в конце файла на стороне [side] (`'+'`, `'-'` или `' '`). */
+        data class NoNewline(val side: Char) : DiffLine
     }
 
     /** Доступен ли git: Linux установлен. */
@@ -42,12 +46,12 @@ class WorkspaceGit(private val layout: RuntimeLayout, private val workspaceRoot:
             ?: git(project, "rev-parse", "--short", "HEAD")?.trim().orEmpty()
         val hasHead = git(project, "rev-parse", "--verify", "-q", "HEAD") != null
         val numstat = if (hasHead) parseNumstat(git(project, "diff", "--no-ext-diff", "--no-textconv", "--numstat", "-z", "HEAD").orEmpty()) else emptyMap()
-        val projectDir = File(workspaceRoot, project)
+        val projectDir = resolveProjectDir(project) ?: return@withContext null
         val changes = parsePorcelain(porcelain).map { (path, kind) ->
             val stat = numstat[path]
             when {
                 stat != null -> Change(path, kind, stat.first, stat.second, binary = stat.first < 0)
-                kind == Kind.ADDED -> Change(path, kind, countLines(File(projectDir, path)), 0)
+                kind == Kind.ADDED -> Change(path, kind, WorkspacePathGuard.resolveInside(projectDir, path)?.let(::countLines) ?: 0, 0)
                 else -> Change(path, kind, 0, 0)
             }
         }
@@ -59,19 +63,27 @@ class WorkspaceGit(private val layout: RuntimeLayout, private val workspaceRoot:
         val hasHead = git(project, "rev-parse", "--verify", "-q", "HEAD") != null
         val tracked = hasHead && git(project, "ls-files", "--error-unmatch", "--", path) != null
         if (!tracked) {
-            val file = File(File(workspaceRoot, project), path)
-            val lines = runCatching { file.readLines() }.getOrDefault(emptyList()).take(MAX_LINES)
-            return@withContext listOf(DiffLine.Hunk("@@ -0,0 +1,${lines.size} @@")) +
-                lines.mapIndexed { i, t -> DiffLine.Line('+', i + 1, t) }
+            val projectDir = resolveProjectDir(project) ?: return@withContext emptyList()
+            val file = WorkspacePathGuard.resolveInside(projectDir, path) ?: return@withContext emptyList()
+            val raw = runCatching { file.readText() }.getOrNull() ?: return@withContext emptyList()
+            if (raw.isEmpty()) return@withContext listOf(DiffLine.Hunk("@@ -0,0 +0,0 @@"))
+            val hasTrailingNewline = raw.endsWith('\n')
+            val logical = (if (hasTrailingNewline) raw.dropLast(1) else raw).split('\n').take(MAX_LINES)
+            val rows = mutableListOf<DiffLine>(DiffLine.Hunk("@@ -0,0 +1,${logical.size} @@"))
+            logical.forEachIndexed { i, t -> rows += DiffLine.Line('+', i + 1, t) }
+            if (!hasTrailingNewline) rows += DiffLine.NoNewline('+')
+            return@withContext rows
         }
         parseUnified(git(project, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "-U3", "HEAD", "--", path).orEmpty())
     }
 
     /** Отменить изменение файла: вернуть версию из коммита, новый файл — удалить. */
     suspend fun revert(project: String, change: Change): Boolean = withContext(Dispatchers.IO) {
+        val projectDir = resolveProjectDir(project) ?: return@withContext false
         if (change.kind == Kind.ADDED) {
             git(project, "rm", "-q", "--cached", "--ignore-unmatch", "--", change.path)
-            File(File(workspaceRoot, project), change.path).delete()
+            val target = WorkspacePathGuard.resolveInside(projectDir, change.path) ?: return@withContext false
+            SafeFiles.deleteTree(target)
         } else {
             git(project, "checkout", "HEAD", "--", change.path) != null
         }
@@ -94,7 +106,8 @@ class WorkspaceGit(private val layout: RuntimeLayout, private val workspaceRoot:
      * Сообщение уходит отдельным аргументом, без оболочки. Успех — короткий хэш нового коммита.
      */
     suspend fun commit(project: String, message: String): Result<String> = withContext(Dispatchers.IO) {
-        if (!available() || !repoConfigSafe(File(workspaceRoot, project))) return@withContext Result.failure(IllegalStateException("git"))
+        val projectDir = resolveProjectDir(project) ?: return@withContext Result.failure(IllegalStateException("git"))
+        if (!available() || !repoConfigSafe(projectDir)) return@withContext Result.failure(IllegalStateException("git"))
         val base = listOf(GIT) + HARDENING + listOf("-c", "core.quotepath=off", "-C", "/workspace/$project")
         val add = run(base + listOf("add", "-A"))
         if (add.first != 0) return@withContext Result.failure(IllegalStateException(lastLine(add.second, "git add")))
@@ -164,15 +177,43 @@ class WorkspaceGit(private val layout: RuntimeLayout, private val workspaceRoot:
     /** `git clone` в новую папку [dir] внутри проекта. */
     suspend fun clone(project: String, url: String, dir: String): Result<Unit> = withContext(Dispatchers.IO) {
         if (!available()) return@withContext Result.failure(IllegalStateException("git"))
-        val out = run(listOf(GIT) + HARDENING + listOf("-C", "/workspace/$project", "clone", "--depth", "50", "--", url, dir), timeoutSec = 600)
+        val projectDir = resolveProjectDir(project)
+            ?: return@withContext Result.failure(IllegalArgumentException("invalid project"))
+        if (!repoConfigSafe(projectDir)) {
+            return@withContext Result.failure(IllegalStateException("unsafe git config"))
+        }
+        val trimmedUrl = url.trim()
+        val trimmedDir = dir.trim()
+        if (!GitConfigGuard.isValidCloneUrl(trimmedUrl)) {
+            return@withContext Result.failure(IllegalArgumentException("only https:// clone URLs without credentials are allowed"))
+        }
+        if (!GitConfigGuard.isValidCloneDirName(trimmedDir)) {
+            return@withContext Result.failure(IllegalArgumentException("invalid target directory name"))
+        }
+        val out = run(
+            listOf(GIT) + HARDENING + listOf(
+                "-c", "protocol.file.allow=never",
+                "-c", "protocol.ssh.allow=never",
+                "-c", "protocol.git.allow=never",
+                "-C", "/workspace/$project",
+                "clone", "--depth", "50", "--", trimmedUrl, trimmedDir,
+            ),
+            timeoutSec = 600,
+        )
         if (out.first != 0) return@withContext Result.failure(IllegalStateException(out.second.lines().lastOrNull { it.isNotBlank() } ?: "git clone"))
         // Чужой код в проекте: новые чаты — «Только чтение», пока пользователь не выберет другие права (G-50).
         ClonedProjects.add(layout, project)
         Result.success(Unit)
     }
 
+    private fun resolveProjectDir(project: String): File? {
+        if (!WorkspacePathGuard.isSafeSegment(project)) return null
+        return WorkspacePathGuard.resolveInside(workspaceRoot, project)
+    }
+
     private fun git(project: String, vararg args: String): String? {
-        if (!repoConfigSafe(File(workspaceRoot, project))) return null
+        val projectDir = resolveProjectDir(project) ?: return null
+        if (!repoConfigSafe(projectDir)) return null
         val (code, out) = run(listOf(GIT) + HARDENING + listOf("-c", "core.quotepath=off", "-C", "/workspace/$project") + args)
         return if (code == 0) out else null
     }
@@ -183,12 +224,31 @@ class WorkspaceGit(private val layout: RuntimeLayout, private val workspaceRoot:
             environment().putAll(exec.environment)
             redirectErrorStream(true)
         }.start()
-        val out = process.inputStream.bufferedReader().readText()
-        if (!process.waitFor(timeoutSec, TimeUnit.SECONDS)) {
-            process.destroyForcibly()
-            return@runCatching -1 to out
+        val captured = ByteArrayOutputStream()
+        val reader = Thread({
+            runCatching {
+                process.inputStream.use { input ->
+                    val buf = ByteArray(8192)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        val remaining = MAX_GIT_OUTPUT_BYTES - captured.size()
+                        if (remaining > 0) captured.write(buf, 0, minOf(n, remaining))
+                    }
+                }
+            }
+        }, "dsh-git-drain").apply { isDaemon = true; start() }
+        try {
+            if (!process.waitFor(timeoutSec, TimeUnit.SECONDS)) {
+                process.destroyForcibly()
+                reader.join(1_000)
+                return@runCatching -1 to captured.toString(Charsets.UTF_8.name())
+            }
+            reader.join(2_000)
+            process.exitValue() to captured.toString(Charsets.UTF_8.name())
+        } finally {
+            if (process.isAlive) process.destroyForcibly()
         }
-        process.exitValue() to out
     }.getOrDefault(-1 to "")
 
     private fun countLines(file: File): Int = runCatching {
@@ -215,27 +275,13 @@ class WorkspaceGit(private val layout: RuntimeLayout, private val workspaceRoot:
             "-c", "protocol.ext.allow=never",
         )
 
-        /** Секции конфига, которые запускают программы и не выключаются флагом: фильтры и включение других файлов. */
-        private val UNSAFE_SECTION = Regex("""(?im)^\s*\[\s*(filter|include|includeif)\b""")
-
         /**
-         * Можно ли запускать git в [dir]: в его репозитории (ближайшая `.git` вверх по папкам) нет
-         * фильтров и `include`. `.git`-файл (worktree, submodule) указывает на конфиг в другом месте — отказ.
+         * Можно ли запускать git в [dir]: проверка ближайшей `.git` вверх по дереву через JGit [Config],
+         * включая `.git/config.worktree`, `.git/modules/**/config` и запрет симлинков `.git`.
          */
-        internal fun repoConfigSafe(dir: File): Boolean {
-            var current: File? = dir.absoluteFile
-            while (current != null) {
-                val dotGit = File(current, ".git")
-                if (dotGit.isFile) return false
-                if (dotGit.isDirectory) {
-                    val configs = listOf(File(dotGit, "config"), File(dotGit, "config.worktree"))
-                    return configs.none { it.isFile && UNSAFE_SECTION.containsMatchIn(runCatching { it.readText() }.getOrDefault("[include]")) }
-                }
-                current = current.parentFile
-            }
-            return true
-        }
+        internal fun repoConfigSafe(dir: File): Boolean = GitConfigGuard.isRepoSafe(dir)
         private const val MAX_LINES = 2_000
+        private const val MAX_GIT_OUTPUT_BYTES = 4 * 1024 * 1024
 
         /** Хэш коммита: только шестнадцатеричные знаки — в git не уйдёт ничего похожего на флаг. */
         private val HASH = Regex("^[0-9a-f]{7,40}$")
@@ -323,12 +369,13 @@ class WorkspaceGit(private val layout: RuntimeLayout, private val workspaceRoot:
             return out
         }
 
-        /** Разбор единого диффа в строки с номерами. */
+        /** Разбор единого диффа в строки с номерами и маркерами отсутствия финального перевода строки. */
         fun parseUnified(raw: String): List<DiffLine> {
             val out = mutableListOf<DiffLine>()
             var old = 0
             var new = 0
             var inHunk = false
+            var lastSign = ' '
             val header = Regex("^@@ -(\\d+)(?:,\\d+)? \\+(\\d+)(?:,\\d+)? @@.*")
             for (line in raw.lines()) {
                 val m = header.matchEntire(line)
@@ -337,13 +384,14 @@ class WorkspaceGit(private val layout: RuntimeLayout, private val workspaceRoot:
                         old = m.groupValues[1].toInt()
                         new = m.groupValues[2].toInt()
                         inHunk = true
+                        lastSign = ' '
                         out += DiffLine.Hunk(line)
                     }
                     !inHunk -> Unit
-                    line.startsWith("+") -> out += DiffLine.Line('+', new++, line.substring(1))
-                    line.startsWith("-") -> out += DiffLine.Line('-', old++, line.substring(1))
-                    line.startsWith(" ") -> { out += DiffLine.Line(' ', new, line.substring(1)); old++; new++ }
-                    line.startsWith("\\") -> Unit
+                    line.startsWith("+") -> { lastSign = '+'; out += DiffLine.Line('+', new++, line.substring(1)) }
+                    line.startsWith("-") -> { lastSign = '-'; out += DiffLine.Line('-', old++, line.substring(1)) }
+                    line.startsWith(" ") -> { lastSign = ' '; out += DiffLine.Line(' ', new, line.substring(1)); old++; new++ }
+                    line.startsWith("\\") -> out += DiffLine.NoNewline(lastSign)
                 }
             }
             return out.take(MAX_LINES)

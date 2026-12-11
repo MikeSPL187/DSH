@@ -62,7 +62,9 @@ import com.dsh.core.designsystem.DshFonts
 import com.dsh.core.designsystem.DshGlyphs
 import com.dsh.core.designsystem.DshIconButton
 import com.dsh.core.designsystem.DshTopBar
+import java.io.ByteArrayInputStream
 import java.io.File
+import java.util.concurrent.atomic.AtomicReference
 
 /** Что открыть во встроенном браузере: адрес и, для файлов рабочей папки, её корень. */
 data class BrowserTarget(val url: String, val workspaceRoot: File? = null)
@@ -74,7 +76,11 @@ data class BrowserTarget(val url: String, val workspaceRoot: File? = null)
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-fun BrowserScreen(target: BrowserTarget, onClose: () -> Unit) {
+fun BrowserScreen(
+    target: BrowserTarget,
+    onClose: () -> Unit,
+    blockedPorts: Set<Int> = emptySet(),
+) {
     val c = Dsh.colors
     val ctx = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -88,20 +94,35 @@ fun BrowserScreen(target: BrowserTarget, onClose: () -> Unit) {
     var failed by remember { mutableStateOf<String?>(null) }
     var refused by remember { mutableStateOf(false) }
     var webView by remember { mutableStateOf<WebView?>(null) }
-    val root = target.workspaceRoot
+    val initialWorkspaceRoot = remember(target) {
+        target.workspaceRoot?.takeIf { target.url.startsWith(BrowserUrls.WORKSPACE_ORIGIN) }
+    }
+    var activeWorkspaceRoot by remember(target) { mutableStateOf(initialWorkspaceRoot) }
+    val workspaceRootRef = remember(target) { AtomicReference(initialWorkspaceRoot) }
+
+    fun revokeWorkspaceAccess() {
+        activeWorkspaceRoot = null
+        workspaceRootRef.set(null)
+    }
 
     BackHandler { if (webView?.canGoBack() == true) webView?.goBack() else onClose() }
-    DisposableEffect(Unit) { onDispose { webView?.apply { stopLoading(); destroy() } } }
+    DisposableEffect(Unit) { onDispose { webView = null } }
 
     fun go(input: String) {
+        val currentRoot = activeWorkspaceRoot
         // Путь без схемы, который есть в рабочей папке, — её файл, а не сайт.
-        val inWorkspace = root?.takeIf { !input.contains("://") }?.let { r -> BrowserUrls.resolveWorkspace(r, input.trim())?.let { BrowserUrls.workspaceUrl(r, it) } }
+        val inWorkspace = currentRoot?.takeIf { !input.contains("://") }?.let { r ->
+            BrowserUrls.resolveWorkspace(r, input.trim())?.let { BrowserUrls.workspaceUrl(r, it) }
+        }
         val next = when {
-            input.startsWith(BrowserUrls.WORKSPACE_ORIGIN) -> input
+            input.startsWith(BrowserUrls.WORKSPACE_ORIGIN) -> input.takeIf { currentRoot != null }
             inWorkspace != null -> inWorkspace
-            else -> BrowserUrls.normalize(input)
+            else -> BrowserUrls.normalize(input, blockedPorts)
         }
         if (next == null) { refused = true; return }
+        if (!next.startsWith(BrowserUrls.WORKSPACE_ORIGIN)) {
+            revokeWorkspaceAccess()
+        }
         refused = false; failed = null
         focus.clearFocus()
         webView?.loadUrl(next)
@@ -170,19 +191,55 @@ fun BrowserScreen(target: BrowserTarget, onClose: () -> Unit) {
                         webViewClient = object : WebViewClient() {
                             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                                 val next = request.url.toString()
-                                // Другие схемы (intent:, file:, javascript:, market:) и открытый HTTP вне localhost не открываются.
-                                return !(BrowserUrls.allowed(next) || request.url.host == BrowserUrls.WORKSPACE_HOST)
+                                if (isWorkspaceUri(request.url)) {
+                                    return workspaceRootRef.get() == null
+                                }
+                                // Другие схемы (intent:, file:, javascript:, market:), открытый HTTP вне localhost
+                                // и внутренние порты DSH (Host/Bridge/Proxy) не открываются.
+                                if (!BrowserUrls.allowed(next, blockedPorts)) return true
+                                if (request.isForMainFrame) {
+                                    revokeWorkspaceAccess()
+                                }
+                                return false
                             }
 
                             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
-                                if (request.url.host != BrowserUrls.WORKSPACE_HOST) return null
-                                val file = root?.let { BrowserUrls.resolveWorkspace(it, request.url.encodedPath.orEmpty()) }
-                                    ?: return WebResourceResponse("text/plain", "utf-8", 404, "Not Found", emptyMap(), "".byteInputStream())
-                                val mime = BrowserUrls.mime(file.name)
-                                return WebResourceResponse(mime, if (mime.startsWith("text/") || mime.endsWith("json")) "utf-8" else null, file.inputStream())
+                                val reqUrl = request.url.toString()
+                                if (isWorkspaceUri(request.url)) {
+                                    val currentRoot = workspaceRootRef.get()
+                                        ?: return forbiddenResponse()
+                                    if (!request.isForMainFrame && !isWorkspaceOriginHeader(request)) {
+                                        return forbiddenResponse()
+                                    }
+                                    val file = BrowserUrls.resolveWorkspace(currentRoot, request.url.encodedPath.orEmpty())
+                                        ?: return notFoundResponse()
+                                    val stream = runCatching { file.inputStream() }.getOrNull()
+                                        ?: return notFoundResponse()
+                                    val mime = BrowserUrls.mime(file.name)
+                                    val encoding = if (mime.startsWith("text/") || mime.endsWith("json")) "utf-8" else null
+                                    return WebResourceResponse(
+                                        mime,
+                                        encoding,
+                                        200,
+                                        "OK",
+                                        mapOf("X-Content-Type-Options" to "nosniff"),
+                                        stream,
+                                    )
+                                }
+                                val lower = reqUrl.lowercase()
+                                if (!request.isForMainFrame && (lower.startsWith("data:") || lower.startsWith("blob:"))) {
+                                    return null
+                                }
+                                if (!BrowserUrls.allowed(reqUrl, blockedPorts)) {
+                                    return forbiddenResponse()
+                                }
+                                return null
                             }
 
                             override fun onPageStarted(view: WebView, pageUrl: String, favicon: Bitmap?) {
+                                if (!pageUrl.startsWith(BrowserUrls.WORKSPACE_ORIGIN)) {
+                                    revokeWorkspaceAccess()
+                                }
                                 url = pageUrl; field = shownAddress(pageUrl); failed = null
                             }
 
@@ -200,6 +257,12 @@ fun BrowserScreen(target: BrowserTarget, onClose: () -> Unit) {
                         }
                         webView = this
                         loadUrl(target.url)
+                    }
+                },
+                onRelease = { view ->
+                    runCatching {
+                        view.stopLoading()
+                        view.destroy()
                     }
                 },
                 modifier = Modifier.fillMaxSize(),
@@ -249,4 +312,37 @@ internal fun shownAddress(url: String): String = when {
     url.startsWith(BrowserUrls.WORKSPACE_ORIGIN) -> java.net.URLDecoder.decode(url.removePrefix(BrowserUrls.WORKSPACE_ORIGIN), "UTF-8")
     url.startsWith("http://") -> url.removePrefix("http://").removeSuffix("/")
     else -> url.removeSuffix("/")
+}
+
+private fun isWorkspaceUri(uri: android.net.Uri): Boolean =
+    uri.scheme.equals("https", ignoreCase = true) &&
+        uri.host.equals(BrowserUrls.WORKSPACE_HOST, ignoreCase = true)
+
+private fun notFoundResponse(): WebResourceResponse = WebResourceResponse(
+    "text/plain",
+    "utf-8",
+    404,
+    "Not Found",
+    mapOf("X-Content-Type-Options" to "nosniff"),
+    ByteArrayInputStream(ByteArray(0)),
+)
+
+private fun forbiddenResponse(): WebResourceResponse = WebResourceResponse(
+    "text/plain",
+    "utf-8",
+    403,
+    "Forbidden",
+    mapOf("X-Content-Type-Options" to "nosniff"),
+    ByteArrayInputStream(ByteArray(0)),
+)
+
+private fun isWorkspaceOriginHeader(request: WebResourceRequest): Boolean {
+    val headers = request.requestHeaders ?: return false
+    val origin = headers.entries.firstOrNull { it.key.equals("Origin", ignoreCase = true) }?.value
+    val workspaceOriginNoSlash = BrowserUrls.WORKSPACE_ORIGIN.removeSuffix("/")
+    if (origin != null) {
+        return origin == workspaceOriginNoSlash || origin.startsWith(BrowserUrls.WORKSPACE_ORIGIN)
+    }
+    val referer = headers.entries.firstOrNull { it.key.equals("Referer", ignoreCase = true) }?.value
+    return referer != null && referer.startsWith(BrowserUrls.WORKSPACE_ORIGIN)
 }

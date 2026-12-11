@@ -38,7 +38,7 @@ export interface NativeCompanionSource {
      * Every native-companion declaration the running Host knows about, keyed by
      * nothing — the caller filters by pluginId.
      */
-    readonly list: () => readonly NativeCompanionDeclaration[];
+    readonly list: () => readonly NativeCompanionDeclaration[] | Promise<readonly NativeCompanionDeclaration[]>;
 }
 /** `native-plugins` configuration. */
 export interface NativePluginsOptions {

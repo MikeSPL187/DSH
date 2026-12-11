@@ -46,4 +46,22 @@ class SecretScrubberTest {
         val plain = "GET http://127.0.0.1:8080/api ssh://git@github.com:22/x"
         assertEquals(plain, SecretScrubber.scrub(plain))
     }
+
+    @Test
+    fun `yaml camelCase secrets and hf, glpat, npm, AKIA, PEM keys are scrubbed`() {
+        val raw = listOf(
+            "apiKey: camelSecretValue",
+            "accessToken: yamlAccessTok",
+            "password: plainYamlPassword",
+            "hf_abcdefghijklmnopqrstuvwxyz1234",
+            "glpat-1234567890abcdef",
+            "npm_abcdefghijklmnopqrstuvwxyz1234",
+            "AKIAIOSFODNN7EXAMPLE",
+            "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----",
+        ).joinToString("\n")
+        val out = SecretScrubber.scrub(raw)
+        for (secret in listOf("camelSecretValue", "yamlAccessTok", "plainYamlPassword", "hf_abcdef", "glpat-1234", "npm_abcdef", "AKIAIOSFODNN7EXAMPLE", "BEGIN OPENSSH PRIVATE KEY")) {
+            assertFalse("в выводе остался $secret:\n$out", out.contains(secret))
+        }
+    }
 }

@@ -25,6 +25,7 @@
         localeTags:
           - zh
           - en
+          - ru
         # Nothing is reachable through `rpc` until a profile names it here.
         rpcAllowlist: []
         maxRpcResultBytes: 1048576

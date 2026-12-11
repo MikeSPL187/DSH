@@ -132,8 +132,48 @@ class DshRepository(
      * (их ведёт workspace/follow), модель, курсор истории `lastSeq`, а при пустом названии — локальное.
      * Простая замена строки обнуляла бы всё это при каждом обновлении списка.
      */
+    /** Кэш последних аргументов инструментов по `(hostId, sessionId, callId)` для fail-closed оценки риска. */
+    private val recentToolArgs = java.util.Collections.synchronizedMap(
+        object : LinkedHashMap<String, String>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > 256
+        },
+    )
+
+    /** Кэш `workspacePath` по `(hostId, sessionId)` для привязки гранулярных правил к проекту. */
+    private val sessionWorkspaces = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    fun findToolArgs(hostId: String, sessionId: String?, callId: String?): String? {
+        if (callId.isNullOrBlank()) return null
+        if (!sessionId.isNullOrBlank()) {
+            recentToolArgs["$hostId\u0000$sessionId\u0000$callId"]?.let { return it }
+        }
+        return recentToolArgs["$hostId\u0000*\u0000$callId"]
+    }
+
+    fun sessionProjectKey(hostId: String, sessionId: String?): String? {
+        if (sessionId.isNullOrBlank()) return null
+        return sessionWorkspaces["$hostId\u0000$sessionId"]
+    }
+
+    private fun recordToolArgs(message: ChatMessage) {
+        if (message.role != MessageRole.TOOL) return
+        val parts = message.content.split('\u0002')
+        if (parts.size < 7 || parts[1] != "TOOL") return
+        val callId = parts[2]
+        val args = parts[6]
+        if (callId.isNotBlank() && args.isNotBlank()) {
+            recentToolArgs["${message.hostId}\u0000${message.sessionId}\u0000$callId"] = args
+            recentToolArgs["${message.hostId}\u0000*\u0000$callId"] = args
+        }
+    }
+
     private suspend fun upsertSessions(hostId: String, sessions: List<SessionInfo>) {
         if (sessions.isEmpty()) return
+        sessions.forEach { session ->
+            session.workspacePath?.takeIf { it.isNotBlank() }?.let { ws ->
+                sessionWorkspaces["$hostId\u0000${session.sessionId}"] = ws
+            }
+        }
         val cached = dao.getSessionsForHost(hostId).first().associateBy { it.sessionId }
         // Наборы Host из workspace/follow могли прийти раньше, чем строка сессии появилась в кэше:
         // тогда их UPDATE ничего не изменил, и при вставке отметки берутся из них (R2-03).
@@ -657,6 +697,7 @@ class DshRepository(
                 // «Идёт ход» решают только turn/start и turn/end: иначе сообщение после
                 // turn/end вернуло бы сессию в работу, и кнопка «Стоп» залипла бы.
                 val message = event.message
+                recordToolArgs(message)
                 if (message.role == MessageRole.ASSISTANT) {
                     forViewedSession(message.sessionId) { clearStreaming() }
                 }

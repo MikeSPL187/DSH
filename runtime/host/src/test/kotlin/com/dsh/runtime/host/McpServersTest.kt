@@ -26,7 +26,8 @@ class McpServersTest {
     @Test
     fun `http block holds only the credential reference, strings are quoted`() {
         val block = McpServers.render(http.copy(url = "https://x.test/mcp?q=\"a\"#b"))
-        assertTrue(block.startsWith("# android-mcp: github\n- insert:\n"))
+        assertTrue(block.startsWith("# begin-android-mcp: github\n- insert:\n"))
+        assertTrue(block.trimEnd().endsWith("# end-android-mcp: github"))
         assertTrue(block.contains("url: \"https://x.test/mcp?q=\\\"a\\\"#b\""))
         assertTrue(block.contains("ref: \"MCP_GITHUB_TOKEN\""))
         assertTrue(block.contains("prefix: \"Bearer \""))
@@ -38,14 +39,14 @@ class McpServersTest {
 
     @Test
     fun `mount replaces only our blocks and keeps plugin blocks`() {
-        val plugin = "# android-installed: dsh-x\n- insert:\n    - id: x\n      name: dsh-x\n"
+        val plugin = "# begin-android-installed: dsh-x\n- insert:\n    - id: x\n      name: dsh-x\n# end-android-installed: dsh-x\n"
         val once = McpServers.mount("[]\n", listOf(http))
-        assertTrue(once.startsWith("# android-mcp: github"))
+        assertTrue(once.startsWith("# begin-android-mcp: github"))
         val withPlugin = once.trimEnd() + "\n\n" + plugin
         val twice = McpServers.mount(withPlugin, listOf(stdio))
         assertFalse(twice.contains("github"))
-        assertTrue(twice.contains("# android-installed: dsh-x"))
-        assertTrue(twice.contains("# android-mcp: docs"))
+        assertTrue(twice.contains("# begin-android-installed: dsh-x"))
+        assertTrue(twice.contains("# begin-android-mcp: docs"))
         assertEquals("[]\n", McpServers.mount(McpServers.mount("[]\n", listOf(http)), emptyList()))
         assertEquals(plugin, McpServers.mount(plugin.trimEnd() + "\n\n" + McpServers.render(http), emptyList()))
     }
@@ -60,7 +61,7 @@ class McpServersTest {
             servers.put(http.copy(name = "git-hub"))
             assertEquals(listOf("git-hub"), servers.list().map { it.name })
             assertFalse(java.io.File(root, "mcp.json").readText().contains("tokenTail"))
-            assertTrue(patch.readText().contains("# android-mcp: git-hub"))
+            assertTrue(patch.readText().contains("# begin-android-mcp: git-hub"))
             assertTrue(runCatching { servers.put(stdio.copy(name = "GIT_HUB")) }.isFailure)
             servers.put(stdio)
             servers.remove("git-hub")

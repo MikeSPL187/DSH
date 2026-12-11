@@ -146,4 +146,36 @@ class BackupSecretsTest {
         val source = "{\r\n\"sessionId\":\"qa\",\"maxTokens\":123\r\n}\r\n"
         assertEquals(source, copied(source))
     }
+
+    @Test
+    fun `case-insensitive YAML and extended key prefixes and secret files are excluded`() = runBlocking {
+        val yaml = listOf(
+            "apiKey: my-yaml-secret-value",
+            "accessToken: tok_yaml_123456",
+            "password: hunter2-password",
+            "hf: hf_abcdefghijklmnopqrstuvwxyz1234",
+            "gl: glpat-abcdefghijkl1234",
+            "npm: npm_abcdefghijklmnopqrstuvwxyz1234",
+            "aws: AKIAIOSFODNN7EXAMPLE",
+            "-----BEGIN RSA PRIVATE KEY-----",
+            "maxTokens: 4096",
+        ).joinToString("\n") + "\n"
+        val cleaned = copied(yaml, "config.yml")
+        for (secret in listOf("my-yaml-secret-value", "tok_yaml_123456", "hunter2-password", "hf_abcdef", "glpat-abcdef", "npm_abcdef", "AKIAIOSFODNN7EXAMPLE", "BEGIN RSA PRIVATE KEY")) {
+            assertFalse("leaked $secret in:\n$cleaned", cleaned.contains(secret))
+        }
+        assertTrue(cleaned.contains("maxTokens: 4096"))
+
+        val home = layout().also { it.dshHomeDir.mkdirs() }
+        for (secretFile in listOf(".env.local", ".npmrc", ".netrc", ".pypirc", "id_ed25519", "id_rsa", "cert.p12", "release.jks")) {
+            File(home.dshHomeDir, secretFile).writeText("top-secret")
+        }
+        File(home.dshHomeDir, "keep.txt").writeText("ok")
+        val zip = RuntimeBackupAndDiagnostics(home).createUserDataBackup().getOrThrow()
+        val names = entries(zip).keys
+        assertTrue("dsh_home/keep.txt" in names)
+        for (secretFile in listOf(".env.local", ".npmrc", ".netrc", ".pypirc", "id_ed25519", "id_rsa", "cert.p12", "release.jks")) {
+            assertFalse("secret file $secretFile must not be archived", "dsh_home/$secretFile" in names)
+        }
+    }
 }

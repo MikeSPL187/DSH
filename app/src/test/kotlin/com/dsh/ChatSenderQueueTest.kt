@@ -51,6 +51,7 @@ class ChatSenderQueueTest {
                     kotlin.coroutines.intrinsics.COROUTINE_SUSPENDED
                 }
                 "selectModel" -> RemoteResult.Success(true)
+                "selectPermissionPreset" -> RemoteResult.Success(true)
                 "sendMessage" -> {
                     sent.incrementAndGet()
                     RemoteResult.Success(ChatMessage("local-host", "late-session", "echo", MessageRole.USER, "recreated request"))
@@ -115,6 +116,7 @@ class ChatSenderQueueTest {
             when (method.name) {
                 "createSession" -> RemoteResult.Success(SessionInfo("local-host", "s-${created.incrementAndGet()}", "Chat", null, "idle", System.currentTimeMillis()))
                 "selectModel" -> RemoteResult.Success(true)
+                "selectPermissionPreset" -> RemoteResult.Success(true)
                 "sendMessage" -> {
                     sessions += args[1] as String
                     texts += args[2] as String
@@ -171,6 +173,7 @@ class ChatSenderQueueTest {
             when (method.name) {
                 "createSession" -> RemoteResult.Success(SessionInfo("local-host", "retry-model", "Chat", null, "idle", System.currentTimeMillis()))
                 "selectModel" -> if (selected.incrementAndGet() == 1) RemoteResult.Failure("qa/rejected", "selection rejected") else RemoteResult.Success(true)
+                "selectPermissionPreset" -> RemoteResult.Success(true)
                 "sendMessage" -> { sent.incrementAndGet(); RemoteResult.Success(ChatMessage("local-host", "retry-model", "echo", MessageRole.USER, "retry fixture")) }
                 else -> error("Unexpected call ${method.name}")
             }
@@ -205,6 +208,7 @@ class ChatSenderQueueTest {
             when (method.name) {
                 "createSession" -> RemoteResult.Success(SessionInfo("local-host", "queued-model", "Chat", null, "idle", System.currentTimeMillis()))
                 "selectModel" -> if (selected.incrementAndGet() < 3) RemoteResult.Failure("qa/rejected", "selection rejected") else RemoteResult.Success(true)
+                "selectPermissionPreset" -> RemoteResult.Success(true)
                 "sendMessage" -> {
                     assertEquals("A queued prompt reached the Host before its model was selected", 3, selected.get())
                     sent += args[2] as String

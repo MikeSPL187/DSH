@@ -56,6 +56,9 @@
     <string name="ck_tier_file">Изменение файла</string>
     <string name="ck_tier_cmd">Команда</string>
     <string name="ck_always_allow">Разрешать такие действия без вопроса</string>
+    <string name="ck_grant_once">Разрешить один раз</string>
+    <string name="ck_grant_session">Разрешить в этой сессии</string>
+    <string name="ck_grant_project_prefix">Разрешить «%1$s» в этом проекте</string>
     <string name="ck_waits_decision">ждёт вашего решения</string>
     <string name="ck_waits_decision_title">Ждёт вашего решения</string>
     <string name="ck_deletion">удаление</string>

@@ -11,7 +11,6 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { BridgeFailure, optionalString, requiredString } from "../protocol/provider.js";
-import { stringRecord } from "../protocol/json.js";
 /**
  * Build the `client-assets` provider.
  * @param options - service accessor and budgets.
@@ -147,25 +146,25 @@ async function readDictionary(path) {
     flatten(parsed, '', flat);
     return flat;
 }
+const MAX_FLATTEN_DEPTH = 32;
 /** Flatten nested locale groups into `group.key` entries, keeping leaf strings only. */
-function flatten(value, prefix, out) {
+function flatten(value, prefix, out, depth = 0) {
+    if (depth > MAX_FLATTEN_DEPTH)
+        return;
     if (typeof value === 'string') {
         if (prefix !== '')
             out[prefix] = value;
         return;
     }
-    const record = stringRecord(value);
-    const isLeafGroup = Object.keys(record).length > 0;
-    if (!isLeafGroup)
-        return;
-    for (const [key, text] of Object.entries(record)) {
-        out[prefix === '' ? key : `${prefix}.${key}`] = text;
-    }
-    if (typeof value !== 'object' || value === null)
+    if (typeof value !== 'object' || value === null || Array.isArray(value))
         return;
     for (const [key, child] of Object.entries(value)) {
-        if (typeof child === 'object' && child !== null) {
-            flatten(child, prefix === '' ? key : `${prefix}.${key}`, out);
+        const nextKey = prefix === '' ? key : `${prefix}.${key}`;
+        if (typeof child === 'string') {
+            out[nextKey] = child;
+        }
+        else if (typeof child === 'object' && child !== null && !Array.isArray(child)) {
+            flatten(child, nextKey, out, depth + 1);
         }
     }
 }

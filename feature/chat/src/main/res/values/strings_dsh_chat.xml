@@ -56,6 +56,9 @@
     <string name="ck_tier_file">File change</string>
     <string name="ck_tier_cmd">Command</string>
     <string name="ck_always_allow">Allow this kind of action without asking</string>
+    <string name="ck_grant_once">Allow once</string>
+    <string name="ck_grant_session">Allow for this session</string>
+    <string name="ck_grant_project_prefix">Allow “%1$s” in this project</string>
     <string name="ck_waits_decision">waiting for your decision</string>
     <string name="ck_waits_decision_title">Waiting for your decision</string>
     <string name="ck_deletion">deletion</string>

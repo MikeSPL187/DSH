@@ -30,6 +30,7 @@
     <permission
         android:name="${bindPluginPermission}"
         android:protectionLevel="signature" />
+    <uses-permission android:name="${bindPluginPermission}" />
 
     <!-- Android 11+: видимость пакетов — приложению нужны сервисы плагинов с действием PLUGIN_UI. -->
     <queries>
@@ -74,6 +75,15 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Изолированный процесс встроенного браузера и Live Canvas: свой WebView dataDirectorySuffix,
+             без доступа к CookieManager, Room, Keystore и Host основного процесса. -->
+        <activity
+            android:name=".BrowserActivity"
+            android:process=":browser"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density|fontScale"
+            android:theme="@style/Theme.DSH" />
 
         <!-- «Поделиться → DSH» из других приложений: текст, ссылки, картинки, файлы. Без интерфейса:
              копирует присланное и открывает новую сессию с вложениями и текстом в поле ввода. -->

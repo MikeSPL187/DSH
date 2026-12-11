@@ -45,13 +45,12 @@ object GitHubPush {
     class PushException(val failure: Failure) : Exception(failure.toString())
 
     private val GITHUB = Regex("""^https://github\.com/([A-Za-z0-9-]{1,39})/([A-Za-z0-9._-]{1,100}?)(?:\.git)?/?$""")
-    private val UNSAFE = Regex("""(?im)^\s*\[\s*(url|http|credential|include|includeif)\b|^\s*hookspath\s*=""")
 
     /** `(владелец, репозиторий)` для адреса GitHub по https; иначе null (ssh, логин в адресе, другой хост). */
     fun parseGitHubUrl(url: String): Pair<String, String>? = GITHUB.matchEntire(url.trim())?.let { it.groupValues[1] to it.groupValues[2] }
 
-    /** Конфиг репозитория без секций, способных перенаправить запрос или ослабить TLS. */
-    fun configSafe(configText: String): Boolean = !UNSAFE.containsMatchIn(configText)
+    /** Конфиг репозитория без секций, способных перенаправить запрос или ослабить TLS (разбор через JGit [Config]). */
+    fun configSafe(configText: String): Boolean = GitConfigGuard.isConfigTextSafe(configText)
 
     /**
      * JGit читает только конфиг самого репозитория: пользовательский, системный и собственный конфиги JGit пустые и
@@ -85,8 +84,9 @@ object GitHubPush {
     fun target(dir: File): Result<Target> = runCatching {
         isolate()
         val dotGit = File(dir, ".git")
+        if (com.dsh.core.model.WorkspacePathGuard.isSymlink(dotGit)) throw PushException(Failure.UnsafeConfig)
         if (!dotGit.isDirectory) throw PushException(Failure.NotGitHub)
-        if (!configSafe(File(dotGit, "config").readText())) throw PushException(Failure.UnsafeConfig)
+        if (!GitConfigGuard.isDirectRepoSafe(dir)) throw PushException(Failure.UnsafeConfig)
         Git.open(dir).use { git ->
             val repo = git.repository
             val url = repo.config.getString("remote", "origin", "url") ?: throw PushException(Failure.NotGitHub)
@@ -106,6 +106,7 @@ object GitHubPush {
 
     fun branchInfo(dir: File): Result<BranchInfo> = runCatching {
         isolate()
+        if (!GitConfigGuard.isDirectRepoSafe(dir)) throw PushException(Failure.UnsafeConfig)
         Git.open(dir).use { git ->
             val repo = git.repository
             val full = repo.fullBranch?.takeIf { it.startsWith(Constants.R_HEADS) } ?: throw PushException(Failure.Detached)
@@ -124,6 +125,7 @@ object GitHubPush {
      */
     fun moveToNewBranch(dir: File, name: String): Result<Unit> = runCatching {
         isolate()
+        if (!GitConfigGuard.isDirectRepoSafe(dir)) throw PushException(Failure.UnsafeConfig)
         require(validBranch(name)) { "bad branch name" }
         Git.open(dir).use { git ->
             val repo = git.repository
@@ -148,6 +150,7 @@ object GitHubPush {
     /** Сообщения коммитов ветки, которых нет в `origin/<base>` (новые первыми, не больше [limit]). */
     fun commitsSince(dir: File, base: String, limit: Int = 30): List<String> = runCatching {
         isolate()
+        if (!GitConfigGuard.isDirectRepoSafe(dir)) return@runCatching emptyList()
         Git.open(dir).use { git ->
             val repo = git.repository
             val head = repo.resolve(Constants.HEAD) ?: return@use emptyList()

@@ -76,10 +76,18 @@ data class DangerTarget(val path: String, val bytes: Long?, val outside: Boolean
 /** Что известно о последствиях удаления на этом телефоне. */
 data class DangerInfo(val targets: List<DangerTarget>, val freeBytes: Long?)
 
+/** Гранулярный выбор области одобрения (уровень Claude Code / Codex). */
+sealed interface ApprovalGrant {
+    data object Once : ApprovalGrant
+    data object Session : ApprovalGrant
+    data class ProjectPrefix(val prefix: String) : ApprovalGrant
+}
+
 /**
  * Запрос агента на действие (`approval/request`).
  *
- * @param onAllow разрешить; `always` — больше не спрашивать для этого инструмента.
+ * @param onAllow разрешить; `always` — устаревший колбэк (используйте [onAllowGrant]).
+ * @param onAllowGrant гранулярное разрешение: раз, на сессию или на префикс команды в проекте.
  * @param inspect посчитать размеры путей и свободное место (только Linux на телефоне); null — неизвестно.
  */
 data class ChatApproval(
@@ -88,11 +96,22 @@ data class ChatApproval(
     val reason: String?,
     val args: String?,
     val callId: String?,
-    val onAllow: (always: Boolean) -> Unit,
+    val onAllow: (always: Boolean) -> Unit = {},
     val onReject: () -> Unit,
     val inspect: (suspend (List<String>) -> DangerInfo)? = null,
+    val hostId: String = "local-host",
+    val agentId: String? = null,
+    val projectKey: String? = null,
+    val suggestedPrefix: String? = safeCommandPrefix(toolName, args),
+    val onAllowGrant: ((ApprovalGrant) -> Unit)? = null,
 ) {
     val tier: ApprovalTier get() = approvalTier(toolName, args)
+
+    fun allowWith(grant: ApprovalGrant) {
+        val handler = onAllowGrant
+        if (handler != null) handler(grant)
+        else onAllow(grant !is ApprovalGrant.Once)
+    }
 }
 
 /** Размер по-человечески: «312 МБ», «1,4 ГБ». */
@@ -115,7 +134,7 @@ internal fun bytesLabel(bytes: Long): String {
 @Composable
 fun ApproveCard(a: ChatApproval, onDecided: (Boolean) -> Unit) {
     val c = Dsh.colors
-    var always by remember(a.eventId) { mutableStateOf(false) }
+    var grant by remember(a.eventId) { mutableStateOf<ApprovalGrant>(ApprovalGrant.Once) }
     val shape = RoundedCornerShape(18.dp)
     val edge = lerp(c.line, c.accent, 0.35f)
     Column(
@@ -123,8 +142,7 @@ fun ApproveCard(a: ChatApproval, onDecided: (Boolean) -> Unit) {
             .shadow(12.dp, shape, ambientColor = c.accent.copy(alpha = 0.12f), spotColor = c.accent.copy(alpha = 0.12f))
             .clip(shape).background(c.s1).border(1.dp, edge, shape).padding(14.dp),
     ) {
-        val n = a.toolName.lowercase()
-        val shell = n.contains("bash") || n.contains("shell") || n.contains("exec")
+        val shell = isShellTool(a.toolName)
         Tier(stringResource(if (shell) R.string.ck_tier_cmd else R.string.ck_tier_file), DshGlyphs.Shield)
         Text(ckToolTitle(a.toolName), style = ckDisplay(16.sp, 20.sp), color = c.t1, modifier = Modifier.padding(top = 10.dp, bottom = 4.dp))
         Text(
@@ -132,21 +150,58 @@ fun ApproveCard(a: ChatApproval, onDecided: (Boolean) -> Unit) {
             style = ckBody(13.5.sp, 19.6.sp), color = c.t2, modifier = Modifier.padding(bottom = 10.dp),
         )
         ApprovalDiff(a.toolName, a.args)
-        // `.check`: тумблер «больше не спрашивать» — правило в Настройках → Плагины → инструменты.
-        Row(
-            Modifier.padding(top = 10.dp).fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                .clickable(role = Role.Switch) { always = !always }
-                .semantics { toggleableState = if (always) ToggleableState.On else ToggleableState.Off },
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Toggle(always)
-            Text(stringResource(R.string.ck_always_allow), style = ckBody(13.sp, 16.sp), color = c.t2)
+        // Гранулярные правила одобрения: один раз / на эту сессию / префикс команды в проекте (никогда глобальный bash=auto).
+        if (a.tier == ApprovalTier.WRITE) {
+            val prefix = a.suggestedPrefix?.takeIf { !a.projectKey.isNullOrBlank() }
+            Column(Modifier.padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                GrantOptionRow(
+                    label = stringResource(R.string.ck_grant_once),
+                    selected = grant is ApprovalGrant.Once,
+                    onClick = { grant = ApprovalGrant.Once },
+                )
+                if (!shell) {
+                    GrantOptionRow(
+                        label = stringResource(R.string.ck_grant_session),
+                        selected = grant is ApprovalGrant.Session,
+                        onClick = { grant = ApprovalGrant.Session },
+                    )
+                }
+                if (prefix != null) {
+                    GrantOptionRow(
+                        label = stringResource(R.string.ck_grant_project_prefix, prefix),
+                        selected = grant is ApprovalGrant.ProjectPrefix,
+                        onClick = { grant = ApprovalGrant.ProjectPrefix(prefix) },
+                    )
+                }
+            }
         }
         Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Btn(stringResource(R.string.chat_approval_reject), BtnStyle.Ghost, Modifier.weight(1f)) { onDecided(false); a.onReject() }
-            Btn(stringResource(R.string.chat_approval_allow_once), BtnStyle.Primary, Modifier.weight(1f)) { onDecided(true); a.onAllow(always) }
+            Btn(stringResource(R.string.chat_approval_allow_once), BtnStyle.Primary, Modifier.weight(1f)) { onDecided(true); a.allowWith(grant) }
         }
+    }
+}
+
+@Composable
+private fun GrantOptionRow(label: String, selected: Boolean, onClick: () -> Unit) {
+    val c = Dsh.colors
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 40.dp).clip(RoundedCornerShape(10.dp))
+            .background(if (selected) c.accentSoft else c.s2.copy(alpha = 0.6f))
+            .clickable(role = Role.RadioButton, onClick = onClick)
+            .semantics { toggleableState = if (selected) ToggleableState.On else ToggleableState.Off }
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(
+            Modifier.size(16.dp).clip(CircleShape)
+                .border(1.5.dp, if (selected) c.accent else c.t3, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (selected) Box(Modifier.size(8.dp).clip(CircleShape).background(c.accent))
+        }
+        Text(label, style = ckBody(13.sp, 16.sp), color = if (selected) c.t1 else c.t2)
     }
 }
 
@@ -304,7 +359,7 @@ fun DecidePanel(a: ChatApproval, info: DangerInfo?, onDecided: (Boolean) -> Unit
                 height = 46.dp, radius = 15.dp, fontSize = 14.5f, arm = armed,
             ) {
                 if (!armed) { haptics.performHapticFeedback(HapticFeedbackType.LongPress); armed = true }
-                else { onDecided(true); a.onAllow(false) }
+                else { onDecided(true); a.allowWith(ApprovalGrant.Once) }
             }
         }
         Text(
@@ -400,7 +455,7 @@ fun DangerScreen(a: ChatApproval, info: DangerInfo?, session: String?, onBack: (
                     Text(stringResource(R.string.ck_undo_no), style = ckBody(14.5.sp, 18.sp, FontWeight.Medium), color = c.danger)
                 }
             }
-            approvalTarget(a.args)?.let { cmd ->
+            rawApprovalTarget(a.args)?.let { cmd ->
                 DzLabel(stringResource(R.string.ck_command), null)
                 DzGroup {
                     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -429,7 +484,7 @@ fun DangerScreen(a: ChatApproval, info: DangerInfo?, session: String?, onBack: (
                     BtnStyle.Danger, Modifier.weight(1.35f), height = 52.dp, radius = 16.dp, fontSize = 16f, arm = armed,
                 ) {
                     if (!armed) { haptics.performHapticFeedback(HapticFeedbackType.LongPress); armed = true }
-                    else { onDecided(true); a.onAllow(false) }
+                    else { onDecided(true); a.allowWith(ApprovalGrant.Once) }
                 }
             }
             Text(

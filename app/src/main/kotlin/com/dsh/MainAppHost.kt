@@ -644,8 +644,13 @@ fun MainAppHost(
     WorkspaceDialogs(ui, runtimeUi, workspaceOps, scope, runningSessionIds)
 
 
-    // Запрос агента на действие (approval/request): в чате — карточкой в ходе работы или экраном удаления.
-    val chatApproval: com.dsh.feature.chat.ChatApproval? = pendingApprovalWaterfalls.firstOrNull()?.let { waterfall ->
+    // Запрос агента на действие (approval/request): строго привязан к (hostId, agentId) открытой сессии.
+    val interactiveApprovals = pendingApprovalWaterfalls.filterNot { AutomationRunner.ownsSession(it.hostId, it.agentId) }
+    val activeApprovalWaterfall = interactiveApprovals.firstOrNull { w ->
+        w.hostId == ui.activeHostId && (w.agentId == null || w.agentId == ui.selectedSessionId)
+    }
+    val backgroundApprovalWaterfall = interactiveApprovals.firstOrNull { it != activeApprovalWaterfall }
+    val chatApproval: com.dsh.feature.chat.ChatApproval? = activeApprovalWaterfall?.let { waterfall ->
         fun str(k: String) = (waterfall.request[k] as? kotlinx.serialization.json.JsonPrimitive)?.content
         val toolName = str("toolName").orEmpty().ifBlank { "tool" }
         // Причина на языке интерфейса, если Host прислал перевод.
@@ -654,39 +659,68 @@ fun MainAppHost(
             ((map[lang] ?: map["en"]) as? kotlinx.serialization.json.JsonPrimitive)?.content
         } ?: str("reason")
         val callId = str("callId")
-        // Аргументы вызова — из сообщения инструмента с тем же callId.
-        val callArgs = remember(callId, messages) {
-            if (callId.isNullOrBlank()) null else messages.lastOrNull { m ->
-                m.role == com.dsh.core.model.MessageRole.TOOL && m.content.split(2.toChar()).getOrNull(2) == callId
-            }?.content?.split(2.toChar())?.getOrNull(6)
+        val sameSession = waterfall.agentId == null || waterfall.agentId == ui.selectedSessionId
+        // Аргументы вызова: сначала из самого запроса, затем из кэша репозитория по (hostId, agentId, callId),
+        // и из ленты messages ТОЛЬКО если открыта именно эта сессия.
+        val callArgs = remember(waterfall.hostId, waterfall.agentId, callId, waterfall.request, if (sameSession) messages else emptyList()) {
+            toolArgsText(waterfall.request["args"] ?: waterfall.request["arguments"])
+                ?: dshRepository.findToolArgs(waterfall.hostId, waterfall.agentId, callId)
+                ?: if (!sameSession || callId.isNullOrBlank()) null else messages.lastOrNull { m ->
+                    m.role == com.dsh.core.model.MessageRole.TOOL && m.content.split(2.toChar()).getOrNull(2) == callId
+                }?.content?.split(2.toChar())?.getOrNull(6)
         }
-        val local = ui.activeHostId == com.dsh.core.model.HostDescriptor.Local().id
-        val workspacePath = sessions.find { it.sessionId == ui.selectedSessionId }?.workspacePath ?: activeWorkspace.path
+        val local = waterfall.hostId == com.dsh.core.model.HostDescriptor.Local().id
+        val workspacePath = sessions.find { it.hostId == waterfall.hostId && it.sessionId == waterfall.agentId }?.workspacePath
+            ?: dshRepository.sessionProjectKey(waterfall.hostId, waterfall.agentId)
+            ?: if (sameSession) activeWorkspace.path else null
         com.dsh.feature.chat.ChatApproval(
             eventId = waterfall.eventId,
             toolName = toolName,
             reason = localizedReason,
             args = callArgs,
             callId = callId,
-            onAllow = { always ->
-                // «Разрешать такие действия без вопроса» — то же правило, что в Плагины → инструменты.
-                if (always) com.dsh.feature.settings.logic.ToolPolicy.set(toolName, "auto")
-                scope.launch { dshRepository.approvals.respondApprovalWaterfall(ui.activeHostId, waterfall.eventId, true) }
+            hostId = waterfall.hostId,
+            agentId = waterfall.agentId,
+            projectKey = workspacePath,
+            onAllowGrant = { grant ->
+                when (grant) {
+                    com.dsh.feature.chat.ApprovalGrant.Once -> Unit
+                    com.dsh.feature.chat.ApprovalGrant.Session -> {
+                        if (!com.dsh.feature.chat.isShellTool(toolName) && waterfall.agentId != null) {
+                            com.dsh.feature.settings.logic.SessionApprovalGrants.grant(waterfall.hostId, waterfall.agentId!!, toolName)
+                        }
+                    }
+                    is com.dsh.feature.chat.ApprovalGrant.ProjectPrefix -> {
+                        if (!workspacePath.isNullOrBlank()) {
+                            com.dsh.feature.settings.logic.ToolPolicy.allowProjectPrefix(workspacePath, toolName, grant.prefix)
+                        }
+                    }
+                }
+                scope.launch { dshRepository.approvals.respondApprovalWaterfall(waterfall.hostId, waterfall.eventId, true) }
             },
-            onReject = { scope.launch { dshRepository.approvals.respondApprovalWaterfall(ui.activeHostId, waterfall.eventId, false) } },
-            inspect = if (local) ({ paths -> inspectDeletion(layout.rootfsDir, activeWorkspace, workspacePath, paths) }) else null,
+            onReject = { scope.launch { dshRepository.approvals.respondApprovalWaterfall(waterfall.hostId, waterfall.eventId, false) } },
+            inspect = if (local && workspacePath != null) ({ paths -> inspectDeletion(layout.rootfsDir, activeWorkspace, workspacePath, paths) }) else null,
         )
     }
 
-    // Агент ждёт решения, а открыт другой экран — плашка внизу ведёт в чат.
-    if (chatApproval != null && ui.activePage != ActivePage.CHAT) {
+    // Агент ждёт решения на другом экране или в другой сессии — плашка внизу ведёт именно туда.
+    val bannerWaterfall = when {
+        activeApprovalWaterfall != null && ui.activePage != ActivePage.CHAT -> activeApprovalWaterfall
+        backgroundApprovalWaterfall != null -> backgroundApprovalWaterfall
+        else -> null
+    }
+    if (bannerWaterfall != null) {
         androidx.compose.ui.window.Popup(alignment = androidx.compose.ui.Alignment.BottomCenter) {
             val c = com.dsh.core.designsystem.Dsh.colors
             val shape = androidx.compose.foundation.shape.CircleShape
             Row(
                 Modifier.navigationBarsPadding().padding(bottom = 16.dp)
                     .then(Modifier.shadow(14.dp, shape)).clip(shape).background(c.t1)
-                    .clickable { ui.activePage = ActivePage.CHAT }
+                    .clickable {
+                        ui.activeHostId = bannerWaterfall.hostId
+                        bannerWaterfall.agentId?.let { ui.selectedSessionId = it }
+                        ui.activePage = ActivePage.CHAT
+                    }
                     .padding(start = 16.dp, end = 18.dp, top = 12.dp, bottom = 12.dp),
                 verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
                 horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp),
@@ -697,8 +731,10 @@ fun MainAppHost(
         }
     }
 
-    // user-questions/request: нативное окно ответа (варианты или свой ответ).
-    pendingQuestions.firstOrNull()?.let { waterfall ->
+    // user-questions/request: строго для (ui.activeHostId, ui.selectedSessionId), ответ уходит в waterfall.hostId.
+    pendingQuestions.firstOrNull { w ->
+        w.hostId == ui.activeHostId && (w.agentId == null || w.agentId == ui.selectedSessionId) && !AutomationRunner.ownsSession(w.hostId, w.agentId)
+    }?.let { waterfall ->
         val questions = waterfall.request["questions"]
             as? kotlinx.serialization.json.JsonArray
             ?: kotlinx.serialization.json.JsonArray(emptyList())
@@ -711,22 +747,22 @@ fun MainAppHost(
                 exit = androidx.compose.animation.slideOutHorizontally(com.dsh.core.designsystem.DshMotion.smooth()) { it },
             ) { com.dsh.feature.chat.PlanReviewScreen(
                 review = review,
-                session = sessions.find { it.sessionId == ui.selectedSessionId }?.title,
+                session = sessions.find { it.hostId == waterfall.hostId && it.sessionId == waterfall.agentId }?.title,
                 onBack = { ui.hiddenPlanReview = review.eventId; ui.activePage = ActivePage.CHAT },
-                onApprove = { scope.launch { dshRepository.approvals.respondUserQuestion(ui.activeHostId, review.eventId, planReviewAnswer(review, null)) } },
-                onFeedback = { text -> scope.launch { dshRepository.approvals.respondUserQuestion(ui.activeHostId, review.eventId, planReviewAnswer(review, text)) } },
+                onApprove = { scope.launch { dshRepository.approvals.respondUserQuestion(waterfall.hostId, review.eventId, planReviewAnswer(review, null)) } },
+                onFeedback = { text -> scope.launch { dshRepository.approvals.respondUserQuestion(waterfall.hostId, review.eventId, planReviewAnswer(review, text)) } },
             ) }
         } else UserQuestionDialog(
             questions = questions,
             onSubmit = { answers ->
                 scope.launch {
-                    dshRepository.approvals.respondUserQuestion(ui.activeHostId, waterfall.eventId, answers)
+                    dshRepository.approvals.respondUserQuestion(waterfall.hostId, waterfall.eventId, answers)
                 }
             },
             onDismiss = {
                 scope.launch {
                     dshRepository.approvals.respondUserQuestion(
-                        ui.activeHostId,
+                        waterfall.hostId,
                         waterfall.eventId,
                         "{\"answers\":[]}",
                     )
@@ -735,16 +771,18 @@ fun MainAppHost(
         )
     }
 
-    // Встроенный браузер — поверх текущей страницы; «Назад» возвращает туда, откуда открыли.
-    androidx.compose.animation.AnimatedVisibility(
-        visible = ui.browser != null,
-        enter = androidx.compose.animation.slideInHorizontally(com.dsh.core.designsystem.DshMotion.smooth()) { it },
-        exit = androidx.compose.animation.slideOutHorizontally(com.dsh.core.designsystem.DshMotion.smooth()) { it },
-    ) {
-        // Цель запоминается на время анимации ухода: ui.browser к этому моменту уже null.
-        val target = remember { mutableStateOf<BrowserTarget?>(null) }
-        ui.browser?.let { target.value = it }
-        target.value?.let { t -> androidx.compose.runtime.key(t) { BrowserScreen(t, onClose = { ui.browser = null }) } }
+    // Встроенный браузер открывается в изолированном процессе `:browser` (свой WebView data dir
+    // и блокировка внутренних портов DSH: localHostPort, bridgePort, proxyPort).
+    LaunchedEffect(ui.browser) {
+        val target = ui.browser ?: return@LaunchedEffect
+        ui.browser = null
+        val blockedPorts = setOf(
+            dshApplication.localHostPort,
+            status.port ?: 0,
+            runtimeManager.bridgePort,
+            runtimeManager.proxyPort,
+        ).filter { it in 1..65535 }.toSet()
+        runCatching { BrowserActivity.launch(context, target, blockedPorts) }
     }
 
     // Вывод фонового процесса (job/follow).
@@ -1312,7 +1350,7 @@ fun MainAppHost(
         ui.activeSheetSurface?.let { item ->
             SurfaceSheet(
                 item = item,
-                hostPort = status.port ?: 8080,
+                hostPort = status.port ?: 0,
                 token = status.token,
                 onDismissRequest = { ui.activeSheetSurface = null }
             )
@@ -1322,7 +1360,7 @@ fun MainAppHost(
         ui.activeOverlaySurface?.let { item ->
             PluginOverlayContainer(
                 item = item,
-                hostPort = status.port ?: 8080,
+                hostPort = status.port ?: 0,
                 token = status.token,
                 onClose = { ui.activeOverlaySurface = null }
             )

@@ -123,6 +123,44 @@ class RevertHunkTest {
         assertEquals("x\ngone\nz\n", revertHunk(text, tail))
         assertEquals(null, revertHunk("x\nCHANGED\n", del))
     }
+
+    @Test
+    fun `truncated hunk, non-empty +0,0 and no-newline markers are handled safely`() {
+        // Обрезанный ханк (oldCount=4, но строк меньше) должен вернуть null, не портя файл.
+        val truncated = rows(
+            DiffRow.Hunk("@@ -1,4 +1,1 @@"),
+            DiffRow.Line(' ', 1, "a"),
+            DiffRow.Line('-', 2, "b"),
+        )
+        assertEquals(null, revertHunk("a\n", truncated))
+
+        // +0,0 допустим только для пустого файла; непустой файл не должен молча портиться.
+        val wholeDeleted = rows(
+            DiffRow.Hunk("@@ -1,2 +0,0 @@"),
+            DiffRow.Line('-', 1, "first"),
+            DiffRow.Line('-', 2, "second"),
+        )
+        assertEquals(null, revertHunk("not empty\n", wholeDeleted))
+        assertEquals("first\nsecond\n", revertHunk("", wholeDeleted))
+
+        // Восстановление `\ No newline at end of file`: в старой версии не было `\n`, в новой добавили.
+        val addedNewline = rows(
+            DiffRow.Hunk("@@ -1,1 +1,1 @@"),
+            DiffRow.Line('-', 1, "hello"),
+            DiffRow.NoNewline('-'),
+            DiffRow.Line('+', 1, "hello"),
+        )
+        assertEquals("hello", revertHunk("hello\n", addedNewline))
+
+        // В старой версии был `\n`, в новой убрали.
+        val removedNewline = rows(
+            DiffRow.Hunk("@@ -1,1 +1,1 @@"),
+            DiffRow.Line('-', 1, "hello"),
+            DiffRow.Line('+', 1, "hello"),
+            DiffRow.NoNewline('+'),
+        )
+        assertEquals("hello\n", revertHunk("hello", removedNewline))
+    }
 }
 
 class GrepTextTest {

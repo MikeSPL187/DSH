@@ -74,15 +74,19 @@ function recorder(): {
   setHeader(name: string, value: string): void
   end(body?: string): void
   readonly body: () => string
+  readonly done: Promise<void>
 } {
   let text = ''
   const headers: Record<string, string> = {}
+  let finish!: () => void
+  const done = new Promise<void>(resolve => { finish = resolve })
   return {
     statusCode: 200,
     headers,
     setHeader: (headerName, value) => { headers[headerName] = value },
-    end: (body) => { text = body ?? '' },
+    end: (body) => { text = body ?? ''; finish() },
     body: () => text,
+    done,
   }
 }
 
@@ -106,7 +110,7 @@ test('the config schema supplies the documented defaults', () => {
   assert.deepEqual(resolved.slotEntries, [])
   assert.equal(resolved.maxIconSize, 256)
   assert.equal(resolved.iconViewBox, '0 0 24 24')
-  assert.deepEqual(resolved.localeTags, ['zh', 'en'])
+  assert.deepEqual(resolved.localeTags, ['zh', 'en', 'ru'])
   assert.deepEqual(resolved.rpcAllowlist, [])
   assert.equal(resolved.requireHostSession, true)
 })
@@ -137,7 +141,7 @@ test('a disabled bridge registers no route at all', () => {
 
 test('the manifest route answers every provider with its honest availability', async () => {
   const webServer = recordingWebServer()
-  const ctx = fakeContext({ webServer })
+  const ctx = fakeContext({ webServer, connection: { requestRejection: () => undefined } })
   apply(ctx as unknown as Parameters<typeof apply>[0], new Config({}) as Parameters<typeof apply>[1])
   const route = webServer.routes.find(candidate => candidate.path === MANIFEST_PATH)!
   const res = recorder()
@@ -172,7 +176,7 @@ test('the manifest route answers every provider with its honest availability', a
 
 test('the base route tells a probing client where the two real routes are', async () => {
   const webServer = recordingWebServer()
-  const ctx = fakeContext({ webServer })
+  const ctx = fakeContext({ webServer, connection: { requestRejection: () => undefined } })
   apply(ctx as unknown as Parameters<typeof apply>[0], new Config({}) as Parameters<typeof apply>[1])
   const route = webServer.routes.find(candidate => candidate.path === BRIDGE_BASE_PATH)!
   const res = recorder()
@@ -186,7 +190,7 @@ test('the base route tells a probing client where the two real routes are', asyn
 
 test('the base prefix delegates anything deeper to the same handler', async () => {
   const webServer = recordingWebServer()
-  const ctx = fakeContext({ webServer })
+  const ctx = fakeContext({ webServer, connection: { requestRejection: () => undefined } })
   apply(ctx as unknown as Parameters<typeof apply>[0], new Config({}) as Parameters<typeof apply>[1])
   const route = webServer.routes.find(candidate => candidate.path === BRIDGE_BASE_PATH)!
   const res = recorder()
@@ -226,4 +230,79 @@ test('requireHostSession:false serves without asking the connection service', as
   await route.handler(request({ method: 'GET', path: MANIFEST_PATH }), res as never)
   assert.equal(res.statusCode, 200)
   assert.equal(asked, false)
+})
+
+test('admission fails closed (503) across manifest, query, events, and base routes when connection service is absent', async () => {
+  const webServer = recordingWebServer()
+  const ctx = fakeContext({ webServer })
+  apply(ctx as unknown as Parameters<typeof apply>[0], new Config({}) as Parameters<typeof apply>[1])
+
+  for (const [path, method, body] of [
+    [MANIFEST_PATH, 'GET', undefined],
+    [QUERY_PATH, 'POST', { provider: 'client-assets', op: 'boot-graph' }],
+    [EVENTS_PATH, 'POST', { kind: 'toast', text: 'hi' }],
+    [BRIDGE_BASE_PATH, 'GET', undefined],
+  ] as const) {
+    const route = webServer.routes.find(candidate => candidate.path === path)!
+    const res = recorder()
+    route.handler(request({ method, path, body }), res as never)
+    await res.done
+    assert.equal(res.statusCode, 503, `expected 503 on ${path}`)
+    assert.equal((JSON.parse(res.body()) as { error: { code: string } }).error.code, 'auth/required')
+  }
+})
+
+test('events and base routes refuse callers rejected by connection fence', async () => {
+  const webServer = recordingWebServer()
+  const ctx = fakeContext({ webServer, connection: { requestRejection: () => 403 } })
+  apply(ctx as unknown as Parameters<typeof apply>[0], new Config({}) as Parameters<typeof apply>[1])
+
+  const eventsRoute = webServer.routes.find(candidate => candidate.path === EVENTS_PATH)!
+  const eventsRes = recorder()
+  eventsRoute.handler(request({ method: 'POST', path: EVENTS_PATH, body: { kind: 'toast', text: 'blocked' } }), eventsRes as never)
+  assert.equal(eventsRes.statusCode, 403)
+  assert.equal((JSON.parse(eventsRes.body()) as { error: { code: string } }).error.code, 'auth/required')
+
+  const baseRoute = webServer.routes.find(candidate => candidate.path === BRIDGE_BASE_PATH)!
+  const baseRes = recorder()
+  baseRoute.handler(request({ method: 'GET', path: BRIDGE_BASE_PATH }), baseRes as never)
+  assert.equal(baseRes.statusCode, 403)
+  assert.equal((JSON.parse(baseRes.body()) as { error: { code: string } }).error.code, 'auth/required')
+})
+
+test('native-plugins awaits async pluginManager.listBundles()', async () => {
+  const webServer = recordingWebServer()
+  const ctx = fakeContext({
+    webServer,
+    connection: { requestRejection: () => undefined },
+    pluginManager: {
+      listBundles: async () => [
+        {
+          name: 'acme-plugin',
+          meta: {
+            dsh: {
+              native: {
+                pluginId: 'acme.native',
+                name: 'Acme Native',
+                apiVersion: 2,
+                capabilities: ['openUrl'],
+              },
+            },
+          },
+        },
+      ],
+    },
+  })
+  apply(ctx as unknown as Parameters<typeof apply>[0], new Config({}) as Parameters<typeof apply>[1])
+  const route = webServer.routes.find(candidate => candidate.path === QUERY_PATH)!
+  const res = recorder()
+  route.handler(
+    request({ method: 'POST', path: QUERY_PATH, body: { provider: 'native-plugins', op: 'list' } }),
+    res as never,
+  )
+  await res.done
+  assert.equal(res.statusCode, 200)
+  const parsed = JSON.parse(res.body()) as { ok: boolean; data: { companions: { pluginId: string }[] } }
+  assert.equal(parsed.ok, true)
+  assert.deepEqual(parsed.data.companions.map(c => c.pluginId), ['acme.native'])
 })

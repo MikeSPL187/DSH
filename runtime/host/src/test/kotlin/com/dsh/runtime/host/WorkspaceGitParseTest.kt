@@ -49,7 +49,8 @@ class WorkspaceGitParseTest {
         assertEquals(WorkspaceGit.DiffLine.Line('-', 4, "kotlin = \"2.0.0\""), out[2])
         assertEquals(WorkspaceGit.DiffLine.Line('+', 4, "kotlin = \"2.0.21\""), out[3])
         assertEquals(WorkspaceGit.DiffLine.Line(' ', 5, "room = \"2\""), out[4])
-        assertEquals(5, out.size)
+        assertEquals(WorkspaceGit.DiffLine.NoNewline(' '), out[5])
+        assertEquals(6, out.size)
     }
 
     @Test

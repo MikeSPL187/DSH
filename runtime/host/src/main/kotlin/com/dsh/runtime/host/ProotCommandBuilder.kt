@@ -44,9 +44,17 @@ object ProotCommandBuilder {
      * @param argv команда внутри rootfs, например `["/usr/local/bin/node", "…/bin.js", "plugin", …]`.
      * @return исполняемый argv и нужные переменные окружения.
      */
-    fun buildExec(layout: RuntimeLayout, argv: List<String>, workspacePath: String? = null): ExecCommand {
+    fun buildExec(
+        layout: RuntimeLayout,
+        argv: List<String>,
+        workspacePath: String? = null,
+        customEnv: Map<String, String> = emptyMap(),
+    ): ExecCommand {
+        require(argv.isNotEmpty()) { "buildExec argv must not be empty" }
         val cmd = mutableListOf<String>()
         cmd.add(layout.prootBinary.absolutePath)
+        cmd.add("-L")
+        cmd.add("--kill-on-exit")
         cmd.add("-r")
         cmd.add(layout.rootfsDir.absolutePath)
         cmd.add("-b")
@@ -76,11 +84,16 @@ object ProotCommandBuilder {
         cmd.add("-i")
         cmd.add("HOME=/root")
         cmd.add("DSH_HOME=/root/.dsh")
-        cmd.add("DSH_PERMISSION_MODE=danger-full-access")
+        cmd.add("DSH_PERMISSION_MODE=workspace-write")
         cmd.add("PATH=/opt/dsh/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
         cmd.add("NODE_ENV=production")
         cmd.add("LANG=C.UTF-8")
         cmd.add("TMPDIR=/root/.dsh/tmp")
+        customEnv.forEach { (k, v) ->
+            require(k.isNotEmpty() && '=' !in k && '\u0000' !in k && '\n' !in k && '\r' !in k) { "invalid env key: $k" }
+            require('\u0000' !in v) { "invalid env value for $k" }
+            cmd.add("$k=$v")
+        }
         cmd.addAll(argv)
         return ExecCommand(
             command = cmd,
@@ -153,8 +166,8 @@ object ProotCommandBuilder {
         cmd.add("-i")
         cmd.add("HOME=/root")
         cmd.add("DSH_HOME=/root/.dsh")
-        // На Android/proot нет рабочего бэкенда bubblewrap/Landlock; инструменты shell работают только с полным доступом.
-        cmd.add("DSH_PERMISSION_MODE=danger-full-access")
+        // Единый APK без root/bwrap/Landlock: по умолчанию workspace-write + android-consent-policy (DSH_ANDROID_CONSENT_ENFORCED=1).
+        cmd.add("DSH_PERMISSION_MODE=workspace-write")
         cmd.add("PATH=/opt/dsh/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
         cmd.add("NODE_ENV=production")
         // Кэш компиляции V8: при первом запуске пишется на диск, дальше модули берутся из него — холодный старт заметно быстрее.

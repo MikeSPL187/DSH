@@ -5,35 +5,50 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.Inet4Address
+import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URI
 import java.util.Base64
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.Semaphore
+import java.util.concurrent.SynchronousQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 /**
- * Сеть агента (G-50, гигиена): HTTP(S)-прокси в процессе приложения на 127.0.0.1. Host получает его в
- * `HTTPS_PROXY`/`HTTP_PROXY` (и `NODE_USE_ENV_PROXY=1` для fetch Node), поэтому модель, npm, pip, git и curl
- * ходят через него; [decide] решает по имени хоста, пускать ли соединение. Имена разрешает Android —
- * внутри proot DNS не работает.
+ * Сеть агента (G-50): HTTP(S)-прокси в процессе приложения на 127.0.0.1.
  *
- * Это не граница: программа, открывающая сокет напрямую в обход переменных окружения, прокси не увидит.
- * Настоящая граница — отдельный UID или VM (docs/security/ISOLATION_G50.ru.md).
+ * Защита от DNS rebinding и SSRF: резолвит DNS один раз через [resolve], блокирует loopback,
+ * link-local, RFC1918, CGNAT, IPv6 ULA и IPv4-mapped IPv6, подключается напрямую к проверенному IP,
+ * перезаписывает заголовок `Host:` по `uri.host`, ограничивает время чтения заголовка и простоя `pipe()`,
+ * использует ограниченный пул потоков и закрывает все активные сокеты при [stop].
  */
 class AgentNetworkProxy(
     private val decide: (host: String) -> Boolean,
     private val onBlocked: (host: String) -> Unit = {},
-    private val connect: (host: String, port: Int) -> Socket = { host, port ->
-        Socket().apply { connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS) }
+    private val connect: ((host: String, port: Int) -> Socket)? = null,
+    private val resolve: (String) -> Array<InetAddress> = { InetAddress.getAllByName(it) },
+    private val connectAddress: (InetAddress, Int) -> Socket = { address, port ->
+        Socket().apply { connect(InetSocketAddress(address, port), CONNECT_TIMEOUT_MS) }
     },
+    private val headerTimeoutMs: Int = HEADER_TIMEOUT_MS,
 ) {
     /** Пароль прокси: другие приложения на телефоне через этот порт не ходят. */
     val token: String = BridgeAuth.newToken()
 
     private var server: ServerSocket? = null
     private val permits = Semaphore(MAX_CLIENTS)
+    private val activeSockets = ConcurrentHashMap.newKeySet<Socket>()
+    private var clientExecutor: ThreadPoolExecutor? = null
+    private var pipeExecutor: ThreadPoolExecutor? = null
+
+    @Volatile
+    private var running = false
 
     val port: Int get() = server?.localPort ?: 0
 
@@ -46,8 +61,17 @@ class AgentNetworkProxy(
         val socket = ServerSocket()
         socket.bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0))
         server = socket
+        running = true
+        val clients = ThreadPoolExecutor(
+            0, MAX_CLIENTS, 30, TimeUnit.SECONDS, SynchronousQueue(),
+        ) { r -> Thread(r, "dsh-agent-proxy").apply { isDaemon = true } }
+        val pipes = ThreadPoolExecutor(
+            0, MAX_CLIENTS, 30, TimeUnit.SECONDS, SynchronousQueue(),
+        ) { r -> Thread(r, "dsh-agent-proxy-down").apply { isDaemon = true } }
+        clientExecutor = clients
+        pipeExecutor = pipes
         Thread({
-            while (!socket.isClosed) {
+            while (running && !socket.isClosed) {
                 val client = try {
                     socket.accept()
                 } catch (_: IOException) {
@@ -57,15 +81,22 @@ class AgentNetworkProxy(
                     runCatching { client.close() }
                     continue
                 }
-                Thread({
-                    try {
-                        handle(client)
-                    } catch (_: Exception) {
-                    } finally {
-                        runCatching { client.close() }
-                        permits.release()
+                try {
+                    clients.execute {
+                        activeSockets.add(client)
+                        try {
+                            handle(client)
+                        } catch (_: Exception) {
+                        } finally {
+                            activeSockets.remove(client)
+                            runCatching { client.close() }
+                            permits.release()
+                        }
                     }
-                }, "dsh-agent-proxy").apply { isDaemon = true }.start()
+                } catch (_: RejectedExecutionException) {
+                    permits.release()
+                    runCatching { client.close() }
+                }
             }
         }, "dsh-agent-proxy-accept").apply { isDaemon = true }.start()
         return socket.localPort
@@ -73,19 +104,28 @@ class AgentNetworkProxy(
 
     @Synchronized
     fun stop() {
+        running = false
         runCatching { server?.close() }
         server = null
+        activeSockets.forEach { runCatching { it.close() } }
+        activeSockets.clear()
+        clientExecutor?.shutdownNow()
+        pipeExecutor?.shutdownNow()
+        clientExecutor = null
+        pipeExecutor = null
     }
 
     private fun handle(client: Socket) {
-        client.soTimeout = HEADER_TIMEOUT_MS
         val input = client.getInputStream()
         val output = client.getOutputStream()
-        val head = readHead(input) ?: return
+        val head = readHead(client, input) ?: return
         val lines = head.split("\r\n")
         val parts = lines.first().split(' ')
         if (parts.size != 3) return reply(output, 400, "Bad Request")
         val (method, target, version) = parts
+        if (!METHOD_RE.matches(method) || (version != "HTTP/1.1" && version != "HTTP/1.0")) {
+            return reply(output, 400, "Bad Request")
+        }
         val headers = lines.drop(1).filter { ':' in it }
         val auth = headers.firstOrNull { it.startsWith("Proxy-Authorization:", ignoreCase = true) }
             ?.substringAfter(':')?.trim()
@@ -93,14 +133,24 @@ class AgentNetworkProxy(
             return reply(output, 407, "Proxy Authentication Required", "Proxy-Authenticate: Basic realm=\"dsh\"\r\n")
         }
         if (method.equals("CONNECT", ignoreCase = true)) {
+            if (':' !in target) return reply(output, 400, "Bad Request")
             val host = target.substringBeforeLast(':').removePrefix("[").removeSuffix("]")
-            val port = target.substringAfterLast(':').toIntOrNull() ?: return reply(output, 400, "Bad Request")
+            val port = target.substringAfterLast(':').toIntOrNull()?.takeIf { it in 1..65535 }
+                ?: return reply(output, 400, "Bad Request")
+            if (host.isBlank()) return reply(output, 400, "Bad Request")
             if (!allowed(host)) return blocked(output, host)
-            val upstream = runCatching { connect(host, port) }.getOrNull() ?: return reply(output, 502, "Bad Gateway")
-            upstream.use {
-                output.write("HTTP/1.1 200 Connection Established\r\n\r\n".toByteArray())
-                output.flush()
-                pipe(client, upstream)
+            val upstream = openUpstream(host, port)
+                ?: return reply(output, 502, "Bad Gateway")
+            if (upstream === BLOCKED_SENTINEL) return blocked(output, host)
+            activeSockets.add(upstream)
+            try {
+                upstream.use {
+                    output.write("HTTP/1.1 200 Connection Established\r\n\r\n".toByteArray())
+                    output.flush()
+                    pipe(client, upstream)
+                }
+            } finally {
+                activeSockets.remove(upstream)
             }
             return
         }
@@ -108,22 +158,53 @@ class AgentNetworkProxy(
         if (uri == null || !uri.scheme.equals("http", ignoreCase = true) || uri.host.isNullOrBlank()) {
             return reply(output, 400, "Bad Request")
         }
-        val host = uri.host
-        if (!allowed(host)) return blocked(output, host)
-        val upstream = runCatching { connect(host, if (uri.port > 0) uri.port else 80) }.getOrNull()
-            ?: return reply(output, 502, "Bad Gateway")
-        upstream.use {
-            val path = (uri.rawPath?.ifEmpty { "/" } ?: "/") + (uri.rawQuery?.let { "?$it" } ?: "")
-            val forwarded = buildString {
-                append("$method $path $version\r\n")
-                headers.filterNot {
-                    it.startsWith("Proxy-", ignoreCase = true) || it.startsWith("Connection:", ignoreCase = true)
-                }.forEach { append(it).append("\r\n") }
-                append("Connection: close\r\n\r\n")
-            }
-            upstream.getOutputStream().write(forwarded.toByteArray(Charsets.ISO_8859_1))
-            pipe(client, upstream)
+        val port = when {
+            uri.port == -1 -> 80
+            uri.port in 1..65535 -> uri.port
+            else -> return reply(output, 400, "Bad Request")
         }
+        val host = uri.host
+        val path = (uri.rawPath?.ifEmpty { "/" } ?: "/") + (uri.rawQuery?.let { "?$it" } ?: "")
+        if ('\r' in path || '\n' in path || ' ' in path) return reply(output, 400, "Bad Request")
+        if (!allowed(host)) return blocked(output, host)
+        val upstream = openUpstream(host, port)
+            ?: return reply(output, 502, "Bad Gateway")
+        if (upstream === BLOCKED_SENTINEL) return blocked(output, host)
+        activeSockets.add(upstream)
+        try {
+            upstream.use {
+                val canonicalHost = if (port == 80) host else "$host:$port"
+                val forwarded = buildString {
+                    append("$method $path $version\r\n")
+                    append("Host: $canonicalHost\r\n")
+                    headers.filterNot {
+                        it.startsWith("Host:", ignoreCase = true) ||
+                            it.startsWith("Proxy-", ignoreCase = true) ||
+                            it.startsWith("Connection:", ignoreCase = true)
+                    }.forEach { append(it).append("\r\n") }
+                    append("Connection: close\r\n\r\n")
+                }
+                upstream.getOutputStream().write(forwarded.toByteArray(Charsets.ISO_8859_1))
+                upstream.getOutputStream().flush()
+                pipe(client, upstream)
+            }
+        } finally {
+            activeSockets.remove(upstream)
+        }
+    }
+
+    /**
+     * Открыть сокет назначения. При штатном подключении ([connect] == null) резолвит DNS один раз,
+     * проверяет все адреса через [isBlockedAddress] (защита от DNS rebinding) и подключается к проверенному IP.
+     */
+    private fun openUpstream(host: String, port: Int): Socket? {
+        if (isBlockedLiteralHost(host)) return BLOCKED_SENTINEL
+        val custom = connect
+        if (custom != null) return runCatching { custom(host, port) }.getOrNull()
+        val addresses = runCatching { resolve(host) }.getOrNull() ?: return null
+        if (addresses.isEmpty()) return null
+        if (addresses.any { isBlockedAddress(it) }) return BLOCKED_SENTINEL
+        return runCatching { connectAddress(addresses.first(), port) }.getOrNull()
     }
 
     private fun allowed(host: String): Boolean = runCatching { decide(host.lowercase().trimEnd('.')) }.getOrDefault(false)
@@ -139,12 +220,20 @@ class AgentNetworkProxy(
         return decoded.substringBefore(':') == USER && BridgeAuth.verify(token, decoded.substringAfter(':'))
     }
 
-    /** Заголовок запроса до пустой строки; длиннее [MAX_HEAD_BYTES] или обрыв — null. */
-    private fun readHead(input: InputStream): String? {
+    /** Заголовок запроса до пустой строки с монотонным дедлайном; длиннее [MAX_HEAD_BYTES] или таймаут — null. */
+    private fun readHead(client: Socket, input: InputStream): String? {
+        val deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(headerTimeoutMs.coerceAtLeast(1).toLong())
         val buffer = ByteArrayOutputStream()
         var tail = 0
         while (true) {
-            val b = input.read()
+            val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime())
+            if (remainingMs <= 0L) return null
+            client.soTimeout = remainingMs.coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
+            val b = try {
+                input.read()
+            } catch (_: IOException) {
+                return null
+            }
             if (b < 0) return null
             buffer.write(b)
             tail = (tail shl 8) or b
@@ -162,17 +251,28 @@ class AgentNetworkProxy(
         }
     }
 
-    /** Перекачка в обе стороны до закрытия любой из них. */
+    /** Перекачка в обе стороны с конечным таймаутом простоя и ограниченным пулом потоков. */
     private fun pipe(client: Socket, upstream: Socket) {
-        client.soTimeout = 0
-        upstream.soTimeout = 0
-        val back = Thread({
-            runCatching { upstream.getInputStream().copyTo(client.getOutputStream()) }
-            runCatching { client.shutdownOutput() }
-        }, "dsh-agent-proxy-down").apply { isDaemon = true; start() }
-        runCatching { client.getInputStream().copyTo(upstream.getOutputStream()) }
-        runCatching { upstream.shutdownOutput() }
-        back.join(IDLE_JOIN_MS)
+        client.soTimeout = PIPE_IDLE_TIMEOUT_MS
+        upstream.soTimeout = PIPE_IDLE_TIMEOUT_MS
+        val pool = pipeExecutor ?: return
+        val back = try {
+            pool.submit {
+                runCatching { upstream.getInputStream().copyTo(client.getOutputStream()) }
+                runCatching { client.shutdownOutput() }
+            }
+        } catch (_: RejectedExecutionException) {
+            return
+        }
+        try {
+            runCatching { client.getInputStream().copyTo(upstream.getOutputStream()) }
+            runCatching { upstream.shutdownOutput() }
+            runCatching { back.get(PIPE_IDLE_TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS) }
+        } finally {
+            back.cancel(true)
+            runCatching { client.close() }
+            runCatching { upstream.close() }
+        }
     }
 
     companion object {
@@ -181,7 +281,66 @@ class AgentNetworkProxy(
         private const val MAX_HEAD_BYTES = 32 * 1024
         private const val HEADER_TIMEOUT_MS = 15_000
         private const val CONNECT_TIMEOUT_MS = 15_000
-        private const val IDLE_JOIN_MS = 30L * 60 * 1000
+        private const val PIPE_IDLE_TIMEOUT_MS = 5 * 60 * 1000
+        private val METHOD_RE = Regex("^[A-Z]+$")
+        private val BLOCKED_SENTINEL = Socket()
+
+        /** Блокирует loopback, link-local, RFC1918, CGNAT, multicast, IPv6 ULA и IPv4-mapped IPv6 адреса. */
+        internal fun isBlockedAddress(address: InetAddress): Boolean {
+            if (address.isLoopbackAddress || address.isAnyLocalAddress ||
+                address.isLinkLocalAddress || address.isSiteLocalAddress || address.isMulticastAddress
+            ) return true
+            val raw = address.address
+            if (address is Inet4Address || raw.size == 4) {
+                return isBlockedIpv4Bytes(raw)
+            }
+            if (address is Inet6Address && raw.size == 16) {
+                // IPv6 Unique Local Address fc00::/7
+                if ((raw[0].toInt() and 0xFE) == 0xFC) return true
+                // IPv4-mapped IPv6 ::ffff:0:0/96
+                val mapped = (0..9).all { raw[it].toInt() == 0 } &&
+                    (raw[10].toInt() and 0xFF) == 0xFF &&
+                    (raw[11].toInt() and 0xFF) == 0xFF
+                if (mapped) {
+                    val v4 = raw.copyOfRange(12, 16)
+                    val v4Addr = runCatching { InetAddress.getByAddress(v4) }.getOrNull()
+                    if (v4Addr != null && (v4Addr.isLoopbackAddress || v4Addr.isAnyLocalAddress ||
+                            v4Addr.isLinkLocalAddress || v4Addr.isSiteLocalAddress || v4Addr.isMulticastAddress)
+                    ) return true
+                    return isBlockedIpv4Bytes(v4)
+                }
+            }
+            return false
+        }
+
+        private fun isBlockedIpv4Bytes(b: ByteArray): Boolean {
+            if (b.size != 4) return true
+            val b0 = b[0].toInt() and 0xFF
+            val b1 = b[1].toInt() and 0xFF
+            val b2 = b[2].toInt() and 0xFF
+            return when {
+                b0 == 0 -> true // 0.0.0.0/8
+                b0 == 10 -> true // 10.0.0.0/8
+                b0 == 100 && b1 in 64..127 -> true // 100.64.0.0/10 CGNAT
+                b0 == 127 -> true // 127.0.0.0/8
+                b0 == 169 && b1 == 254 -> true // 169.254.0.0/16 link-local / metadata
+                b0 == 172 && b1 in 16..31 -> true // 172.16.0.0/12
+                b0 == 192 && b1 == 0 && b2 == 0 -> true // 192.0.0.0/24
+                b0 == 192 && b1 == 168 -> true // 192.168.0.0/16
+                b0 == 198 && (b1 == 18 || b1 == 19) -> true // 198.18.0.0/15
+                b0 >= 224 -> true // multicast / reserved
+                else -> false
+            }
+        }
+
+        private fun isBlockedLiteralHost(host: String): Boolean {
+            val h = host.lowercase().trim().removePrefix("[").removeSuffix("]").trimEnd('.')
+            if (h == "localhost" || h.endsWith(".localhost")) return true
+            val isIpLiteral = h.all { it.isDigit() || it == '.' } || ':' in h
+            if (!isIpLiteral) return false
+            val parsed = runCatching { InetAddress.getByName(h) }.getOrNull() ?: return true
+            return isBlockedAddress(parsed)
+        }
     }
 }
 
