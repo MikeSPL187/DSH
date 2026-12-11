@@ -6,13 +6,20 @@
 Берётся third_party/bridge-plugin; содержимое сначала сверяется с contentSha256 из APK.
 Порядок записей и время фиксированы — один и тот же исходник даёт один и тот же zip.
 """
-import json, os, subprocess, sys, zipfile
+import json
+import os
+import subprocess
+import sys
+import zipfile
 
 repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 source = os.path.join(repo, "third_party", "bridge-plugin")
-manifest = json.load(open(os.path.join(repo, "app/src/main/assets/bridge-plugin.json")))
+with open(os.path.join(repo, "app/src/main/assets/bridge-plugin.json"), encoding="utf-8") as mf:
+    manifest = json.load(mf)
 version, expected = manifest["version"], manifest["contentSha256"]
-if json.load(open(os.path.join(source, "package.json")))["version"] != version:
+with open(os.path.join(source, "package.json"), encoding="utf-8") as pf:
+    pkg_version = json.load(pf)["version"]
+if pkg_version != version:
     sys.exit("third_party/bridge-plugin: версия не совпадает с APK")
 digest = subprocess.run([sys.executable, "-I", os.path.join(repo, "scripts/bridge-plugin-digest.py"), source],
                         capture_output=True, text=True, check=True).stdout.split()[1]
@@ -33,5 +40,6 @@ with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
         info = zipfile.ZipInfo(f"{name}/{rel}", date_time=(1980, 1, 1, 0, 0, 0))
         info.external_attr = 0o644 << 16
         info.compress_type = zipfile.ZIP_DEFLATED
-        z.writestr(info, open(full, "rb").read())
+        with open(full, "rb") as src_file:
+            z.writestr(info, src_file.read())
 print(path, digest)

@@ -9,6 +9,7 @@ cat "$rootfs/etc/passwd" > "$scratch/passwd"
 cat "$rootfs/etc/group" > "$scratch/group"
 printf 'dsh:x:%s:%s:dsh:/root:/bin/sh\n' "$(id -u)" "$(id -g)" >> "$scratch/passwd"
 printf 'dsh:x:%s:\n' "$(id -g)" >> "$scratch/group"
+# shellcheck disable=SC2016
 "$proot_bin" -0 -r "$rootfs" -b /proc -b /dev -b /sys \
   -b "$scratch/passwd:/etc/passwd" -b "$scratch/group:/etc/group" -w /root \
   /usr/bin/env -i HOME=/root PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \

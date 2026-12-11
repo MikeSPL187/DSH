@@ -1,6 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { androidProcessOwner } from '../../../agent/packages/subprocess/subprocess-local/src/android-owner.ts'
+import { agentModuleUrl } from './agent-source.mjs'
+
+const { androidProcessOwner } = await import(agentModuleUrl('packages/subprocess/subprocess-local/src/android-owner.ts'))
 
 function fixture() {
   let rows = [{ pid: 10, started: 'root', parent: 0 }, { pid: 11, started: 'server', parent: 10 }]

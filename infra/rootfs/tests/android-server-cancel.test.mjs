@@ -5,14 +5,16 @@ import { spawn } from 'node:child_process'
 import { createServer, connect } from 'node:net'
 import { once } from 'node:events'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { androidProcessOwner } from '../../../agent/packages/subprocess/subprocess-local/src/android-owner.ts'
+import { agentModuleUrl } from './agent-source.mjs'
+
+const { androidProcessOwner } = await import(agentModuleUrl('packages/subprocess/subprocess-local/src/android-owner.ts'))
 
 // Resolve the one runtime workspace import from source, without installing the agent tree.
 registerHooks({ resolve(specifier, context, next) {
-  if (specifier === '@deepseek-ai/dsh-lazy-require') return next(new URL('../../../agent/packages/util/lazy-require/src/index.ts', import.meta.url).href, context)
+  if (specifier === '@deepseek-ai/dsh-lazy-require') return next(agentModuleUrl('packages/util/lazy-require/src/index.ts'), context)
   return next(specifier, context)
 } })
-const { createProcessInspector } = await import('../../../agent/packages/subprocess/subprocess-local/src/process-inspector.ts')
+const { createProcessInspector } = await import(agentModuleUrl('packages/subprocess/subprocess-local/src/process-inspector.ts'))
 
 test('cancel frees a child server port and preserves an unrelated listener', { timeout: 10000 }, async () => {
   const other = createServer(); other.listen(0, '127.0.0.1'); await once(other, 'listening')

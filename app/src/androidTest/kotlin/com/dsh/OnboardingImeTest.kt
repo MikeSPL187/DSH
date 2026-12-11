@@ -70,7 +70,9 @@ class OnboardingImeTest {
         compose.onNodeWithText(label(com.dsh.feature.runtime.R.string.ob_continue)).performClick()
         compose.onNodeWithText(label(com.dsh.feature.runtime.R.string.ob_more)).performScrollTo().performClick()
         compose.onNodeWithText("qa-install-detail").assertExists()
+        compose.waitUntil(10_000) { ViewCompat.getRootWindowInsets(compose.activity.window.decorView)?.isVisible(WindowInsetsCompat.Type.ime()) != true }
         instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+        compose.waitUntil(10_000) { compose.onAllNodesWithText("qa-install-detail").fetchSemanticsNodes().isEmpty() }
         compose.onNodeWithText("qa-install-detail").assertDoesNotExist()
         compose.onNodeWithText("Host startup failed").assertExists()
     }

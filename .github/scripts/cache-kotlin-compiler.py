@@ -1,11 +1,13 @@
 """Expose a checksum-verified official Kotlin compiler as a CI-only Maven repository."""
 import hashlib
 import os
-from pathlib import Path
 import shutil
 import subprocess
+import time
+import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
+from pathlib import Path
 
 VERSION = "2.1.10"
 ASSET = "598697467"
@@ -45,9 +47,25 @@ def main():
                     subprocess.run(["gh", "api", "-H", "Accept: application/octet-stream",
                                     f"repos/JetBrains/kotlin/releases/assets/{ASSET}"], stdout=output, check=True)
             else:
-                url = f"https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-compiler-embeddable/{VERSION}/{name}"
-                with urllib.request.urlopen(url, timeout=60) as response, temporary.open("wb") as output:
-                    shutil.copyfileobj(response, output)
+                urls = [
+                    f"https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-compiler-embeddable/{VERSION}/{name}",
+                    f"https://maven-central.storage-download.googleapis.com/maven2/org/jetbrains/kotlin/kotlin-compiler-embeddable/{VERSION}/{name}",
+                ]
+                last_error = None
+                for attempt in range(4):
+                    url = urls[attempt % len(urls)]
+                    try:
+                        req = urllib.request.Request(url, headers={"User-Agent": "dsh-ci-kotlin-cache"})
+                        with urllib.request.urlopen(req, timeout=60) as response, temporary.open("wb") as output:
+                            shutil.copyfileobj(response, output)
+                        last_error = None
+                        break
+                    except (urllib.error.URLError, TimeoutError) as exc:
+                        last_error = exc
+                        if attempt < 3:
+                            time.sleep(2 * (attempt + 1))
+                if last_error is not None:
+                    raise last_error
             if digest(temporary) != expected:
                 raise RuntimeError(f"Official {name} does not match the reviewed checksum")
             temporary.replace(destination)

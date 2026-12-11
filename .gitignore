@@ -36,3 +36,13 @@ test-plugin/
 
 keystore.properties
 keystore/
+keystore.jks
+
+screenshots/
+node_modules/
+.ruff_cache/
+dist/
+out/
+qa-rootfs/
+device-apks/
+device-evidence/

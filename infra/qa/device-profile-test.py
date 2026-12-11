@@ -1,9 +1,9 @@
 """Check workflow launcher arguments without booting or downloading an AVD."""
 import os
-from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 LAUNCHER = ROOT / '.github/scripts/run-device-qa.sh'
@@ -23,7 +23,7 @@ class DeviceProfileTest(unittest.TestCase):
             if profile is not None:
                 env['QA_PROFILE'] = profile
             result = subprocess.run(['bash', str(LAUNCHER), str(api)], cwd=ROOT, env=env,
-                                    text=True, capture_output=True)
+                                    check=False, text=True, capture_output=True)
             return result, capture.read_text().splitlines() if capture.exists() else None
 
     def test_full_and_default_require_rootfs_on_all_three_apis(self):

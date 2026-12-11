@@ -1,6 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { fallbackSessionTitle, normalizeSessionTitle } from '../../../agent/packages/session/session-title/src/normalize.ts'
+import { agentModuleUrl } from './agent-source.mjs'
+
+const { fallbackSessionTitle, normalizeSessionTitle } = await import(agentModuleUrl('packages/session/session-title/src/normalize.ts'))
 
 test('Host fallback and generated titles keep complete words under byte caps', () => {
   for (const title of [text => fallbackSessionTitle(text, 8, 11), text => normalizeSessionTitle(text, 11)]) {

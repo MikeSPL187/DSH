@@ -1,9 +1,9 @@
 import hashlib
 import importlib.util
 import json
-from pathlib import Path
 import tempfile
 import unittest
+from pathlib import Path
 
 spec = importlib.util.spec_from_file_location("device", Path(__file__).with_name("android-device.py"))
 device = importlib.util.module_from_spec(spec)

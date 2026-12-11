@@ -118,31 +118,6 @@ data class RuntimeLayout(
         runCatching { startupTracePatch.setReadable(true, false) }
     }
 
-    /**
-     * Исправить в уже установленном в Host provider subprocess дефект пустого канала control.
-     *
-     * Под proot `controlPipe()` может вернуть null; provider проверяет только `!== undefined`,
-     * поэтому кладёт null в controlChannels и вызывает `control.once(...)` —
-     * запуск worker workflow падает с `Cannot read properties of null (reading 'once')`.
-     * Здесь проверка лишь расширяется на null/undefined; повтор безопасен, действует с версией приложения.
-     */
-    fun ensureHostRuntimePatches() {
-        val provider = java.io.File(
-            rootfsDir,
-            "usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/" +
-                "@deepseek-ai/dsh-subprocess-local/lib/index.js",
-        )
-        if (!provider.isFile) return
-        runCatching {
-            val text = provider.readText()
-            val patched = text.replace(
-                "if (control !== void 0) {",
-                "if (control != null) {",
-            )
-            if (patched != text) provider.writeText(patched)
-        }
-    }
-
     /** Пользовательский файл патча профиля (переключатель плагинов Host дописывает сюда строки `- id:`). */
     val profilePatchFile: File
         get() = File(rootfsDir, "root/.dsh/profiles/web/cordis.patch.yml")

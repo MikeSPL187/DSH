@@ -203,6 +203,15 @@ fun OnboardingScreen(
     var shared by rememberSaveable { mutableStateOf(false) }
     var waitingShared by rememberSaveable { mutableStateOf(false) }
 
+    val screenFocus = androidx.compose.ui.platform.LocalFocusManager.current
+    val screenKeyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    LaunchedEffect(step) {
+        if (step != 1) {
+            screenFocus.clearFocus(force = true)
+            screenKeyboard?.hide()
+        }
+    }
+
     fun go(to: Int) {
         dir = if (to > step) 1 else -1
         step = to
@@ -455,7 +464,11 @@ private fun Bottom(primaryText: String, primaryEnabled: Boolean, onPrimary: () -
                 .height(44.dp)
                 .graphicsLayer { alpha = altAlpha }
                 .clip(RoundedCornerShape(12.dp))
-                .clickable(enabled = altText != null, role = Role.Button, onClick = onAlt),
+                .clickable(enabled = altText != null, role = Role.Button) {
+                    focus.clearFocus(force = true)
+                    keyboard?.hide()
+                    onAlt()
+                },
             contentAlignment = Alignment.Center,
         ) {
             Text(lastAlt, style = TextStyle(fontFamily = DshFonts.body, fontWeight = FontWeight.Medium, fontSize = 14.5.sp), color = c.t2)

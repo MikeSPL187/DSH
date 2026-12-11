@@ -7,11 +7,19 @@
 сверяется) и каждый его файл сравнивается с файлом нашей сборки. Итог: сколько файлов совпало байт в байт,
 сколько отличается, чего нет. Совпадение означает: исходники в agent/ — ровно то, из чего собран агент из npm.
 """
-import base64, hashlib, io, json, os, sys, tarfile, urllib.request
+import base64
+import hashlib
+import io
+import json
+import os
+import sys
+import tarfile
+import urllib.request
 
 repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 built = sys.argv[1]
-lock = json.load(open(os.path.join(repo, "infra/rootfs/agent/package-lock.json")))["packages"]
+with open(os.path.join(repo, "infra/rootfs/agent/package-lock.json"), encoding="utf-8") as lock_file:
+    lock = json.load(lock_file)["packages"]
 report = {"identical": 0, "different": [], "missing": [], "packages": 0}
 for key, entry in sorted(lock.items()):
     name = key.split("node_modules/")[-1]
@@ -32,7 +40,9 @@ for key, entry in sorted(lock.items()):
             if not os.path.isfile(ours):
                 report["missing"].append(f"{name}/{rel}")
                 continue
-            if open(ours, "rb").read() == tar.extractfile(member).read():
+            with open(ours, "rb") as ours_file:
+                matches = ours_file.read() == tar.extractfile(member).read()
+            if matches:
                 report["identical"] += 1
             else:
                 report["different"].append(f"{name}/{rel}")
@@ -41,4 +51,5 @@ for kind in ("different", "missing"):
     for path in report[kind][:40]:
         print(f"  {kind}: {path}")
 if len(sys.argv) > 2:
-    json.dump(report, open(sys.argv[2], "w"), indent=1)
+    with open(sys.argv[2], "w", encoding="utf-8") as out_file:
+        json.dump(report, out_file, indent=1)

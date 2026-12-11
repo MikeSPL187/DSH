@@ -1,9 +1,10 @@
 import hashlib
 import importlib.util
-from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from pathlib import Path
+from typing import ClassVar
 from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location('rootfs', Path(__file__).resolve().parents[2] / '.github/scripts/download-pinned-rootfs.py')
@@ -12,7 +13,7 @@ spec.loader.exec_module(rootfs)
 
 
 class PinnedRootfsTest(unittest.TestCase):
-    manifest = {'downloadUrls': {'x86_64': 'https://github.com/MikeSPL187/DSH/releases/download/rootfs-v2.0.3/rootfs-x86_64.bin'},
+    manifest: ClassVar[dict] = {'downloadUrls': {'x86_64': 'https://github.com/MikeSPL187/DSH/releases/download/rootfs-v2.0.3/rootfs-x86_64.bin'},
                 'downloadSha256': {'x86_64': hashlib.sha256(b'image').hexdigest()}}
 
     def release(self, path):
@@ -33,9 +34,9 @@ class PinnedRootfsTest(unittest.TestCase):
             with tempfile.TemporaryDirectory() as directory:
                 target = Path(directory, 'rootfs')
                 target.write_bytes(b'existing')
-                def fetch(path, file):
+                def fetch(path, file, should_fail=failure):
                     file.write_bytes(b'wrong')
-                    if failure: raise OSError('network failure')
+                    if should_fail: raise OSError('network failure')
                 with self.assertRaises((OSError, ValueError)):
                     rootfs.download(self.manifest, target, self.release, fetch)
                 self.assertEqual(b'existing', target.read_bytes())

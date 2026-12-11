@@ -5,15 +5,17 @@ import hashlib
 import http.client
 import json
 import os
-from pathlib import Path
 import re
 import shlex
 import signal
 import struct
 import subprocess
+import sys
 import threading
 import time
 import xml.etree.ElementTree as ET
+from pathlib import Path
+
 from mcp_fixture import server as mcp_server
 
 PACKAGE = 'app.dsh.mobile.debug'
@@ -50,7 +52,7 @@ class Device:
         self.adb('shell', 'uiautomator', 'dump', '--compressed', '/sdcard/dsh-qa.xml')
         raw = self.adb('exec-out', 'cat', '/sdcard/dsh-qa.xml').decode()
         assert 'qa-round4-fake-key' not in raw, 'Raw fixture exposed in accessibility'
-        (self.output / ('ui-%03d.xml' % self.serial)).write_text(raw)
+        (self.output / f'ui-{self.serial:03d}.xml').write_text(raw)
         return list(ET.fromstring(raw).iter('node'))
 
     @staticmethod
@@ -133,8 +135,8 @@ class Device:
 
     def open_settings(self):
         self.adb('shell', 'am', 'start', '-f', '0x20000000', '-a', 'app.dsh.action.NEW_CHAT', '-n', PACKAGE + '/com.dsh.MainActivity')
-        nodes = self.wait(lambda n: any(re.search(r'menu|drawer', self.label(x), re.I) for x in n))
-        self.tap(next(x for x in nodes if re.search(r'menu|drawer', self.label(x), re.I)))
+        nodes = self.wait(lambda n: any(re.search(r'menu|drawer', self.label(x), re.IGNORECASE) for x in n))
+        self.tap(next(x for x in nodes if re.search(r'menu|drawer', self.label(x), re.IGNORECASE)))
         self.click('Settings')
         for _ in range(3):
             if self.has('Settings', self.dump()):
@@ -147,7 +149,7 @@ class Device:
         self.click('MCP servers', scroll=True)
         self.click('Add server', scroll=True)
         for label, value in [('Name', 'qa_lifecycle'), ('Address', 'http://127.0.0.1:38889/mcp')]:
-            nodes = self.wait(lambda n: any(x.get('class') == 'android.widget.EditText' and x.get('content-desc') == label for x in n))
+            nodes = self.wait(lambda n, target=label: any(x.get('class') == 'android.widget.EditText' and x.get('content-desc') == target for x in n))
             self.tap(next(x for x in nodes if x.get('class') == 'android.widget.EditText' and x.get('content-desc') == label))
             self.shell('input text ' + shlex.quote(value))
         self.adb('shell', 'input', 'keyevent', '4')
@@ -184,7 +186,7 @@ class Device:
         self.check('native-mcp-reconnect-settles-after-host-stop-start')
         self.tap(next(x for x in self.dump() if x.get('content-desc', '').startswith('qa_lifecycle,')))
         self.click('Delete')
-        self.click('Tap again to delete')
+        self.click('Really delete?')
         self.wait(lambda n: self.has('No servers yet', n))
         self.check('native-mcp-two-tap-delete')
 
@@ -194,13 +196,13 @@ class Device:
             self.adb('shell', 'am', 'force-stop', PACKAGE)
             started = time.monotonic()
             launch = self.shell('am start -W -n ' + PACKAGE + '/com.dsh.MainActivity', timeout=90)
-            self.wait(lambda n: any(re.search(r'menu|drawer', self.label(x), re.I) for x in n) or self.has('Settings', n), seconds=90)
+            self.wait(lambda n: any(re.search(r'menu|drawer', self.label(x), re.IGNORECASE) for x in n) or self.has('Settings', n), seconds=90)
             usable_ms = round((time.monotonic() - started) * 1000)
             assert self.foreground(), 'Cold start dropped to launcher'
             assert usable_ms < 20_000, 'Cold start blocked navigation for ' + str(usable_ms) + ' ms'
             total = re.search(r'TotalTime:\s*(\d+)', launch)
             nodes = self.dump()
-            menu = next((n for n in nodes if re.search(r'menu|drawer', self.label(n), re.I)), None)
+            menu = next((n for n in nodes if re.search(r'menu|drawer', self.label(n), re.IGNORECASE)), None)
             if menu is not None:
                 self.tap(menu)
                 self.click('Settings')
@@ -336,9 +338,9 @@ class Device:
         self.check('rootfs-install-and-host-start')
         if integration_only:
             return
-        self.wait(lambda n: any(re.search(r'menu|меню|drawer', self.label(x), re.I) for x in n))
+        self.wait(lambda n: any(re.search(r'menu|меню|drawer', self.label(x), re.IGNORECASE) for x in n))
         nodes = self.dump()
-        self.tap(next(x for x in nodes if re.search(r'menu|меню|drawer', self.label(x), re.I)))
+        self.tap(next(x for x in nodes if re.search(r'menu|меню|drawer', self.label(x), re.IGNORECASE)))
         self.wait(lambda n: self.has('Settings', n))
         self.click('Settings')
         self.audit_actions('settings-root')
@@ -481,7 +483,7 @@ def main():
     image = rootfs_for_run(args.rootfs, args.ui_only)
     sdk = Path(os.environ['ANDROID_HOME'])
     tools = sdk / 'cmdline-tools/latest/bin'
-    package = 'system-images;android-%d;google_apis;x86_64' % args.api
+    package = f'system-images;android-{args.api};google_apis;x86_64'
     subprocess.run([str(tools / 'sdkmanager'), '--licenses'], input=b'y\n' * 100, check=True)
     subprocess.run([str(tools / 'sdkmanager'), 'emulator', 'platform-tools', package], check=True)
     name = 'dsh-qa-' + str(args.api)
@@ -595,8 +597,8 @@ def main():
             (args.output / 'power-on-failure.txt').write_text(device.shell('dumpsys power', check=False))
             (args.output / 'windows-on-failure.txt').write_text(device.shell('dumpsys window windows', check=False))
             device.screenshot('failure')
-        except Exception:
-            pass
+        except OSError as exc:
+            print(f'failure diagnostics capture skipped: {exc}', file=sys.stderr)
         raise
     finally:
         try:

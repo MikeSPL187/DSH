@@ -8,7 +8,6 @@
 # Повторный запуск безопасен: готовое пропускается.
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 SDK="${ANDROID_HOME:-/home/user/android-sdk}"
 DL="https://dl.google.com/android/repository"
 TMP="$(mktemp -d)"
