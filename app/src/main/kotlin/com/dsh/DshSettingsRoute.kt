@@ -319,7 +319,7 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
         models = d.availableModels,
         reasoningLevels = reasoningLabels,
         reasoningIndex = reasoningIndex,
-        autoModelName = automationDefault(d.automationModel, settings, d.repository.hostSettings.modelCatalogFlow.value).first,
+        autoModelName = automationDefault(d.automationModel, settings, d.repository.hostSettings.modelCatalogFlow.collectAsState().value).first,
         autoReasoningIndex = d.automationModel.second,
         pluginsOn = d.pluginsOn,
         automationsOn = d.automationsOn,

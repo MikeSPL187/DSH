@@ -186,7 +186,7 @@ class Device:
         self.check('native-mcp-reconnect-settles-after-host-stop-start')
         self.tap(next(x for x in self.dump() if x.get('content-desc', '').startswith('qa_lifecycle,')))
         self.click('Delete')
-        self.click('Tap again to delete')
+        self.click('Really delete?')
         self.wait(lambda n: self.has('No servers yet', n))
         self.check('native-mcp-two-tap-delete')
 
