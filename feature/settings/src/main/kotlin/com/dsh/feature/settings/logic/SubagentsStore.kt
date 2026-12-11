@@ -22,7 +22,7 @@ data class SubagentSpec(
 )
 
 /**
- * CRUD-хранилище пользовательских субагентов (`.dsh/agents/*.md`).
+ * CRUD-хранилище пользовательских субагентов (`.dsh/agents/<id>.md`).
  * Проверяет идентификаторы и пути через [WorkspacePathGuard] и пишет файлы атомарно.
  */
 object SubagentsStore {
@@ -39,14 +39,20 @@ object SubagentsStore {
 
     fun list(dshHome: File, projectDir: File?): List<SubagentSpec> {
         val result = mutableListOf<SubagentSpec>()
-        readScope(File(dshHome, "agents"), ConfigScope.GLOBAL, result)
+        readScope(dshHome, "agents", ConfigScope.GLOBAL, result)
         if (projectDir != null) {
-            readScope(File(projectDir, ".dsh/agents"), ConfigScope.PROJECT, result)
+            readScope(projectDir, ".dsh/agents", ConfigScope.PROJECT, result)
         }
         return result.sortedWith(compareBy<SubagentSpec> { it.scope.ordinal }.thenBy { it.id })
     }
 
-    private fun readScope(dir: File, scope: ConfigScope, out: MutableList<SubagentSpec>) {
+    private fun readScope(baseDir: File, relRoot: String, scope: ConfigScope, out: MutableList<SubagentSpec>) {
+        if (!baseDir.isDirectory || WorkspacePathGuard.isSymlink(baseDir)) return
+        if (scope == ConfigScope.PROJECT) {
+            val dotDsh = WorkspacePathGuard.resolveInside(baseDir, ".dsh", allowRoot = false) ?: return
+            if (!dotDsh.isDirectory || WorkspacePathGuard.isSymlink(dotDsh)) return
+        }
+        val dir = WorkspacePathGuard.resolveInside(baseDir, relRoot, allowRoot = false) ?: return
         if (!dir.isDirectory || WorkspacePathGuard.isSymlink(dir)) return
         val files = dir.listFiles()?.filter { it.isFile && it.name.endsWith(".md") && !it.name.startsWith(".") }
             ?.sortedBy { it.name } ?: return
@@ -54,7 +60,8 @@ object SubagentsStore {
             if (WorkspacePathGuard.isSymlink(f) || f.length() > MAX_FILE_BYTES) continue
             val stem = f.name.removeSuffix(".md").lowercase()
             if (!validId(stem)) continue
-            val raw = runCatching { f.readText(Charsets.UTF_8) }.getOrNull() ?: continue
+            val safe = WorkspacePathGuard.resolveInside(baseDir, "$relRoot/$stem.md", allowRoot = false) ?: continue
+            val raw = runCatching { safe.readText(Charsets.UTF_8) }.getOrNull() ?: continue
             out += parseMarkdown(raw, fallbackId = stem, scope = scope)
         }
     }
@@ -62,9 +69,20 @@ object SubagentsStore {
     fun save(dshHome: File, projectDir: File?, spec: SubagentSpec): Boolean {
         val id = spec.id.trim().lowercase()
         if (!validId(id)) return false
-        val dir = agentsDir(dshHome, projectDir, spec.scope) ?: return false
+        val (baseDir, relRoot) = scopeAnchor(dshHome, projectDir, spec.scope) ?: return false
+        if (WorkspacePathGuard.isSymlink(baseDir)) return false
+        if (!baseDir.exists() && !baseDir.mkdirs()) return false
+        if (spec.scope == ConfigScope.PROJECT) {
+            val dotDsh = WorkspacePathGuard.resolveInside(baseDir, ".dsh", allowRoot = false) ?: return false
+            if (WorkspacePathGuard.isSymlink(dotDsh)) return false
+            if (!dotDsh.exists() && !dotDsh.mkdirs()) return false
+            if (!dotDsh.isDirectory || WorkspacePathGuard.isSymlink(dotDsh)) return false
+        }
+        val dir = WorkspacePathGuard.resolveInside(baseDir, relRoot, allowRoot = false) ?: return false
+        if (WorkspacePathGuard.isSymlink(dir)) return false
         if (!dir.exists() && !dir.mkdirs()) return false
-        val target = WorkspacePathGuard.resolveInside(dir, "$id.md", allowRoot = false) ?: return false
+        val target = WorkspacePathGuard.resolveInside(baseDir, "$relRoot/$id.md", allowRoot = false) ?: return false
+        if (WorkspacePathGuard.isSymlink(target)) return false
         val content = renderMarkdown(spec.copy(id = id))
         if (content.toByteArray(Charsets.UTF_8).size > MAX_FILE_BYTES) return false
         return atomicWrite(target, content)
@@ -73,12 +91,22 @@ object SubagentsStore {
     fun delete(dshHome: File, projectDir: File?, id: String, scope: ConfigScope): Boolean {
         val clean = id.trim().lowercase()
         if (!validId(clean)) return false
-        val dir = agentsDir(dshHome, projectDir, scope) ?: return false
-        val target = WorkspacePathGuard.resolveInside(dir, "$clean.md", allowRoot = false) ?: return false
+        val (baseDir, relRoot) = scopeAnchor(dshHome, projectDir, scope) ?: return false
+        if (!baseDir.isDirectory || WorkspacePathGuard.isSymlink(baseDir)) return false
+        if (scope == ConfigScope.PROJECT) {
+            val dotDsh = WorkspacePathGuard.resolveInside(baseDir, ".dsh", allowRoot = false) ?: return false
+            if (!dotDsh.isDirectory || WorkspacePathGuard.isSymlink(dotDsh)) return false
+        }
+        val target = WorkspacePathGuard.resolveInside(baseDir, "$relRoot/$clean.md", allowRoot = false) ?: return false
         return if (target.isFile && !WorkspacePathGuard.isSymlink(target)) target.delete() else false
     }
 
-    /** Разобрать `.dsh/agents/*.md` с YAML frontmatter (`name`, `description`, `tools`, `disallowedTools`). */
+    private fun scopeAnchor(dshHome: File, projectDir: File?, scope: ConfigScope): Pair<File, String>? = when (scope) {
+        ConfigScope.GLOBAL -> dshHome to "agents"
+        ConfigScope.PROJECT -> projectDir?.let { it to ".dsh/agents" }
+    }
+
+    /** Разобрать `.dsh/agents/<id>.md` с YAML frontmatter (`name`, `description`, `tools`, `disallowedTools`). */
     fun parseMarkdown(raw: String, fallbackId: String, scope: ConfigScope): SubagentSpec {
         val normalized = raw.replace("\r\n", "\n")
         if (!normalized.startsWith("---\n")) {

@@ -66,23 +66,39 @@ object HooksStore {
     }
 
     fun readScope(dshHome: File, projectDir: File?, scope: ConfigScope): List<HookRule> {
-        val file = hooksFile(dshHome, projectDir, scope) ?: return emptyList()
-        val rootDir = file.parentFile ?: return emptyList()
-        val safe = WorkspacePathGuard.resolveInside(rootDir, file.name, allowRoot = false) ?: return emptyList()
+        val (baseDir, relPath) = scopeAnchor(dshHome, projectDir, scope) ?: return emptyList()
+        if (!baseDir.isDirectory || WorkspacePathGuard.isSymlink(baseDir)) return emptyList()
+        if (scope == ConfigScope.PROJECT) {
+            val dotDsh = WorkspacePathGuard.resolveInside(baseDir, ".dsh", allowRoot = false) ?: return emptyList()
+            if (!dotDsh.isDirectory || WorkspacePathGuard.isSymlink(dotDsh)) return emptyList()
+        }
+        val safe = WorkspacePathGuard.resolveInside(baseDir, relPath, allowRoot = false) ?: return emptyList()
         if (!safe.isFile || WorkspacePathGuard.isSymlink(safe) || safe.length() > MAX_FILE_BYTES) return emptyList()
         val raw = runCatching { safe.readText(Charsets.UTF_8) }.getOrNull() ?: return emptyList()
         return parseJson(raw, scope)
     }
 
     fun saveScope(dshHome: File, projectDir: File?, scope: ConfigScope, rules: List<HookRule>): Boolean {
-        val file = hooksFile(dshHome, projectDir, scope) ?: return false
-        val parent = file.parentFile ?: return false
-        if (!parent.exists() && !parent.mkdirs()) return false
-        val safe = WorkspacePathGuard.resolveInside(parent, file.name, allowRoot = false) ?: return false
+        val (baseDir, relPath) = scopeAnchor(dshHome, projectDir, scope) ?: return false
+        if (WorkspacePathGuard.isSymlink(baseDir)) return false
+        if (!baseDir.exists() && !baseDir.mkdirs()) return false
+        if (scope == ConfigScope.PROJECT) {
+            val dotDsh = WorkspacePathGuard.resolveInside(baseDir, ".dsh", allowRoot = false) ?: return false
+            if (WorkspacePathGuard.isSymlink(dotDsh)) return false
+            if (!dotDsh.exists() && !dotDsh.mkdirs()) return false
+            if (!dotDsh.isDirectory || WorkspacePathGuard.isSymlink(dotDsh)) return false
+        }
+        val safe = WorkspacePathGuard.resolveInside(baseDir, relPath, allowRoot = false) ?: return false
+        if (WorkspacePathGuard.isSymlink(safe)) return false
         val filtered = rules.filter { it.scope == scope && it.command.isNotBlank() }
         val text = renderJson(filtered)
         if (text.toByteArray(Charsets.UTF_8).size > MAX_FILE_BYTES) return false
         return atomicWrite(safe, text)
+    }
+
+    private fun scopeAnchor(dshHome: File, projectDir: File?, scope: ConfigScope): Pair<File, String>? = when (scope) {
+        ConfigScope.GLOBAL -> dshHome to "hooks.json"
+        ConfigScope.PROJECT -> projectDir?.let { it to ".dsh/hooks.json" }
     }
 
     fun parseJson(raw: String, scope: ConfigScope): List<HookRule> {

@@ -7,6 +7,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.nio.file.Files
 
 class SubagentBuilderTest {
     @get:Rule
@@ -80,5 +81,21 @@ class SubagentBuilderTest {
         assertEquals(listOf(skill), listed)
         assertTrue(SkillsStore.delete(dshHome, project, "ship-check", ConfigScope.PROJECT))
         assertTrue(SkillsStore.list(dshHome, project).isEmpty())
+    }
+
+    @Test
+    fun `rejects symlinked dot-dsh directory escape in SubagentsStore and SkillsStore`() {
+        val dshHome = tmp.newFolder("dsh-home-escape")
+        val project = tmp.newFolder("proj-escape")
+        val outside = tmp.newFolder("outside-escape")
+        Files.createSymbolicLink(File(project, ".dsh").toPath(), outside.toPath())
+
+        val agent = SubagentSpec(id = "evil", scope = ConfigScope.PROJECT, name = "Evil", prompt = "nope")
+        assertFalse(SubagentsStore.save(dshHome, project, agent))
+        assertFalse(File(outside, "agents/evil.md").exists())
+
+        val skill = SkillSpec(id = "evil-skill", scope = ConfigScope.PROJECT, name = "Evil", body = "nope")
+        assertFalse(SkillsStore.save(dshHome, project, skill))
+        assertFalse(File(outside, "skills/evil-skill/SKILL.md").exists())
     }
 }

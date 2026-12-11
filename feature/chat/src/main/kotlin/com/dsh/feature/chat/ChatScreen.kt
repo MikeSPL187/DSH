@@ -308,7 +308,7 @@ fun ModernChatScreen(
     onModelSelected: (provider: String, modelId: String, name: String) -> Unit = { _, _, _ -> },
     selectedPermission: PermissionPreset = PermissionPreset.WORKSPACE_WRITE,
     agentPresetLabel: String = androidx.compose.ui.res.stringResource(com.dsh.feature.chat.R.string.chat_preset_standard_label),
-    /** id выбранного пресета (standard/cordis или из `.dsh/agents/*.md`) — для галочки в меню. */
+    /** id выбранного пресета (standard/cordis или из `.dsh/agents/<id>.md`) — для галочки в меню. */
     agentPresetSelectedId: String = "standard",
     agentPresets: List<com.dsh.core.model.AgentPresetGroupInfo> = emptyList(),
     btwState: BtwState? = null,

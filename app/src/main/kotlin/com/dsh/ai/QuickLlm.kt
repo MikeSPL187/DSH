@@ -6,6 +6,9 @@ import com.dsh.core.model.runSuspendCatching
 import com.dsh.feature.settings.logic.ApiKeyVault
 import com.dsh.runtime.host.SecretScrubber
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -47,12 +50,14 @@ object QuickLlm {
     )
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+    private const val MAX_RESPONSE_CHARS = 256 * 1024
 
     val DEFAULT_ENDPOINTS: List<Endpoint> = listOf(
         Endpoint(Protocol.OPENAI_COMPAT, "https://api.deepseek.com/chat/completions", "deepseek-chat", DEEPSEEK_VAULT_REF),
-        Endpoint(Protocol.ANTHROPIC, "https://api.anthropic.com/v1/messages", "claude-sonnet-4-5", "provider_anthropic"),
-        Endpoint(Protocol.OPENAI_COMPAT, "https://api.openai.com/v1/chat/completions", "gpt-4.1-mini", "provider_openai"),
-        Endpoint(Protocol.GEMINI, "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse", "gemini-2.5-flash", "provider_google"),
+        Endpoint(Protocol.ANTHROPIC, "https://api.anthropic.com/v1/messages", "claude-sonnet-4-5", "ANTHROPIC_API_KEY"),
+        Endpoint(Protocol.OPENAI_COMPAT, "https://api.openai.com/v1/chat/completions", "gpt-4.1-mini", "OPENAI_API_KEY"),
+        Endpoint(Protocol.GEMINI, "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse", "gemini-2.5-flash", "GOOGLE_API_KEY"),
+        Endpoint(Protocol.GEMINI, "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse", "gemini-2.5-flash", "GEMINI_API_KEY"),
     )
 
     /** Выбрать первый доступный профиль, для которого в [ApiKeyVault] сохранён ключ. */
@@ -74,10 +79,11 @@ object QuickLlm {
     ): DeepSeekQuick.Outcome = withContext(Dispatchers.IO) {
         val target = resolveEndpoint(endpoint) ?: return@withContext DeepSeekQuick.Outcome.NoKey
         var text = ""
+        val scrubbedSystem = SecretScrubber.scrub(system)
         val scrubbedUser = SecretScrubber.scrub(user)
         val code = ApiKeyVault.use(target.vaultRef) { key ->
             runSuspendCatching {
-                stream(target, key, system, scrubbedUser, maxTokens) { acc ->
+                stream(target, key, scrubbedSystem, scrubbedUser, maxTokens) { acc ->
                     text = acc
                     onText(acc)
                 }
@@ -193,7 +199,7 @@ object QuickLlm {
             }.toString()
         }
 
-    private fun stream(
+    private suspend fun stream(
         endpoint: Endpoint,
         key: String,
         system: String,
@@ -201,6 +207,7 @@ object QuickLlm {
         maxTokens: Int,
         onText: (String) -> Unit,
     ): Int {
+        val ctx = currentCoroutineContext()
         val conn = (URL(endpoint.url).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             doOutput = true
@@ -217,6 +224,9 @@ object QuickLlm {
                 Protocol.GEMINI -> setRequestProperty("x-goog-api-key", key)
             }
         }
+        val cancelHandle = ctx.job.invokeOnCompletion {
+            runCatching { conn.disconnect() }
+        }
         try {
             val payload = buildRequestBody(endpoint, system, user, maxTokens)
             conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
@@ -225,17 +235,21 @@ object QuickLlm {
             val sb = StringBuilder()
             conn.inputStream.bufferedReader(Charsets.UTF_8).useLines { lines ->
                 for (line in lines) {
+                    if (!ctx.isActive) break
                     if (!line.startsWith("data:")) continue
                     val data = line.removePrefix("data:").trim()
                     if (data == "[DONE]") break
                     val delta = parseSseDelta(endpoint.protocol, data)
                     if (delta.isEmpty()) continue
-                    sb.append(delta)
+                    val remaining = MAX_RESPONSE_CHARS - sb.length
+                    if (remaining <= 0) break
+                    sb.append(if (delta.length <= remaining) delta else delta.substring(0, remaining))
                     onText(sb.toString())
                 }
             }
             return code
         } finally {
+            cancelHandle.dispose()
             conn.disconnect()
         }
     }

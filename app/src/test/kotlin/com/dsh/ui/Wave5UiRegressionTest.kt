@@ -10,6 +10,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -166,7 +167,8 @@ class Wave5UiRegressionTest {
             }
         }
         compose.waitForIdle()
-        compose.onNode(hasText("github")).assertExists()
+        compose.onAllNodes(hasText("github")).onFirst().assertExists()
+        compose.onNode(hasText("connected · 2")).assertExists()
         compose.onNode(hasText("list_issues, create_pr")).assertExists()
         compose.onNode(hasText("Переподключить")).assertHeightIsAtLeast(40.dp)
         compose.onNode(hasText("Изменить")).assertHeightIsAtLeast(40.dp)

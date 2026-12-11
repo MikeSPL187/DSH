@@ -187,7 +187,7 @@ data class SettingsUi(
     val mcp: McpUi = McpUi(),
     /** Языковые серверы (LSP) для диагностики и навигации по коду. */
     val lsp: LspUi = LspUi(),
-    /** Пользовательские субагенты (`.dsh/agents/*.md`). */
+    /** Пользовательские субагенты (`.dsh/agents/<id>.md`). */
     val subagents: SubagentsUi = SubagentsUi(),
     /** Хуки жизненного цикла агента (`.dsh/hooks.json`). */
     val hooks: HooksUi = HooksUi(),

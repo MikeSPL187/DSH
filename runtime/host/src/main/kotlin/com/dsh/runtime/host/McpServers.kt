@@ -100,7 +100,7 @@ class McpServers(private val layout: RuntimeLayout, private val registryFile: Fi
         const val STDIO = "stdio"
         private val NAME = Regex("^[A-Za-z0-9_-]{1,32}$")
         private val ENV_KEY = Regex("^[A-Z_][A-Z0-9_]{0,63}$")
-        private val CRED_REF = Regex("^[A-Z0-9_]{1,96}$")
+        private val CRED_REF = Regex("^[A-Z0-9_]{1,128}$")
 
         /** Имя сервера `dsh-mcp-client`: `[A-Za-z0-9_-]{1,32}`. */
         fun validName(name: String): Boolean = NAME.matches(name)

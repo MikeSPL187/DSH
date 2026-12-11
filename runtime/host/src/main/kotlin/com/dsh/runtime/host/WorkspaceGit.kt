@@ -187,8 +187,8 @@ class WorkspaceGit(private val layout: RuntimeLayout, private val workspaceRoot:
         val projectDir = resolveProjectDir(project) ?: return@withContext Result.failure(IllegalArgumentException("invalid project"))
         if (!repoConfigSafe(projectDir)) return@withContext Result.failure(IllegalStateException("unsafe git config"))
         val base = listOf(GIT) + HARDENING + listOf("-c", "core.quotepath=off", "-C", "/workspace/$project")
-        val (code, out) = run(base + listOf("checkout", "--", branch))
-        if (code != 0) Result.failure(IllegalStateException(lastLine(out, "git checkout"))) else Result.success(Unit)
+        val (code, out) = run(base + listOf("switch", branch))
+        if (code != 0) Result.failure(IllegalStateException(lastLine(out, "git switch"))) else Result.success(Unit)
     }
 
     /** Создать и активировать новую ветку [branch] от [startPoint] (или HEAD). */
@@ -217,6 +217,9 @@ class WorkspaceGit(private val layout: RuntimeLayout, private val workspaceRoot:
     suspend fun createWorktree(project: String, name: String, from: String = "HEAD"): Result<WorktreeInfo> = withContext(Dispatchers.IO) {
         if (!available()) return@withContext Result.failure(IllegalStateException("git"))
         if (!GitHubPush.validBranch(name)) return@withContext Result.failure(IllegalArgumentException("bad worktree branch name"))
+        if (from != "HEAD" && !GitHubPush.validBranch(from) && !HASH.matches(from)) {
+            return@withContext Result.failure(IllegalArgumentException("bad worktree start point"))
+        }
         val projectDir = resolveProjectDir(project) ?: return@withContext Result.failure(IllegalArgumentException("invalid project"))
         if (!repoConfigSafe(projectDir)) return@withContext Result.failure(IllegalStateException("unsafe git config"))
         val safeRel = ".agents/worktrees/$name"
@@ -358,13 +361,6 @@ class WorkspaceGit(private val layout: RuntimeLayout, private val workspaceRoot:
             environment().putAll(exec.environment)
             redirectErrorStream(true)
         }.start()
-        if (stdinBytes != null) {
-            runCatching {
-                process.outputStream.use { it.write(stdinBytes); it.flush() }
-            }
-        } else {
-            runCatching { process.outputStream.close() }
-        }
         val captured = ByteArrayOutputStream()
         val reader = Thread({
             runCatching {
@@ -379,12 +375,24 @@ class WorkspaceGit(private val layout: RuntimeLayout, private val workspaceRoot:
                 }
             }
         }, "dsh-git-drain").apply { isDaemon = true; start() }
+        val writer = if (stdinBytes != null) {
+            Thread({
+                runCatching {
+                    process.outputStream.use { it.write(stdinBytes); it.flush() }
+                }
+            }, "dsh-git-stdin").apply { isDaemon = true; start() }
+        } else {
+            runCatching { process.outputStream.close() }
+            null
+        }
         try {
             if (!process.waitFor(timeoutSec, TimeUnit.SECONDS)) {
                 process.destroyForcibly()
+                writer?.join(500)
                 reader.join(1_000)
                 return@runCatching -1 to captured.toString(Charsets.UTF_8.name())
             }
+            writer?.join(1_000)
             reader.join(2_000)
             process.exitValue() to captured.toString(Charsets.UTF_8.name())
         } finally {

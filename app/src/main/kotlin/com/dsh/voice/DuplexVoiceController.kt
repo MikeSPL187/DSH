@@ -70,9 +70,14 @@ class DuplexVoiceController(
         worker = Thread({
             val frame = ByteArray(vad.frameBytes)
             val utterancePcm = ByteArrayOutputStream()
+            val maxUtteranceBytes = vad.sampleRate * 2 * MAX_UTTERANCE_SECONDS
             while (running.get()) {
-                val read = runCatching { audio.read(frame, 0, frame.size) }.getOrDefault(0)
-                if (read <= 0) continue
+                val read = runCatching { audio.read(frame, 0, frame.size) }.getOrDefault(-1)
+                if (read < 0) {
+                    running.set(false)
+                    break
+                }
+                if (read == 0) continue
                 val ttsNow = isTtsSpeaking()
                 val decision = vad.processPcm16(frame, read, ttsPlaying = ttsNow)
                 onLevel((decision.rms * 4.0).coerceIn(0.0, 1.0).toFloat())
@@ -80,10 +85,13 @@ class DuplexVoiceController(
                     // Немедленная остановка TTS на том же 20ms фрейме (<20ms barge-in).
                     runCatching { onBargeInStopTts() }
                 }
-                if (decision.speechActive) {
-                    utterancePcm.write(frame, 0, read)
+                if (decision.speechActive && utterancePcm.size() < maxUtteranceBytes) {
+                    val remain = maxUtteranceBytes - utterancePcm.size()
+                    utterancePcm.write(frame, 0, minOf(read, remain))
                 }
-                if (decision.utteranceEnded && utterancePcm.size() >= vad.frameBytes * 5) {
+                if ((decision.utteranceEnded || utterancePcm.size() >= maxUtteranceBytes) &&
+                    utterancePcm.size() >= vad.frameBytes * 5
+                ) {
                     val wav = encodeWav(utterancePcm.toByteArray(), vad.sampleRate)
                     utterancePcm.reset()
                     runCatching { onUtteranceReady(wav) }
@@ -99,13 +107,17 @@ class DuplexVoiceController(
     /** Жёсткая остановка записи, освобождение `AudioRecord`, остановка TTS и сброс VAD. */
     fun teardown() {
         running.set(false)
+        val audio = recorder
+        recorder = null
+        // Сначала останавливаем AudioRecord, чтобы разблокировать audio.read() в рабочем потоке,
+        // затем дожидаемся завершения потока и только после этого вызываем audio.release().
+        if (audio != null) {
+            runCatching { audio.stop() }
+        }
         val t = worker
         worker = null
         runCatching { t?.join(250) }
-        val audio = recorder
-        recorder = null
         if (audio != null) {
-            runCatching { audio.stop() }
             runCatching { audio.release() }
         }
         runCatching { onBargeInStopTts() }
@@ -119,6 +131,7 @@ class DuplexVoiceController(
     }
 
     companion object {
+        private const val MAX_UTTERANCE_SECONDS = 60
         internal fun encodeWav(data: ByteArray, sampleRate: Int): ByteArray {
             val total = data.size
             val header = ByteArray(44)

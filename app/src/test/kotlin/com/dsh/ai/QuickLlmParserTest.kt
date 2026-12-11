@@ -53,4 +53,13 @@ class QuickLlmParserTest {
         assertTrue(geminiBody.contains("\"systemInstruction\""))
         assertTrue(geminiBody.contains("\"maxOutputTokens\":512"))
     }
+
+    @Test
+    fun `default endpoints use canonical ApiKeyVault provider keyRefs`() {
+        val refs = QuickLlm.DEFAULT_ENDPOINTS.map { it.vaultRef }
+        assertTrue(refs.contains("ANTHROPIC_API_KEY"))
+        assertTrue(refs.contains("OPENAI_API_KEY"))
+        assertTrue(refs.contains("GOOGLE_API_KEY"))
+        assertFalse(refs.any { it.startsWith("provider_") })
+    }
 }

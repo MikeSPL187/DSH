@@ -32,21 +32,27 @@ object SkillsStore {
 
     fun list(dshHome: File, projectDir: File?): List<SkillSpec> {
         val out = mutableListOf<SkillSpec>()
-        readScope(File(dshHome, "skills"), ConfigScope.GLOBAL, out)
+        readScope(dshHome, "skills", ConfigScope.GLOBAL, out)
         if (projectDir != null) {
-            readScope(File(projectDir, ".dsh/skills"), ConfigScope.PROJECT, out)
+            readScope(projectDir, ".dsh/skills", ConfigScope.PROJECT, out)
         }
         return out.sortedWith(compareBy<SkillSpec> { it.scope.ordinal }.thenBy { it.id })
     }
 
-    private fun readScope(root: File, scope: ConfigScope, out: MutableList<SkillSpec>) {
+    private fun readScope(baseDir: File, relRoot: String, scope: ConfigScope, out: MutableList<SkillSpec>) {
+        if (!baseDir.isDirectory || WorkspacePathGuard.isSymlink(baseDir)) return
+        if (scope == ConfigScope.PROJECT) {
+            val dotDsh = WorkspacePathGuard.resolveInside(baseDir, ".dsh", allowRoot = false) ?: return
+            if (!dotDsh.isDirectory || WorkspacePathGuard.isSymlink(dotDsh)) return
+        }
+        val root = WorkspacePathGuard.resolveInside(baseDir, relRoot, allowRoot = false) ?: return
         if (!root.isDirectory || WorkspacePathGuard.isSymlink(root)) return
         val dirs = root.listFiles()?.filter { it.isDirectory && !it.name.startsWith(".") }
             ?.sortedBy { it.name } ?: return
         for (dir in dirs) {
             val id = dir.name.lowercase()
             if (!validId(id) || WorkspacePathGuard.isSymlink(dir)) continue
-            val skillFile = WorkspacePathGuard.resolveInside(dir, "SKILL.md", allowRoot = false) ?: continue
+            val skillFile = WorkspacePathGuard.resolveInside(baseDir, "$relRoot/$id/SKILL.md", allowRoot = false) ?: continue
             if (!skillFile.isFile || WorkspacePathGuard.isSymlink(skillFile) || skillFile.length() > MAX_FILE_BYTES) continue
             val raw = runCatching { skillFile.readText(Charsets.UTF_8) }.getOrNull() ?: continue
             out += parseMarkdown(raw, fallbackId = id, scope = scope)
@@ -56,11 +62,23 @@ object SkillsStore {
     fun save(dshHome: File, projectDir: File?, spec: SkillSpec): Boolean {
         val id = spec.id.trim().lowercase()
         if (!validId(id)) return false
-        val root = skillsDir(dshHome, projectDir, spec.scope) ?: return false
+        val (baseDir, relRoot) = scopeAnchor(dshHome, projectDir, spec.scope) ?: return false
+        if (WorkspacePathGuard.isSymlink(baseDir)) return false
+        if (!baseDir.exists() && !baseDir.mkdirs()) return false
+        if (spec.scope == ConfigScope.PROJECT) {
+            val dotDsh = WorkspacePathGuard.resolveInside(baseDir, ".dsh", allowRoot = false) ?: return false
+            if (WorkspacePathGuard.isSymlink(dotDsh)) return false
+            if (!dotDsh.exists() && !dotDsh.mkdirs()) return false
+            if (!dotDsh.isDirectory || WorkspacePathGuard.isSymlink(dotDsh)) return false
+        }
+        val root = WorkspacePathGuard.resolveInside(baseDir, relRoot, allowRoot = false) ?: return false
+        if (WorkspacePathGuard.isSymlink(root)) return false
         if (!root.exists() && !root.mkdirs()) return false
-        val skillDir = WorkspacePathGuard.resolveInside(root, id, allowRoot = false) ?: return false
+        val skillDir = WorkspacePathGuard.resolveInside(baseDir, "$relRoot/$id", allowRoot = false) ?: return false
+        if (WorkspacePathGuard.isSymlink(skillDir)) return false
         if (!skillDir.exists() && !skillDir.mkdirs()) return false
-        val target = WorkspacePathGuard.resolveInside(skillDir, "SKILL.md", allowRoot = false) ?: return false
+        val target = WorkspacePathGuard.resolveInside(baseDir, "$relRoot/$id/SKILL.md", allowRoot = false) ?: return false
+        if (WorkspacePathGuard.isSymlink(target)) return false
         val content = renderMarkdown(spec.copy(id = id))
         if (content.toByteArray(Charsets.UTF_8).size > MAX_FILE_BYTES) return false
         return atomicWrite(target, content)
@@ -69,13 +87,23 @@ object SkillsStore {
     fun delete(dshHome: File, projectDir: File?, id: String, scope: ConfigScope): Boolean {
         val clean = id.trim().lowercase()
         if (!validId(clean)) return false
-        val root = skillsDir(dshHome, projectDir, scope) ?: return false
-        val skillDir = WorkspacePathGuard.resolveInside(root, clean, allowRoot = false) ?: return false
+        val (baseDir, relRoot) = scopeAnchor(dshHome, projectDir, scope) ?: return false
+        if (!baseDir.isDirectory || WorkspacePathGuard.isSymlink(baseDir)) return false
+        if (scope == ConfigScope.PROJECT) {
+            val dotDsh = WorkspacePathGuard.resolveInside(baseDir, ".dsh", allowRoot = false) ?: return false
+            if (!dotDsh.isDirectory || WorkspacePathGuard.isSymlink(dotDsh)) return false
+        }
+        val skillDir = WorkspacePathGuard.resolveInside(baseDir, "$relRoot/$clean", allowRoot = false) ?: return false
         if (!skillDir.isDirectory || WorkspacePathGuard.isSymlink(skillDir)) return false
-        val target = WorkspacePathGuard.resolveInside(skillDir, "SKILL.md", allowRoot = false) ?: return false
+        val target = WorkspacePathGuard.resolveInside(baseDir, "$relRoot/$clean/SKILL.md", allowRoot = false) ?: return false
         val removed = if (target.isFile && !WorkspacePathGuard.isSymlink(target)) target.delete() else false
         if (removed && skillDir.listFiles().isNullOrEmpty()) runCatching { skillDir.delete() }
         return removed
+    }
+
+    private fun scopeAnchor(dshHome: File, projectDir: File?, scope: ConfigScope): Pair<File, String>? = when (scope) {
+        ConfigScope.GLOBAL -> dshHome to "skills"
+        ConfigScope.PROJECT -> projectDir?.let { it to ".dsh/skills" }
     }
 
     fun parseMarkdown(raw: String, fallbackId: String, scope: ConfigScope): SkillSpec {

@@ -1,9 +1,6 @@
 package com.dsh.core.model
 
-import androidx.compose.runtime.Immutable
-
 /** Состояние одного подключённого MCP-сервера из `mcp/list`. */
-@Immutable
 data class McpLiveSummary(
     val serverName: String,
     val transport: String,
@@ -14,7 +11,6 @@ data class McpLiveSummary(
 )
 
 /** Ресурс MCP-сервера из `mcp/inspect`. */
-@Immutable
 data class McpResourceItem(
     val uri: String,
     val name: String,
@@ -23,7 +19,6 @@ data class McpResourceItem(
 )
 
 /** Строка журнала MCP-сервера из `mcp/inspect`. */
-@Immutable
 data class McpLogItem(
     val timestamp: Long,
     val level: String,
@@ -31,7 +26,6 @@ data class McpLogItem(
 )
 
 /** Полная инспекция MCP-сервера (`mcp/inspect`): инструменты, ресурсы, логи и инструкции. */
-@Immutable
 data class McpLiveInspection(
     val summary: McpLiveSummary,
     val tools: List<String> = emptyList(),
@@ -41,7 +35,6 @@ data class McpLiveInspection(
 )
 
 /** Описание сервера из проектного `.mcp.json` (`mcp/reloadProject`, без секретов). */
-@Immutable
 data class McpProjectServerItem(
     val serverName: String,
     val transport: String,
@@ -51,7 +44,6 @@ data class McpProjectServerItem(
 )
 
 /** Итог чтения/перезагрузки проектного `.mcp.json` с SHA-256 подтверждением доверия. */
-@Immutable
 data class McpProjectReloadInfo(
     val path: String,
     val sha256: String,

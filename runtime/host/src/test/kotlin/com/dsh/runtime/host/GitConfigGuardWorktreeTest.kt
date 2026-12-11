@@ -57,5 +57,24 @@ class GitConfigGuardWorktreeTest {
         val symlinkWt = tmp.newFolder("symlink-wt")
         Files.createSymbolicLink(File(symlinkWt, ".git").toPath(), File(linkedWt, ".git").toPath())
         assertFalse(GitConfigGuard.isWorktreeSafe(symlinkWt))
+
+        // Симлинк в цели `gitdir:` (`gitdir: ./link-to-wt` -> `main/.git/worktrees/feat-1`) отклоняется ДО canonicalFile.
+        val goodMain = tmp.newFolder("main-good-sym")
+        val goodDotGit = File(goodMain, ".git").apply { mkdirs() }
+        File(goodDotGit, "config").writeText("[core]\n  bare = false\n")
+        val goodWtDir = File(goodDotGit, "worktrees/feat-sym").apply { mkdirs() }
+        File(goodWtDir, "commondir").writeText("../..\n")
+
+        val wtViaSymTarget = tmp.newFolder("wt-sym-target")
+        val linkDir = File(wtViaSymTarget, "link-to-wt")
+        Files.createSymbolicLink(linkDir.toPath(), goodWtDir.toPath())
+        File(wtViaSymTarget, ".git").writeText("gitdir: ./link-to-wt\n")
+        assertFalse(GitConfigGuard.isWorktreeSafe(wtViaSymTarget))
+
+        // Абсолютный `commondir` отклоняется.
+        File(goodWtDir, "commondir").writeText("${goodDotGit.absolutePath}\n")
+        val wtAbsCommon = tmp.newFolder("wt-abs-common")
+        File(wtAbsCommon, ".git").writeText("gitdir: ${goodWtDir.absolutePath}\n")
+        assertFalse(GitConfigGuard.isWorktreeSafe(wtAbsCommon))
     }
 }

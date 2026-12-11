@@ -35,6 +35,8 @@ class McpSecretSyncQueue(
 
     private val lock = Any()
     private val json = Json { ignoreUnknownKeys = true; prettyPrint = true }
+    private var generationCounter = 0L
+    private val refGenerations = HashMap<String, Long>()
 
     fun vaultKeyFor(ref: String): String = "mcp_cred:$ref"
 
@@ -59,6 +61,7 @@ class McpSecretSyncQueue(
     fun enqueue(ref: String, action: Action) {
         require(McpServers.validCredentialRef(ref)) { "bad credential ref" }
         synchronized(lock) {
+            refGenerations[ref] = ++generationCounter
             val updated = list().filterNot { it.ref == ref } + PendingOp(ref, action)
             writeLocked(updated)
         }
@@ -67,6 +70,7 @@ class McpSecretSyncQueue(
     /** Убрать [ref] из очереди после немедленной успешной синхронизации. */
     fun markSynced(ref: String) {
         synchronized(lock) {
+            refGenerations[ref] = ++generationCounter
             val current = list()
             val updated = current.filterNot { it.ref == ref }
             if (updated.size != current.size) {
@@ -75,28 +79,41 @@ class McpSecretSyncQueue(
         }
     }
 
+    private fun markSyncedIfUnchanged(ref: String, expectedGen: Long, expectedAction: Action) {
+        synchronized(lock) {
+            val currentGen = refGenerations[ref] ?: 0L
+            if (currentGen != expectedGen) return
+            val current = list()
+            val updated = current.filterNot { it.ref == ref && it.action == expectedAction }
+            if (updated.size != current.size) {
+                writeLocked(updated)
+            }
+        }
+    }
+
     /**
      * Отправить все отложенные секреты в Host. Операция удаляется из очереди только
-     * при подтверждённом успехе (`true`); `CancellationException` перебрасывается.
+     * при подтверждённом успехе (`true`) и отсутствии конкурирующего [enqueue];
+     * `CancellationException` перебрасывается.
      */
     suspend fun flush(
         vault: SecretTokenStore,
         setCredential: suspend (ref: String, value: String) -> Boolean,
         unsetCredential: suspend (ref: String) -> Boolean,
     ): Int {
-        val pending = list()
-        if (pending.isEmpty()) return 0
+        val snapshot = synchronized(lock) {
+            list().map { op -> Triple(op, refGenerations[op.ref] ?: 0L, op.action) }
+        }
+        if (snapshot.isEmpty()) return 0
         var synced = 0
-        for (op in pending) {
-            val ok = when (op.action) {
+        for ((op, gen, action) in snapshot) {
+            val ok = when (action) {
                 Action.SET -> {
-                    val value = vault.use(vaultKeyFor(op.ref)) { it }
-                    if (value == null) {
-                        // Секрета больше нет в Keystore — снимаем висящую запись, чтобы не крутиться вечно.
-                        true
-                    } else {
+                    val result = vault.use(vaultKeyFor(op.ref)) { value ->
                         runSuspendCatching { setCredential(op.ref, value) }.getOrDefault(false)
                     }
+                    // Если секрета больше нет в Keystore (`null`) — снимаем висящую запись, чтобы не крутиться вечно.
+                    result ?: true
                 }
                 Action.UNSET -> {
                     val removed = runSuspendCatching { unsetCredential(op.ref) }.getOrDefault(false)
@@ -105,7 +122,7 @@ class McpSecretSyncQueue(
                 }
             }
             if (ok) {
-                markSynced(op.ref)
+                markSyncedIfUnchanged(op.ref, gen, action)
                 synced++
             }
         }

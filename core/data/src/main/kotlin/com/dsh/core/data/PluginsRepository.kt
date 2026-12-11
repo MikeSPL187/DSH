@@ -377,7 +377,7 @@ class PluginsRepository internal constructor(
         refreshPluginSettingsPages()
     }
 
-    /** Синхронизировать динамические пресеты `.dsh/agents/*.md` в Host (`agentPresets/syncWorkspace`). */
+    /** Синхронизировать динамические пресеты `.dsh/agents/<id>.md` в Host (`agentPresets/syncWorkspace`). */
     suspend fun syncAgentPresets(hostId: String, workspaceDir: String?): Boolean {
         val args = buildJsonObject {
             if (!workspaceDir.isNullOrBlank()) put("workspaceDir", workspaceDir)

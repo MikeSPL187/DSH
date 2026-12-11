@@ -730,6 +730,10 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
                     credentialEnv = mergedEnvRefs,
                 )
             }
+            // Сначала валидируем и сохраняем конфигурацию сервера, чтобы не оставлять «осиротевшие» секреты
+            // в ApiKeyVault / очереди синхронизации при невалидном имени, URL, команде или сбое патч-слоя.
+            val ok = withContext(Dispatchers.IO) { runSuspendCatching { mcpServers.put(server) }.isSuccess }
+            if (!ok) return false
             // Секреты (HTTP-токен и credentialEnv) сохраняются в ApiKeyVault; если Host не запущен,
             // ставятся в McpSecretSyncQueue для отложенной синхронизации при следующем старте Host.
             val pendingSecrets = LinkedHashMap<String, String>()
@@ -741,7 +745,14 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
                 }
             }
             for ((ref, secretValue) in pendingSecrets) {
-                if (!ApiKeyVault.save(mcpSyncQueue.vaultKeyFor(ref), secretValue)) return false
+                if (!ApiKeyVault.save(mcpSyncQueue.vaultKeyFor(ref), secretValue)) {
+                    // Откатываем запись сервера при ошибке Keystore, если это было создание нового сервера.
+                    if (!editing) {
+                        withContext(Dispatchers.IO) { runSuspendCatching { mcpServers.remove(name) } }
+                    }
+                    mcpTick++
+                    return false
+                }
                 val syncedNow = runSuspendCatching {
                     d.repository.plugins.setCredential(hostId, ref, secretValue)
                 }.getOrDefault(false)
@@ -750,9 +761,8 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
                     else mcpSyncQueue.enqueue(ref, com.dsh.runtime.host.McpSecretSyncQueue.Action.SET)
                 }
             }
-            val ok = withContext(Dispatchers.IO) { runSuspendCatching { mcpServers.put(server) }.isSuccess }
             mcpTick++
-            return ok
+            return true
         }
 
         override suspend fun mcpRemove(name: String): Boolean {

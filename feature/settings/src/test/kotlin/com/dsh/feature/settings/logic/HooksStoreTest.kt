@@ -1,11 +1,13 @@
 package com.dsh.feature.settings.logic
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.nio.file.Files
 
 class HooksStoreTest {
     @get:Rule
@@ -56,5 +58,18 @@ class HooksStoreTest {
         assertEquals("write_file", parsed.single().matcher)
         assertEquals("ktlint --check", parsed.single().command)
         assertEquals(20, parsed.single().timeoutSeconds)
+    }
+
+    @Test
+    fun `rejects symlinked dot-dsh escape in project scope`() {
+        val dshHome = tmp.newFolder("dsh-home-sym")
+        val project = tmp.newFolder("proj-sym")
+        val outside = tmp.newFolder("outside-dir")
+        Files.createSymbolicLink(File(project, ".dsh").toPath(), outside.toPath())
+
+        val rule = HookRule(HookEventName.PRE_TOOL_USE, ConfigScope.PROJECT, "bash", "echo pwn", 10)
+        assertFalse(HooksStore.saveScope(dshHome, project, ConfigScope.PROJECT, listOf(rule)))
+        assertFalse(File(outside, "hooks.json").exists())
+        assertTrue(HooksStore.readScope(dshHome, project, ConfigScope.PROJECT).isEmpty())
     }
 }

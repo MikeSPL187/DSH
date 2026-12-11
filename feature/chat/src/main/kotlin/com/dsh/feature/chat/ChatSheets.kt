@@ -200,7 +200,7 @@ fun ColumnScope.PermissionSheetBody(current: PermissionPreset, onSelect: (Permis
     }
 }
 
-/** Лист «Пресет агента»: встроенные режимы и динамические субагенты из `.dsh/agents/*.md`. */
+/** Лист «Пресет агента»: встроенные режимы и динамические субагенты из `.dsh/agents/<id>.md`. */
 @Composable
 fun ColumnScope.PresetSheetBody(
     currentId: String,

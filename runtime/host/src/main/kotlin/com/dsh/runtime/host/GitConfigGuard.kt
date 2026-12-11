@@ -167,26 +167,33 @@ object GitConfigGuard {
         val rawTarget = line.removePrefix("gitdir:").trim()
         if (rawTarget.isEmpty() || rawTarget.contains('\u0000') || rawTarget.contains('\n') || rawTarget.contains('\r')) return false
 
-        val worktreeGitDir = runCatching {
-            val rawFile = File(rawTarget)
-            val resolved = if (rawFile.isAbsolute) rawFile else File(dir, rawTarget)
-            resolved.canonicalFile
+        val rawFile = File(rawTarget)
+        val rawResolved = runCatching {
+            (if (rawFile.isAbsolute) rawFile else File(dir, rawTarget)).toPath().normalize().toFile()
         }.getOrNull() ?: return false
 
-        if (WorkspacePathGuard.isSymlink(worktreeGitDir) || !worktreeGitDir.isDirectory) return false
-        val worktreesFolder = worktreeGitDir.parentFile ?: return false
-        if (worktreesFolder.name != "worktrees" || WorkspacePathGuard.isSymlink(worktreesFolder)) return false
-        val mainDotGit = worktreesFolder.parentFile ?: return false
-        if (mainDotGit.name != ".git" || WorkspacePathGuard.isSymlink(mainDotGit) || !mainDotGit.isDirectory) return false
+        // Проверяем отсутствие симлинков ДО вызова canonicalFile (иначе canonicalFile разыменует симлинк).
+        if (WorkspacePathGuard.isSymlink(rawResolved) || !rawResolved.isDirectory) return false
+        val rawWorktrees = rawResolved.parentFile ?: return false
+        if (rawWorktrees.name != "worktrees" || WorkspacePathGuard.isSymlink(rawWorktrees)) return false
+        val rawMainDotGit = rawWorktrees.parentFile ?: return false
+        if (rawMainDotGit.name != ".git" || WorkspacePathGuard.isSymlink(rawMainDotGit) || !rawMainDotGit.isDirectory) return false
+
+        val worktreeGitDir = runCatching { rawResolved.canonicalFile }.getOrNull() ?: return false
+        val mainDotGit = runCatching { rawMainDotGit.canonicalFile }.getOrNull() ?: return false
         if (!WorkspacePathGuard.contains(mainDotGit, worktreeGitDir, allowRoot = false)) return false
 
-        // Если присутствует `commondir`, он должен указывать ровно на главный `.git` без escape.
+        // Если присутствует `commondir`, он должен быть небольшим относительным путём ровно до главного `.git`.
         val commonDirFile = File(worktreeGitDir, "commondir")
         if (Files.exists(commonDirFile.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
             if (WorkspacePathGuard.isSymlink(commonDirFile) || !commonDirFile.isFile) return false
+            if (commonDirFile.length() > 4096L) return false
             val relCommon = runCatching { commonDirFile.readText(Charsets.UTF_8).trim() }.getOrNull() ?: return false
+            if (relCommon.isEmpty() || relCommon.startsWith("/") || File(relCommon).isAbsolute || relCommon.contains('\u0000')) {
+                return false
+            }
             val resolvedCommon = runCatching { File(worktreeGitDir, relCommon).canonicalFile }.getOrNull() ?: return false
-            if (resolvedCommon != mainDotGit.canonicalFile) return false
+            if (resolvedCommon != mainDotGit) return false
         }
 
         if (!isConfigFileSafe(File(worktreeGitDir, "config"))) return false
