@@ -169,6 +169,7 @@ object AgentMemory {
      * вложенные теги `<dsh-memory>` / `</dsh-memory>`, чтобы факт не мог досрочно закрыть маркер [END].
      */
     fun normalize(text: String): String = text
+        .replace(Regex("<!--[\\s\\S]*?-->"), "")
         .replace("<!--", "")
         .replace("-->", "")
         .replace(Regex("(?i)</?dsh-memory[^>]*>"), "")
