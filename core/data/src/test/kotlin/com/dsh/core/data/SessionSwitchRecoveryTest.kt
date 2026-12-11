@@ -45,13 +45,13 @@ class SessionSwitchRecoveryTest {
         )
         val repo = RepositoryFakes { method, _ ->
             when (method) {
-                "subscribeEvents" -> flow {
+                "subscribeEvents" -> flow<RemoteEvent> {
                     for (e in eventsIn) {
                         emit(e)
                         eventsDone.send(e)
                     }
                 }
-                "sessionControl" -> flow {
+                "sessionControl" -> flow<String> {
                     for (frame in controlIn) {
                         emit(frame)
                         controlDone.send(frame)
@@ -152,14 +152,14 @@ class SessionSwitchRecoveryTest {
         val eventsDone = Channel<RemoteEvent>(Channel.UNLIMITED)
         val client = RepositoryFakes { method, _ ->
             if (method == "subscribeEvents") {
-                flow {
+                flow<RemoteEvent> {
                     for (e in eventsIn) {
                         emit(e)
                         eventsDone.send(e)
                     }
                 }
             } else {
-                emptyFlow<Nothing>()
+                emptyFlow<Any>()
             }
         }.client
         val repo = DshRepository(dao, client, scope)
