@@ -1,8 +1,8 @@
 {
   "rootfsName": "dsh-rootfs",
-  "runtimeVersion": "2.0.3-dsh0.2.1-rc.2-bridge2.0.7",
-  "releaseTag": "rootfs-v2.0.3",
-  "bridgeVersion": "2.0.7",
+  "runtimeVersion": "2.0.4-dsh0.2.1-rc.2-bridge2.0.8",
+  "releaseTag": "rootfs-v2.0.4",
+  "bridgeVersion": "2.0.8",
   "baseDistro": "debian-13-slim",
   "libc": "glibc",
   "pageSize": "16k-compatible",
@@ -11,20 +11,27 @@
     "node-24",
     "pnpm",
     "@deepseek-ai/dsh@0.2.1-rc.2",
-    "dsh-mobile-bridge-plugin@2.0.7",
+    "dsh-mobile-bridge-plugin@2.0.8",
     "python3",
     "git",
-    "curl"
+    "curl",
+    "ripgrep",
+    "universal-ctags",
+    "openssh-client"
   ],
   "downloadUrls": {
-    "x86_64": "https://github.com/MikeSPL187/DSH/releases/download/rootfs-v2.0.3/rootfs-x86_64.bin",
-    "arm64-v8a": "https://github.com/MikeSPL187/DSH/releases/download/rootfs-v2.0.3/rootfs-arm64-v8a.bin"
+    "x86_64": "https://github.com/MikeSPL187/DSH/releases/download/rootfs-v2.0.4/rootfs-x86_64.bin",
+    "arm64-v8a": "https://github.com/MikeSPL187/DSH/releases/download/rootfs-v2.0.4/rootfs-arm64-v8a.bin"
   },
   "downloadSha256": {
-    "x86_64": "C7022C8692C02928302D047182DF10E9421C05C78F7CAD2E121882B9AE84C886",
-    "arm64-v8a": "4F27BE41B3AC58E09145FF0752E3CFE6FE70A1D89611693D5F4DAD8365FEBBB8"
+    "x86_64": "F45F3355DCF039020AC97D33434D8E1513EE376D9F02D4467B2607375EB87709",
+    "arm64-v8a": "7D4E880DD41EC08E01D641DAD9E6E2FEB762CFBE5ED3117995065817DD976690"
   },
-  "archiveSizeBytes": 299916757,
+  "archiveSizeBytesByAbi": {
+    "x86_64": 271032749,
+    "arm64-v8a": 272981002
+  },
+  "archiveSizeBytes": 272981002,
   "prootLibrary": "libproot.so",
   "androidPatched": true
 }

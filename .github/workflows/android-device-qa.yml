@@ -134,7 +134,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         if: inputs.profile != 'ui-layout' && steps.rootfs.outputs.published != 'true' && steps.rootfs_cache.outputs.run_id != ''
         with:
-          name: rootfs-2.0.3-candidate
+          name: rootfs-2.0.4-candidate
           run-id: ${{ steps.rootfs_cache.outputs.run_id }}
           github-token: ${{ github.token }}
           path: qa-rootfs
