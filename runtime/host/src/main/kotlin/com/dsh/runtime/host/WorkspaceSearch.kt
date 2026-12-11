@@ -21,7 +21,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
  * Поиск по тексту в проекте через системный ripgrep (`/usr/bin/rg`) внутри rootfs.
  *
- * Учитывает `.gitignore` и пользовательские glob-фильтры (`*.kt`, `!**/build/**`).
+ * Учитывает `.gitignore` и пользовательские glob-фильтры (`*.kt`, `!build/`).
  * Вся работа с подпроцессом идёт на `Dispatchers.IO`, с жёстким лимитом stdout и таймаутом.
  */
 class WorkspaceSearch(
