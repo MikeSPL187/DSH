@@ -121,11 +121,12 @@ class BridgeClientTest {
     fun `http 401 and 403 always map to AUTH_REQUIRED even with json error body`() = runBlocking {
         val body = """{"ok":false,"error":{"code":"unauthorized","message":"token expired"}}"""
         val client = BridgeClient("http://127.0.0.1:43121", clientWith(401 to body, 403 to body))
-        val r401 = client.manifest() as BridgeResult.Failure
+        val r401 = client.query("demo", "op") { it } as BridgeResult.Failure
         assertEquals(BridgeErrorCode.AUTH_REQUIRED, r401.code)
         assertEquals("token expired", r401.message)
         val r403 = client.manifest() as BridgeResult.Failure
         assertEquals(BridgeErrorCode.AUTH_REQUIRED, r403.code)
+        assertTrue(r403.message.contains("403"))
     }
 
     @Test

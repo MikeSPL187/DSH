@@ -131,6 +131,7 @@ class DshApplication : Application() {
         val baseUrl = com.dsh.core.protocol.HostUrls.loopbackUrl(port).toString().trimEnd('/')
         localHostPort = port
         localHostToken = token
+        boundRemoteKey = null
         defaultClient.rebind(baseUrl, okHttpClient, com.dsh.core.model.HostDescriptor.Local().id)
         // Мост и Remote API делят один адрес loopback и CookieJar сессии: сначала адрес,
         // потом обмен токена — так первый запрос моста уже идёт с сессией.
@@ -160,8 +161,8 @@ class DshApplication : Application() {
         force: Boolean = false,
     ): Result<Unit> = hostBindMutex.withLock {
         com.dsh.core.model.runSuspendCatching {
-            val key = Triple(record.id, record.baseUrl.trimEnd('/'), record.tlsFingerprint.trim().lowercase())
-            if (!force && boundRemoteKey == key && defaultClient.activeHostId == record.id && defaultClient.baseUrl == key.second) {
+            val key = Triple(record.id, record.baseUrl.trimEnd('/'), record.tlsFingerprint.orEmpty().trim().lowercase())
+            if (!force && boundRemoteKey == key && defaultClient.currentBaseUrl() == key.second) {
                 return@runSuspendCatching
             }
             val pinnedClient = com.dsh.core.protocol.HostTransportFactory

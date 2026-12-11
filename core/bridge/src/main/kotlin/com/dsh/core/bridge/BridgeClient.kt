@@ -169,7 +169,9 @@ class BridgeClient(
                     // Не-2xx тоже несёт тело ошибки JSON; разобралось — код Host, иначе ошибка транспорта.
                     val decoded = runCatching { decode(body) }.getOrNull()
                     if (response.code == 401 || response.code == 403) {
-                        val msg = (decoded as? BridgeResult.Failure)?.message?.takeIf { it.isNotBlank() }
+                        val msg = (decoded as? BridgeResult.Failure)
+                            ?.takeIf { it.code != BridgeErrorCode.PROVIDER_VERSION_MISMATCH && it.message.isNotBlank() }
+                            ?.message
                             ?: "bridge authentication required (HTTP ${response.code})"
                         return@use BridgeResult.Failure(BridgeErrorCode.AUTH_REQUIRED, msg)
                     }

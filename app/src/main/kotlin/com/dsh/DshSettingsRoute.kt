@@ -771,7 +771,7 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
             val ok = app.remoteHostRegistry.replaceToken(hostId, token)
             if (ok && d.ui.activeHostId == hostId) {
                 app.remoteHostRegistry.find(hostId)?.let { rec ->
-                    val bound = app.bindRemoteHost(rec).isSuccess
+                    val bound = app.bindRemoteHost(rec, force = true).isSuccess
                     d.runtimeUi.hostAuthFailed = !bound
                 }
             }
