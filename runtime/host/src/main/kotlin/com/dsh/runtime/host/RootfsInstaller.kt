@@ -47,6 +47,8 @@ data class RootfsManifest(
     val downloadUrl: String = "",
     val sha256: String = "",
     val archiveSizeBytes: Long = 0L,
+    /** ABI → точный размер сжатого архива в байтах. */
+    val archiveSizeBytesByAbi: Map<String, Long> = emptyMap(),
     val prootLibrary: String = "libproot.so",
     /**
      * Применены ли патчи окружения Android уже при сборке rootfs.
@@ -55,7 +57,11 @@ data class RootfsManifest(
      * в образе уже «последний DSH + патчи», приложение просто пропускает замену при запуске.
      */
     val androidPatched: Boolean = false,
-)
+) {
+    /** Точный размер архива для [abi], с откатом на общий [archiveSizeBytes]. */
+    fun archiveSizeForAbi(abi: String?): Long =
+        abi?.let { archiveSizeBytesByAbi[it] }?.takeIf { it > 0L } ?: archiveSizeBytes
+}
 
 /**
  * Конвейер установки rootfs:

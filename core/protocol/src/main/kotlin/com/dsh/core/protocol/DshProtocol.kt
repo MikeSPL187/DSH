@@ -15,13 +15,20 @@ import com.dsh.core.model.TeamTaskItem
 import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.Serializable
 
+object ProtocolErrorCode {
+    const val AUTH_REQUIRED: String = "dsh/auth/required"
+}
+
 @Serializable
 sealed interface RemoteResult<out T> {
     @Serializable
     data class Success<T>(val data: T) : RemoteResult<T>
 
     @Serializable
-    data class Failure(val code: String, val message: String) : RemoteResult<Nothing>
+    data class Failure(val code: String, val message: String) : RemoteResult<Nothing> {
+        val isAuthRequired: Boolean
+            get() = code == ProtocolErrorCode.AUTH_REQUIRED || code == "dsh/auth/expired" || code == "dsh/auth/failed"
+    }
 }
 
 /** Сырой кадр сессии (для диагностики). */

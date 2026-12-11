@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -208,6 +209,8 @@ fun DshDrawerContent(
     archivedCount: Int = 0,
     showArchived: Boolean = false,
     onToggleArchived: () -> Unit = {},
+    activeHost: DrawerHostItem? = null,
+    onHostSwitch: (() -> Unit)? = null,
     extra: @Composable ColumnScope.() -> Unit = {},
 ) {
     val c = Dsh.colors
@@ -288,6 +291,9 @@ fun DshDrawerContent(
                 Text(project, style = body(14.5.sp, 18.sp, FontWeight.Medium), color = c.t1, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Icon(DshGlyphs.Updown, null, tint = c.t3, modifier = Modifier.size(18.dp))
+        }
+        if (activeHost != null && onHostSwitch != null) {
+            HostSwitcherRow(activeHost, onHostSwitch, Modifier.rise(i++))
         }
         // `.dscroll`
         Column(Modifier.weight(1f).padding(horizontal = 0.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(1.dp)) {
@@ -525,6 +531,103 @@ fun ColumnScope.SessionSheetBody(
     Spacer(Modifier.height(10.dp))
     DshSheetList {
         DshSheetItem(DshGlyphs.Box, stringResource(if (session.archived) R.string.dw_unarchive else R.string.dw_to_archive), onArchive, first = true)
+    }
+}
+
+/** Описание хоста для переключателя «Телефон ⇄ Удалённый ПК / Облако / SSH» в меню. */
+data class DrawerHostItem(
+    val id: String,
+    val name: String,
+    val transport: com.dsh.core.model.RemoteHostTransport? = null,
+    val subtitle: String = "",
+    val online: Boolean = false,
+    val authRequired: Boolean = false,
+)
+
+private fun hostIcon(transport: com.dsh.core.model.RemoteHostTransport?) = when (transport) {
+    null -> DshGlyphs.Phone
+    com.dsh.core.model.RemoteHostTransport.GATEWAY_HTTPS -> DshGlyphs.Server
+    com.dsh.core.model.RemoteHostTransport.CLOUD -> DshGlyphs.Globe
+    com.dsh.core.model.RemoteHostTransport.SSH -> DshGlyphs.Term
+}
+
+@Composable
+private fun HostSwitcherRow(
+    host: DrawerHostItem,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val c = Dsh.colors
+    val dotColor = when {
+        host.authRequired -> c.danger
+        host.online -> c.ok
+        else -> c.t3
+    }
+    Row(
+        modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(c.s1)
+            .border(1.dp, if (host.authRequired) c.danger.copy(alpha = 0.45f) else c.line, RoundedCornerShape(16.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(11.dp),
+    ) {
+        Box(
+            Modifier.size(32.dp).clip(RoundedCornerShape(10.dp)).background(c.s2),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(hostIcon(host.transport), null, tint = c.t1, modifier = Modifier.size(17.dp))
+        }
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Box(Modifier.size(7.dp).clip(CircleShape).background(dotColor))
+                Text(
+                    if (host.authRequired) stringResource(R.string.dw_host_auth_req) else stringResource(R.string.dw_host),
+                    style = body(11.5.sp, 14.4.sp),
+                    color = if (host.authRequired) c.danger else c.t3,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Text(host.name, style = body(14.5.sp, 18.sp, FontWeight.Medium), color = c.t1, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Icon(DshGlyphs.Updown, null, tint = c.t3, modifier = Modifier.size(18.dp))
+    }
+}
+
+/** Лист переключения хоста (`Телефон ⇄ Удалённый ПК / Облако / SSH`). */
+@Composable
+fun ColumnScope.HostSwitcherSheetBody(
+    hosts: List<DrawerHostItem>,
+    selectedId: String,
+    onSelect: (DrawerHostItem) -> Unit,
+    onManageHosts: () -> Unit,
+) {
+    val c = Dsh.colors
+    DshSheetTitle(stringResource(R.string.dw_host_switch))
+    if (hosts.isNotEmpty()) DshSheetList {
+        hosts.forEachIndexed { idx, h ->
+            val sub = if (h.authRequired) {
+                listOfNotNull(stringResource(R.string.dw_host_auth_req), h.subtitle.takeIf { it.isNotBlank() }).joinToString(" · ")
+            } else {
+                h.subtitle.takeIf { it.isNotBlank() }
+            }
+            DshSheetItem(
+                icon = hostIcon(h.transport),
+                text = h.name,
+                onClick = { onSelect(h) },
+                first = idx == 0,
+                sub = sub,
+                trailing = if (h.id == selectedId) ({ Icon(DshGlyphs.Check, null, tint = c.accent, modifier = Modifier.size(20.dp)) }) else null,
+            )
+        }
+    }
+    Spacer(Modifier.height(10.dp))
+    DshSheetList {
+        DshSheetItem(DshGlyphs.Plus, stringResource(R.string.dw_host_add), onManageHosts, first = true)
     }
 }
 

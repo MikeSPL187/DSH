@@ -11,20 +11,24 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -32,6 +36,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -52,17 +57,24 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dsh.core.designsystem.Dsh
 import com.dsh.core.designsystem.DshFonts
+import com.dsh.core.designsystem.DshGlyphs
 import com.dsh.core.designsystem.DshSheetTitle
+import com.dsh.core.designsystem.DshSpinner
 import com.dsh.core.designsystem.kit.BtnKind
 import com.dsh.core.designsystem.kit.KBtn
+import com.dsh.core.model.runSuspendCatching
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -74,6 +86,9 @@ internal class FileEditor {
     var value by mutableStateOf(TextFieldValue(""))
     var problem by mutableStateOf<EditProblem?>(null)
     var saving by mutableStateOf(false)
+    var diagnostics by mutableStateOf<List<EditorDiagnostic>>(emptyList())
+    var jumpVersion by mutableIntStateOf(0)
+        private set
     val dirty: Boolean get() = doc != null && value.text != doc?.text
 
     // История: шаг — слово у курсора (пауза [STEP_MS], пробел перед точкой правки или прыжок курсора);
@@ -89,11 +104,28 @@ internal class FileEditor {
     internal val historyBytes: Long get() = undoBytes + redoBytes
     internal val undoCount: Int get() = undoStack.size
 
-    fun reset(p: String) { path = p; doc = null; value = TextFieldValue(""); problem = null; saving = false; findOpen = false; pendingFind = null; seekVersion = 0; clearHistory() }
+    fun reset(p: String) {
+        path = p; doc = null; value = TextFieldValue(""); problem = null; saving = false
+        findOpen = false; pendingFind = null; pendingJump = null; seekVersion = 0; jumpVersion = 0
+        diagnostics = emptyList(); clearHistory()
+    }
 
     /** Открыть из поиска по проекту: после загрузки — «Найти» с [query] и выделенным совпадением у [offset]. */
     fun findAt(query: String, offset: Int) { pendingFind = query to offset }
     private var pendingFind: Pair<String, Int>? = null
+    private var pendingJump: Pair<Int, Int>? = null
+
+    /** Запланировать переход к `(line, col)` сразу после загрузки файла. */
+    fun jumpToAfterLoad(line: Int, col: Int = 1) {
+        pendingJump = line to col
+    }
+
+    /** Перейти курсором и прокруткой к 1-based `(line, col)`. */
+    fun jumpTo(line: Int, col: Int = 1) {
+        val offset = offsetForLineCol(value.text, line, col)
+        value = value.copy(selection = TextRange(offset))
+        jumpVersion++
+    }
 
     private fun clearHistory() {
         undoStack.clear(); redoStack.clear()
@@ -110,6 +142,10 @@ internal class FileEditor {
                     query = q; findOpen = true
                     value = value.copy(selection = TextRange(at.coerceIn(0, it.text.length)))
                     seek(0)
+                }
+                pendingJump?.let { (ln, cl) ->
+                    pendingJump = null
+                    jumpTo(ln, cl)
                 }
             }
             .onFailure { problem = (it as? EditException)?.problem ?: EditProblem.UNREADABLE }
@@ -282,7 +318,16 @@ private val KEYS = listOf("\t", "{", "}", "(", ")", "[", "]", "<", ">", "=", ";"
  * Файл не текст или слишком большой — честное объяснение вместо поля.
  */
 @Composable
-internal fun EditView(file: File, editor: FileEditor) {
+internal fun EditView(
+    file: File,
+    editor: FileEditor,
+    relativePath: String = file.name,
+    codeIntel: FilesCodeIntel? = null,
+    onOpenDiagnostics: () -> Unit = {},
+    onOpenOutline: () -> Unit = {},
+    onGoToDefinition: (line: Int, col: Int) -> Unit = { _, _ -> },
+    definitionBusy: Boolean = false,
+) {
     val c = Dsh.colors
     LaunchedEffect(file.path) { if (editor.doc == null && editor.problem == null) withContext(Dispatchers.IO) { editor.load(file) } }
     Column(Modifier.fillMaxSize().background(c.bg).imePadding().padding(start = 16.dp, end = 16.dp, top = 4.dp)) {
@@ -314,9 +359,19 @@ internal fun EditView(file: File, editor: FileEditor) {
         var layoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
         var viewportHeightPx by remember { mutableIntStateOf(0) }
         val ext = remember(file.path) { file.extension.lowercase() }
+        val textContent = editor.value.text
+        val lineStarts = remember(textContent) { lineStartOffsetsOf(textContent) }
+        val diagnosticSpans = remember(textContent, lineStarts, editor.diagnostics) {
+            diagnosticSpansOf(textContent, lineStarts, editor.diagnostics)
+        }
+        val diagByLine = remember(editor.diagnostics) {
+            editor.diagnostics
+                .groupBy { (it.line - 1).coerceAtLeast(0) }
+                .mapValues { (_, list) -> list.minBy { it.severity.ordinal }.severity }
+        }
         val activeQuery = if (editor.findOpen) editor.query else ""
         val activeMatches = if (editor.findOpen) editor.matches else emptyList()
-        val visualLook = remember(ext, c, activeQuery, activeMatches, editor.current, syntaxCache) {
+        val visualLook = remember(ext, c, activeQuery, activeMatches, editor.current, syntaxCache, diagnosticSpans) {
             EditorLook(
                 ext = ext,
                 colors = c,
@@ -324,19 +379,34 @@ internal fun EditView(file: File, editor: FileEditor) {
                 matches = activeMatches,
                 current = editor.current,
                 syntaxCache = syntaxCache,
+                diagnostics = diagnosticSpans,
             )
         }
-        val textContent = editor.value.text
-        val lineStarts = remember(textContent) { lineStartOffsetsOf(textContent) }
         val cursorOffset = editor.value.selection.start.coerceIn(0, textContent.length)
         val activeLineIdx = remember(lineStarts, cursorOffset) { lineIndexForOffset(lineStarts, cursorOffset) }
         val col = cursorOffset - lineStarts.getOrElse(activeLineIdx) { 0 } + 1
         val line = activeLineIdx + 1
         val digits = remember(lineStarts.size) { lineStarts.size.toString().length.coerceAtLeast(2) }
-        val gutterWidth = (digits * 8 + 16).dp
+        val gutterWidth = (digits * 8 + 20).dp
         val gutterStyle = remember(c) { TextStyle(fontFamily = DshFonts.mono, fontSize = 13.5.sp, lineHeight = 21.sp) }
+        val hasWordAtCursor = remember(textContent, cursorOffset) { wordRangeAt(textContent, cursorOffset) != null }
+        val lspActiveForFile by produceState(false, codeIntel, relativePath) {
+            value = if (codeIntel == null) false
+            else withContext(Dispatchers.IO) { codeIntel.supportsDiagnostics(relativePath) }
+        }
 
         LaunchedEffect(editor.doc != null) { if (editor.doc != null) runCatching { focus.requestFocus() } }
+        LaunchedEffect(file.path, textContent, editor.doc != null, codeIntel, lspActiveForFile) {
+            if (codeIntel == null || editor.doc == null || !lspActiveForFile) {
+                editor.diagnostics = emptyList()
+                return@LaunchedEffect
+            }
+            delay(700L)
+            val result = runSuspendCatching {
+                withContext(Dispatchers.IO) { codeIntel.diagnostics(relativePath, textContent) }
+            }.getOrElse { emptyList() }
+            editor.diagnostics = result
+        }
         LaunchedEffect(editor.seekVersion, layoutResult != null) {
             if (editor.seekVersion <= 0 || !editor.findOpen) return@LaunchedEffect
             val lr = layoutResult ?: return@LaunchedEffect
@@ -345,6 +415,16 @@ internal fun EditView(file: File, editor: FileEditor) {
             val layoutLen = lr.layoutInput.text.length
             if (idx !in m.indices || layoutLen == 0) return@LaunchedEffect
             val offset = m[idx].coerceIn(0, layoutLen - 1)
+            val box = lr.getBoundingBox(offset)
+            val target = (box.top - viewportHeightPx * 0.35f).toInt().coerceIn(0, vScroll.maxValue)
+            vScroll.animateScrollTo(target)
+        }
+        LaunchedEffect(editor.jumpVersion, layoutResult != null) {
+            if (editor.jumpVersion <= 0) return@LaunchedEffect
+            val lr = layoutResult ?: return@LaunchedEffect
+            val layoutLen = lr.layoutInput.text.length
+            if (layoutLen == 0) return@LaunchedEffect
+            val offset = editor.value.selection.start.coerceIn(0, layoutLen - 1)
             val box = lr.getBoundingBox(offset)
             val target = (box.top - viewportHeightPx * 0.35f).toInt().coerceIn(0, vScroll.maxValue)
             vScroll.animateScrollTo(target)
@@ -360,7 +440,7 @@ internal fun EditView(file: File, editor: FileEditor) {
                 .onSizeChanged { viewportHeightPx = it.height },
         ) {
             Row(Modifier.fillMaxSize()) {
-                // Полоса номеров строк: рисуется только для видимой части на основе TextLayoutResult (точна при переносе строк).
+                // Полоса номеров строк и маркеров диагностик LSP (только видимые строки).
                 Box(
                     Modifier
                         .fillMaxHeight()
@@ -369,7 +449,9 @@ internal fun EditView(file: File, editor: FileEditor) {
                         .drawBehind {
                             val lr = layoutResult ?: return@drawBehind
                             val topPad = 12.dp.toPx()
-                            val rightPad = 8.dp.toPx()
+                            val rightPad = 7.dp.toPx()
+                            val dotRadius = 2.75.dp.toPx()
+                            val dotX = 5.5.dp.toPx()
                             val scrollY = vScroll.value.toFloat()
                             val maxOff = lr.layoutInput.text.length
                             for (i in lineStarts.indices) {
@@ -379,10 +461,18 @@ internal fun EditView(file: File, editor: FileEditor) {
                                 val yBottom = lr.getLineBottom(visualLine) + topPad - scrollY
                                 if (yBottom < 0f) continue
                                 if (yTop > size.height) break
+                                diagByLine[i]?.let { sev ->
+                                    val dotColor = when (sev) {
+                                        DiagnosticSeverity.ERROR -> c.danger
+                                        DiagnosticSeverity.WARNING -> c.warn
+                                        DiagnosticSeverity.INFO, DiagnosticSeverity.HINT -> c.accent
+                                    }
+                                    drawCircle(dotColor, radius = dotRadius, center = Offset(dotX, (yTop + yBottom) / 2f))
+                                }
                                 val num = (i + 1).toString()
                                 val color = if (i == activeLineIdx) c.t1 else c.t3
                                 val measured = textMeasurer.measure(num, style = gutterStyle)
-                                val x = (size.width - rightPad - measured.size.width).coerceAtLeast(2.dp.toPx())
+                                val x = (size.width - rightPad - measured.size.width).coerceAtLeast(dotX + dotRadius + 2.dp.toPx())
                                 drawText(measured, color = color, topLeft = Offset(x, yTop))
                             }
                         },
@@ -416,18 +506,41 @@ internal fun EditView(file: File, editor: FileEditor) {
                 }
             }
         }
-        Text(
-            stringResource(R.string.fe_pos, line, col), style = TextStyle(fontFamily = DshFonts.mono, fontSize = 12.sp), color = c.t3,
-            modifier = Modifier.padding(start = 4.dp, top = 6.dp),
-        )
         Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 10.dp, bottom = 14.dp),
+            Modifier.fillMaxWidth().padding(start = 4.dp, top = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                stringResource(R.string.fe_pos, line, col),
+                style = TextStyle(fontFamily = DshFonts.mono, fontSize = 12.sp),
+                color = c.t3,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (editor.diagnostics.isNotEmpty() || lspActiveForFile) {
+                DiagnosticsBadge(editor.diagnostics, onClick = onOpenDiagnostics)
+            }
+        }
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 6.dp, bottom = 14.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             val tab = stringResource(R.string.fe_tab)
-            HistoryKey(com.dsh.core.designsystem.DshGlyphs.Undo, stringResource(R.string.fe_undo), editor.canUndo) { editor.undo() }
-            HistoryKey(com.dsh.core.designsystem.DshGlyphs.Redo, stringResource(R.string.fe_redo), editor.canRedo) { editor.redo() }
-            HistoryKey(com.dsh.core.designsystem.DshGlyphs.Search, stringResource(R.string.fe_find_open), editor.doc != null) { if (editor.findOpen) editor.findOpen = false else editor.openFind() }
+            HistoryKey(DshGlyphs.Undo, stringResource(R.string.fe_undo), editor.canUndo) { editor.undo() }
+            HistoryKey(DshGlyphs.Redo, stringResource(R.string.fe_redo), editor.canRedo) { editor.redo() }
+            HistoryKey(DshGlyphs.Search, stringResource(R.string.fe_find_open), editor.doc != null) { if (editor.findOpen) editor.findOpen = false else editor.openFind() }
+            ToolChip(DshGlyphs.Tasks, stringResource(R.string.fe_outline), enabled = editor.doc != null, onClick = onOpenOutline)
+            if (codeIntel != null) {
+                ToolChip(
+                    DshGlyphs.Arrow,
+                    stringResource(R.string.fe_definition),
+                    enabled = editor.doc != null && hasWordAtCursor && !definitionBusy,
+                    busy = definitionBusy,
+                    onClick = { onGoToDefinition(line, col) },
+                )
+            }
             KEYS.forEach { k ->
                 Box(
                     Modifier.height(40.dp).widthIn(min = 40.dp).clip(RoundedCornerShape(11.dp)).background(c.s2)
@@ -514,16 +627,38 @@ internal data class EditorLook(
     val matches: List<Int>,
     val current: Int,
     val syntaxCache: SyntaxHighlightCache = SyntaxHighlightCache(),
+    val diagnostics: List<DiagnosticSpan> = emptyList(),
 ) : androidx.compose.ui.text.input.VisualTransformation {
     override fun filter(text: androidx.compose.ui.text.AnnotatedString): androidx.compose.ui.text.input.TransformedText {
         val base = syntaxCache.getOrHighlight(text, ext, colors)
-        if (query.isEmpty() || matches.isEmpty()) {
+        if ((query.isEmpty() || matches.isEmpty()) && diagnostics.isEmpty()) {
             return androidx.compose.ui.text.input.TransformedText(base, androidx.compose.ui.text.input.OffsetMapping.Identity)
         }
         val b = androidx.compose.ui.text.AnnotatedString.Builder(base)
-        matches.forEachIndexed { i, at ->
-            if (at >= 0 && at + query.length <= text.length) {
-                b.addStyle(androidx.compose.ui.text.SpanStyle(background = if (i == current) colors.accent.copy(alpha = 0.45f) else colors.accentSoft), at, at + query.length)
+        diagnostics.forEach { span ->
+            val s = span.start.coerceIn(0, text.length)
+            val e = span.end.coerceIn(s, text.length)
+            if (e > s) {
+                val bg = when (span.severity) {
+                    DiagnosticSeverity.ERROR -> colors.dangerSoft
+                    DiagnosticSeverity.WARNING -> colors.warnSoft
+                    DiagnosticSeverity.INFO, DiagnosticSeverity.HINT -> colors.accentSoft.copy(alpha = 0.45f)
+                }
+                b.addStyle(
+                    androidx.compose.ui.text.SpanStyle(
+                        background = bg,
+                        textDecoration = TextDecoration.Underline,
+                    ),
+                    s,
+                    e,
+                )
+            }
+        }
+        if (query.isNotEmpty()) {
+            matches.forEachIndexed { i, at ->
+                if (at >= 0 && at + query.length <= text.length) {
+                    b.addStyle(androidx.compose.ui.text.SpanStyle(background = if (i == current) colors.accent.copy(alpha = 0.45f) else colors.accentSoft), at, at + query.length)
+                }
             }
         }
         return androidx.compose.ui.text.input.TransformedText(b.toAnnotatedString(), androidx.compose.ui.text.input.OffsetMapping.Identity)
@@ -636,4 +771,278 @@ internal fun ColumnScope.EditConflictSheet(onReload: () -> Unit, onOverwrite: ()
         KBtn(stringResource(R.string.fe_reload), onReload, Modifier.weight(1f), kind = BtnKind.Ghost, height = 52.dp, radius = 16.dp, fontSize = 16.sp, horizontal = 10.dp)
         KBtn(stringResource(R.string.fe_overwrite), onOverwrite, Modifier.weight(1.35f), kind = BtnKind.Primary, height = 52.dp, radius = 16.dp, fontSize = 16.sp)
     }
+}
+
+/** Кликабельный бейдж диагностик LSP в строке состояния редактора (`>= 40dp` touch target). */
+@Composable
+fun DiagnosticsBadge(diagnostics: List<EditorDiagnostic>, onClick: () -> Unit) {
+    val c = Dsh.colors
+    val errors = diagnostics.count { it.severity == DiagnosticSeverity.ERROR }
+    val warnings = diagnostics.count { it.severity == DiagnosticSeverity.WARNING }
+    val bg = when {
+        errors > 0 -> c.dangerSoft
+        warnings > 0 -> c.warnSoft
+        else -> c.s2
+    }
+    val ink = when {
+        errors > 0 -> c.danger
+        warnings > 0 -> c.warn
+        else -> c.t2
+    }
+    val text = if (diagnostics.isEmpty()) {
+        stringResource(R.string.fe_diag_none)
+    } else {
+        stringResource(R.string.fe_diag_summary, errors, warnings)
+    }
+    Row(
+        Modifier
+            .heightIn(min = 40.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(bg)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = text }
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Icon(if (diagnostics.isEmpty()) DshGlyphs.Check else DshGlyphs.Alert, null, tint = ink, modifier = Modifier.size(14.dp))
+        Text(text, style = TextStyle(fontFamily = DshFonts.body, fontWeight = FontWeight.Medium, fontSize = 12.sp), color = ink, maxLines = 1)
+    }
+}
+
+@Composable
+private fun ToolChip(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    enabled: Boolean,
+    busy: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val c = Dsh.colors
+    val ink = if (enabled) c.t1 else c.t3.copy(alpha = 0.55f)
+    Row(
+        Modifier
+            .heightIn(min = 40.dp)
+            .widthIn(min = 40.dp)
+            .clip(RoundedCornerShape(11.dp))
+            .background(c.s2)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = label }
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        if (busy) DshSpinner(color = c.accent, size = 14.dp, stroke = 2.dp)
+        else Icon(icon, null, tint = ink, modifier = Modifier.size(16.dp))
+        Text(label, style = TextStyle(fontFamily = DshFonts.body, fontWeight = FontWeight.Medium, fontSize = 12.5.sp), color = ink, maxLines = 1)
+    }
+}
+
+/** Лист диагностик LSP: строка, уровень и сообщение; нажатие переводит курсор к проблеме. */
+@Composable
+fun ColumnScope.DiagnosticsSheet(
+    diagnostics: List<EditorDiagnostic>,
+    onJump: (EditorDiagnostic) -> Unit,
+) {
+    val c = Dsh.colors
+    DshSheetTitle(stringResource(R.string.fe_diag_title))
+    if (diagnostics.isEmpty()) {
+        Text(
+            stringResource(R.string.fe_diag_none),
+            style = TextStyle(fontFamily = DshFonts.body, fontSize = 14.5.sp),
+            color = c.t3,
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 14.dp),
+        )
+        return
+    }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(c.s2),
+    ) {
+        diagnostics.forEachIndexed { idx, d ->
+            if (idx > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(c.line))
+            val ink = when (d.severity) {
+                DiagnosticSeverity.ERROR -> c.danger
+                DiagnosticSeverity.WARNING -> c.warn
+                DiagnosticSeverity.INFO, DiagnosticSeverity.HINT -> c.accent
+            }
+            val sevText = stringResource(
+                when (d.severity) {
+                    DiagnosticSeverity.ERROR -> R.string.fe_diag_err
+                    DiagnosticSeverity.WARNING -> R.string.fe_diag_warn
+                    DiagnosticSeverity.INFO, DiagnosticSeverity.HINT -> R.string.fe_diag_info
+                },
+            )
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 52.dp)
+                    .clickable(role = Role.Button) { onJump(d) }
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(Modifier.padding(top = 6.dp).size(8.dp).clip(CircleShape).background(ink))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "${d.line}:${d.col}",
+                            style = TextStyle(fontFamily = DshFonts.mono, fontWeight = FontWeight.Medium, fontSize = 12.sp),
+                            color = ink,
+                        )
+                        Text(
+                            listOfNotNull(sevText, d.source.takeIf { it.isNotBlank() }).joinToString(" · "),
+                            style = TextStyle(fontFamily = DshFonts.body, fontSize = 12.sp),
+                            color = c.t3,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Text(
+                        d.message,
+                        style = TextStyle(fontFamily = DshFonts.body, fontSize = 14.sp, lineHeight = 19.sp),
+                        color = c.t1,
+                    )
+                }
+            }
+        }
+    }
+    Spacer(Modifier.height(6.dp))
+}
+
+/** Лист структуры файла (`Outline`): символы от LSP, `ctags` или regex-fallback. */
+@Composable
+fun ColumnScope.OutlineSheet(
+    symbols: List<OutlineSymbol>,
+    loading: Boolean,
+    onJump: (OutlineSymbol) -> Unit,
+) {
+    val c = Dsh.colors
+    DshSheetTitle(stringResource(R.string.fe_outline))
+    if (loading) {
+        Row(
+            Modifier.fillMaxWidth().padding(vertical = 20.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            DshSpinner(color = c.accent, size = 18.dp, stroke = 2.dp)
+            Text(stringResource(R.string.fe_outline_loading), style = TextStyle(fontFamily = DshFonts.body, fontSize = 14.5.sp), color = c.t2)
+        }
+        return
+    }
+    val flat = remember(symbols) { flattenOutline(symbols) }
+    if (flat.isEmpty()) {
+        Text(
+            stringResource(R.string.fe_outline_empty),
+            style = TextStyle(fontFamily = DshFonts.body, fontSize = 14.5.sp),
+            color = c.t3,
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 14.dp),
+        )
+        return
+    }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(c.s2),
+    ) {
+        flat.forEachIndexed { idx, (depth, sym) ->
+            if (idx > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(c.line))
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clickable(role = Role.Button) { onJump(sym) }
+                    .padding(start = (14 + depth * 12).dp, end = 14.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    sym.kind.take(4).uppercase(),
+                    style = TextStyle(fontFamily = DshFonts.mono, fontWeight = FontWeight.SemiBold, fontSize = 10.5.sp),
+                    color = c.accent,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(c.accentSoft)
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        sym.name,
+                        style = TextStyle(fontFamily = DshFonts.mono, fontWeight = FontWeight.Medium, fontSize = 13.5.sp),
+                        color = c.t1,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (sym.detail.isNotBlank()) {
+                        Text(
+                            sym.detail,
+                            style = TextStyle(fontFamily = DshFonts.body, fontSize = 12.sp),
+                            color = c.t3,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Text(
+                    ":${sym.line}",
+                    style = TextStyle(fontFamily = DshFonts.mono, fontSize = 12.sp),
+                    color = c.t3,
+                )
+            }
+        }
+    }
+    Spacer(Modifier.height(6.dp))
+}
+
+/** Лист выбора цели для «Перейти к определению», когда вариантов несколько. */
+@Composable
+fun ColumnScope.DefinitionsSheet(
+    targets: List<DefinitionTarget>,
+    onJump: (DefinitionTarget) -> Unit,
+) {
+    val c = Dsh.colors
+    DshSheetTitle(stringResource(R.string.fe_def_title))
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(c.s2),
+    ) {
+        targets.forEachIndexed { idx, target ->
+            if (idx > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(c.line))
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 52.dp)
+                    .clickable(role = Role.Button) { onJump(target) }
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        "${target.relativePath}:${target.line}:${target.col}",
+                        style = TextStyle(fontFamily = DshFonts.mono, fontWeight = FontWeight.Medium, fontSize = 13.sp),
+                        color = c.accent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (target.preview.isNotBlank()) {
+                        Text(
+                            target.preview,
+                            style = TextStyle(fontFamily = DshFonts.mono, fontSize = 12.sp),
+                            color = c.t2,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Icon(DshGlyphs.Right, null, tint = c.t3, modifier = Modifier.size(16.dp))
+            }
+        }
+    }
+    Spacer(Modifier.height(6.dp))
 }

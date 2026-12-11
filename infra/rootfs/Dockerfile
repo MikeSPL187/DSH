@@ -76,9 +76,10 @@ RUN set -eu; \
     mkdir -p "$AGENT_DIR"; \
     cp /tmp/agent/package.json /tmp/agent/package-lock.json "$AGENT_DIR/"; \
     cd "$AGENT_DIR"; \
-    npm ci --no-audit --no-fund; \
-    npm prune --omit=dev --no-audit --no-fund; \
-    node /tmp/overlay-agent.mjs install "$AGENT_DIR" /out/packs /tmp/agent-source-files.json; \
+    npm ci --ignore-scripts --no-audit --no-fund; \
+    npm prune --omit=dev --ignore-scripts --no-audit --no-fund; \
+    node /tmp/overlay-agent.mjs install "$AGENT_DIR" /out/packs /tmp/agent-source-files.json --extra-default; \
+    node "$AGENT_DIR/node_modules/@deepseek-ai/dsh-subprocess-local/scripts/ensure-spawn-helper.mjs"; \
     rm -rf /out
 # Npm reconciliation finishes before overlays: the audit covers exactly the production tree.
 RUN node /tmp/overlay-agent.mjs verify /usr/local/lib/node_modules/@deepseek-ai/dsh /tmp/agent-source-files.json
@@ -90,13 +91,16 @@ ENV DEBIAN_FRONTEND=noninteractive
 ENV PNPM_HOME=/usr/local
 ENV PATH=$PNPM_HOME/bin:$PATH
 
-# 1. Системные инструменты: Python 3, Git, сертификаты, patch.
+# 1. Системные инструменты: Python 3, Git, сертификаты, patch, ripgrep, universal-ctags, openssh-client.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     python3 \
     git \
     curl \
     ca-certificates \
     patch \
+    ripgrep \
+    universal-ctags \
+    openssh-client \
   && rm -rf /var/lib/apt/lists/* /usr/share/doc /usr/share/man /usr/share/info /usr/share/lintian
 
 # glibc creat uses a legacy syscall rejected by Android; openat is equivalent.
@@ -105,7 +109,7 @@ COPY android-compat.c /opt/dsh/sbom/android-compat.c
 RUN printf '/opt/dsh/lib/libdsh-android-compat.so\n' > /etc/ld.so.preload \
   && sha256sum /opt/dsh/lib/libdsh-android-compat.so > /opt/dsh/sbom/android-compat.sha256
 
-RUN test -s /var/lib/dpkg/status && test -z "$(dpkg --audit)" && curl --version
+RUN test -s /var/lib/dpkg/status && test -z "$(dpkg --audit)" && curl --version && rg --version && ctags --version && ssh -V
 
 # 2. Агент (с патчами и bundle) и pnpm из проверенного tarball.
 COPY --from=agent /usr/local/lib/node_modules/@deepseek-ai/dsh /usr/local/lib/node_modules/@deepseek-ai/dsh

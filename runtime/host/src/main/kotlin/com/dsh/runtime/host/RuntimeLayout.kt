@@ -57,8 +57,11 @@ data class RuntimeLayout(
      * пишет `A system error occurred`. Здесь текущие uid/gid добавляются в passwd/group
      * и привязываются через proot -b.
      */
-    /** Папка preload-патчей Node перед запуском (пока только запасной fs.link). */
+    /** Папка preload-патчей Node перед запуском (os-shim, fs.link и compile-cache flush). */
     val patchDir: File get() = File(dshHomeDir, "patches")
+
+    /** Preload-патч Node 24 для Android/PRoot: безопасные fallback для os.networkInterfaces() и os.cpus(). */
+    val osShimPatch: File get() = File(patchDir, "android-os-shim.cjs")
 
     /** Preload-патч: публикация файла на Android сохраняет источник и не заменяет существующую цель. */
     val linkFallbackPatch: File get() = File(patchDir, "fs-link-fallback.cjs")
@@ -78,6 +81,51 @@ data class RuntimeLayout(
      */
     fun ensureNodePatches() {
         patchDir.mkdirs()
+        val osShimSource = """
+            |'use strict'
+            |// dsh-android-os-shim-v1: guard os.networkInterfaces() and os.cpus() under Android/PRoot.
+            |const os = require('node:os')
+            |const origNetworkInterfaces = os.networkInterfaces
+            |const origCpus = os.cpus
+            |const fallbackInterfaces = () => ({
+            |  lo: [{
+            |    address: '127.0.0.1',
+            |    netmask: '255.0.0.0',
+            |    family: 'IPv4',
+            |    mac: '00:00:00:00:00:00',
+            |    internal: true,
+            |    cidr: '127.0.0.1/8',
+            |  }],
+            |})
+            |const fallbackCpus = () => {
+            |  const n = Math.max(1, Number(process.env.DSH_CPU_COUNT) || 4)
+            |  const list = []
+            |  for (let i = 0; i < n; i++) {
+            |    list.push({ model: 'ARMv8', speed: 2000, times: { user: 0, nice: 0, sys: 0, idle: 0, irq: 0 } })
+            |  }
+            |  return list
+            |}
+            |os.networkInterfaces = function () {
+            |  try {
+            |    const res = origNetworkInterfaces.call(os)
+            |    if (res && typeof res === 'object' && Object.keys(res).length > 0) return res
+            |  } catch {}
+            |  return fallbackInterfaces()
+            |}
+            |os.cpus = function () {
+            |  try {
+            |    const res = origCpus.call(os)
+            |    if (Array.isArray(res) && res.length > 0) return res
+            |  } catch {}
+            |  return fallbackCpus()
+            |}
+            |require('node:module').syncBuiltinESMExports()
+            |""".trimMargin()
+        if (!osShimPatch.isFile || osShimPatch.readText() != osShimSource) {
+            osShimPatch.writeText(osShimSource)
+        }
+        runCatching { osShimPatch.setReadable(true, false) }
+
         val source = """
             |'use strict'
             |// dsh-file-publish-copy-excl-v2: do not enter PRoot link2symlink for Node publication.

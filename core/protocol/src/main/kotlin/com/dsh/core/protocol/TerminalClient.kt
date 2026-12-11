@@ -44,9 +44,11 @@ internal class TerminalClient(private val conn: HostConnection) : TerminalApi {
                 })
             })
         }.toString()
+        val createUrl = HostUrls.apiUrl(baseUrl, "terminal", "create")
+            ?: return@withContext RemoteResult.Failure("dsh/terminal-create", "Invalid baseUrl")
         val buildCreateRequest = {
             Request.Builder()
-                .url("$baseUrl/api/terminal/create")
+                .url(createUrl)
                 .post(createPayload.toRequestBody(mediaTypeJson))
                 .build()
         }
@@ -54,6 +56,8 @@ internal class TerminalClient(private val conn: HostConnection) : TerminalApi {
             conn.executeWithAuth(buildCreateRequest, retryOnAuth = true).use { response ->
                 val body = response.body?.string().orEmpty()
                 when {
+                    !response.isSuccessful && conn.isAuthFailureCode(response.code) ->
+                        conn.authFailure(response.code, conn.extractRpcError(body))
                     !response.isSuccessful -> RemoteResult.Failure(
                         "dsh/terminal-create",
                         conn.extractRpcError(body) ?: "HTTP ${response.code}",
@@ -192,9 +196,11 @@ internal class TerminalClient(private val conn: HostConnection) : TerminalApi {
                 })
             })
         }.toString()
+        val closeUrl = HostUrls.apiUrl(baseUrl, "terminal", "close")
+            ?: return@withContext RemoteResult.Success(false)
         val buildRequest = {
             Request.Builder()
-                .url("$baseUrl/api/terminal/close")
+                .url(closeUrl)
                 .post(payload.toRequestBody(mediaTypeJson))
                 .build()
         }

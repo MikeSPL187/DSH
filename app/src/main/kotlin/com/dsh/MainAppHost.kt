@@ -153,10 +153,50 @@ fun MainAppHost(
             }
         }
     }
-    val availableHosts = remember {
-        mutableStateListOf<com.dsh.core.model.HostDescriptor>(
-            com.dsh.core.model.HostDescriptor.Local()
+    val application = remember(context) { context.applicationContext as DshApplication }
+    val status by runner.statusFlow.collectAsState()
+    val hostRegistryState by application.remoteHostRegistry.state.collectAsState()
+    LaunchedEffect(Unit) {
+        val loaded = application.remoteHostRegistry.load()
+        ui.activeHostId = loaded.activeHostId
+    }
+    val availableHosts = remember(hostRegistryState) {
+        listOf<com.dsh.core.model.HostDescriptor>(com.dsh.core.model.HostDescriptor.Local()) +
+            hostRegistryState.hosts.map { rec ->
+                com.dsh.core.model.HostDescriptor.Remote(
+                    id = rec.id,
+                    name = rec.name,
+                    baseUrl = rec.baseUrl.ifBlank { "ssh://${rec.sshHost}" },
+                    deviceToken = "",
+                    tlsFingerprint = rec.tlsFingerprint,
+                )
+            }
+    }
+    val drawerHosts = remember(hostRegistryState, status.phase, ui.activeHostId, runtimeUi.hostAuthFailed) {
+        val localId = com.dsh.core.model.HostDescriptor.Local().id
+        val localItem = com.dsh.feature.sessions.DrawerHostItem(
+            id = localId,
+            name = context.getString(com.dsh.feature.sessions.R.string.dw_host_phone),
+            transport = null,
+            subtitle = context.getString(com.dsh.feature.sessions.R.string.dw_host_phone_sub),
+            online = status.phase == RuntimePhase.RUNNING,
+            authRequired = ui.activeHostId == localId && runtimeUi.hostAuthFailed,
         )
+        val remoteItems = hostRegistryState.hosts.map { rec ->
+            val active = rec.id == ui.activeHostId
+            com.dsh.feature.sessions.DrawerHostItem(
+                id = rec.id,
+                name = rec.name,
+                transport = rec.transport,
+                subtitle = when (rec.transport) {
+                    com.dsh.core.model.RemoteHostTransport.SSH -> "SSH · ${rec.sshHost}"
+                    else -> rec.baseUrl.removePrefix("https://")
+                },
+                online = active && !runtimeUi.hostAuthFailed,
+                authRequired = active && runtimeUi.hostAuthFailed,
+            )
+        }
+        listOf(localItem) + remoteItems
     }
     // Вклады плагинов в слоты и нативные страницы используют один pluginRpc: он передаётся
     // в NativeHost, и NativeSlotHost превращает базовый host в PluginRpcHost.
@@ -458,8 +498,6 @@ fun MainAppHost(
     }
     ToolPolicyEffect(dshRepository)
     val nativePlugins = rememberNativePlugins(runtimeUi, layout, appPluginInstaller, nativePluginRescanFlow, scope)
-
-    val status by runner.statusFlow.collectAsState()
 
     // Инструменты workflow в профиле телефона по умолчанию выключены: включаем через API, как на компьютере.
     LaunchedEffect(ui.activeHostId, status.phase) {
@@ -890,6 +928,18 @@ fun MainAppHost(
     val filesGit = remember(activeWorkspace, runtimeUi.activeWorkspaceName, activeWorkspaceFolderPath) {
         WorkspaceFilesGit(com.dsh.runtime.host.WorkspaceGit(layout, activeWorkspace), runtimeUi.activeWorkspaceName, java.io.File(activeWorkspaceFolderPath))
     }
+    val filesSearch = remember(activeWorkspace, runtimeUi.activeWorkspaceName) {
+        WorkspaceFilesSearch(com.dsh.runtime.host.WorkspaceSearch(layout, activeWorkspace), runtimeUi.activeWorkspaceName)
+    }
+    val workspaceCodeIntel = remember(activeWorkspace, runtimeUi.activeWorkspaceName) {
+        com.dsh.runtime.host.WorkspaceCodeIntel(layout, activeWorkspace, runtimeUi.activeWorkspaceName)
+    }
+    androidx.compose.runtime.DisposableEffect(workspaceCodeIntel) {
+        onDispose { workspaceCodeIntel.close() }
+    }
+    val filesCodeIntel = remember(workspaceCodeIntel) {
+        WorkspaceFilesCodeIntel(workspaceCodeIntel)
+    }
     val filesGitHub = remember {
         object : com.dsh.feature.files.FilesGitHub {
             override fun signedIn() = GitHubAccount.login(context) != null
@@ -939,6 +989,8 @@ fun MainAppHost(
                 if (!shareWorkspaceFile(context, f)) android.widget.Toast.makeText(context, context.getString(R.string.share_failed), android.widget.Toast.LENGTH_LONG).show()
             },
             onDownload = downloadWorkspaceFile,
+            search = filesSearch,
+            codeIntel = filesCodeIntel,
             onImport = { dir ->
                 ui.filesDir = dir
                 filesImportLauncher.launch(arrayOf("*/*"))
@@ -1056,6 +1108,21 @@ fun MainAppHost(
                     pluginsAwaitingTrust = nativePlugins.pendingApprovals.size,
                     userName = accountState.profile?.name,
                     updateVersion = updateInfo?.tag?.takeIf { com.dsh.feature.settings.UpdateCenter.hasUpdate(context) },
+                    hosts = drawerHosts,
+                    onSwitchHost = { targetHostId ->
+                        scope.launch {
+                            ui.activeHostId = targetHostId
+                            ui.selectedSessionId = null
+                            val res = application.switchToHost(targetHostId, activeWorkspace.absolutePath)
+                            if (res.isFailure) {
+                                runtimeUi.hostAuthFailed = true
+                            }
+                        }
+                    },
+                    onManageHosts = {
+                        ui.settingsInitialSection = com.dsh.feature.settings.ui.StPage.HostAdd
+                        ui.activePage = ActivePage.SETTINGS
+                    },
                 )
             },
         ) {

@@ -1,6 +1,7 @@
 package com.dsh.feature.files
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -271,6 +272,25 @@ class GrepTextTest {
         val capped = searchText(root, walkFiles(root), "room", maxLines = 1)
         assertTrue(capped.capped)
         assertEquals(1, capped.lines)
+
+        File(root, "sub/d.ts").writeText("const room = 2\n")
+        val onlyKt = searchText(root, walkFiles(root), "room", glob = "*.kt")
+        assertEquals(listOf("a.kt"), onlyKt.files.map { it.path })
+        val excludeSub = searchText(root, walkFiles(root), "room", glob = "!sub/**")
+        assertEquals(listOf("a.kt"), excludeSub.files.map { it.path })
+    }
+
+    @Test
+    fun `globMatches supports wildcards, double star, multiple patterns and negation`() {
+        assertTrue(globMatches("src/main/App.kt", ""))
+        assertTrue(globMatches("src/main/App.kt", "*.kt"))
+        assertFalse(globMatches("src/main/App.java", "*.kt"))
+        assertTrue(globMatches("src/main/App.kt", "*.kt, *.kts"))
+        assertTrue(globMatches("src/main/App.kt", "src/**/*.kt"))
+        assertFalse(globMatches("src/test/AppTest.kt", "*.kt, !**/test/**"))
+        assertTrue(globMatches("src/main/App.kt", "*.kt, !**/test/**"))
+        assertTrue(globMatches("a/b1.txt", "a/b?.txt"))
+        assertFalse(globMatches("a/b12.txt", "a/b?.txt"))
     }
 }
 

@@ -41,15 +41,18 @@ internal class TeamClient(private val conn: HostConnection) : TeamApi {
                 put("args", buildJsonObject { put("request", buildJsonObject { put("sessionId", sessionId) }) })
             })
         }.toString()
+        val url = HostUrls.apiUrl(baseUrl, "session", "projections")
+            ?: return@withContext RemoteResult.Failure("dsh/team/unavailable", "Invalid baseUrl")
         val buildRequest = {
             Request.Builder()
-                .url("$baseUrl/api/session/projections")
+                .url(url)
                 .post(payload.toRequestBody(mediaTypeJson))
                 .build()
         }
         runSuspendCatching {
             conn.executeWithAuth(buildRequest, retryOnAuth = true).use { response ->
                 if (!response.isSuccessful) {
+                    if (conn.isAuthFailureCode(response.code)) return@use conn.authFailure(response.code)
                     return@use RemoteResult.Failure(
                         "dsh/team/unavailable",
                         "session projections failed: ${response.code}",
@@ -117,15 +120,18 @@ internal class TeamClient(private val conn: HostConnection) : TeamApi {
                 put("args", buildJsonObject {})
             })
         }.toString()
+        val url = HostUrls.apiUrl(baseUrl, "schedule", "catalog")
+            ?: return@withContext RemoteResult.Failure("dsh/schedule/unavailable", "Invalid baseUrl")
         val buildRequest = {
             Request.Builder()
-                .url("$baseUrl/api/schedule/catalog")
+                .url(url)
                 .post(payload.toRequestBody(mediaTypeJson))
                 .build()
         }
         runSuspendCatching {
             conn.executeWithAuth(buildRequest, retryOnAuth = true).use { response ->
                 if (!response.isSuccessful) {
+                    if (conn.isAuthFailureCode(response.code)) return@use conn.authFailure(response.code)
                     return@use RemoteResult.Failure("dsh/schedule/unavailable", "schedule/catalog: HTTP ${response.code}")
                 }
                 val bodyStr = response.body?.string().orEmpty()
@@ -170,15 +176,18 @@ internal class TeamClient(private val conn: HostConnection) : TeamApi {
                 put("args", buildJsonObject {})
             })
         }.toString()
+        val url = HostUrls.apiUrl(baseUrl, "team", "listTasks")
+            ?: return@withContext RemoteResult.Failure("dsh/team/tasks-unavailable", "Invalid baseUrl")
         val buildRequest = {
             Request.Builder()
-                .url("$baseUrl/api/team/listTasks")
+                .url(url)
                 .post(payload.toRequestBody(mediaTypeJson))
                 .build()
         }
         runSuspendCatching {
             conn.executeWithAuth(buildRequest, retryOnAuth = true).use { response ->
                 if (!response.isSuccessful) {
+                    if (conn.isAuthFailureCode(response.code)) return@use conn.authFailure(response.code)
                     return@use RemoteResult.Failure("dsh/team/tasks-unavailable", "team/listTasks: HTTP ${response.code}")
                 }
                 val body = response.body?.string().orEmpty()

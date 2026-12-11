@@ -784,6 +784,14 @@ class DefaultHostRuntimeManager(
             )
         }
         val mcpConfiguration = McpServers(layout).applyToProfile()
+        val lspConfiguration = if (
+            pluginPackageInstalled("@deepseek-ai/dsh-lsp") &&
+            pluginPackageInstalled("@deepseek-ai/dsh-lsp-stdio")
+        ) {
+            LspServers(layout).applyToProfile()
+        } else {
+            LspServers(layout).clearFromProfile()
+        }
         applyInstalledPluginRows()
         // Bridge-плагин — из rootfs или установкой с GitHub; кода в APK больше нет.
         runCatching {
@@ -1001,6 +1009,7 @@ class DefaultHostRuntimeManager(
         // Напечатан Web URL — сервис уже слушает; дополнительные проверки HTTP/WS под Android
         // может сорвать сетевая политика, поэтому сразу переходим в RUNNING.
         McpServers(layout).markApplied(mcpConfiguration)
+        LspServers(layout).markApplied(lspConfiguration)
         runner.markReady()
         Result.success(runner.statusFlow.value)
         }

@@ -1,12 +1,17 @@
 """Check workflow launcher arguments without booting or downloading an AVD."""
+import importlib.util
 import os
 import subprocess
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 LAUNCHER = ROOT / '.github/scripts/run-device-qa.sh'
+_SPEC = importlib.util.spec_from_file_location('android_device', ROOT / 'infra/qa/android-device.py')
+ANDROID_DEVICE = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(ANDROID_DEVICE)
 
 
 class DeviceProfileTest(unittest.TestCase):
@@ -69,6 +74,56 @@ class DeviceProfileTest(unittest.TestCase):
             result, argv = self.launch(api, profile)
             self.assertEqual(2, result.returncode)
             self.assertIsNone(argv)
+
+    def test_click_scroll_nudges_edge_to_edge_bottom_item_into_viewport(self):
+        class FakeDevice(ANDROID_DEVICE.Device):
+            def __init__(self, dumps):
+                self._dumps = iter(dumps)
+                self.actions = []
+
+            def dump(self):
+                return list(ET.fromstring(next(self._dumps)).iter('node'))
+
+            def adb(self, *args, **kwargs):
+                self.actions.append(args)
+                return b''
+
+        dev = FakeDevice([
+            '<hierarchy><node bounds="[0,0][720,1440]">'
+            '<node text="Plugins" clickable="true" bounds="[34,1385][686,1440]" />'
+            '</node></hierarchy>',
+            '<hierarchy><node bounds="[0,0][720,1440]">'
+            '<node text="Plugins" clickable="true" bounds="[34,853][686,957]" />'
+            '</node></hierarchy>',
+        ])
+        dev.click('Plugins', scroll=True)
+        self.assertEqual(2, len(dev.actions))
+        self.assertEqual('swipe', dev.actions[0][2])
+        self.assertEqual(('shell', 'input', 'tap', '360', '905'), dev.actions[1])
+
+    def test_click_scroll_taps_if_bottom_item_does_not_move_after_nudge(self):
+        class FakeDevice(ANDROID_DEVICE.Device):
+            def __init__(self, dumps):
+                self._dumps = iter(dumps)
+                self.actions = []
+
+            def dump(self):
+                return list(ET.fromstring(next(self._dumps)).iter('node'))
+
+            def adb(self, *args, **kwargs):
+                self.actions.append(args)
+                return b''
+
+        same_xml = (
+            '<hierarchy><node bounds="[0,0][720,1440]">'
+            '<node text="Add" clickable="true" bounds="[34,1340][686,1420]" />'
+            '</node></hierarchy>'
+        )
+        dev = FakeDevice([same_xml, same_xml])
+        dev.click('Add', scroll=True)
+        self.assertEqual(2, len(dev.actions))
+        self.assertEqual('swipe', dev.actions[0][2])
+        self.assertEqual(('shell', 'input', 'tap', '360', '1380'), dev.actions[1])
 
 
 if __name__ == '__main__':

@@ -99,8 +99,11 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
     var tick by remember { mutableIntStateOf(0) }
     var currentPage by remember { mutableStateOf(initialPage ?: StPage.Root) }
 
-    val exportController = (context.applicationContext as DshApplication).backupExport
+    val app = context.applicationContext as DshApplication
+    val exportController = app.backupExport
     val exportState by exportController.state.collectAsState()
+    val hostRegistryState by app.remoteHostRegistry.state.collectAsState()
+    LaunchedEffect(Unit) { app.remoteHostRegistry.load() }
     val exportLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     val exportLifecycleState by exportLifecycle.currentStateFlow.collectAsState()
     LaunchedEffect(exportState, exportLifecycleState) {
@@ -171,6 +174,28 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
     }
     val mcpRestartNeeded by androidx.compose.runtime.produceState(false, mcpTick, status?.phase, status?.pid) {
         value = withContext(Dispatchers.IO) { mcpServers.restartNeeded() }
+    }
+    val lspServers = remember { com.dsh.runtime.host.LspServers(d.layout) }
+    var lspTick by remember { mutableIntStateOf(0) }
+    val lspUi by androidx.compose.runtime.produceState(com.dsh.feature.settings.ui.LspUi(), lspTick, status?.phase, status?.pid) {
+        value = withContext(Dispatchers.IO) {
+            val rows = lspServers.list().map { s ->
+                com.dsh.feature.settings.ui.LspRow(
+                    id = s.id,
+                    name = s.name,
+                    command = s.command,
+                    args = s.args,
+                    extensions = s.extensions,
+                    enabled = s.enabled,
+                    installed = lspServers.isCommandInstalled(s.command),
+                    builtin = s.builtin,
+                )
+            }
+            com.dsh.feature.settings.ui.LspUi(
+                servers = rows,
+                restartNeeded = lspServers.restartNeeded(),
+            )
+        }
     }
     val pluginRows by d.repository.plugins.pluginRowsFlow.collectAsState()
     val hostUp = status?.phase == RuntimePhase.RUNNING
@@ -370,6 +395,7 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
         webSearch = webSearch,
         mcp = mcpUi(mcpList, pluginRows, hostUp = status?.phase == RuntimePhase.RUNNING,
             restartNeeded = mcpRestartNeeded, settled = mcpChecksCompleted),
+        lsp = lspUi,
         memory = com.dsh.feature.settings.ui.MemoryUi(
             on = memory.on, auto = memory.auto, projectName = memProject?.let { java.io.File(it).name },
             rows = memory.facts.map {
@@ -409,9 +435,30 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
         hostCpu = cpu,
         sleepMinutes = settings.idleStopMinutes,
         keepBg = settings.keepAliveOnTask,
-        remotes = d.remotes.filterIsInstance<HostDescriptor.Remote>().map { r ->
-            RemoteHostRow(r.id, r.name, r.tlsFingerprint?.let(::shortFingerprint) ?: r.baseUrl.removePrefix("https://"), online = r.id == hostId)
+        activeHostId = hostId,
+        remotes = hostRegistryState.hosts.map { rec ->
+            val active = rec.id == hostId
+            val fpText = rec.tlsFingerprint?.let(::shortFingerprint)
+                ?: rec.baseUrl.removePrefix("https://").ifBlank { rec.sshHost }
+            RemoteHostRow(
+                id = rec.id,
+                name = rec.name,
+                fingerprint = fpText,
+                online = active && !d.runtimeUi.hostAuthFailed,
+                transport = rec.transport,
+                active = active,
+                authRequired = active && d.runtimeUi.hostAuthFailed,
+                tokenLast4 = app.remoteHostRegistry.tokenLast4(rec.id),
+                subtitle = when (rec.transport) {
+                    com.dsh.core.model.RemoteHostTransport.SSH -> "SSH · ${rec.sshHost} · ${rec.sshWorkspace}"
+                    com.dsh.core.model.RemoteHostTransport.CLOUD -> "Cloud · $fpText"
+                    com.dsh.core.model.RemoteHostTransport.GATEWAY_HTTPS -> "HTTPS · $fpText"
+                },
+                sshHost = rec.sshHost,
+                sshWorkspace = rec.sshWorkspace,
+            )
         },
+        remoteHostsSupported = true,
         rootfsUpdated = rootfsUpdated,
         storage = storage,
         biometricAvailable = BiometricLock.isAvailable,
@@ -618,6 +665,44 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
             return ok
         }
 
+        override suspend fun lspSetEnabled(id: String, enabled: Boolean): Boolean {
+            val ok = withContext(Dispatchers.IO) { runSuspendCatching { lspServers.setEnabled(id, enabled) }.getOrDefault(false) }
+            lspTick++
+            return ok
+        }
+
+        override suspend fun lspAdd(
+            id: String,
+            name: String,
+            command: String,
+            args: List<String>,
+            extensionToLanguage: Map<String, String>,
+        ): Boolean {
+            val ok = withContext(Dispatchers.IO) {
+                runSuspendCatching {
+                    lspServers.put(
+                        com.dsh.runtime.host.LspServers.Server(
+                            id = id,
+                            name = name,
+                            command = command,
+                            args = args,
+                            extensionToLanguage = extensionToLanguage,
+                            enabled = true,
+                            builtin = false,
+                        ),
+                    )
+                }.isSuccess
+            }
+            lspTick++
+            return ok
+        }
+
+        override suspend fun lspRemove(id: String): Boolean {
+            val ok = withContext(Dispatchers.IO) { runSuspendCatching { lspServers.remove(id) }.getOrDefault(false) }
+            lspTick++
+            return ok
+        }
+
         override suspend fun restartHost(): Boolean {
             val restart = com.dsh.runtime.host.HostRuntimeHolder.restartHost
             val ok = if (restart != null) restart().isSuccess else {
@@ -634,6 +719,76 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
 
         override fun setSleep(minutes: Int) { saveSettings { it.copy(idleStopMinutes = minutes) } }
         override fun setKeepBg(on: Boolean) { saveSettings { it.copy(keepAliveOnTask = on) } }
+
+        override suspend fun selectHost(hostId: String): String? {
+            d.ui.activeHostId = hostId
+            d.ui.selectedSessionId = null
+            val res = app.switchToHost(hostId, d.workspace.absolutePath)
+            d.runtimeUi.hostAuthFailed = res.isFailure
+            return res.exceptionOrNull()?.message
+        }
+
+        override suspend fun addGatewayHost(
+            name: String,
+            baseUrl: String,
+            tlsFingerprint: String,
+            token: String,
+            transport: com.dsh.core.model.RemoteHostTransport,
+        ): String? {
+            val rec = com.dsh.core.model.RemoteHostRecord(
+                id = "",
+                name = name,
+                transport = transport,
+                baseUrl = baseUrl,
+                tlsFingerprint = tlsFingerprint,
+            )
+            return app.remoteHostRegistry.addGateway(rec, token).exceptionOrNull()?.message
+        }
+
+        override suspend fun pairRemoteQr(
+            qrJson: String,
+            transport: com.dsh.core.model.RemoteHostTransport,
+        ): String? {
+            val pairing = com.dsh.feature.hosts.RemotePairingManager(app.okHttpClient)
+            val payload = pairing.parseQrCodePayload(qrJson).getOrElse { return it.message ?: "Invalid QR payload" }
+            val paired = pairing.executePairing(payload, android.os.Build.MODEL ?: "Android").getOrElse {
+                return it.message ?: "Pairing failed"
+            }
+            val rec = com.dsh.core.model.RemoteHostRecord(
+                id = paired.id,
+                name = paired.name,
+                transport = transport,
+                baseUrl = paired.baseUrl,
+                tlsFingerprint = paired.tlsFingerprint,
+            )
+            return app.remoteHostRegistry.addGateway(rec, paired.deviceToken).exceptionOrNull()?.message
+        }
+
+        override suspend fun addSshHost(record: com.dsh.core.model.RemoteHostRecord): String? =
+            app.remoteHostRegistry.addSsh(record).exceptionOrNull()?.message
+
+        override suspend fun replaceHostToken(hostId: String, token: String): Boolean {
+            val ok = app.remoteHostRegistry.replaceToken(hostId, token)
+            if (ok && d.ui.activeHostId == hostId) {
+                app.remoteHostRegistry.find(hostId)?.let { rec ->
+                    val bound = app.bindRemoteHost(rec, force = true).isSuccess
+                    d.runtimeUi.hostAuthFailed = !bound
+                }
+            }
+            return ok
+        }
+
+        override suspend fun removeHost(hostId: String) {
+            val wasActive = d.ui.activeHostId == hostId
+            app.remoteHostRegistry.remove(hostId)
+            if (wasActive) {
+                val localId = HostDescriptor.Local().id
+                d.ui.activeHostId = localId
+                d.ui.selectedSessionId = null
+                app.switchToHost(localId, d.workspace.absolutePath)
+            }
+        }
+
         override fun openTerminal() { d.onOpenTerminal() }
 
         override fun shareHostLog() {

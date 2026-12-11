@@ -47,10 +47,16 @@ sealed interface ConnectionState {
     data class Closed(val hostId: String, val generation: Long) : ConnectionState
 }
 
+val ConnectionState.isAuthRequired: Boolean
+    get() = this is ConnectionState.FatalAuth
+
 class ConnectionStateMachine {
     private var currentGeneration: Long = 0L
     private val _state = MutableStateFlow<ConnectionState>(ConnectionState.Idle)
     val state: StateFlow<ConnectionState> = _state.asStateFlow()
+
+    @Synchronized
+    fun currentGeneration(): Long = currentGeneration
 
     @Synchronized
     fun nextGeneration(): Long {

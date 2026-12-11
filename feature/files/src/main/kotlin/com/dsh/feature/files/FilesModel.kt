@@ -489,6 +489,74 @@ data class FileHits(val path: String, val hits: List<TextHit>, val total: Int)
 /** Итог поиска: файлы с совпадениями, всего строк и упёрся ли поиск в предел [GREP_MAX_LINES]. */
 data class TextSearch(val files: List<FileHits>, val lines: Int, val capped: Boolean)
 
+/**
+ * Быстрый поиск по проекту (например, системный `rg` в PRoot с поддержкой `.gitignore` и glob-фильтров).
+ * Если [available] возвращает `false` или [search] вернул `null`, UI падает на локальный [searchText].
+ */
+interface FilesSearch {
+    fun available(): Boolean
+    suspend fun search(query: String, glob: String = "", maxLines: Int = GREP_MAX_LINES): TextSearch?
+}
+
+/**
+ * Проверить, подходит ли относительный путь [relativePath] (через `/`) под список glob-масок [globSpec].
+ * Маски разделяются запятой или пробелом; префикс `!` исключает совпадение; поддерживаются `**`, `*`, `?`.
+ * Маска без `/` (например `*.kt`) проверяется и против имени файла, и против всего пути.
+ */
+fun globMatches(relativePath: String, globSpec: String): Boolean {
+    val tokens = globSpec.split(',', ' ', '\t', '\n')
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+    if (tokens.isEmpty()) return true
+    val norm = relativePath.replace('\\', '/').trimStart('/')
+    val base = norm.substringAfterLast('/')
+    val includes = mutableListOf<String>()
+    val excludes = mutableListOf<String>()
+    for (token in tokens) {
+        if (token.startsWith('!') && token.length > 1) excludes += token.substring(1)
+        else if (token != "!") includes += token
+    }
+    if (includes.isNotEmpty() && includes.none { matchSingleGlob(norm, base, it) }) return false
+    if (excludes.any { matchSingleGlob(norm, base, it) }) return false
+    return true
+}
+
+private fun matchSingleGlob(normPath: String, baseName: String, rawPattern: String): Boolean {
+    val pattern = rawPattern.replace('\\', '/').trimStart('/')
+    val regex = globToRegex(pattern)
+    return if ('/' !in pattern) regex.matches(baseName) || regex.matches(normPath)
+    else regex.matches(normPath)
+}
+
+private fun globToRegex(glob: String): Regex {
+    val sb = StringBuilder("^")
+    var i = 0
+    while (i < glob.length) {
+        when (val ch = glob[i]) {
+            '*' -> {
+                if (i + 1 < glob.length && glob[i + 1] == '*') {
+                    val hasSlash = i + 2 < glob.length && glob[i + 2] == '/'
+                    if (hasSlash) {
+                        sb.append("(?:.*/)?")
+                        i += 3
+                    } else {
+                        sb.append(".*")
+                        i += 2
+                    }
+                } else {
+                    sb.append("[^/]*")
+                    i++
+                }
+            }
+            '?' -> { sb.append("[^/]"); i++ }
+            '.', '+', '(', ')', '|', '^', '$', '{', '}', '[', ']', '\\' -> { sb.append('\\').append(ch); i++ }
+            else -> { sb.append(ch); i++ }
+        }
+    }
+    sb.append('$')
+    return Regex(sb.toString(), RegexOption.IGNORE_CASE)
+}
+
 /** Сколько знаков строки оставить перед совпадением. */
 const val GREP_LEAD = 18
 /** Сколько строк файла показать до «Ещё N в этом файле» (+1 — чтобы знать, куда ведёт «Ещё»). */
@@ -536,18 +604,27 @@ internal fun grepText(text: String, query: String, keep: Int = GREP_KEEP, limit:
  * Найти [query] в тексте файлов [files] проекта [root]: только то, что откроется в правке (строгий UTF-8 до
  * [MAX_EDIT_BYTES]), не больше [maxLines] строк. [active] = false — поиск устарел (запрос сменился), бросаем.
  */
-internal fun searchText(root: File, files: List<File>, query: String, maxLines: Int = GREP_MAX_LINES, active: () -> Boolean = { true }): TextSearch {
+internal fun searchText(
+    root: File,
+    files: List<File>,
+    query: String,
+    maxLines: Int = GREP_MAX_LINES,
+    glob: String = "",
+    active: () -> Boolean = { true },
+): TextSearch {
     val out = ArrayList<FileHits>()
     var lines = 0
     for (f in files) {
         if (!active() || lines >= maxLines) break
+        val rel = relPath(root, f)
+        if (glob.isNotBlank() && !globMatches(rel, glob)) continue
         if (f.length() > MAX_EDIT_BYTES || f.length() < query.length) continue
         val raw = runCatching { f.readBytes() }.getOrNull()?.let(::strictText) ?: continue
         val text = if ('\r' in raw) raw.replace("\r\n", "\n") else raw
         val (hits, total) = grepText(text, query, limit = maxLines - lines)
         if (total == 0) continue
         lines += total
-        out += FileHits(relPath(root, f), hits, total)
+        out += FileHits(rel, hits, total)
     }
     return TextSearch(out.sortedBy { it.path.lowercase() }, lines, lines >= maxLines)
 }

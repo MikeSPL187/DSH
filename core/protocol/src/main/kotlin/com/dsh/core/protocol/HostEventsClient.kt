@@ -201,9 +201,10 @@ internal class HostEventsClient(private val conn: HostConnection) : HostEventsAp
                 })
             })
         }.toString()
+        val url = HostUrls.apiUrl(baseUrl, "\$events", "result") ?: return false
         val buildRequest = {
             Request.Builder()
-                .url("$baseUrl/api/\$events/result")
+                .url(url)
                 .post(payload.toRequestBody(mediaTypeJson))
                 .build()
         }

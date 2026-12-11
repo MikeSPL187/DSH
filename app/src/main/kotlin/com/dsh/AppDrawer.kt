@@ -12,6 +12,7 @@ import com.dsh.core.data.DshRepository
 import com.dsh.core.data.HostWorkspaceInfo
 import com.dsh.core.model.SessionInfo
 import com.dsh.feature.sessions.DshDrawerState
+import com.dsh.feature.sessions.HostSwitcherSheetBody
 import com.dsh.feature.sessions.ProjectSheetBody
 import com.dsh.feature.sessions.SessionSheetBody
 import com.dsh.feature.sessions.WorkspaceFolder
@@ -50,6 +51,9 @@ internal fun AppDrawer(
     pluginsAwaitingTrust: Int,
     userName: String?,
     updateVersion: String?,
+    hosts: List<com.dsh.feature.sessions.DrawerHostItem> = emptyList(),
+    onSwitchHost: (String) -> Unit = {},
+    onManageHosts: () -> Unit = {},
 ) {
     val context = LocalContext.current
 
@@ -197,6 +201,25 @@ internal fun AppDrawer(
         archivedCount = currentFolder?.sessions.orEmpty().count { it.archived },
         showArchived = state.showArchived,
         onToggleArchived = { state.showArchived = !state.showArchived },
+        activeHost = hosts.firstOrNull { it.id == ui.activeHostId } ?: hosts.firstOrNull(),
+        onHostSwitch = if (hosts.isNotEmpty()) ({
+            state.sheet = {
+                HostSwitcherSheetBody(
+                    hosts = hosts,
+                    selectedId = ui.activeHostId,
+                    onSelect = { h ->
+                        state.sheet = null
+                        state.drawer.close()
+                        onSwitchHost(h.id)
+                    },
+                    onManageHosts = {
+                        state.sheet = null
+                        state.drawer.close()
+                        onManageHosts()
+                    },
+                )
+            }
+        }) else null,
     ) {
         // sidebar.*: место нативных плагинов внизу меню.
         com.dsh.plugin.nativehost.NativeSlot(

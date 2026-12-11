@@ -89,6 +89,20 @@ class RemotePairingSecurityTest {
     }
 
     @Test
+    fun remoteHttpsWithoutFingerprintIsRefusedAndPinnedClientDisablesRedirects() {
+        val result = runBlocking {
+            RemotePairingManager().executePairing(payload("https://gw.example.com", fp = ""), "phone")
+        }
+        assertTrue("Remote HTTPS pairing without SHA-256 fingerprint must fail closed", result.isFailure)
+        val pinned = PairingTls.pinnedClient(
+            okhttp3.OkHttpClient(),
+            PairingFingerprint.parse("SHA256:" + "ab".repeat(32))!!,
+        )
+        assertFalse(pinned.followRedirects)
+        assertFalse(pinned.followSslRedirects)
+    }
+
+    @Test
     fun fingerprintFormats() {
         val hex = "2A:1C:E5:4F:C9:F3:17:0F:11:EA:67:C2:4D:BF:A6:9A:B1:76:B9:AF:48:15:7E:92:F3:35:15:D6:67:8C:57:AF"
         assertTrue(PairingFingerprint.parse("SHA256:$hex")!!.matches(certificate))

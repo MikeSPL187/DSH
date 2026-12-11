@@ -26,6 +26,8 @@ object WebAppPatchStore {
     const val KIND_MCP = "mcp"
     const val KIND_CONSENT = "consent"
     const val KIND_BRIDGE = "bridge"
+    const val KIND_SSH = "ssh"
+    const val KIND_LSP = "lsp"
 
     private val lock = ReentrantLock()
 

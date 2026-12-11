@@ -57,6 +57,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -107,6 +108,7 @@ import com.dsh.core.designsystem.DshSheetTitle
 import com.dsh.core.designsystem.kit.DeviceSignInSheetBody
 import com.dsh.core.designsystem.DshSourceTiles
 import com.dsh.core.designsystem.pressScale
+import com.dsh.core.model.runSuspendCatching
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -149,6 +151,12 @@ private sealed interface Sheet {
     data object EditDiscard : Sheet
     /** Файл изменился извне, пока его правили. */
     data object EditConflict : Sheet
+    /** Диагностики LSP в текущем файле. */
+    data object EditDiagnostics : Sheet
+    /** Структура файла (Outline). */
+    data object EditOutline : Sheet
+    /** Выбор определения символа (Go to Definition). */
+    data class EditDefinitions(val targets: List<DefinitionTarget>) : Sheet
 }
 
 /** Картинки и PDF не правятся текстом; остальное решает [openForEdit] (не текст — честное объяснение). */
@@ -204,6 +212,10 @@ fun FilesScreen(
     onAskText: (String) -> Unit = {},
     /** Save a copy to a user-selected location on the phone. Null hides the action. */
     onDownload: ((File) -> Unit)? = null,
+    /** Быстрый поиск по проекту (ripgrep с .gitignore/glob); null — локальный поиск Kotlin. */
+    search: FilesSearch? = null,
+    /** Code intelligence (LSP диагностики, Outline, Go-to-Definition); null — только локальный regex Outline. */
+    codeIntel: FilesCodeIntel? = null,
 ) {
     val c = Dsh.colors
     val scope = rememberCoroutineScope()
@@ -221,12 +233,38 @@ fun FilesScreen(
 
     fun push(e: Entry) { forward = true; stack = stack + e }
     val editor = remember { FileEditor() }
+    var pendingJumpTarget by remember { mutableStateOf<Triple<String, Int, Int>?>(null) }
+    var outlineSymbols by remember { mutableStateOf<List<OutlineSymbol>>(emptyList()) }
+    var outlineBusy by remember { mutableStateOf(false) }
+    var defBusy by remember { mutableStateOf(false) }
+    val defNotFoundMsg = stringResource(R.string.fe_def_not_found)
+
     fun pop(force: Boolean = false) {
         // Несохранённая правка — сначала спросить.
-        if (!force && stack.lastOrNull() is Entry.Edit && editor.dirty) { sheet = Sheet.EditDiscard; return }
+        if (!force && stack.lastOrNull() is Entry.Edit && editor.dirty) { pendingJumpTarget = null; sheet = Sheet.EditDiscard; return }
+        val leaving = stack.lastOrNull() as? Entry.Edit
+        if (leaving != null) {
+            scope.launch { runSuspendCatching { codeIntel?.closeDocument(leaving.path) } }
+        }
         if (stack.size <= 1) onClose() else { forward = false; stack = stack.dropLast(1) }
     }
     fun edit(path: String) { editor.reset(path); push(Entry.Edit(path)) }
+    fun jumpToTarget(target: DefinitionTarget, force: Boolean = false) {
+        val current = editor.path
+        if (current == target.relativePath && stack.lastOrNull() is Entry.Edit) {
+            editor.jumpTo(target.line, target.col)
+            return
+        }
+        if (!force && stack.lastOrNull() is Entry.Edit && editor.dirty) {
+            pendingJumpTarget = Triple(target.relativePath, target.line, target.col)
+            sheet = Sheet.EditDiscard
+            return
+        }
+        editor.path?.let { prev -> scope.launch { runSuspendCatching { codeIntel?.closeDocument(prev) } } }
+        editor.reset(target.relativePath)
+        editor.jumpToAfterLoad(target.line, target.col)
+        push(Entry.Edit(target.relativePath))
+    }
     fun setTab(i: Int) {
         tab = i
         forward = true
@@ -304,12 +342,32 @@ fun FilesScreen(
             onPullCreated = { p -> sheet = null; refresh(); onToast(res.getString(R.string.fs_pr_done, p.number)) },
             onPullLogin = { auth -> if (auth) onToast(pullAuth); val s = (sheet as? Sheet.Pull)?.state; needLogin { s?.let { sheet = Sheet.Pull(it) } } },
             onPullExists = { sheet = null; refresh(); onToast(pullExists) },
-            onEditDrop = { sheet = null; pop(force = true) },
-            onEditKeep = { sheet = null; saveEditor { pop(force = true) } },
+            onEditDrop = {
+                sheet = null
+                val next = pendingJumpTarget
+                pendingJumpTarget = null
+                if (next != null) jumpToTarget(DefinitionTarget(next.first, next.second, next.third), force = true)
+                else pop(force = true)
+            },
+            onEditKeep = {
+                sheet = null
+                val next = pendingJumpTarget
+                pendingJumpTarget = null
+                saveEditor {
+                    if (next != null) jumpToTarget(DefinitionTarget(next.first, next.second, next.third), force = true)
+                    else pop(force = true)
+                }
+            },
             onEditReload = { sheet = null; editor.path?.let { p -> editor.reset(p); scope.launch { withContext(Dispatchers.IO) { editor.load(file(p)) }; onToast(reloadedText) } } },
             onEditOverwrite = { sheet = null; saveEditor(force = true) },
             onEdit = { p -> sheet = null; edit(p) },
             onDownload = onDownload,
+            diagnostics = editor.diagnostics,
+            outlineSymbols = outlineSymbols,
+            outlineBusy = outlineBusy,
+            onJumpDiagnostic = { d -> sheet = null; editor.jumpTo(d.line, d.col) },
+            onJumpOutline = { sym -> sheet = null; editor.jumpTo(sym.line, sym.col) },
+            onJumpDefinition = { target -> sheet = null; jumpToTarget(target) },
         ) } },
         onDismiss = { sheet = null },
         modifier = modifier,
@@ -373,7 +431,52 @@ fun FilesScreen(
                 when (val e = s.last()) {
                     is Entry.Dir -> DirView(root, rootLabel, e.path, version, changedPaths, onOpen = { f -> push(if (f.isDirectory) Entry.Dir(relPath(root, f)) else Entry.Doc(relPath(root, f))) }, onCrumb = { p -> forward = false; stack = stack.takeWhile { it !is Entry.Dir || (it as Entry.Dir).path != p } + Entry.Dir(p) }, onMore = { sheet = Sheet.Actions(it) })
                     is Entry.Doc -> DocView(file(e.path), e.path, changedPaths[e.path], onDiff = { push(Entry.Diff(e.path)) }, onAsk = { onAsk(file(e.path)) }, onAttach = { onAttach(file(e.path)) }, onMore = { sheet = Sheet.Actions(e.path) }, markdown = markdown, onOpenInBrowser = onOpenInBrowser)
-                    is Entry.Edit -> EditView(file(e.path), editor)
+                    is Entry.Edit -> EditView(
+                        file = file(e.path),
+                        editor = editor,
+                        relativePath = e.path,
+                        codeIntel = codeIntel,
+                        onOpenDiagnostics = { sheet = Sheet.EditDiagnostics },
+                        onOpenOutline = {
+                            val textSnapshot = editor.value.text
+                            outlineSymbols = emptyList()
+                            outlineBusy = true
+                            sheet = Sheet.EditOutline
+                            scope.launch {
+                                val resolved = runSuspendCatching {
+                                    withContext(Dispatchers.IO) {
+                                        codeIntel?.outline(e.path, textSnapshot).orEmpty()
+                                    }
+                                }.getOrElse { emptyList() }.ifEmpty {
+                                    withContext(Dispatchers.Default) {
+                                        FallbackOutline.parse(e.path, textSnapshot)
+                                    }
+                                }
+                                outlineSymbols = resolved
+                                outlineBusy = false
+                            }
+                        },
+                        onGoToDefinition = { ln, cl ->
+                            if (codeIntel != null && !defBusy) {
+                                val textSnapshot = editor.value.text
+                                defBusy = true
+                                scope.launch {
+                                    val targets = runSuspendCatching {
+                                        withContext(Dispatchers.IO) {
+                                            codeIntel.definition(e.path, textSnapshot, ln, cl)
+                                        }
+                                    }.getOrElse { emptyList() }
+                                    defBusy = false
+                                    when {
+                                        targets.isEmpty() -> onToast(defNotFoundMsg)
+                                        targets.size == 1 -> jumpToTarget(targets.first())
+                                        else -> sheet = Sheet.EditDefinitions(targets)
+                                    }
+                                }
+                            }
+                        },
+                        definitionBusy = defBusy,
+                    )
                     is Entry.Diff -> DiffView(e.path, changedPaths[e.path], git, version, file = file(e.path),
                         onHunk = { ok -> onToast(if (ok) hunkReverted else hunkStale); refresh() },
                         onEmpty = { pop() },
@@ -404,6 +507,7 @@ fun FilesScreen(
                     )
                     Entry.Search -> SearchView(
                         root, query, version, changedPaths,
+                        search = search,
                         onOpen = { f -> push(if (f.isDirectory) Entry.Dir(relPath(root, f)) else Entry.Doc(relPath(root, f))) },
                         onMore = { sheet = Sheet.Actions(it) },
                         onHit = { path, offset -> editor.reset(path); editor.findAt(query.trim(), offset); push(Entry.Edit(path)) },
@@ -1513,23 +1617,77 @@ private fun SearchView(
     query: String,
     version: Int,
     changed: Map<String, GitChange>,
+    search: FilesSearch?,
     onOpen: (File) -> Unit,
     onMore: (String) -> Unit,
     onHit: (path: String, offset: Int) -> Unit,
 ) {
     val c = Dsh.colors
     val q = query.trim()
+    var glob by rememberSaveable { mutableStateOf("") }
+    val globTrimmed = glob.trim()
     val all by produceState(emptyList<File>(), root, version) { value = withContext(Dispatchers.IO) { walkFiles(root) } }
-    val hits = remember(all, q) { if (q.isEmpty()) emptyList() else all.filter { relPath(root, it).contains(q, ignoreCase = true) }.take(200) }
+    val hits = remember(all, q, globTrimmed) {
+        if (q.isEmpty()) emptyList()
+        else all.filter { f ->
+            val rel = relPath(root, f)
+            rel.contains(q, ignoreCase = true) && (globTrimmed.isEmpty() || globMatches(rel, globTrimmed))
+        }.take(200)
+    }
     // null — ещё ищем (или запрос короче двух знаков).
-    val text by produceState<TextSearch?>(null, all, q) {
+    val text by produceState<TextSearch?>(null, all, q, globTrimmed, search, version) {
         value = null
-        if (q.length < 2 || all.isEmpty()) return@produceState
+        if (q.length < 2) return@produceState
         kotlinx.coroutines.delay(GREP_DELAY_MS)
-        value = withContext(Dispatchers.IO) { searchText(root, all, q, active = { isActive }) }
+        val fast = if (search != null) {
+            runSuspendCatching {
+                withContext(Dispatchers.IO) {
+                    if (search.available()) search.search(q, globTrimmed, GREP_MAX_LINES) else null
+                }
+            }.getOrNull()
+        } else null
+        value = fast ?: if (all.isEmpty()) TextSearch(emptyList(), 0, capped = false)
+        else withContext(Dispatchers.IO) { searchText(root, all, q, glob = globTrimmed, active = { isActive }) }
     }
     val searching = q.length >= 2 && text == null
     Column(Modifier.fillMaxSize().background(c.bg).verticalScroll(rememberScrollState()).padding(ViewPadding)) {
+        val globLabel = stringResource(R.string.fs_search_glob_label)
+        val globPh = stringResource(R.string.fs_search_glob_ph)
+        val globClear = stringResource(R.string.fs_search_glob_clear)
+        Row(
+            Modifier.fillMaxWidth().padding(bottom = 10.dp).heightIn(min = 40.dp)
+                .clip(RoundedCornerShape(10.dp)).background(c.s2)
+                .border(1.dp, c.line, RoundedCornerShape(10.dp))
+                .padding(start = 12.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            BasicTextField(
+                value = glob,
+                onValueChange = { glob = it },
+                singleLine = true,
+                textStyle = TextStyle(fontFamily = DshFonts.mono, fontSize = 13.sp, lineHeight = 18.sp, color = c.t1),
+                cursorBrush = SolidColor(c.accent),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                modifier = Modifier.weight(1f).padding(vertical = 8.dp).semantics { contentDescription = globLabel },
+                decorationBox = { inner ->
+                    if (glob.isEmpty()) {
+                        Text(globPh, style = TextStyle(fontFamily = DshFonts.mono, fontSize = 13.sp, lineHeight = 18.sp), color = c.t3, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    inner()
+                },
+            )
+            if (glob.isNotEmpty()) {
+                Box(
+                    Modifier.size(40.dp).clip(CircleShape)
+                        .clickable(role = Role.Button) { glob = "" }
+                        .semantics { contentDescription = globClear },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(DshGlyphs.X, contentDescription = null, tint = c.t3, modifier = Modifier.size(16.dp))
+                }
+            }
+        }
         val found = text?.files.orEmpty()
         when {
             q.isEmpty() -> Empty(stringResource(R.string.fs_search_start))
@@ -1655,6 +1813,12 @@ private fun ColumnScope.SheetBody(
     onEditReload: () -> Unit,
     onEditOverwrite: () -> Unit,
     onEdit: (String) -> Unit,
+    diagnostics: List<EditorDiagnostic>,
+    outlineSymbols: List<OutlineSymbol>,
+    outlineBusy: Boolean,
+    onJumpDiagnostic: (EditorDiagnostic) -> Unit,
+    onJumpOutline: (OutlineSymbol) -> Unit,
+    onJumpDefinition: (DefinitionTarget) -> Unit,
 ) {
     val c = Dsh.colors
     val scope = rememberCoroutineScope()
@@ -1663,6 +1827,9 @@ private fun ColumnScope.SheetBody(
     when (sheet) {
         Sheet.EditDiscard -> EditDiscardSheet(onEditDrop, onEditKeep)
         Sheet.EditConflict -> EditConflictSheet(onEditReload, onEditOverwrite)
+        Sheet.EditDiagnostics -> DiagnosticsSheet(diagnostics, onJumpDiagnostic)
+        Sheet.EditOutline -> OutlineSheet(outlineSymbols, outlineBusy, onJumpOutline)
+        is Sheet.EditDefinitions -> DefinitionsSheet(sheet.targets, onJumpDefinition)
         is Sheet.Branch -> if (git != null) BranchSheetBody(sheet.suggested, sheet.base, git, onCancel = onDone, onMoved = { onDone(); onMoved() })
         is Sheet.Pull -> if (git != null) PullSheetBody(
             sheet.state, git, pullText, onCancel = onDone, onCreated = onPullCreated, onNeedLogin = onPullLogin, onExists = onPullExists, onToast = onToast,
