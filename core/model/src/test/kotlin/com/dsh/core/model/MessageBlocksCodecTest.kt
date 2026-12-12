@@ -78,4 +78,47 @@ class MessageBlocksCodecTest {
         val extraKeys = """{"v":1,"blocks":[],"extra":true}"""
         assertEquals(listOf(MessageBlock.Text(extraKeys)), MessageBlocksCodec.decode(extraKeys, MessageRole.ASSISTANT))
     }
+
+    @Test
+    fun `bounds block count and oversized metadata strictly under safeMax`() {
+        val longMeta = "M".repeat(4_000)
+        val manyBlocks = (1..1_000).map { i ->
+            MessageBlock.ToolCall(
+                callId = "call_${i}_$longMeta",
+                name = "tool_$longMeta",
+                arguments = "arg_$longMeta",
+                status = "status_$longMeta",
+            )
+        }
+        val encoded = MessageBlocksCodec.encode(manyBlocks)
+        assertTrue(
+            "Encoded JSON must strictly obey MAX_FIELD_BYTES",
+            encoded.toByteArray(Charsets.UTF_8).size <= MessageBlocksCodec.MAX_FIELD_BYTES,
+        )
+        val decoded = MessageBlocksCodec.decode(encoded, MessageRole.TOOL)
+        assertTrue(decoded.size <= MessageBlocksCodec.MAX_BLOCKS)
+
+        // Adversarial JSON escape bomb (\u0000 expands 6x) with minimum safeMax = 1024 bytes:
+        val bomb = listOf(
+            MessageBlock.Artifact(
+                path = "\u0000".repeat(2_000),
+                description = "\u0000".repeat(2_000),
+                mediaType = "\u0000".repeat(2_000),
+            ),
+            MessageBlock.ToolResult(
+                callId = "\u0000".repeat(2_000),
+                name = "\u0000".repeat(2_000),
+                output = "\u0000".repeat(2_000),
+                arguments = "\u0000".repeat(2_000),
+                status = "\u0000".repeat(2_000),
+            ),
+        )
+        val tinyEncoded = MessageBlocksCodec.encode(bomb, maxBytes = 1024)
+        assertTrue(
+            "Escape bomb must strictly fit in 1024 bytes, actual=${tinyEncoded.toByteArray(Charsets.UTF_8).size}",
+            tinyEncoded.toByteArray(Charsets.UTF_8).size <= 1024,
+        )
+        // Must remain valid JSON v1 envelope:
+        assertTrue(tinyEncoded.startsWith("""{"v":1,"blocks":["""))
+    }
 }

@@ -58,6 +58,9 @@ interface DshDao {
     @Query("UPDATE sessions SET permissionPreset = :preset WHERE hostId = :hostId AND sessionId = :sessionId")
     suspend fun updateSessionPermission(hostId: String, sessionId: String, preset: String)
 
+    @Query("UPDATE sessions SET workspacePath = :newPath WHERE hostId = :hostId AND workspacePath = :oldPath")
+    suspend fun updateSessionsWorkspacePath(hostId: String, oldPath: String, newPath: String)
+
     @Query("SELECT * FROM app_settings WHERE id = 'default'")
     fun getAppSettings(): Flow<AppSettingsEntity?>
 

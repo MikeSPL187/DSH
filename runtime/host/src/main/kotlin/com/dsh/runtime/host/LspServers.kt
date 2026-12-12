@@ -65,8 +65,11 @@ class LspServers(
         return "/" + rootPath.relativize(hitPath).toString().replace('\\', '/')
     }
 
-    /** Серверы, которые реально можно смонтировать при старте Host (без конфликта расширений). */
-    fun activeMountableServers(): List<Server> = resolveMountable(list(), ::isCommandInstalled)
+    /** Серверы, которые реально можно смонтировать при старте Host (без конфликта расширений, с полным гостевым путём). */
+    fun activeMountableServers(): List<Server> = resolveMountable(list(), ::isCommandInstalled).map { server ->
+        val resolved = resolveGuestCommand(server.command)
+        if (resolved != null) server.copy(command = resolved) else server
+    }
 
     /** Отпечаток активной монтируемой конфигурации LSP (для отслеживания необходимости перезапуска Host). */
     fun fingerprint(): String {
@@ -179,11 +182,12 @@ class LspServers(
         val rootPath = layout.rootfsDir.toPath().toAbsolutePath().normalize()
         if (!layout.rootfsDir.isDirectory) return null
 
-        val candidates: List<String> = if (trimmed.startsWith("/")) {
-            listOf(trimmed.trimStart('/'))
+        val expanded = expandHomeCommand(trimmed)
+        val candidates: List<String> = if (expanded.startsWith("/")) {
+            listOf(expanded.trimStart('/'))
         } else {
-            if (!WorkspacePathGuard.isSafeSegment(trimmed)) return null
-            ROOTFS_BIN_DIRS.map { "$it/$trimmed" }
+            if (!WorkspacePathGuard.isSafeSegment(expanded)) return null
+            ROOTFS_BIN_DIRS.map { "$it/$expanded" }
         }
 
         for (rel in candidates) {
@@ -210,7 +214,7 @@ class LspServers(
             if (!cursor.startsWith(rootPath) || cursor == rootPath) return null
             if (!Files.isSymbolicLink(cursor)) {
                 val f = cursor.toFile()
-                return if (f.isFile) f else null
+                return if (f.isFile) current.toFile() else null
             }
             val target = runCatching { Files.readSymbolicLink(cursor) }.getOrNull() ?: return null
             val next = if (target.isAbsolute) {
@@ -344,14 +348,18 @@ class LspServers(
 
         fun validId(id: String): Boolean = ID_REGEX.matches(id)
 
+        private fun expandHomeCommand(command: String): String =
+            if (command.startsWith("~/")) "/root/" + command.removePrefix("~/") else command
+
         fun validCommand(command: String): Boolean {
             val t = command.trim()
             if (t.isEmpty() || t.any { it.isWhitespace() || it.isISOControl() || it == '\\' }) return false
-            if (t.startsWith("/")) {
-                val segs = t.trimStart('/').split('/')
+            val expanded = expandHomeCommand(t)
+            if (expanded.startsWith("/")) {
+                val segs = expanded.trimStart('/').split('/')
                 return segs.isNotEmpty() && segs.all { WorkspacePathGuard.isSafeSegment(it) }
             }
-            return WorkspacePathGuard.isSafeSegment(t)
+            return WorkspacePathGuard.isSafeSegment(expanded)
         }
 
         fun normalizeExtensionsMap(raw: Map<String, String>): Map<String, String> {

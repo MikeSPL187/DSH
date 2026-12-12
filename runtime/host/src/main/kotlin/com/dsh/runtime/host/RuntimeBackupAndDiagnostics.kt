@@ -1,9 +1,15 @@
 package com.dsh.runtime.host
 
+import com.dsh.core.model.runSuspendCatching
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.StandardCopyOption
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -43,15 +49,16 @@ class RuntimeBackupAndDiagnostics(
     private val layout: RuntimeLayout,
     private val signer: BackupSigner? = null,
 ) {
-    private val dateFormat = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
+    private fun timestampNow(): String = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
 
     suspend fun createUserDataBackup(): Result<File> = withContext(Dispatchers.IO) {
         layout.ensureDirectories()
-        val timestamp = dateFormat.format(Date())
+        val timestamp = timestampNow()
         val backupZip = File(layout.backupsDir, "dsh_backup_$timestamp.zip")
 
         try {
             val rows = ArrayList<Pair<String, String>>()
+            val budget = BackupBudget()
             ZipOutputStream(FileOutputStream(backupZip)).use { zos ->
                 // Хотя бы одна корневая запись снимка.
                 val markerEntry = ZipEntry(BACKUP_MARKER)
@@ -59,8 +66,8 @@ class RuntimeBackupAndDiagnostics(
                 zos.write("DSH User Data Snapshot $timestamp\n".toByteArray(Charsets.UTF_8))
                 zos.closeEntry()
 
-                if (layout.dshHomeDir.exists()) {
-                    zipDirectory(layout.dshHomeDir, "dsh_home", zos, rows)
+                if (layout.dshHomeDir.exists() && !Files.isSymbolicLink(layout.dshHomeDir.toPath())) {
+                    zipDirectory(layout.dshHomeDir, "dsh_home", zos, rows, budget)
                 }
                 // Подпись — последней записью: HMAC ключом телефона от хэша содержимого (пути и файлы).
                 signer?.let { runCatching { it.sign(ContentDigest.ofRows(rows).toByteArray()) }.getOrNull() }?.let { mac ->
@@ -70,6 +77,9 @@ class RuntimeBackupAndDiagnostics(
                 }
             }
             Result.success(backupZip)
+        } catch (ce: CancellationException) {
+            runCatching { backupZip.delete() }
+            throw ce
         } catch (e: Exception) {
             runCatching { backupZip.delete() }
             Result.failure(e)
@@ -78,17 +88,18 @@ class RuntimeBackupAndDiagnostics(
 
     suspend fun exportDiagnosticsZip(): Result<File> = withContext(Dispatchers.IO) {
         layout.ensureDirectories()
-        val timestamp = dateFormat.format(Date())
+        val timestamp = timestampNow()
         // Прошлые архивы диагностики больше не нужны (их уже отдали через «Поделиться») — не копим.
         HostLog.rotate(layout.logsDir, "dsh_diagnostics_", ".zip", HostLog.KEEP_DIAGNOSTICS)
         val diagZip = File(layout.logsDir, "dsh_diagnostics_$timestamp.zip")
 
         try {
             ZipOutputStream(FileOutputStream(diagZip)).use { zos ->
-                // 1. Журналы окружения (секреты вычищаются).
-                if (layout.logsDir.exists()) {
+                // 1. Журналы окружения (секреты вычищаются, симлинки пропускаются).
+                if (layout.logsDir.exists() && !Files.isSymbolicLink(layout.logsDir.toPath())) {
                     layout.logsDir.listFiles()?.forEach { logFile ->
-                        if (logFile.isFile && logFile.name.endsWith(".log")) {
+                        val p = logFile.toPath()
+                        if (!Files.isSymbolicLink(p) && Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS) && logFile.name.endsWith(".log")) {
                             zos.putNextEntry(ZipEntry("logs/${logFile.name}"))
                             writeLogTail(logFile, zos)
                             zos.closeEntry()
@@ -110,7 +121,11 @@ class RuntimeBackupAndDiagnostics(
                 zos.closeEntry()
             }
             Result.success(diagZip)
+        } catch (ce: CancellationException) {
+            runCatching { diagZip.delete() }
+            throw ce
         } catch (e: Exception) {
+            runCatching { diagZip.delete() }
             Result.failure(e)
         }
     }
@@ -123,12 +138,16 @@ class RuntimeBackupAndDiagnostics(
         java.io.RandomAccessFile(file, "r").use { raf ->
             val skip = (raf.length() - DIAGNOSTICS_LOG_BYTES).coerceAtLeast(0)
             raf.seek(skip)
-            val reader = java.io.InputStreamReader(java.nio.channels.Channels.newInputStream(raf.channel), Charsets.UTF_8).buffered()
+            var skippedPartial = skip == 0L
             if (skip > 0) {
-                reader.readLine() // неполная первая строка
-                out.write("[…] ${skip / 1024} KB earlier output omitted\n".toByteArray())
+                out.write("[…] ${skip / 1024} KB earlier output omitted\n".toByteArray(Charsets.UTF_8))
             }
-            reader.lineSequence().forEach { line ->
+            val input = java.nio.channels.Channels.newInputStream(raf.channel)
+            HostProcessRunner.readBoundedLines(input, HostProcessRunner.MAX_LINE_BYTES) { line ->
+                if (!skippedPartial) {
+                    skippedPartial = true
+                    return@readBoundedLines
+                }
                 out.write((SecretScrubber.scrub(line.take(HostLog.MAX_LINE)) + "\n").toByteArray(Charsets.UTF_8))
             }
         }
@@ -138,16 +157,33 @@ class RuntimeBackupAndDiagnostics(
         return SecretScrubber.scrub(rawText)
     }
 
+    private class BackupBudget(var files: Int = 0, var bytes: Long = 0L)
+
     /** Рекурсивно упаковать папку: по символическим ссылкам не ходим (ссылки в node_modules ведут на весь rootfs или образуют цикл). */
-    private fun zipDirectory(folder: File, parentFolder: String, zos: ZipOutputStream, rows: MutableList<Pair<String, String>>) {
+    private fun zipDirectory(
+        folder: File,
+        parentFolder: String,
+        zos: ZipOutputStream,
+        rows: MutableList<Pair<String, String>>,
+        budget: BackupBudget,
+    ) {
         for (file in folder.listFiles() ?: emptyArray()) {
             val path = file.toPath()
-            if (java.nio.file.Files.isSymbolicLink(path)) continue
+            if (Files.isSymbolicLink(path)) continue
             // Копия «без API-ключей»: файлы с секретами в архив не попадают, в остальных ключи вычищаются (BackupSecrets).
             if (SECRET_FILE.containsMatchIn(file.name)) continue
-            if (java.nio.file.Files.isDirectory(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
-                zipDirectory(file, "$parentFolder/${file.name}", zos, rows)
-            } else if (java.nio.file.Files.isRegularFile(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            if (Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) {
+                zipDirectory(file, "$parentFolder/${file.name}", zos, rows, budget)
+            } else if (Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
+                budget.files++
+                if (budget.files > MAX_BACKUP_FILES) {
+                    throw IllegalStateException("Backup exceeds maximum file count ($MAX_BACKUP_FILES)")
+                }
+                val fileLen = file.length()
+                budget.bytes += fileLen
+                if (budget.bytes > MAX_BACKUP_BYTES) {
+                    throw IllegalStateException("Backup exceeds maximum size ($MAX_BACKUP_BYTES bytes)")
+                }
                 zos.putNextEntry(ZipEntry("$parentFolder/${file.name}"))
                 // Хэш — от того, что записано в копию (после очистки секретов): по нему проверяется подпись.
                 val digest = java.security.MessageDigest.getInstance("SHA-256")
@@ -175,7 +211,7 @@ class RuntimeBackupAndDiagnostics(
     suspend fun prepareRestore(input: java.io.InputStream): Result<RestorePlan> = withContext(Dispatchers.IO) {
         val staging = File(layout.dshHomeDir.parentFile, RESTORE_STAGING)
         SafeFiles.deleteTree(staging)
-        runCatching {
+        runSuspendCatching {
             var marked = false
             SafeZip.extract(input, staging) { entry, index ->
                 if (index == 0) {
@@ -192,7 +228,10 @@ class RuntimeBackupAndDiagnostics(
             // в обработке первой записи, и архив без записей «восстанавливался» с успехом (DSH-14).
             require(marked) { "not a DSH backup" }
             val home = File(staging, HOME_DIR).apply { mkdirs() }
-            val signature = File(staging, SIGNATURE_FILE).takeIf { it.isFile }?.readText()?.trim()
+            val sigFile = File(staging, SIGNATURE_FILE)
+            val signature = sigFile.takeIf {
+                !Files.isSymbolicLink(it.toPath()) && it.isFile && it.length() <= MAX_SIGNATURE_BYTES
+            }?.readText()?.trim()
             val trusted = signature != null && signature.startsWith(SIGNATURE_PREFIX) && signer != null &&
                 runCatching { signer.sign(ContentDigest.ofTree(home).toByteArray()) }.getOrNull()?.let { mac ->
                     java.security.MessageDigest.isEqual(
@@ -200,15 +239,15 @@ class RuntimeBackupAndDiagnostics(
                         signature.removePrefix(SIGNATURE_PREFIX).lowercase().toByteArray(),
                     )
                 } == true
-            val files = java.nio.file.Files.walk(home.toPath()).use { paths ->
-                paths.filter { java.nio.file.Files.isRegularFile(it, java.nio.file.LinkOption.NOFOLLOW_LINKS) }
+            val files = Files.walk(home.toPath()).use { paths ->
+                paths.filter { Files.isRegularFile(it, LinkOption.NOFOLLOW_LINKS) }
                     .map { home.toPath().relativize(it).joinToString("/") }
                     .collect(java.util.stream.Collectors.toList())
             }.sorted()
             RestorePlan(
                 staging = staging,
                 files = files,
-                replaced = files.filter { File(layout.dshHomeDir, it).exists() },
+                replaced = files.filter { Files.exists(File(layout.dshHomeDir, it).toPath(), LinkOption.NOFOLLOW_LINKS) },
                 trusted = trusted,
             )
         }.onFailure { SafeFiles.deleteTree(staging) }
@@ -224,11 +263,15 @@ class RuntimeBackupAndDiagnostics(
         val rollback = File(plan.staging, ROLLBACK_DIR)
         val moved = ArrayList<String>()
         val created = ArrayList<String>()
-        val result = runCatching {
+        val result = runSuspendCatching {
+            val dshHome = layout.dshHomeDir
+            require(!Files.isSymbolicLink(dshHome.toPath())) { "DSH_HOME cannot be a symlink" }
+            val canonicalHome = dshHome.apply { mkdirs() }.canonicalFile
             for (rel in plan.files) {
                 val source = File(home, rel)
-                val target = SafeZip.targetOf(layout.dshHomeDir.apply { mkdirs() }.canonicalFile, rel)
-                if (java.nio.file.Files.exists(target.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                val target = SafeZip.targetOf(canonicalHome, rel)
+                ensureNoSymlinkParents(canonicalHome, target)
+                if (Files.exists(target.toPath(), LinkOption.NOFOLLOW_LINKS)) {
                     val aside = File(rollback, rel).apply { parentFile?.mkdirs() }
                     move(target, aside)
                     moved += rel
@@ -241,7 +284,7 @@ class RuntimeBackupAndDiagnostics(
         }
         if (result.isFailure) {
             // Откат: убрать записанное и вернуть отодвинутое.
-            created.forEach { rel -> runCatching { java.nio.file.Files.deleteIfExists(File(layout.dshHomeDir, rel).toPath()) } }
+            created.forEach { rel -> runCatching { Files.deleteIfExists(File(layout.dshHomeDir, rel).toPath()) } }
             moved.forEach { rel -> runCatching { move(File(rollback, rel), File(layout.dshHomeDir, rel)) } }
         }
         SafeFiles.deleteTree(plan.staging)
@@ -253,13 +296,31 @@ class RuntimeBackupAndDiagnostics(
         SafeFiles.deleteTree(plan.staging)
     }
 
+    private fun ensureNoSymlinkParents(root: File, target: File) {
+        val rootPath = root.toPath().normalize()
+        var cur = target.parentFile?.toPath()?.normalize()
+        while (cur != null && cur != rootPath && cur.startsWith(rootPath)) {
+            if (Files.isSymbolicLink(cur)) {
+                throw IllegalStateException("Refusing to restore through symlinked directory: $cur")
+            }
+            cur = cur.parent
+        }
+    }
+
     private fun move(from: File, to: File) {
-        java.nio.file.Files.move(from.toPath(), to.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+        try {
+            Files.move(from.toPath(), to.toPath(), StandardCopyOption.ATOMIC_MOVE)
+        } catch (_: AtomicMoveNotSupportedException) {
+            Files.move(from.toPath(), to.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        }
     }
 
     private companion object {
         /** Сколько последних байтов каждого журнала идёт в диагностику. */
         const val DIAGNOSTICS_LOG_BYTES = 2L * 1024 * 1024
+        const val MAX_SIGNATURE_BYTES = 1024L
+        const val MAX_BACKUP_FILES = 50_000
+        const val MAX_BACKUP_BYTES = 512L * 1024 * 1024
 
         /** Первая запись каждой резервной копии DSH. */
         const val BACKUP_MARKER = "snapshot_meta.txt"

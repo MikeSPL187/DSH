@@ -187,7 +187,11 @@ internal class PluginsClient(private val conn: HostConnection) : PluginsApi {
                         ?: localizedJsonText(obj["description"])
                         ?: ""
                     val enabled = obj.optBoolean("enabled") ?: false
-                    val isExperimental = name.contains("experimental") || (meta?.optBoolean("beta") ?: false)
+                    val official = obj.optBoolean("official") ?: false
+                    val optional = obj.optBoolean("optional") ?: false
+                    val isExperimental = obj.optBoolean("experimental")
+                        ?: meta?.optBoolean("experimental")
+                        ?: (name.contains("experimental") || (meta?.optBoolean("beta") == true))
 
                     val componentRows = (obj["rows"] as? JsonArray)?.mapNotNull { row ->
                         val rowObj = row as? JsonObject ?: return@mapNotNull null
@@ -207,13 +211,11 @@ internal class PluginsClient(private val conn: HostConnection) : PluginsApi {
                         )
                     }.orEmpty()
 
-                    val official = obj.optBoolean("official") ?: false
-                    val optional = obj.optBoolean("optional") ?: false
                     val item = PluginBundleItem(
                         packageName = name,
                         title = title,
                         description = description,
-                        isExperimental = official && optional,
+                        isExperimental = isExperimental,
                         enabled = enabled,
                         iconKey = when {
                             name.contains("team") -> "team"
@@ -238,7 +240,7 @@ internal class PluginsClient(private val conn: HostConnection) : PluginsApi {
                     )
                     if (isExperimental) {
                         experimentalList.add(item)
-                    } else if (!official && !isBuiltinProfile) {
+                    } else if ((!official || optional) && !isBuiltinProfile) {
                         installedList.add(item)
                     }
                 }

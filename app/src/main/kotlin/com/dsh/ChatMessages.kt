@@ -6,14 +6,28 @@ import com.dsh.core.model.MessageRole
 /** Combine Host history with the journal without moving a recovered reply before its user message. */
 internal fun mergeChatMessages(repoMessages: List<ChatMessage>, requests: List<SavedPrompt>): List<ChatMessage> {
     val echoed = mutableMapOf<String, ChatMessage>()
-    val history = repoMessages.map { message ->
-        val request = requests.firstOrNull {
+    // Первый проход: приоритетное точное связывание по requestId (`messageId` / `retryMessageId`),
+    // чтобы одинаковые подряд отправленные сообщения не перепутались.
+    val matchedByMessageIndex = mutableMapOf<Int, SavedPrompt>()
+    repoMessages.forEachIndexed { idx, message ->
+        if (message.role != MessageRole.USER) return@forEachIndexed
+        val exact = requests.firstOrNull { req ->
+            req.id.isNotBlank() && req.id !in echoed &&
+                (message.retryMessageId == req.id || message.messageId == req.id)
+        }
+        if (exact != null) {
+            echoed[exact.id] = message
+            matchedByMessageIndex[idx] = exact
+        }
+    }
+    // Второй проход: fallback по содержимому и окну времени для Host-сообщений без requestId.
+    val history = repoMessages.mapIndexed { idx, message ->
+        val request = matchedByMessageIndex[idx] ?: requests.firstOrNull {
             message.role == MessageRole.USER && it.id !in echoed &&
                 (message.content == it.prompt || message.content == it.text) &&
                 kotlin.math.abs(message.createdAt - it.createdAt) < 60_000
-        }
+        }?.also { echoed[it.id] = message }
         if (request != null) {
-            echoed[request.id] = message
             message.copy(failed = request.status !in ChatRunJournal.ACTIVE, failureReason = request.error, retryMessageId = request.id)
         } else message
     }

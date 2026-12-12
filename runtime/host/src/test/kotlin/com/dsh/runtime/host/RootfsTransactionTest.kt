@@ -20,20 +20,24 @@ class RootfsTransactionTest {
     private fun archive(
         file: File,
         withOsRelease: Boolean = true,
+        withNode: Boolean = true,
+        withGit: Boolean = true,
         symlink: Pair<String, String>? = null,
         marker: String = "new",
     ): File {
         FileOutputStream(file).use { out ->
             GzipCompressorOutputStream(out).use { gz ->
                 TarArchiveOutputStream(gz).use { tar ->
-                    fun put(name: String, content: String) {
+                    fun put(name: String, content: String, mode: Int = 0b110_100_100) {
                         val bytes = content.toByteArray()
-                        tar.putArchiveEntry(TarArchiveEntry(name).apply { size = bytes.size.toLong(); mode = 0b110_100_100 })
+                        tar.putArchiveEntry(TarArchiveEntry(name).apply { size = bytes.size.toLong(); this.mode = mode })
                         tar.write(bytes)
                         tar.closeArchiveEntry()
                     }
                     if (withOsRelease) put("etc/os-release", "ID=debian\n")
-                    put("usr/bin/env", "#!/bin/sh\n")
+                    put("usr/bin/env", "#!/bin/sh\n", 0b111_101_101)
+                    if (withNode) put("usr/local/bin/node", "#!/bin/sh\n", 0b111_101_101)
+                    if (withGit) put("usr/bin/git", "#!/bin/sh\n", 0b111_101_101)
                     put("etc/image", marker)
                     symlink?.let { (name, target) ->
                         tar.putArchiveEntry(
@@ -198,6 +202,40 @@ class RootfsTransactionTest {
         assertFalse(installer.isSafeSymlinkTarget("usr/x", "../../escape"))
         assertFalse(installer.isSafeSymlinkTarget("x", "a\u0000b"))
         assertFalse(installer.isSafeSymlinkTarget("x", ""))
+    }
+
+    @Test
+    fun missingRequiredToolchainBinaryRollsBackPreviousRootfs() = runBlocking {
+        val root = tempRoot()
+        try {
+            val layout = RuntimeLayout(baseDir = root, nativeLibraryDir = File(root, "lib"))
+            val installer = RootfsInstaller(layout)
+            assertTrue(installer.verifyAndInstall(archive(File(root, "v1.tar.gz"), marker = "old")) {}.isSuccess)
+            val missingNode = archive(File(root, "no-node.tar.gz"), withNode = false, marker = "broken")
+            assertTrue(installer.verifyAndInstall(missingNode) {}.isFailure)
+            assertEquals("old", File(layout.rootfsDir, "etc/image").readText())
+            val missingGit = archive(File(root, "no-git.tar.gz"), withGit = false, marker = "broken")
+            assertTrue(installer.verifyAndInstall(missingGit) {}.isFailure)
+            assertEquals("old", File(layout.rootfsDir, "etc/image").readText())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun tarExtractionLimitsRejectExcessEntriesAndBytes() = runBlocking {
+        val root = tempRoot()
+        try {
+            val layout = RuntimeLayout(baseDir = root, nativeLibraryDir = File(root, "lib"))
+            val installer = RootfsInstaller(layout).apply {
+                limits = RootfsInstaller.Limits(maxTarEntries = 2)
+            }
+            val pkg = archive(File(root, "many.tar.gz"), marker = "x")
+            assertTrue(installer.verifyAndInstall(pkg) {}.isFailure)
+            assertFalse(File(layout.rootfsDir, "etc/image").exists())
+        } finally {
+            root.deleteRecursively()
+        }
     }
 }
 

@@ -211,21 +211,25 @@ internal fun PluginPollingEffect(ui: AppUiState, repository: DshRepository, runn
             delay(4_000)
             // Опрос нужен только видимому интерфейсу: в фоне он лишь будил бы радио и CPU.
             if (!UserActivity.isForeground) continue
-            if (hostId == HostDescriptor.Local().id && runner.statusFlow.value.phase != RuntimePhase.RUNNING) continue
+            val isLocal = hostId == HostDescriptor.Local().id
+            if (isLocal && runner.statusFlow.value.phase != RuntimePhase.RUNNING) continue
             ticks += 1
             // Одна ошибка (Host перезапускается, мост не ответил) не должна остановить цикл навсегда.
-            runCatching {
+            com.dsh.core.model.runSuspendCatching {
                 if (ticks % 4 == 1) {
                     plugins.refreshBridgePluginCatalog()
                     val catalog = plugins.bridgePluginCatalogFlow.value
-                    val missing = selection.enabled().filter { name ->
-                        name !in restored && catalog.bundles.none { it.name == name && it.enabled }
-                    }
-                    if (missing.isNotEmpty()) {
-                        restored += missing
-                        missing.forEach { plugins.setBundleEnabled(hostId, it, true) }
-                        plugins.refreshBridgePluginCatalog()
-                        plugins.refreshPluginInventory(hostId)
+                    // Локальный BundleSelection телефона никогда не накатывается на удалённый сервер.
+                    if (isLocal) {
+                        val missing = selection.enabled().filter { name ->
+                            name !in restored && catalog.bundles.none { it.name == name && it.enabled }
+                        }
+                        if (missing.isNotEmpty()) {
+                            restored += missing
+                            missing.forEach { plugins.setBundleEnabled(hostId, it, true) }
+                            plugins.refreshBridgePluginCatalog()
+                            plugins.refreshPluginInventory(hostId)
+                        }
                     }
                     if (catalog.bundles.any { it.name == AgentTeamPluginUi.BUNDLE && it.enabled }) {
                         repository.tasks.refreshAgentTeam(hostId, sessionId)

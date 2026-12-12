@@ -10,6 +10,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -108,8 +109,13 @@ class StdioLspClient(
     private val requestTimeoutMs: Long = DEFAULT_REQUEST_TIMEOUT_MS,
 ) : Closeable {
 
+    private data class OutgoingFrame(
+        val bytes: ByteArray,
+        val written: CompletableDeferred<Unit>?,
+    )
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val writeLock = Mutex()
+    private val writeChannel = Channel<OutgoingFrame>(capacity = Channel.UNLIMITED)
     private val initLock = Mutex()
     private val nextId = AtomicInteger(1)
     private val pending = ConcurrentHashMap<Int, CompletableDeferred<JsonElement>>()
@@ -124,6 +130,7 @@ class StdioLspClient(
     @Volatile
     private var closed = false
 
+    private val writerJob = scope.launch { writeLoop() }
     private val readerJob = scope.launch { readLoop() }
 
     /** Выполнить LSP `initialize` / `initialized` (однократно на экземпляр). */
@@ -196,6 +203,8 @@ class StdioLspClient(
 
     suspend fun didClose(uri: String) {
         diagnosticsByUri.remove(uri)
+        diagnosticsEpochByUri.remove(uri)
+        _diagnosticsFlow.value = HashMap(diagnosticsByUri)
         notify("textDocument/didClose", buildJsonObject {
             put("textDocument", buildJsonObject { put("uri", uri) })
         })
@@ -281,12 +290,48 @@ class StdioLspClient(
     }
 
     private suspend fun sendEnvelope(obj: JsonObject) {
+        if (closed) throw IOException("LSP client is closed")
         val bytes = encodeFrame(obj.toString())
-        writeLock.withLock {
-            if (closed) throw IOException("LSP client is closed")
-            withContext(Dispatchers.IO) {
-                transport.output.write(bytes)
-                transport.output.flush()
+        val written = CompletableDeferred<Unit>()
+        val sent = writeChannel.trySend(OutgoingFrame(bytes, written))
+        if (sent.isFailure) {
+            throw IOException("LSP client is closed")
+        }
+        written.await()
+    }
+
+    /**
+     * Поставить ответ серверу в очередь записи без ожидания завершения write/flush,
+     * чтобы [readLoop] никогда не блокировался на backpressure исходящего pipe (устраняет deadlock).
+     */
+    private fun enqueueEnvelopeNonBlocking(obj: JsonObject) {
+        if (closed) return
+        val bytes = runCatching { encodeFrame(obj.toString()) }.getOrNull() ?: return
+        writeChannel.trySend(OutgoingFrame(bytes, written = null))
+    }
+
+    private suspend fun writeLoop() {
+        try {
+            for (frame in writeChannel) {
+                if (closed) {
+                    frame.written?.completeExceptionally(IOException("LSP client is closed"))
+                    continue
+                }
+                try {
+                    transport.output.write(frame.bytes)
+                    transport.output.flush()
+                    frame.written?.complete(Unit)
+                } catch (t: Throwable) {
+                    frame.written?.completeExceptionally(t)
+                    if (t is CancellationException) throw t
+                    failAllPending(t)
+                    break
+                }
+            }
+        } finally {
+            while (true) {
+                val leftover = writeChannel.tryReceive().getOrNull() ?: break
+                leftover.written?.completeExceptionally(IOException("LSP client closed"))
             }
         }
     }
@@ -306,11 +351,11 @@ class StdioLspClient(
         }
     }
 
-    private suspend fun handleIncoming(msg: JsonObject) {
+    private fun handleIncoming(msg: JsonObject) {
         val idElem = msg["id"]
         val method = msg.str("method")
         if (method != null && idElem != null && idElem !is JsonNull) {
-            // Запрос от сервера к клиенту.
+            // Запрос от сервера к клиенту: ставим ответ в очередь неблокирующим образом.
             val response = when (method) {
                 "workspace/configuration" -> {
                     val items = (msg["params"] as? JsonObject)?.get("items") as? JsonArray
@@ -323,7 +368,7 @@ class StdioLspClient(
                 "workspace/applyEdit" -> buildErrorResponse(idElem, -32601, "workspace/applyEdit is not permitted")
                 else -> buildErrorResponse(idElem, -32601, "Unsupported server request: $method")
             }
-            runSuspendCatching { sendEnvelope(response) }
+            enqueueEnvelopeNonBlocking(response)
             return
         }
 
@@ -373,7 +418,12 @@ class StdioLspClient(
     override fun close() {
         if (closed) return
         closed = true
+        writeChannel.close()
         failAllPending(IOException("LSP client closed"))
+        diagnosticsByUri.clear()
+        diagnosticsEpochByUri.clear()
+        _diagnosticsFlow.value = emptyMap()
+        writerJob.cancel()
         readerJob.cancel()
         scope.cancel()
         runCatching { transport.close() }

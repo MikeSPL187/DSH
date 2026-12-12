@@ -1,7 +1,9 @@
 package com.dsh.runtime.host
 
+import com.dsh.core.model.WorkspacePathGuard
 import com.dsh.core.model.parseBoundedJson
 import android.content.Context
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -9,6 +11,8 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.LinkOption
 
 /**
  * Сведения о выпуске bridge-плагина (встроены в APK).
@@ -50,9 +54,23 @@ data class BridgePluginManifest(
          * @return список; нет или повреждён — null, тогда вход обновления скрывается.
          */
         fun load(context: Context): BridgePluginManifest? = runCatching {
-            val raw = context.assets.open(ASSET).bufferedReader().use { it.readText() }
-            json.decodeFromString(BridgePluginManifest.serializer(), raw)
+            val bytes = context.assets.open(ASSET).use { input ->
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(4096)
+                var total = 0
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    total += n
+                    if (total > MAX_MANIFEST_BYTES) error("bridge-plugin.json exceeds $MAX_MANIFEST_BYTES bytes")
+                    out.write(buf, 0, n)
+                }
+                out.toString(Charsets.UTF_8.name())
+            }
+            json.decodeFromString(BridgePluginManifest.serializer(), bytes)
         }.getOrNull()
+
+        private const val MAX_MANIFEST_BYTES = 64 * 1024
     }
 }
 
@@ -84,10 +102,12 @@ class BridgePluginInstaller(
      * @return версия; не установлено или не прочитать — null.
      */
     fun installedVersion(packageName: String = BridgePluginManifest.DEFAULT_PACKAGE): String? {
-        val manifest = File(profileDir, "node_modules/$packageName/package.json")
-        if (!manifest.isFile) return null
+        if (!isValidPackageName(packageName)) return null
+        val nodeModules = File(profileDir, "node_modules")
+        val manifest = WorkspacePathGuard.resolveInside(nodeModules, "$packageName/package.json", allowRoot = false) ?: return null
+        if (Files.isSymbolicLink(manifest.toPath()) || !manifest.isFile || manifest.length() > MAX_PACKAGE_JSON_BYTES) return null
         return runCatching {
-            val node = json.parseBoundedJson(manifest.readText())
+            val node = json.parseBoundedJson(manifest.readText(Charsets.UTF_8))
             (node as? JsonObject)
                 ?.get("version")
                 ?.let { (it as? JsonPrimitive)?.content }
@@ -145,6 +165,8 @@ class BridgePluginInstaller(
             downloader.download(repository, targetVersion) { fraction, step ->
                 onProgress(0.02f + fraction * 0.5f, step)
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (error: Exception) {
             return@withContext Result.failure(
                 IllegalStateException(com.dsh.core.model.Tr.t("Plugin archive download failed: ${error.message}", "Не удалось скачать архив плагина: ${error.message}"))
@@ -156,12 +178,17 @@ class BridgePluginInstaller(
         val staging = File(nodeModules, ".dsh-plugin-incoming")
         SafeFiles.deleteTree(staging)
         val contents = try {
-            BridgePluginArchive.extract(
-                archive = archive.inputStream(),
-                destination = staging,
-                expectedPackage = BridgePluginManifest.DEFAULT_PACKAGE,
-                expectedVersion = targetVersion,
-            )
+            archive.inputStream().use { input ->
+                BridgePluginArchive.extract(
+                    archive = input,
+                    destination = staging,
+                    expectedPackage = BridgePluginManifest.DEFAULT_PACKAGE,
+                    expectedVersion = targetVersion,
+                )
+            }
+        } catch (ce: CancellationException) {
+            SafeFiles.deleteTree(staging)
+            throw ce
         } catch (error: Exception) {
             SafeFiles.deleteTree(staging)
             return@withContext Result.failure(
@@ -196,8 +223,11 @@ class BridgePluginInstaller(
         }
 
         onProgress(0.8f, com.dsh.core.model.Tr.t("Replacing the installed plugin…", "Замена установленного плагина…"))
-        try {
+        val backup = try {
             replaceDirectory(target = target, staging = staging)
+        } catch (ce: CancellationException) {
+            SafeFiles.deleteTree(staging)
+            throw ce
         } catch (error: Exception) {
             SafeFiles.deleteTree(staging)
             return@withContext Result.failure(
@@ -208,6 +238,10 @@ class BridgePluginInstaller(
         onProgress(0.92f, com.dsh.core.model.Tr.t("Reading installed version…", "Чтение установленной версии…"))
         val installed = installedVersion()
         if (installed != targetVersion) {
+            if (backup != null) {
+                SafeFiles.deleteTree(target)
+                backup.renameTo(target)
+            }
             return@withContext Result.failure(
                 IllegalStateException(
                     com.dsh.core.model.Tr.t(
@@ -217,6 +251,7 @@ class BridgePluginInstaller(
                 )
             )
         }
+        if (backup != null) SafeFiles.deleteTree(backup)
         onProgress(1f, com.dsh.core.model.Tr.t("Plugin updated to $installed", "Плагин обновлён до $installed"))
         Result.success(installed)
     }
@@ -236,22 +271,23 @@ class BridgePluginInstaller(
         packageName: String = BridgePluginManifest.DEFAULT_PACKAGE,
         @Suppress("UNUSED_PARAMETER") version: String? = null,
     ): Boolean {
-        val inProfile = File(profileDir, "node_modules/$packageName")
-        return File(inProfile, "package.json").isFile
+        if (!isValidPackageName(packageName)) return false
+        val nodeModules = File(profileDir, "node_modules")
+        val manifest = WorkspacePathGuard.resolveInside(nodeModules, "$packageName/package.json", allowRoot = false) ?: return false
+        return !Files.isSymbolicLink(manifest.toPath()) && manifest.isFile
     }
 
     /**
      * Заменить [target] целиком папкой [staging].
      *
      * Сначала старая папка переименовывается в сторону, потом новая встаёт на место: при ошибке старая возвращается,
-     * поэтому «установленный плагин» — либо старый, либо новый, но не пропадает.
-     * @param target папка установленного плагина.
-     * @param staging проверенная папка нового плагина.
+     * поэтому «установленный плагин» — либо старый, либо новый, но не пропадает. Возвращает папку резервной копии
+     * (или `null`, если раньше плагина не было), которую вызывающий удаляет только после пост-проверки версии.
      */
-    private fun replaceDirectory(target: File, staging: File) {
+    private fun replaceDirectory(target: File, staging: File): File? {
         val parent = target.parentFile ?: throw IllegalStateException(com.dsh.core.model.Tr.t("Plugin directory has no parent", "У папки плагина нет родительской папки"))
         val backup = File(parent, ".dsh-plugin-previous-${System.nanoTime()}")
-        val hadPrevious = target.exists()
+        val hadPrevious = Files.exists(target.toPath(), LinkOption.NOFOLLOW_LINKS)
         if (hadPrevious && !target.renameTo(backup)) {
             throw IllegalStateException(com.dsh.core.model.Tr.t("Cannot move the installed plugin directory aside", "Не удалось отодвинуть папку установленного плагина"))
         }
@@ -259,11 +295,16 @@ class BridgePluginInstaller(
             if (hadPrevious) backup.renameTo(target)
             throw IllegalStateException(com.dsh.core.model.Tr.t("Cannot move the new plugin directory into place", "Не удалось поместить новую папку плагина на место"))
         }
-        if (hadPrevious) SafeFiles.deleteTree(backup)
+        return if (hadPrevious) backup else null
     }
 
     private companion object {
         val SHA256_HEX = Regex("^[0-9a-fA-F]{64}$")
+        val PACKAGE_NAME = Regex("^(?:@[a-z0-9._-]+/)?[a-z0-9._-]+$")
+        const val MAX_PACKAGE_JSON_BYTES = 256 * 1024L
+
+        fun isValidPackageName(name: String): Boolean =
+            name.length in 1..214 && PACKAGE_NAME.matches(name) && ".." !in name
     }
 }
 
@@ -342,12 +383,14 @@ internal fun ensureProfilePresetLink(profileDir: File) {
 /** Скопировать пакеты, которые есть в [installed], но нет в [target] (запасной путь без ссылок). */
 private fun mergeInstalledPackages(installed: File, target: File) {
     installed.listFiles()?.forEach { source ->
+        val srcPath = source.toPath()
+        if (Files.isSymbolicLink(srcPath)) return@forEach
         val destination = File(target, source.name)
-        if (destination.exists()) return@forEach
+        if (Files.exists(destination.toPath(), LinkOption.NOFOLLOW_LINKS)) return@forEach
         runCatching {
-            if (source.isDirectory) {
+            if (Files.isDirectory(srcPath, LinkOption.NOFOLLOW_LINKS)) {
                 SafeFiles.copyTree(source, destination, overwrite = false)
-            } else {
+            } else if (Files.isRegularFile(srcPath, LinkOption.NOFOLLOW_LINKS)) {
                 source.copyTo(destination, overwrite = false)
             }
         }

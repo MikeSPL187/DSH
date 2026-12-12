@@ -409,7 +409,9 @@ private suspend fun installFromFile(context: Context, uri: Uri, d: PluginDeps, t
         }
         return
     }
-    // Архив .zip Host-плагина: распаковываем в папку установщика (без выхода за её пределы) и ставим по пути.
+    // Архив .zip / .tgz / .tar.gz Host-плагина: распаковываем в папку установщика (без выхода за её пределы) и ставим по пути.
+    val mime = context.contentResolver.getType(uri).orEmpty().lowercase(Locale.ROOT)
+    val isTarGz = name.endsWith(".tgz") || name.endsWith(".tar.gz") || mime == "application/gzip" || mime == "application/x-gzip"
     val dirName = "upload-" + System.currentTimeMillis()
     val root = withContext(Dispatchers.IO) {
         runCatching {
@@ -418,13 +420,16 @@ private suspend fun installFromFile(context: Context, uri: Uri, d: PluginDeps, t
             uploads.listFiles()?.forEach { com.dsh.runtime.host.SafeFiles.deleteTree(it) }
             val dest = java.io.File(uploads, dirName)
             try {
-                // Пути не выходят из папки, размер и число записей ограничены (zip-бомба не заполнит память).
-                context.contentResolver.openInputStream(uri)!!.use { com.dsh.runtime.host.SafeZip.extract(it, dest) }
+                // Пути не выходят из папки, размер и число записей ограничены (zip/tar-бомба не заполнит память).
+                context.contentResolver.openInputStream(uri)!!.use { stream ->
+                    if (isTarGz) com.dsh.runtime.host.SafeZip.extractTarGz(stream, dest)
+                    else com.dsh.runtime.host.SafeZip.extract(stream, dest)
+                }
             } catch (error: Exception) {
                 com.dsh.runtime.host.SafeFiles.deleteTree(dest)
                 throw error
             }
-            // Архив может содержать одну верхнюю папку.
+            // Архив может содержать одну верхнюю папку (например `package/` в npm .tgz).
             val single = dest.listFiles()?.singleOrNull()?.takeIf { it.isDirectory && !java.io.File(dest, "package.json").exists() }
             "/cache/plugin-upload/$dirName" + (single?.let { "/" + it.name } ?: "")
         }.getOrNull()

@@ -26,6 +26,29 @@ class WorkspaceGit(private val layout: RuntimeLayout, private val workspaceRoot:
         val deleted: Int,
         val binary: Boolean = false,
         val staged: Boolean = false,
+        val oldPath: String? = null,
+    )
+
+    internal data class PorcelainEntry(
+        val path: String,
+        val oldPath: String?,
+        val x: Char,
+        val y: Char,
+        val kind: Kind,
+    )
+
+    internal enum class RevertStrategy {
+        RENAME_RESTORE_OLD,
+        UNSTAGE_AND_DELETE_OR_RESTORE,
+        RESTORE_FROM_HEAD,
+        FAIL,
+    }
+
+    internal data class RevertPlan(
+        val strategy: RevertStrategy,
+        val targetPath: String,
+        val oldPath: String? = null,
+        val restoreTargetFromHead: Boolean = false,
     )
 
     enum class Kind { MODIFIED, ADDED, DELETED, RENAMED }
@@ -68,13 +91,15 @@ class WorkspaceGit(private val layout: RuntimeLayout, private val workspaceRoot:
         val numstat = if (hasHead) parseNumstat(git(project, "diff", "--no-ext-diff", "--no-textconv", "--numstat", "-z", "HEAD").orEmpty()) else emptyMap()
         val projectDir = resolveProjectDir(project) ?: return@withContext null
         val stagedPaths = parseStagedPaths(porcelain)
-        val changes = parsePorcelain(porcelain).map { (path, kind) ->
+        val changes = parsePorcelainEntries(porcelain).map { entry ->
+            val path = entry.path
+            val kind = entry.kind
             val stat = numstat[path]
             val isStaged = path in stagedPaths
             when {
-                stat != null -> Change(path, kind, stat.first, stat.second, binary = stat.first < 0, staged = isStaged)
-                kind == Kind.ADDED -> Change(path, kind, WorkspacePathGuard.resolveInside(projectDir, path)?.let(::countLines) ?: 0, 0, staged = isStaged)
-                else -> Change(path, kind, 0, 0, staged = isStaged)
+                stat != null -> Change(path, kind, stat.first, stat.second, binary = stat.first < 0, staged = isStaged, oldPath = entry.oldPath)
+                kind == Kind.ADDED -> Change(path, kind, WorkspacePathGuard.resolveInside(projectDir, path)?.let(::countLines) ?: 0, 0, staged = isStaged, oldPath = entry.oldPath)
+                else -> Change(path, kind, 0, 0, staged = isStaged, oldPath = entry.oldPath)
             }
         }
         Status(branch, changes)
@@ -99,15 +124,51 @@ class WorkspaceGit(private val layout: RuntimeLayout, private val workspaceRoot:
         parseUnified(git(project, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "-U3", "HEAD", "--", path).orEmpty())
     }
 
-    /** Отменить изменение файла: вернуть версию из коммита, новый файл — удалить. */
+    /**
+     * Отменить изменение файла: вернуть версию из коммита, новый/скопированный/intent-to-add файл — удалить,
+     * переименованный (`R`) — сначала восстановить исходный путь из `HEAD`, затем убрать новый путь без потери данных.
+     */
     suspend fun revert(project: String, change: Change): Boolean = withContext(Dispatchers.IO) {
         val projectDir = resolveProjectDir(project) ?: return@withContext false
-        if (change.kind == Kind.ADDED) {
-            git(project, "rm", "-q", "--cached", "--ignore-unmatch", "--", change.path)
-            val target = WorkspacePathGuard.resolveInside(projectDir, change.path) ?: return@withContext false
-            SafeFiles.deleteTree(target)
-        } else {
-            git(project, "checkout", "HEAD", "--", change.path) != null
+        val target = WorkspacePathGuard.resolveInside(projectDir, change.path, allowRoot = false) ?: return@withContext false
+        val hasHead = git(project, "rev-parse", "--verify", "-q", "HEAD") != null
+        val porcelain = git(project, "status", "--porcelain=v1", "-z", "-uall").orEmpty()
+        val live = parsePorcelainEntries(porcelain).firstOrNull { it.path == change.path }
+        val pathInHead = hasHead && git(project, "cat-file", "-e", "HEAD:${change.path}") != null
+        val plan = planRevert(change, live, hasHead, pathInHead)
+
+        when (plan.strategy) {
+            RevertStrategy.FAIL -> false
+            RevertStrategy.RENAME_RESTORE_OLD -> {
+                val oldPath = plan.oldPath ?: return@withContext false
+                if (WorkspacePathGuard.resolveInside(projectDir, oldPath, allowRoot = false) == null) return@withContext false
+                // Сначала сбрасываем индекс и восстанавливаем старый путь из HEAD, чтобы не потерять данные.
+                git(project, "reset", "HEAD", "--", oldPath, plan.targetPath)
+                if (git(project, "checkout", "HEAD", "--", oldPath) == null) return@withContext false
+                if (plan.restoreTargetFromHead) {
+                    git(project, "checkout", "HEAD", "--", plan.targetPath) != null
+                } else {
+                    !target.exists() || SafeFiles.deleteTree(target)
+                }
+            }
+            RevertStrategy.UNSTAGE_AND_DELETE_OR_RESTORE -> {
+                if (hasHead) {
+                    if (git(project, "reset", "HEAD", "--", plan.targetPath) == null) {
+                        git(project, "rm", "-q", "--cached", "--ignore-unmatch", "--", plan.targetPath)
+                    }
+                } else {
+                    git(project, "rm", "-q", "--cached", "--ignore-unmatch", "--", plan.targetPath)
+                }
+                if (plan.restoreTargetFromHead) {
+                    git(project, "checkout", "HEAD", "--", plan.targetPath) != null
+                } else {
+                    !target.exists() || SafeFiles.deleteTree(target)
+                }
+            }
+            RevertStrategy.RESTORE_FROM_HEAD -> {
+                git(project, "reset", "HEAD", "--", plan.targetPath)
+                git(project, "checkout", "HEAD", "--", plan.targetPath) != null
+            }
         }
     }
 
@@ -502,10 +563,10 @@ class WorkspaceGit(private val layout: RuntimeLayout, private val workspaceRoot:
             return out
         }
 
-        /** Разбор `status --porcelain=v1 -z`: путь и вид изменения. */
-        fun parsePorcelain(raw: String): List<Pair<String, Kind>> {
+        /** Полный разбор `status --porcelain=v1 -z`, включая `oldPath` для `R`/`C` и intent-to-add (` A`). */
+        internal fun parsePorcelainEntries(raw: String): List<PorcelainEntry> {
             val parts = raw.split('\u0000')
-            val out = mutableListOf<Pair<String, Kind>>()
+            val out = mutableListOf<PorcelainEntry>()
             var i = 0
             while (i < parts.size) {
                 val entry = parts[i]
@@ -513,18 +574,63 @@ class WorkspaceGit(private val layout: RuntimeLayout, private val workspaceRoot:
                 val x = entry[0]
                 val y = entry[1]
                 val path = entry.substring(3)
+                val oldPath = if ((x == 'R' || x == 'C') && i + 1 < parts.size) parts[i + 1] else null
                 val kind = when {
-                    x == '?' || x == 'A' -> Kind.ADDED
-                    x == 'D' || y == 'D' -> Kind.DELETED
                     x == 'R' -> Kind.RENAMED
+                    x == '?' || x == 'A' || y == 'A' || x == 'C' -> Kind.ADDED
+                    x == 'D' || y == 'D' -> Kind.DELETED
                     else -> Kind.MODIFIED
                 }
-                out += path to kind
-                // У переименования следом идёт старый путь.
+                out += PorcelainEntry(path = path, oldPath = oldPath, x = x, y = y, kind = kind)
+                // У переименования/копирования следом идёт старый путь.
                 i += if (x == 'R' || x == 'C') 2 else 1
             }
             return out
         }
+
+        /** Спланировать безопасный откат изменения (`R`, `C`, `intent-to-add`, `A`, `M`, `D`). */
+        internal fun planRevert(
+            change: Change,
+            live: PorcelainEntry?,
+            hasHead: Boolean,
+            pathInHead: Boolean,
+        ): RevertPlan {
+            val isRename = live?.x == 'R' || change.kind == Kind.RENAMED
+            if (isRename) {
+                val oldPath = live?.oldPath?.takeIf { it.isNotBlank() } ?: change.oldPath?.takeIf { it.isNotBlank() }
+                if (!hasHead || oldPath == null) {
+                    return RevertPlan(RevertStrategy.FAIL, change.path)
+                }
+                return RevertPlan(
+                    strategy = RevertStrategy.RENAME_RESTORE_OLD,
+                    targetPath = change.path,
+                    oldPath = oldPath,
+                    restoreTargetFromHead = pathInHead,
+                )
+            }
+            val isCopied = live?.x == 'C'
+            val isIntentToAdd = live != null && live.x == ' ' && live.y == 'A'
+            val isAdded = live?.x == '?' || live?.x == 'A' || change.kind == Kind.ADDED
+            if (isCopied || isIntentToAdd || isAdded) {
+                return RevertPlan(
+                    strategy = RevertStrategy.UNSTAGE_AND_DELETE_OR_RESTORE,
+                    targetPath = change.path,
+                    restoreTargetFromHead = pathInHead,
+                )
+            }
+            if (!hasHead) {
+                return RevertPlan(RevertStrategy.FAIL, change.path)
+            }
+            return RevertPlan(
+                strategy = RevertStrategy.RESTORE_FROM_HEAD,
+                targetPath = change.path,
+                restoreTargetFromHead = true,
+            )
+        }
+
+        /** Разбор `status --porcelain=v1 -z`: путь и вид изменения. */
+        fun parsePorcelain(raw: String): List<Pair<String, Kind>> =
+            parsePorcelainEntries(raw).map { it.path to it.kind }
 
         /** Разбор `diff --numstat -z`: путь → (добавлено, удалено); двоичные — (-1, -1). */
         fun parseNumstat(raw: String): Map<String, Pair<Int, Int>> {

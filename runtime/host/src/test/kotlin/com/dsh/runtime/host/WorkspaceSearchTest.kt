@@ -90,4 +90,26 @@ class WorkspaceSearchTest {
         assertEquals(300_000_000L, manifest.archiveSizeForAbi("armeabi-v7a"))
         assertEquals(300_000_000L, manifest.archiveSizeForAbi(null))
     }
+
+    @Test
+    fun `evaluateProcessOutput returns collected results with capped true on forced kill exit 137`() {
+        val partial = listOf(
+            """{"type":"match","data":{"path":{"text":"/workspace/demo/src/App.kt"},"lines":{"text":"hit()\n"},"line_number":5,"absolute_offset":10,"submatches":[{"start":0,"end":3}]}}""",
+            """{"type":"match","data":{"path":{"text":"/workspace/demo/src/Truncated""",
+        ).joinToString("\n")
+        val forced = WorkspaceSearch.evaluateProcessOutput(
+            stdout = partial,
+            exitCode = 137,
+            forcedStop = true,
+            stripPrefix = "/workspace/demo/",
+            queryLength = 3,
+        )
+        assertTrue(forced != null)
+        assertTrue(forced!!.capped)
+        assertEquals(1, forced.lines)
+        assertEquals(listOf("src/App.kt"), forced.files.map { it.path })
+
+        // Real error (exit 2 without forcedStop) still returns null.
+        assertEquals(null, WorkspaceSearch.evaluateProcessOutput(stdout = partial, exitCode = 2, forcedStop = false))
+    }
 }

@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -35,7 +36,7 @@ class RepositorySessionIsolationTest {
         val repo = RepositoryFakes { method, args ->
             if (method == "subscribeEvents") {
                 if (args.firstOrNull() == "second") events(secondaryInput, secondaryProcessed)
-                else events(input, processed)
+                else merge(events(input, processed), events(secondaryInput, secondaryProcessed))
             } else emptyFlow<Nothing>()
         }.repository(scope)
 
@@ -123,10 +124,66 @@ class RepositorySessionIsolationTest {
                 }
             }
             fixture.start()
-            fixture.repo.subscribeRemoteEvents("second")
             fixture.send(RemoteEvent.SessionRunning("old", false))
             assertEquals("concurrent answer", fixture.repo.streamingTextFlow.value)
         } finally { fixture.close() }
+    }
+
+    @Test fun switchingHostCancelsPreviousHostSubscriptionsAndIgnoresStaleEvents() = runBlocking<Unit> {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val hostACancelled = java.util.concurrent.atomic.AtomicBoolean(false)
+        val hostAInput = Channel<RemoteEvent>(Channel.UNLIMITED)
+        val hostBInput = Channel<RemoteEvent>(Channel.UNLIMITED)
+        val hostBProcessed = Channel<RemoteEvent>(Channel.UNLIMITED)
+        val repo = RepositoryFakes { method, args ->
+            if (method == "subscribeEvents") {
+                when (args.firstOrNull()) {
+                    "host-a" -> flow {
+                        try {
+                            for (e in hostAInput) emit(e)
+                        } finally {
+                            hostACancelled.set(true)
+                        }
+                    }
+                    "host-b" -> flow {
+                        for (e in hostBInput) {
+                            emit(e)
+                            hostBProcessed.send(e)
+                        }
+                    }
+                    else -> emptyFlow<RemoteEvent>()
+                }
+            } else emptyFlow<Nothing>()
+        }.repository(scope)
+        try {
+            repo.markSessionViewed("host-a", "s1")
+            repo.subscribeRemoteEvents("host-a")
+            repo.subscribeRemoteEvents("host-b")
+            repo.markSessionViewed("host-b", "s1")
+            withTimeout(5000) {
+                while (!hostACancelled.get()) kotlinx.coroutines.delay(10)
+            }
+            // События от host-b доставляются, а stale MessageDone с hostId="host-a" на потоке host-b игнорируется.
+            hostBInput.send(RemoteEvent.MessageDelta("s1", "from-b"))
+            withTimeout(5000) { hostBProcessed.receive() }
+            withTimeout(5000) { repo.streamingTextFlow.first { it == "from-b" } }
+            val wrongHostMsg = com.dsh.core.model.ChatMessage(
+                hostId = "host-a",
+                sessionId = "s1",
+                messageId = "m-wrong",
+                role = com.dsh.core.model.MessageRole.ASSISTANT,
+                content = "stale from a",
+            )
+            hostBInput.send(RemoteEvent.MessageDone("s1", wrongHostMsg))
+            withTimeout(5000) { hostBProcessed.receive() }
+            // Stale MessageDone от host-a не сбросил стрим host-b.
+            assertEquals("from-b", repo.streamingTextFlow.value)
+        } finally {
+            scope.cancel()
+            hostAInput.close()
+            hostBInput.close()
+            hostBProcessed.close()
+        }
     }
 
 }

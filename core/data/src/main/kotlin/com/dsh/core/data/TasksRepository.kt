@@ -22,6 +22,7 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
@@ -99,7 +100,8 @@ class TasksRepository internal constructor(
                 put("id", id)
             })
         }
-        val ok = calls.rpc(hostId, "schedule/delete", args).getOrNull()?.contains("\"deleted\":true") == true
+        val value = calls.valueOrThrow(hostId, "schedule/delete", args).getOrNull() as? JsonObject
+        val ok = (value?.get("deleted") as? JsonPrimitive)?.booleanOrNull == true
         if (ok) refreshScheduleCatalog(hostId)
         return ok
     }

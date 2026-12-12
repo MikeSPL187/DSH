@@ -15,6 +15,10 @@ import org.eclipse.jgit.treewalk.FileTreeIterator
 import org.eclipse.jgit.treewalk.TreeWalk
 import org.eclipse.jgit.treewalk.WorkingTreeIterator
 import java.io.File
+import java.io.FileOutputStream
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 
 /**
@@ -151,27 +155,89 @@ class FileCheckpoints(private val project: File, storeRoot: File) {
             val current = r.parseCommit(ObjectId.fromString(before.id)).tree
             val target = r.parseCommit(ObjectId.fromString(point.id)).tree
             val change = diff(r, current, target)
+            val want = (change.modified + change.restored).toSet()
+
+            // Предварительная проверка всех путей и симлинков до любых изменений на диске.
+            val wantTargets = want.associateWith { safeFile(it) }
+            val removeTargets = change.removed.associateWith { safeFile(it) }
+
             TreeWalk(r).use { tw ->
                 tw.addTree(target); tw.isRecursive = true
-                val want = (change.modified + change.restored).toSet()
                 while (tw.next()) {
-                    if (tw.pathString !in want) continue
-                    val out = safeFile(tw.pathString)
-                    out.parentFile?.mkdirs()
-                    out.outputStream().buffered().use { r.open(tw.getObjectId(0)).copyTo(it) }
-                    if (tw.getFileMode(0) == FileMode.EXECUTABLE_FILE) out.setExecutable(true)
+                    val out = wantTargets[tw.pathString] ?: continue
+                    val mode = tw.getFileMode(0)
+                    if (mode != FileMode.REGULAR_FILE && mode != FileMode.EXECUTABLE_FILE) continue
+                    val parent = out.parentFile
+                    if (parent != null) {
+                        ensureNoSymlinkParents(out)
+                        parent.mkdirs()
+                    }
+                    val outPath = out.toPath()
+                    if (Files.isSymbolicLink(outPath)) {
+                        // Удаляем только саму символическую ссылку, не затрагивая её цель.
+                        Files.delete(outPath)
+                    } else if (Files.isDirectory(outPath, LinkOption.NOFOLLOW_LINKS)) {
+                        SafeFiles.deleteTree(out)
+                    }
+                    val tmp = File(out.parentFile ?: project, ".${out.name}.cp-tmp-${System.nanoTime()}")
+                    try {
+                        FileOutputStream(tmp).use { fos ->
+                            r.open(tw.getObjectId(0)).copyTo(fos)
+                            fos.fd.sync()
+                        }
+                        val isExec = mode == FileMode.EXECUTABLE_FILE
+                        tmp.setReadable(true, false)
+                        tmp.setWritable(true, true)
+                        tmp.setExecutable(isExec, false)
+                        try {
+                            Files.move(tmp.toPath(), outPath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+                        } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+                            Files.move(tmp.toPath(), outPath, StandardCopyOption.REPLACE_EXISTING)
+                        }
+                        out.setExecutable(isExec, false)
+                    } finally {
+                        if (tmp.exists()) runCatching { tmp.delete() }
+                    }
                 }
             }
-            change.removed.forEach { safeFile(it).delete() }
+            for ((_, targetFile) in removeTargets) {
+                val p = targetFile.toPath()
+                // Удаляем только обычные файлы (не следуем по симлинкам и не трогаем директории).
+                if (!Files.isSymbolicLink(p) && Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS)) {
+                    Files.deleteIfExists(p)
+                }
+            }
             change to before
         }
     }
 
-    /** Файл проекта по пути из снимка; путь вне проекта (`..`, ссылки) — ошибка. */
+    /** Файл проекта по пути из снимка; путь вне проекта (`..`, симлинки в родителях) — ошибка. */
     private fun safeFile(path: String): File {
-        val f = File(project, path)
-        require(f.canonicalPath.startsWith(project.canonicalPath + File.separator)) { "path outside project" }
-        return f
+        require(path.isNotBlank() && !path.startsWith("/") && '\u0000' !in path && '\\' !in path) { "invalid checkpoint path: $path" }
+        val segments = path.split('/')
+        require(segments.all { it.isNotEmpty() && it != "." && it != ".." }) { "path traversal in checkpoint: $path" }
+        val projectRoot = project.canonicalFile.toPath()
+        var cur = projectRoot
+        for (i in segments.indices) {
+            cur = cur.resolve(segments[i])
+            if (i < segments.lastIndex && Files.isSymbolicLink(cur)) {
+                throw IllegalArgumentException("symlink parent in checkpoint path: $path")
+            }
+        }
+        val normalized = cur.normalize()
+        require(normalized.startsWith(projectRoot) && normalized != projectRoot) { "path outside project" }
+        return normalized.toFile()
+    }
+
+    private fun ensureNoSymlinkParents(target: File) {
+        val projectRoot = project.canonicalFile.toPath()
+        var cur = target.parentFile?.toPath()?.normalize()
+        while (cur != null && cur != projectRoot && cur.startsWith(projectRoot)) {
+            if (Files.isSymbolicLink(cur)) {
+                throw IllegalArgumentException("symlink parent directory: $cur")
+            }
+            cur = cur.parent
+        }
     }
 
     private fun diff(r: FileRepository, from: ObjectId, to: ObjectId): Preview {
@@ -216,9 +282,14 @@ class FileCheckpoints(private val project: File, storeRoot: File) {
                         val wt = tw.getTree(0, WorkingTreeIterator::class.java)
                         val name = tw.nameString
                         if (wt.isEntryIgnored || (tw.isSubtree && name in SKIP_DIRS)) continue
-                        if (tw.isSubtree) { tw.enterSubtree(); continue }
+                        if (tw.isSubtree) {
+                            if (Files.isSymbolicLink(File(project, tw.pathString).toPath())) continue
+                            tw.enterSubtree()
+                            continue
+                        }
                         val mode = wt.entryFileMode
                         if (mode != FileMode.REGULAR_FILE && mode != FileMode.EXECUTABLE_FILE) continue
+                        if (Files.isSymbolicLink(File(project, tw.pathString).toPath())) continue
                         val len = wt.entryLength
                         if (len > MAX_FILE_BYTES) continue
                         if (++files > MAX_FILES) return null

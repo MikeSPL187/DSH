@@ -62,15 +62,14 @@ fun PluginComponentPane(
     var webLoading by remember { mutableStateOf(true) }
     var webFailed by remember { mutableStateOf<String?>(null) }
 
-    // Host готовится асинхронно: при композиции порт может быть 0. Веб-интерфейс загрузится, когда он появится.
+    // Host готовится асинхронно и может менять порт после перезапуска: отслеживаем актуальный порт.
     val availablePort: Int = hostPort.takeIf { it > 0 }
         ?: hostPortProvider?.invoke()?.takeIf { it > 0 }
         ?: 0
-    val webAvailable = availablePort > 0
-    var livePortValue by remember { mutableIntStateOf(0) }
+    var livePortValue by remember { mutableIntStateOf(availablePort) }
 
-    LaunchedEffect(webAvailable) {
-        if (webAvailable && livePortValue == 0) {
+    LaunchedEffect(availablePort) {
+        if (availablePort > 0 && livePortValue != availablePort) {
             livePortValue = availablePort
             webFailed = null
             webLoading = true
@@ -93,6 +92,10 @@ fun PluginComponentPane(
     Column(modifier = modifier.fillMaxSize()) {
         val c = com.dsh.core.designsystem.Dsh.colors
         val reload = {
+            val latestPort = hostPortProvider?.invoke()?.takeIf { it > 0 } ?: hostPort.takeIf { it > 0 } ?: livePortValue
+            if (latestPort > 0 && latestPort != livePortValue) {
+                livePortValue = latestPort
+            }
             webFailed = null
             webLoading = true
             webReloadKey += 1

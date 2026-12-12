@@ -88,6 +88,30 @@ class FileCheckpointsTest {
         val again = cp.snapshot("s", "y")!!
         assertEquals(point.files, again.files)
     }
+
+    @Test
+    fun `restore replaces symlinks safely without touching target files and resets executable bits`() {
+        val (p, cp) = project()
+        val script = File(p, "run.sh").apply { writeText("#!/bin/sh\necho 1\n"); setExecutable(true, false) }
+        val data = File(p, "data.txt").apply { writeText("original"); setExecutable(false, false) }
+        val outside = tmp.newFile("outside-precious.txt").apply { writeText("do-not-touch") }
+        val point = cp.snapshot("s1", "before symlink", now = 5_000)!!
+
+        // Replace data.txt with a symlink pointing outside project, and flip permissions on run.sh & src/a.kt.
+        data.delete()
+        java.nio.file.Files.createSymbolicLink(data.toPath(), outside.toPath())
+        script.setExecutable(false, false)
+        File(p, "src/a.kt").apply { writeText("val a = 99\n"); setExecutable(true, false) }
+
+        cp.restore(point, "s1").getOrThrow()
+
+        assertEquals("do-not-touch", outside.readText())
+        assertFalse(java.nio.file.Files.isSymbolicLink(data.toPath()))
+        assertEquals("original", data.readText())
+        assertTrue(script.canExecute())
+        assertEquals("val a = 1\n", File(p, "src/a.kt").readText())
+        assertFalse(File(p, "src/a.kt").canExecute())
+    }
 }
 
 class FileCheckpointsSpeedTest {

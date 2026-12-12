@@ -203,6 +203,11 @@ class StdioLspClientTest {
             assertEquals("file:///workspace/demo/src/Helper.ts", defs[0].uri)
             assertEquals(9, defs[0].line)
 
+            // didClose must clear both currentDiagnostics and diagnosticsFlow for the URI.
+            client.didClose(docUri)
+            assertTrue(client.currentDiagnostics(docUri).isEmpty())
+            assertTrue(client.diagnosticsFlow.value[docUri].isNullOrEmpty())
+
             client.shutdownGracefully()
         } finally {
             client.close()

@@ -65,6 +65,9 @@ data class MessageContentEnvelope(
 object MessageBlocksCodec {
     const val MAX_FIELD_BYTES: Int = 500 * 1024
     const val MAX_TOOL_OUTPUT_CHARS: Int = 64 * 1024
+    const val MAX_BLOCKS: Int = 256
+    const val MAX_META_CHARS: Int = 256
+    const val MAX_PATH_CHARS: Int = 1024
 
     private val codecJson = Json {
         ignoreUnknownKeys = true
@@ -74,56 +77,123 @@ object MessageBlocksCodec {
 
     /**
      * Закодировать блоки в валидный JSON [MessageContentEnvelope] размером строго `<= maxBytes` UTF-8.
-     * Обрезка выполняется на уровне полей ДО сериализации, чтобы JSON всегда оставался валидным.
+     * Обрезка выполняется на уровне полей, метаданных и числа блоков ДО сериализации, чтобы JSON всегда оставался валидным.
      */
     fun encode(blocks: List<MessageBlock>, maxBytes: Int = MAX_FIELD_BYTES): String {
         val safeMax = maxBytes.coerceAtLeast(1024)
         val suffix = "\n… " + Tr.t("output truncated", "вывод обрезан")
-        var current = blocks.map { block ->
-            if (block is MessageBlock.ToolResult && block.output.length > MAX_TOOL_OUTPUT_CHARS) {
-                block.copy(output = block.output.take(MAX_TOOL_OUTPUT_CHARS) + suffix)
+        var current = blocks.take(MAX_BLOCKS).map { block ->
+            val sanitized = clampMetadata(block, MAX_META_CHARS, MAX_PATH_CHARS)
+            if (sanitized is MessageBlock.ToolResult && sanitized.output.length > MAX_TOOL_OUTPUT_CHARS) {
+                sanitized.copy(output = sanitized.output.take(MAX_TOOL_OUTPUT_CHARS) + suffix)
             } else {
-                block
+                sanitized
             }
         }
         var encoded = codecJson.encodeToString(MessageContentEnvelope(v = 1, blocks = current))
         if (encoded.toByteArray(Charsets.UTF_8).size <= safeMax) return encoded
 
-        // Пошагово ужимаем самые объёмные текстовые поля (сначала output/thinking/text, аргументы — в последнюю очередь).
+        // Пошагово ужимаем текстовые поля, метаданные и при необходимости число блоков.
         var budget = (safeMax * 3) / 4
-        repeat(8) {
+        repeat(10) {
+            if (current.size > 1 && (current.size * 128 > safeMax || budget <= 128)) {
+                current = current.take((current.size / 2).coerceAtLeast(1))
+            }
             current = shrinkBlocks(current, budget, suffix)
             encoded = codecJson.encodeToString(MessageContentEnvelope(v = 1, blocks = current))
             if (encoded.toByteArray(Charsets.UTF_8).size <= safeMax) return encoded
-            budget = (budget / 2).coerceAtLeast(128)
+            budget = (budget / 2).coerceAtLeast(64)
         }
-        // Гарантированный fallback: минимальный срез блоков, умещающийся в лимит.
-        val minimal = current.take(4).map { block ->
-            when (block) {
-                is MessageBlock.Thinking -> block.copy(text = block.text.take(64))
-                is MessageBlock.Text -> block.copy(text = block.text.take(64))
-                is MessageBlock.ToolCall -> block.copy(arguments = block.arguments.take(64))
-                is MessageBlock.ToolResult -> block.copy(output = block.output.take(64), arguments = block.arguments.take(64))
-                is MessageBlock.Artifact -> block.copy(path = block.path.take(128), description = block.description?.take(64))
+        // Гарантированный fallback: обрезаем ВСЕ поля (включая callId/name/status/path/description/mediaType) и число блоков.
+        val fallbackSteps = listOf(4 to 64, 4 to 16, 2 to 16, 1 to 16, 1 to 4, 1 to 0)
+        for ((takeCount, charLimit) in fallbackSteps) {
+            val minimal = current.take(takeCount).map { block -> hardClampBlock(block, charLimit) }
+            encoded = codecJson.encodeToString(MessageContentEnvelope(v = 1, blocks = minimal))
+            if (encoded.toByteArray(Charsets.UTF_8).size <= safeMax) return encoded
+        }
+        return codecJson.encodeToString(MessageContentEnvelope(v = 1, blocks = emptyList()))
+    }
+
+    private fun clampMetadata(block: MessageBlock, metaLimit: Int, pathLimit: Int): MessageBlock = when (block) {
+        is MessageBlock.Thinking -> block
+        is MessageBlock.Text -> block
+        is MessageBlock.ToolCall -> {
+            if (block.callId.length <= metaLimit && block.name.length <= metaLimit && block.status.length <= metaLimit) {
+                block
+            } else {
+                block.copy(
+                    callId = block.callId.take(metaLimit),
+                    name = block.name.take(metaLimit),
+                    status = block.status.take(metaLimit),
+                )
             }
         }
-        return codecJson.encodeToString(MessageContentEnvelope(v = 1, blocks = minimal))
+        is MessageBlock.ToolResult -> {
+            if (block.callId.length <= metaLimit && block.name.length <= metaLimit && block.status.length <= metaLimit) {
+                block
+            } else {
+                block.copy(
+                    callId = block.callId.take(metaLimit),
+                    name = block.name.take(metaLimit),
+                    status = block.status.take(metaLimit),
+                )
+            }
+        }
+        is MessageBlock.Artifact -> {
+            val descLen = block.description?.length ?: 0
+            val mediaLen = block.mediaType?.length ?: 0
+            if (block.path.length <= pathLimit && descLen <= pathLimit && mediaLen <= metaLimit) {
+                block
+            } else {
+                block.copy(
+                    path = block.path.take(pathLimit),
+                    description = block.description?.take(pathLimit),
+                    mediaType = block.mediaType?.take(metaLimit),
+                )
+            }
+        }
+    }
+
+    private fun hardClampBlock(block: MessageBlock, limit: Int): MessageBlock = when (block) {
+        is MessageBlock.Thinking -> block.copy(text = block.text.take(limit))
+        is MessageBlock.Text -> block.copy(text = block.text.take(limit))
+        is MessageBlock.ToolCall -> block.copy(
+            callId = block.callId.take(limit),
+            name = block.name.take(limit),
+            arguments = block.arguments.take(limit),
+            status = block.status.take(limit),
+        )
+        is MessageBlock.ToolResult -> block.copy(
+            callId = block.callId.take(limit),
+            name = block.name.take(limit),
+            output = block.output.take(limit),
+            arguments = block.arguments.take(limit),
+            status = block.status.take(limit),
+        )
+        is MessageBlock.Artifact -> block.copy(
+            path = block.path.take(limit),
+            description = block.description?.take(limit),
+            mediaType = block.mediaType?.take(limit),
+        )
     }
 
     private fun shrinkBlocks(blocks: List<MessageBlock>, maxFieldChars: Int, suffix: String): List<MessageBlock> {
-        val perBlock = (maxFieldChars / blocks.size.coerceAtLeast(1)).coerceAtLeast(64)
-        return blocks.map { block ->
+        val perBlock = (maxFieldChars / blocks.size.coerceAtLeast(1)).coerceAtLeast(32)
+        val metaLimit = (perBlock / 4).coerceIn(16, MAX_META_CHARS)
+        val pathLimit = perBlock.coerceIn(32, MAX_PATH_CHARS)
+        return blocks.map { raw ->
+            val block = clampMetadata(raw, metaLimit, pathLimit)
             when (block) {
                 is MessageBlock.ToolResult -> {
                     val out = if (block.output.length > perBlock) {
-                        block.output.take((perBlock - suffix.length).coerceAtLeast(32)) + suffix
+                        block.output.take((perBlock - suffix.length).coerceAtLeast(16)) + suffix
                     } else {
                         block.output
                     }
                     // Аргументы инструмента обрезаем только если они сами огромные (> maxFieldChars / 2).
                     val argLimit = (maxFieldChars / 2).coerceAtLeast(256)
                     val args = if (block.arguments.length > argLimit) {
-                        block.arguments.take((argLimit - suffix.length).coerceAtLeast(32)) + suffix
+                        block.arguments.take((argLimit - suffix.length).coerceAtLeast(16)) + suffix
                     } else {
                         block.arguments
                     }
@@ -131,7 +201,7 @@ object MessageBlocksCodec {
                 }
                 is MessageBlock.ToolCall -> {
                     val args = if (block.arguments.length > perBlock) {
-                        block.arguments.take((perBlock - suffix.length).coerceAtLeast(32)) + suffix
+                        block.arguments.take((perBlock - suffix.length).coerceAtLeast(16)) + suffix
                     } else {
                         block.arguments
                     }
@@ -139,7 +209,7 @@ object MessageBlocksCodec {
                 }
                 is MessageBlock.Thinking -> {
                     val text = if (block.text.length > perBlock) {
-                        block.text.take((perBlock - suffix.length).coerceAtLeast(32)) + suffix
+                        block.text.take((perBlock - suffix.length).coerceAtLeast(16)) + suffix
                     } else {
                         block.text
                     }
@@ -147,7 +217,7 @@ object MessageBlocksCodec {
                 }
                 is MessageBlock.Text -> {
                     val text = if (block.text.length > perBlock) {
-                        block.text.take((perBlock - suffix.length).coerceAtLeast(32)) + suffix
+                        block.text.take((perBlock - suffix.length).coerceAtLeast(16)) + suffix
                     } else {
                         block.text
                     }

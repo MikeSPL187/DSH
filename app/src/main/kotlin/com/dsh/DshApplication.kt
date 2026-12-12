@@ -313,28 +313,45 @@ class DshApplication : Application() {
         applicationScope.launch(Dispatchers.IO) { dshRepository.pruneMessageCache() }
         applicationScope.launch(Dispatchers.IO) {
             dshRepository.runningSessionIdsFlow.collect {
-                HostRuntimeHolder.onTaskActivityChanged?.invoke()
+                com.dsh.core.model.runSuspendCatching { HostRuntimeHolder.onTaskActivityChanged?.invoke() }
             }
         }
         applicationScope.launch(Dispatchers.IO) {
             dshRepository.tasks.jobsFlow.collect {
-                HostRuntimeHolder.onTaskActivityChanged?.invoke()
+                com.dsh.core.model.runSuspendCatching { HostRuntimeHolder.onTaskActivityChanged?.invoke() }
             }
         }
         applicationScope.launch(Dispatchers.IO) {
             dshRepository.approvals.pendingQuestionsFlow.collect {
-                HostRuntimeHolder.onTaskActivityChanged?.invoke()
+                com.dsh.core.model.runSuspendCatching { HostRuntimeHolder.onTaskActivityChanged?.invoke() }
             }
         }
         applicationScope.launch(Dispatchers.IO) {
-            dshRepository.sessionEvents.collect { (host, event) ->
-                chatRunJournal.onEvent(host, event)
-                HostRuntimeHolder.onTaskActivityChanged?.invoke()
-                if (event is com.dsh.core.protocol.RemoteEvent.UsageReported) {
-                    com.dsh.feature.settings.logic.UsageLedger.parse(host, event.sessionId, event.at, event.data)?.let {
-                        com.dsh.feature.settings.logic.UsageLedger.record(this@DshApplication, it)
+            while (true) {
+                val res = com.dsh.core.model.runSuspendCatching {
+                    dshRepository.sessionEvents.collect { (host, event) ->
+                        com.dsh.core.model.runSuspendCatching {
+                            chatRunJournal.onEvent(host, event)
+                        }.onFailure { err ->
+                            android.util.Log.w("DshApp", "chatRunJournal.onEvent failed: ${err.message}")
+                        }
+                        com.dsh.core.model.runSuspendCatching {
+                            HostRuntimeHolder.onTaskActivityChanged?.invoke()
+                        }
+                        if (event is com.dsh.core.protocol.RemoteEvent.UsageReported) {
+                            com.dsh.core.model.runSuspendCatching {
+                                com.dsh.feature.settings.logic.UsageLedger.parse(host, event.sessionId, event.at, event.data)?.let {
+                                    com.dsh.feature.settings.logic.UsageLedger.record(this@DshApplication, it)
+                                }
+                            }.onFailure { err ->
+                                android.util.Log.w("DshApp", "UsageLedger.record failed: ${err.message}")
+                            }
+                        }
                     }
                 }
+                if (res.isSuccess) break
+                android.util.Log.w("DshApp", "sessionEvents collector failed, restarting: ${res.exceptionOrNull()?.message}")
+                kotlinx.coroutines.delay(500L)
             }
         }
         // Память агента: факты — в личных файлах, для агента — блок в ~/.agents/AGENTS.md (если Linux уже установлен).

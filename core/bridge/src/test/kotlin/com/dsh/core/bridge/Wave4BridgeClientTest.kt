@@ -48,4 +48,27 @@ class Wave4BridgeClientTest {
             assertEquals("AUTH_REQUIRED must never trigger transport retry", 1, attempts.get())
         }
     }
+
+    @Test
+    fun `oversized bridge response exceeding 4 MiB fails closed without retry`() = runBlocking {
+        val attempts = AtomicInteger(0)
+        val oversizedBytes = ByteArray(BridgeClient.MAX_BRIDGE_RESPONSE_BYTES.toInt() + 1) { 'a'.code.toByte() }
+        val http = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                attempts.incrementAndGet()
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(oversizedBytes.toResponseBody())
+                    .build()
+            }
+            .build()
+        val bridge = BridgeClient("https://gw.example.com/sub", client = http)
+        val res = bridge.manifest(forceRefresh = true)
+        assertTrue("Expected Failure for >4 MiB response", res is BridgeResult.Failure)
+        assertEquals(BridgeErrorCode.TRANSPORT_DECODE_FAILED, (res as BridgeResult.Failure).code)
+        assertEquals("Oversized response must not trigger transport retry", 1, attempts.get())
+    }
 }

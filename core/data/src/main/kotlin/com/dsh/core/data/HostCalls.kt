@@ -2,8 +2,11 @@ package com.dsh.core.data
 
 import com.dsh.core.protocol.parseHostJson
 import com.dsh.core.model.Tr
+import com.dsh.core.model.runSuspendCatching
 import com.dsh.core.protocol.DshClientProtocol
 import com.dsh.core.protocol.RemoteResult
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -28,16 +31,22 @@ internal class HostCalls(private val client: DshClientProtocol) {
     /** `result.value` ответа или null, если вызов не удался или ответ не разобрать. */
     suspend fun value(hostId: String, method: String, args: JsonObject = EMPTY): JsonElement? {
         val raw = rpc(hostId, method, args).getOrNull() ?: return null
-        val root = runCatching { hostJson.parseHostJson(raw) as? JsonObject }.getOrNull() ?: return null
-        return (root["result"] as? JsonObject)?.get("value")
+        return withContext(Dispatchers.Default) {
+            val root = runCatching { hostJson.parseHostJson(raw) as? JsonObject }.getOrNull() ?: return@withContext null
+            (root["result"] as? JsonObject)?.get("value")
+        }
     }
 
     /** Вызов завершён и Host ответил `ok: true` (по разобранному конверту, а не по подстроке). */
     suspend fun ok(hostId: String, method: String, args: JsonObject = EMPTY): Boolean = valueOrThrow(hostId, method, args).isSuccess
 
     /** `result.value` для вызовов, где важна причина отказа: при `ok=false` — исключение с кодом Host. */
-    suspend fun valueOrThrow(hostId: String, method: String, args: JsonObject = EMPTY): Result<JsonElement?> =
-        rpc(hostId, method, args).mapCatching(::remoteValueOrThrow)
+    suspend fun valueOrThrow(hostId: String, method: String, args: JsonObject = EMPTY): Result<JsonElement?> {
+        val raw = rpc(hostId, method, args).getOrElse { return Result.failure(it) }
+        return withContext(Dispatchers.Default) {
+            runSuspendCatching { remoteValueOrThrow(raw) }
+        }
+    }
 
     private fun remoteValueOrThrow(raw: String): JsonElement? {
         val root = hostJson.parseHostJson(raw) as? JsonObject

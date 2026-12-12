@@ -4,6 +4,8 @@ import com.dsh.core.model.RemoteHostRecord
 import com.dsh.core.model.RemoteHostTransport
 import kotlinx.serialization.json.JsonPrimitive
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.security.MessageDigest
 
 /**
@@ -16,7 +18,10 @@ import java.security.MessageDigest
  */
 class SshWorkspaces(private val layout: RuntimeLayout) {
 
-    fun sshBinaryAvailable(): Boolean = File(layout.rootfsDir, "usr/bin/ssh").exists()
+    fun sshBinaryAvailable(): Boolean {
+        val sshPath = File(layout.rootfsDir, "usr/bin/ssh").toPath()
+        return Files.isRegularFile(sshPath, LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(sshPath)
+    }
 
     fun fingerprint(record: RemoteHostRecord?): String {
         val raw = if (record == null || record.transport != RemoteHostTransport.SSH) {
@@ -40,7 +45,8 @@ class SshWorkspaces(private val layout: RuntimeLayout) {
     fun restartNeeded(record: RemoteHostRecord?): Boolean {
         val applied = File(layout.runtimeMetaDir, "ssh-applied.sha256")
         val target = fingerprint(record)
-        if (!applied.isFile && record == null) return false
+        val isSsh = record != null && record.transport == RemoteHostTransport.SSH
+        if (!applied.isFile && !isSsh) return false
         return runCatching { applied.readText().trim() }.getOrNull() != target
     }
 
@@ -72,22 +78,37 @@ class SshWorkspaces(private val layout: RuntimeLayout) {
     }
 
     companion object {
-        private val HOST_REGEX = Regex("^[a-zA-Z0-9][a-zA-Z0-9_.@-]*$")
+        private const val MAX_HOST_LEN = 255
+        private const val MAX_PATH_LEN = 4096
+        private val HOST_USER_HOST_REGEX = Regex("^(?:[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}@)?[A-Za-z0-9][A-Za-z0-9._-]{0,253}$")
         private val HASH_REGEX = Regex("^[0-9a-fA-F]{64}$")
+
+        private fun isSafeRemoteAbsPath(path: String, allowTrailingSlash: Boolean = true): Boolean {
+            if (path.length !in 1..MAX_PATH_LEN) return false
+            if (!path.startsWith("/")) return false
+            if (!allowTrailingSlash && path.length > 1 && path.endsWith("/")) return false
+            if (path.any { it == '\u0000' || it.isISOControl() }) return false
+            val segments = path.split('/')
+            if (segments.any { it == ".." }) return false
+            return true
+        }
 
         fun validate(record: RemoteHostRecord): String? {
             if (record.transport != RemoteHostTransport.SSH) return "not an SSH record"
-            if (!HOST_REGEX.matches(record.sshHost.trim())) return "invalid SSH host alias"
+            val host = record.sshHost.trim()
+            if (host.length !in 1..MAX_HOST_LEN || !HOST_USER_HOST_REGEX.matches(host) || ".." in host || host.endsWith("-")) {
+                return "invalid SSH host alias"
+            }
             val ws = record.sshWorkspace.trim()
-            if (!ws.startsWith("/") || '\n' in ws || '\r' in ws) return "workspace must be an absolute path"
+            if (!isSafeRemoteAbsPath(ws, allowTrailingSlash = true)) return "workspace must be an absolute path"
             val helper = record.sshHelperPath.trim()
-            if (!helper.startsWith("/") || '\n' in helper || '\r' in helper) return "helper path must be absolute"
+            if (!isSafeRemoteAbsPath(helper, allowTrailingSlash = false) || helper == "/") return "helper path must be absolute"
             if (!HASH_REGEX.matches(record.sshHelperHash.trim())) return "helperHash must be 64 hex characters"
             val kind = record.sshLaunchKind.trim().ifBlank { "node-script" }
             if (kind != "node-script" && kind != "executable") return "launch kind must be node-script or executable"
             if (kind == "node-script") {
                 val node = record.sshNodePath.trim().ifBlank { "/usr/bin/node" }
-                if (!node.startsWith("/") || '\n' in node || '\r' in node) return "node path must be absolute"
+                if (!isSafeRemoteAbsPath(node, allowTrailingSlash = false) || node == "/") return "node path must be absolute"
             }
             return null
         }

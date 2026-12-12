@@ -747,6 +747,7 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
                     pendingSecrets[ref] = value
                 }
             }
+            val isLocalHost = hostId == com.dsh.core.model.HostDescriptor.Local().id
             for ((ref, secretValue) in pendingSecrets) {
                 if (!ApiKeyVault.save(mcpSyncQueue.vaultKeyFor(ref), secretValue)) {
                     // Откатываем запись сервера при ошибке Keystore, если это было создание нового сервера.
@@ -756,9 +757,15 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
                     mcpTick++
                     return false
                 }
-                val syncedNow = runSuspendCatching {
-                    d.repository.plugins.setCredential(hostId, ref, secretValue)
-                }.getOrDefault(false)
+                // Локальные секреты MCP телефона никогда не отправляются на удалённый Host:
+                // если сейчас активен удалённый хост, ставим запись в очередь синхронизации для локального Host.
+                val syncedNow = if (isLocalHost) {
+                    runSuspendCatching {
+                        d.repository.plugins.setCredential(hostId, ref, secretValue)
+                    }.getOrDefault(false)
+                } else {
+                    false
+                }
                 withContext(Dispatchers.IO) {
                     if (syncedNow) mcpSyncQueue.markSynced(ref)
                     else mcpSyncQueue.enqueue(ref, com.dsh.runtime.host.McpSecretSyncQueue.Action.SET)
@@ -776,9 +783,14 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
                     if (server.hasToken) add(server.tokenRef)
                     addAll(server.credentialEnv.values)
                 }
+                val isLocalHost = hostId == com.dsh.core.model.HostDescriptor.Local().id
                 for (ref in refs) {
                     ApiKeyVault.delete(mcpSyncQueue.vaultKeyFor(ref))
-                    val removedNow = runSuspendCatching { d.repository.plugins.unsetCredential(hostId, ref) }.getOrDefault(false)
+                    val removedNow = if (isLocalHost) {
+                        runSuspendCatching { d.repository.plugins.unsetCredential(hostId, ref) }.getOrDefault(false)
+                    } else {
+                        false
+                    }
                     withContext(Dispatchers.IO) {
                         if (removedNow) mcpSyncQueue.markSynced(ref)
                         else mcpSyncQueue.enqueue(ref, com.dsh.runtime.host.McpSecretSyncQueue.Action.UNSET)

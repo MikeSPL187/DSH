@@ -68,8 +68,10 @@ data class SubagentRow(
     val tools: List<String> = emptyList(),
     val disallowedTools: List<String> = emptyList(),
     val prompt: String = "",
+    val fileName: String = "$id.md",
+    val extraFrontmatter: List<String> = emptyList(),
 ) {
-    fun toSpec(): SubagentSpec = SubagentSpec(id, scope, name, description, tools, disallowedTools, prompt)
+    fun toSpec(): SubagentSpec = SubagentSpec(id, scope, name, description, tools, disallowedTools, prompt, fileName, extraFrontmatter)
 }
 
 @Immutable
@@ -153,6 +155,7 @@ internal fun ColumnScope.SubagentEditorSheet(
     editing: SubagentRow?,
     a: SettingsActions,
     toast: ToastState,
+    existingItems: List<SubagentRow> = emptyList(),
     close: () -> Unit,
 ) {
     val c = Dsh.colors
@@ -169,9 +172,22 @@ internal fun ColumnScope.SubagentEditorSheet(
 
     val cleanId = id.trim().lowercase()
     val idValid = SubagentsStore.validId(cleanId)
+    val hasConflict = cleanId.isNotEmpty() && existingItems.any { item ->
+        val isSameEditing = editing != null &&
+            item.scope == editing.scope &&
+            (item.fileName == editing.fileName || item.id.equals(editing.id, ignoreCase = true))
+        !isSameEditing && item.scope == targetScope && (
+            item.id.equals(cleanId, ignoreCase = true) ||
+                item.fileName.removeSuffix(".md").equals(cleanId, ignoreCase = true)
+            )
+    }
     val savedMsg = stringResource(R.string.st_subagents_saved)
     val failedMsg = stringResource(R.string.st_subagents_save_failed)
     val deletedMsg = stringResource(R.string.st_subagents_deleted)
+    val conflictMsg = com.dsh.core.model.Tr.t(
+        "A subagent with this ID already exists in this scope.",
+        "Субагент с таким ID уже существует в этой области.",
+    )
 
     Column(
         modifier = Modifier.fillMaxWidth().imePadding(),
@@ -185,9 +201,12 @@ internal fun ColumnScope.SubagentEditorSheet(
                 { targetScope = if (it == 0) ConfigScope.PROJECT else ConfigScope.GLOBAL },
             )
             ObField(stringResource(R.string.st_subagents_id), id, { id = it.lowercase().take(32) }, "code-reviewer", mono = true)
+            if (hasConflict) {
+                Text(conflictMsg, style = small(12.sp, 16.sp), color = c.danger)
+            }
         } else {
             Text(
-                text = "${editing.id} · ${if (editing.scope == ConfigScope.PROJECT) ".dsh/agents" else "\$DSH_HOME/agents"}",
+                text = "${editing.id} · ${if (editing.scope == ConfigScope.PROJECT) ".dsh/agents/${editing.fileName}" else "\$DSH_HOME/agents/${editing.fileName}"}",
                 style = TextStyle(fontFamily = DshFonts.mono, fontSize = 12.5.sp),
                 color = c.t3,
                 maxLines = 1,
@@ -271,8 +290,11 @@ internal fun ColumnScope.SubagentEditorSheet(
                         if (!armedDelete) { armedDelete = true; return@KBtn }
                         busy = true
                         scope.launch {
-                            val ok = a.deleteSubagent(editing.id, editing.scope)
-                            busy = false
+                            val ok = try {
+                                a.deleteSubagent(editing.id, editing.scope)
+                            } finally {
+                                busy = false
+                            }
                             if (ok) { close(); toast.show(deletedMsg) } else toast.show(failedMsg)
                         }
                     },
@@ -288,19 +310,28 @@ internal fun ColumnScope.SubagentEditorSheet(
             KBtn(
                 stringResource(R.string.st_save),
                 {
+                    if (hasConflict) {
+                        toast.show(conflictMsg)
+                        return@KBtn
+                    }
                     busy = true
                     scope.launch {
-                        val spec = SubagentSpec(
-                            id = cleanId,
-                            scope = targetScope,
-                            name = name.trim().ifBlank { cleanId },
-                            description = description.trim(),
-                            tools = allowedTools.sorted(),
-                            disallowedTools = disallowedTools.sorted(),
-                            prompt = prompt.trim(),
-                        )
-                        val ok = a.saveSubagent(spec)
-                        busy = false
+                        val ok = try {
+                            val spec = SubagentSpec(
+                                id = cleanId,
+                                scope = targetScope,
+                                name = name.trim().ifBlank { cleanId },
+                                description = description.trim(),
+                                tools = allowedTools.sorted(),
+                                disallowedTools = disallowedTools.sorted(),
+                                prompt = prompt.trim(),
+                                fileName = editing?.fileName ?: "$cleanId.md",
+                                extraFrontmatter = editing?.extraFrontmatter.orEmpty(),
+                            )
+                            a.saveSubagent(spec)
+                        } finally {
+                            busy = false
+                        }
                         if (ok) { close(); toast.show(savedMsg) } else toast.show(failedMsg)
                     }
                 },
@@ -308,7 +339,7 @@ internal fun ColumnScope.SubagentEditorSheet(
                 kind = BtnKind.Primary,
                 height = 50.dp,
                 radius = 16.dp,
-                enabled = idValid && !busy,
+                enabled = idValid && !hasConflict && !busy,
                 busy = busy,
             )
         }

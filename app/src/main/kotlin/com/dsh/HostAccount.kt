@@ -30,14 +30,16 @@ class HostAccount internal constructor(
         scope.launch {
             ui.signInPending = true
             ui.signInOpenedUrl = null
+            val targetHostId = ui.activeHostId
+            val isLocal = targetHostId == com.dsh.core.model.HostDescriptor.Local().id
             val callbackOrigin = baseUrl()
-            var view = repository.account.startAccountSignIn(ui.activeHostId, callbackOrigin).getOrNull()
-            if (view == null) {
-                runCatching { runtimeManager.start(workspace().absolutePath) }
+            var view = repository.account.startAccountSignIn(targetHostId, callbackOrigin).getOrNull()
+            if (view == null && isLocal) {
+                com.dsh.core.model.runSuspendCatching { runtimeManager.start(workspace().absolutePath) }
                 // Host поднимается не сразу: до 10 попыток раз в 2 с, первая удачная — последняя.
                 for (attempt in 1..10) {
                     kotlinx.coroutines.delay(2000)
-                    view = repository.account.startAccountSignIn(ui.activeHostId, baseUrl()).getOrNull()
+                    view = repository.account.startAccountSignIn(targetHostId, baseUrl()).getOrNull()
                     if (view != null) break
                 }
             }

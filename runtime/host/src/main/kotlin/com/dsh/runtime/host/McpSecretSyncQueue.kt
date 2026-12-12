@@ -15,6 +15,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Очередь отложенной синхронизации секретов MCP (HTTP-токены и `credentialEnv`) в Host.
@@ -33,10 +34,15 @@ class McpSecretSyncQueue(
 
     data class PendingOp(val ref: String, val action: Action)
 
-    private val lock = Any()
+    private class PathState {
+        val lock = Any()
+        var generationCounter = 0L
+        val refGenerations = HashMap<String, Long>()
+    }
+
+    private val state: PathState = stateFor(queueFile)
+    private val lock: Any get() = state.lock
     private val json = Json { ignoreUnknownKeys = true; prettyPrint = true }
-    private var generationCounter = 0L
-    private val refGenerations = HashMap<String, Long>()
 
     fun vaultKeyFor(ref: String): String = "mcp_cred:$ref"
 
@@ -61,7 +67,7 @@ class McpSecretSyncQueue(
     fun enqueue(ref: String, action: Action) {
         require(McpServers.validCredentialRef(ref)) { "bad credential ref" }
         synchronized(lock) {
-            refGenerations[ref] = ++generationCounter
+            state.refGenerations[ref] = ++state.generationCounter
             val updated = list().filterNot { it.ref == ref } + PendingOp(ref, action)
             writeLocked(updated)
         }
@@ -70,7 +76,7 @@ class McpSecretSyncQueue(
     /** Убрать [ref] из очереди после немедленной успешной синхронизации. */
     fun markSynced(ref: String) {
         synchronized(lock) {
-            refGenerations[ref] = ++generationCounter
+            state.refGenerations[ref] = ++state.generationCounter
             val current = list()
             val updated = current.filterNot { it.ref == ref }
             if (updated.size != current.size) {
@@ -81,7 +87,7 @@ class McpSecretSyncQueue(
 
     private fun markSyncedIfUnchanged(ref: String, expectedGen: Long, expectedAction: Action) {
         synchronized(lock) {
-            val currentGen = refGenerations[ref] ?: 0L
+            val currentGen = state.refGenerations[ref] ?: 0L
             if (currentGen != expectedGen) return
             val current = list()
             val updated = current.filterNot { it.ref == ref && it.action == expectedAction }
@@ -102,7 +108,7 @@ class McpSecretSyncQueue(
         unsetCredential: suspend (ref: String) -> Boolean,
     ): Int {
         val snapshot = synchronized(lock) {
-            list().map { op -> Triple(op, refGenerations[op.ref] ?: 0L, op.action) }
+            list().map { op -> Triple(op, state.refGenerations[op.ref] ?: 0L, op.action) }
         }
         if (snapshot.isEmpty()) return 0
         var synced = 0
@@ -155,5 +161,16 @@ class McpSecretSyncQueue(
         } finally {
             tmp.delete()
         }
+    }
+
+    companion object {
+        private val PATH_STATES = ConcurrentHashMap<String, PathState>()
+
+        private fun stateFor(file: File): PathState {
+            val canonical = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
+            return PATH_STATES.computeIfAbsent(canonical) { PathState() }
+        }
+
+        internal fun lockForPath(file: File): Any = stateFor(file).lock
     }
 }

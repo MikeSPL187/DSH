@@ -3,6 +3,8 @@ package com.dsh.core.protocol
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.flow.toList
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import okhttp3.OkHttpClient
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
@@ -16,7 +18,9 @@ class SnapshotRecoveryTest {
         val server = MockWebServer()
         server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
             override fun onMessage(webSocket: WebSocket, text: String) {
-                webSocket.send("""{"type":"item","value":{"type":"snapshot","records":$records,"assistantStream":{"activeAttempt":$active}}}""")
+                val open = Json.parseHostJson(text) as? JsonObject ?: return
+                val sid = open.optString("streamId") ?: return
+                webSocket.send("""{"type":"item","streamId":"$sid","value":{"type":"snapshot","records":$records,"assistantStream":{"activeAttempt":$active}}}""")
             }
         }))
         server.start()

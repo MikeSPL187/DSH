@@ -22,7 +22,7 @@ object IncomingShare {
     const val ACTION_FILES = "app.dsh.action.FILES"
 
     /** Больше — не копируем (телефон не должен забиться одним «поделиться»). */
-    const val MAX_FILE_BYTES = 100L shl 20
+    const val MAX_FILE_BYTES = 250L shl 20
     private const val MAX_FILES = 20
 
     /** Ярлык из [intent] → в ожидание; true — это был ярлык. */

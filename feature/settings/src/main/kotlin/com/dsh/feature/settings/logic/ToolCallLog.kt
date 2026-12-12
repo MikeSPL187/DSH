@@ -30,82 +30,112 @@ object ToolCallLog {
     var entries by mutableStateOf<List<Entry>>(emptyList())
         private set
 
+    private val lock = Any()
     private var app: Context? = null
-    private val started = HashMap<String, Long>()
+    private val started = LinkedHashMap<String, Long>()
 
     fun init(context: Context) {
-        app = context.applicationContext
-        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("log", "[]")
-        entries = runCatching {
-            val a = JSONArray(raw)
-            (0 until a.length()).map { i ->
-                val o = a.getJSONObject(i)
-                Entry(o.optString("id"), o.optString("t"), o.optLong("at"), o.optLong("d", -1).takeIf { it >= 0 }, o.optString("s"), o.optString("r"))
-            }
-        }.getOrDefault(emptyList())
+        synchronized(lock) {
+            app = context.applicationContext
+            val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("log", "[]")
+            entries = runCatching {
+                val a = JSONArray(raw)
+                (0 until a.length()).mapNotNull { i ->
+                    runCatching {
+                        val o = a.getJSONObject(i)
+                        Entry(o.optString("id"), o.optString("t"), o.optLong("at"), o.optLong("d", -1).takeIf { it >= 0 }, o.optString("s"), o.optString("r"))
+                    }.getOrNull()
+                }
+            }.getOrDefault(emptyList())
+        }
     }
 
     /** Разобрать типизированное сообщение `TOOL`; возвращает true, если журнал изменился. */
     fun ingest(message: ChatMessage): Boolean {
         if (message.role != MessageRole.TOOL) return false
-        var changed = false
-        for (block in message.resolvedBlocks()) {
-            when (block) {
-                is MessageBlock.ToolCall -> {
-                    started[block.callId] = message.createdAt
-                }
-                is MessageBlock.ToolResult -> {
-                    val s = if (block.isError || block.status.equals("error", true)) "err" else "ok"
-                    if (entries.none { it.callId == block.callId && it.status == s }) {
-                        val start = started.remove(block.callId)
-                        add(Entry(block.callId, block.name, message.createdAt, start?.let { message.createdAt - it }, s, summarize(block.output)))
-                        changed = true
+        val blocks = message.resolvedBlocks()
+        return synchronized(lock) {
+            var changed = false
+            for (block in blocks) {
+                when (block) {
+                    is MessageBlock.ToolCall -> {
+                        recordStartedLocked(block.callId, message.createdAt)
                     }
+                    is MessageBlock.ToolResult -> {
+                        val s = if (block.isError || block.status.equals("error", true)) "err" else "ok"
+                        if (entries.none { it.callId == block.callId && it.status == s }) {
+                            val start = started.remove(block.callId)
+                            addLocked(Entry(block.callId, block.name, message.createdAt, start?.let { message.createdAt - it }, s, summarize(block.output)))
+                            changed = true
+                        }
+                    }
+                    else -> Unit
                 }
-                else -> Unit
             }
+            changed
         }
-        return changed
     }
 
     /** Разобрать строковое сообщение `TOOL` (включая старый `\u0002`-формат); возвращает true, если журнал изменился. */
     fun ingest(content: String, at: Long = System.currentTimeMillis()): Boolean {
         val blocks = MessageBlocksCodec.decode(content, MessageRole.TOOL)
-        var changed = false
-        for (block in blocks) {
-            when (block) {
-                is MessageBlock.ToolCall -> {
-                    started[block.callId] = at
-                }
-                is MessageBlock.ToolResult -> {
-                    val s = if (block.isError || block.status.equals("error", true)) "err" else "ok"
-                    if (entries.none { it.callId == block.callId && it.status == s }) {
-                        val start = started.remove(block.callId)
-                        add(Entry(block.callId, block.name, at, start?.let { at - it }, s, summarize(block.output)))
-                        changed = true
+        return synchronized(lock) {
+            var changed = false
+            for (block in blocks) {
+                when (block) {
+                    is MessageBlock.ToolCall -> {
+                        recordStartedLocked(block.callId, at)
                     }
+                    is MessageBlock.ToolResult -> {
+                        val s = if (block.isError || block.status.equals("error", true)) "err" else "ok"
+                        if (entries.none { it.callId == block.callId && it.status == s }) {
+                            val start = started.remove(block.callId)
+                            addLocked(Entry(block.callId, block.name, at, start?.let { at - it }, s, summarize(block.output)))
+                            changed = true
+                        }
+                    }
+                    else -> Unit
                 }
-                else -> Unit
             }
+            changed
         }
-        return changed
     }
 
     /** Запрос одобрения: разрешён ли и кто ответил. */
     fun approval(tool: String, approved: Boolean, byUser: Boolean, at: Long = System.currentTimeMillis()) {
-        add(Entry("ask-$at-$tool", tool, at, null, if (approved) "ask" else "deny", if (byUser) (if (approved) "allowed" else "denied") else (if (approved) "auto-allowed" else "auto-denied")))
+        synchronized(lock) {
+            addLocked(Entry("ask-$at-$tool", tool, at, null, if (approved) "ask" else "deny", if (byUser) (if (approved) "allowed" else "denied") else (if (approved) "auto-allowed" else "auto-denied")))
+        }
+    }
+
+    private fun recordStartedLocked(callId: String, at: Long) {
+        started[callId] = at
+        if (started.size > MAX * 2) {
+            val iter = started.entries.iterator()
+            while (started.size > MAX && iter.hasNext()) {
+                iter.next()
+                iter.remove()
+            }
+        }
     }
 
     private fun summarize(body: String): String = body.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }.orEmpty().take(140)
 
-    private fun add(e: Entry) {
-        entries = (listOf(e) + entries).take(MAX)
+    private fun addLocked(e: Entry) {
+        val next = (listOf(e) + entries).take(MAX)
+        entries = next
         val a = JSONArray()
-        entries.forEach { x -> a.put(JSONObject().put("id", x.callId).put("t", x.tool).put("at", x.at).put("d", x.durationMs ?: -1).put("s", x.status).put("r", x.result)) }
+        next.forEach { x -> a.put(JSONObject().put("id", x.callId).put("t", x.tool).put("at", x.at).put("d", x.durationMs ?: -1).put("s", x.status).put("r", x.result)) }
         app?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)?.edit()?.putString("log", a.toString())?.apply()
     }
 
-    fun clear() { entries = emptyList(); app?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)?.edit()?.clear()?.apply() }
+    fun clear() {
+        synchronized(lock) {
+            started.clear()
+            entries = emptyList()
+            app?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)?.edit()?.clear()?.apply()
+        }
+    }
 
     /**
      * Принадлежит ли инструмент [tool] плагину с именем пакета [pkg] и названием [title]:
@@ -131,6 +161,7 @@ object ToolCallLog {
 object ToolPolicy {
     private const val PREFS = "dsh_tool_policy"
     private const val PREFIX_KEY_TAG = "prefix|"
+    private val lock = Any()
     private var app: Context? = null
     var modes by mutableStateOf<Map<String, String>>(emptyMap())
         private set
@@ -138,30 +169,34 @@ object ToolPolicy {
         private set
 
     fun init(context: Context) {
-        app = context.applicationContext
-        val all = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).all
-        val parsedModes = mutableMapOf<String, String>()
-        val parsedPrefixes = mutableMapOf<String, Set<String>>()
-        all.forEach { (k, v) ->
-            val raw = v as? String ?: return@forEach
-            if (k.startsWith(PREFIX_KEY_TAG)) {
-                val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return@forEach
-                parsedPrefixes[k.removePrefix(PREFIX_KEY_TAG)] = (0 until arr.length()).mapNotNull { i ->
-                    arr.optString(i).takeIf { it.isNotBlank() }
-                }.toSet()
-            } else {
-                parsedModes[k] = raw
+        synchronized(lock) {
+            app = context.applicationContext
+            val all = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).all
+            val parsedModes = mutableMapOf<String, String>()
+            val parsedPrefixes = mutableMapOf<String, Set<String>>()
+            all.forEach { (k, v) ->
+                val raw = v as? String ?: return@forEach
+                if (k.startsWith(PREFIX_KEY_TAG)) {
+                    val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return@forEach
+                    parsedPrefixes[k.removePrefix(PREFIX_KEY_TAG)] = (0 until arr.length()).mapNotNull { i ->
+                        arr.optString(i).takeIf { it.isNotBlank() }
+                    }.toSet()
+                } else {
+                    parsedModes[k] = raw
+                }
             }
+            modes = parsedModes.toMap()
+            projectPrefixes = parsedPrefixes.mapValues { it.value.toSet() }.toMap()
         }
-        modes = parsedModes
-        projectPrefixes = parsedPrefixes
     }
 
-    fun mode(tool: String): String? = modes[tool]
+    fun mode(tool: String): String? = synchronized(lock) { modes[tool] }
 
     fun set(tool: String, mode: String) {
-        modes = modes + (tool to mode)
-        app?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)?.edit()?.putString(tool, mode)?.apply()
+        synchronized(lock) {
+            modes = modes + (tool to mode)
+            app?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)?.edit()?.putString(tool, mode)?.apply()
+        }
     }
 
     private fun prefixBucket(projectKey: String, tool: String): String =
@@ -171,21 +206,27 @@ object ToolPolicy {
         val cleanProject = projectKey.trim()
         val cleanPrefix = prefix.trim()
         if (cleanProject.isEmpty() || cleanPrefix.isEmpty()) return
-        val bucket = prefixBucket(cleanProject, tool)
-        val next = projectPrefixes[bucket].orEmpty() + cleanPrefix
-        projectPrefixes = projectPrefixes + (bucket to next)
-        val arr = JSONArray().apply { next.sorted().forEach { put(it) } }
-        app?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)?.edit()?.putString(PREFIX_KEY_TAG + bucket, arr.toString())?.apply()
+        synchronized(lock) {
+            val bucket = prefixBucket(cleanProject, tool)
+            val next = (projectPrefixes[bucket].orEmpty() + cleanPrefix).toSet()
+            projectPrefixes = projectPrefixes + (bucket to next)
+            val arr = JSONArray().apply { next.sorted().forEach { put(it) } }
+            app?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)?.edit()?.putString(PREFIX_KEY_TAG + bucket, arr.toString())?.apply()
+        }
     }
 
     fun allowedPrefixes(projectKey: String?, tool: String): Set<String> {
         if (projectKey.isNullOrBlank()) return emptySet()
-        return projectPrefixes[prefixBucket(projectKey, tool)].orEmpty()
+        return synchronized(lock) {
+            projectPrefixes[prefixBucket(projectKey, tool)]?.toSet().orEmpty()
+        }
     }
 
     fun clearForTests() {
-        modes = emptyMap()
-        projectPrefixes = emptyMap()
+        synchronized(lock) {
+            modes = emptyMap()
+            projectPrefixes = emptyMap()
+        }
     }
 }
 

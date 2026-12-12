@@ -9,9 +9,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import java.io.BufferedReader
 import java.io.File
-import java.io.InputStreamReader
+import java.io.InputStream
 
 /**
  * Жизненный цикл дочернего процесса DSH под proot/bxroot.
@@ -102,13 +101,10 @@ class HostProcessRunner(
                 null
             }
 
-            // stdout — разбор порта и токена.
+            // stdout — разбор порта и токена (ограниченная длина строки <= 64 КБ защищает от OOM).
             val outJob = scope.launch(Dispatchers.IO) {
                 runCatching {
-                    val reader = BufferedReader(InputStreamReader(proc.inputStream))
-                    var line: String?
-                    while (reader.readLine().also { line = it } != null) {
-                        val current = line ?: continue
+                    readBoundedLines(proc.inputStream, MAX_LINE_BYTES) { current ->
                         appendLogLine(current)
                         log?.append("[STDOUT]", current)
                         val endpoint = ProcessOutputParser.parseLine(current)
@@ -139,10 +135,7 @@ class HostProcessRunner(
             // stderr — только в журнал (текст ошибки сторож берёт из кольцевого буфера).
             val errJob = scope.launch(Dispatchers.IO) {
                 runCatching {
-                    val reader = BufferedReader(InputStreamReader(proc.errorStream))
-                    var line: String?
-                    while (reader.readLine().also { line = it } != null) {
-                        val current = line ?: continue
+                    readBoundedLines(proc.errorStream, MAX_LINE_BYTES) { current ->
                         appendLogLine(current)
                         log?.append("[STDERR]", current)
                     }
@@ -330,14 +323,66 @@ class HostProcessRunner(
 
     private fun redact(text: String): String = SecretScrubber.scrub(text)
 
-    private companion object {
+    internal companion object {
         /** Строк в кольцевом буфере: хватает найти причину сбоя запуска и не раздуть поток состояния. */
         const val MAX_LOG_LINES = 120
+
+        /** Максимальный размер одной строки из stdout/stderr Host (64 КБ): защищает от OOM при выводе без `\n`. */
+        const val MAX_LINE_BYTES = 64 * 1024
 
         /** Наибольшая длина «последней строки» в тексте ошибки, чтобы весь стек не попал в интерфейс. */
         const val MAX_ERROR_LINE_CHARS = 320
 
         /** Сколько ждать дочитывания stdout/stderr после выхода процесса. */
         const val STREAM_DRAIN_TIMEOUT_MS = 2_000L
+
+        /**
+         * Построчное чтение потока с жёстким лимитом [maxLineBytes] на строку.
+         * Байты сверх лимита до следующего `\n` отбрасываются без аллокации в памяти.
+         */
+        internal fun readBoundedLines(
+            input: InputStream,
+            maxLineBytes: Int = MAX_LINE_BYTES,
+            onLine: (String) -> Unit,
+        ) {
+            require(maxLineBytes > 0) { "maxLineBytes must be positive" }
+            val chunk = ByteArray(8 * 1024)
+            val lineBuf = ByteArray(maxLineBytes)
+            var lineLen = 0
+            var truncated = false
+            input.use { stream ->
+                while (true) {
+                    val read = stream.read(chunk)
+                    if (read == -1) break
+                    for (i in 0 until read) {
+                        val b = chunk[i]
+                        if (b == '\n'.code.toByte()) {
+                            val effectiveLen = if (lineLen > 0 && lineBuf[lineLen - 1] == '\r'.code.toByte()) {
+                                lineLen - 1
+                            } else {
+                                lineLen
+                            }
+                            val text = String(lineBuf, 0, effectiveLen, Charsets.UTF_8)
+                            onLine(if (truncated) "$text… [truncated]" else text)
+                            lineLen = 0
+                            truncated = false
+                        } else if (lineLen < maxLineBytes) {
+                            lineBuf[lineLen++] = b
+                        } else {
+                            truncated = true
+                        }
+                    }
+                }
+                if (lineLen > 0 || truncated) {
+                    val effectiveLen = if (lineLen > 0 && lineBuf[lineLen - 1] == '\r'.code.toByte()) {
+                        lineLen - 1
+                    } else {
+                        lineLen
+                    }
+                    val text = String(lineBuf, 0, effectiveLen, Charsets.UTF_8)
+                    onLine(if (truncated) "$text… [truncated]" else text)
+                }
+            }
+        }
     }
 }

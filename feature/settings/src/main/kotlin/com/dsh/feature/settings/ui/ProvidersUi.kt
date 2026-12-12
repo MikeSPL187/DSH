@@ -110,6 +110,12 @@ internal fun ProviderTile(name: String, id: String) {
     }
 }
 
+internal fun isCustomProviderId(id: String): Boolean =
+    id.startsWith("custom-") || ProviderCatalog.spec(id) == null
+
+internal fun isCatalogProviderRow(row: ProviderRow): Boolean =
+    row.catalog && !row.id.startsWith("custom-") && ProviderCatalog.spec(row.id) != null
+
 /** «Добавить провайдера» (`provadd`): четыре провайдера по API-ключу, свой адрес и плашка «Только API-ключи». */
 @Composable
 internal fun ProviderAddPage(ui: SettingsUi, onPick: (String) -> Unit, onCustom: () -> Unit) {
@@ -118,7 +124,7 @@ internal fun ProviderAddPage(ui: SettingsUi, onPick: (String) -> Unit, onCustom:
         Gl {
             ProviderCatalog.all.forEach { spec ->
                 row {
-                    val on = ui.customProviders.any { it.id == spec.id && it.catalog }
+                    val on = ui.customProviders.any { it.id == spec.id && isCatalogProviderRow(it) }
                     StRow(
                         spec.name, sub = descOf(spec.id), leading = { ProviderTile(spec.name, spec.id) },
                         value = if (on) stringResource(R.string.st_pv_connected) else null, chevron = true, onClick = { onPick(spec.id) },
@@ -158,15 +164,21 @@ internal fun ProviderKeyPage(id: String, a: SettingsActions, toast: ToastState, 
     var models by remember(id) { mutableStateOf<Int?>(null) }
     var busy by remember(id) { mutableStateOf(false) }
     var saving by remember(id) { mutableStateOf(false) }
-    val issue = ProviderCatalog.issue(id, key)
+    val trimmedKey = key.trim()
+    val issue = ProviderCatalog.issue(id, trimmedKey)
     LaunchedEffect(key) {
+        busy = false
         state = null; models = null
-        if (key.isBlank() || ProviderCatalog.issue(id, key) != null) return@LaunchedEffect
+        val candidate = key.trim()
+        if (candidate.isBlank() || ProviderCatalog.issue(id, candidate) != null) return@LaunchedEffect
         kotlinx.coroutines.delay(400)
         busy = true
-        val (s, n) = a.checkProviderKey(id, key.trim())
-        state = s; models = n
-        busy = false
+        try {
+            val (s, n) = a.checkProviderKey(id, candidate)
+            state = s; models = n
+        } finally {
+            busy = false
+        }
     }
     val connected = stringResource(R.string.st_pv_added, spec.name)
     val failed = stringResource(R.string.st_pv_add_failed)
@@ -214,10 +226,15 @@ internal fun ProviderKeyPage(id: String, a: SettingsActions, toast: ToastState, 
         }
         KBtn(
             stringResource(R.string.st_pv_connect), {
+                val candidate = key.trim()
+                if (candidate.isBlank() || ProviderCatalog.issue(id, candidate) != null) return@KBtn
                 saving = true
                 scope.launch {
-                    val ok = a.addCatalogProvider(id, key.trim())
-                    saving = false
+                    val ok = try {
+                        a.addCatalogProvider(id, candidate)
+                    } finally {
+                        saving = false
+                    }
                     if (ok) { key = ""; toast.show(connected); onDone() } else toast.show(failed)
                 }
             },
@@ -236,7 +253,7 @@ internal fun ColumnScope.ProviderSheet(row: ProviderRow, a: SettingsActions, toa
     var busy by remember(row.id) { mutableStateOf(false) }
     val removed = stringResource(R.string.st_pv_removed, row.name)
     val failed = stringResource(R.string.st_pv_remove_failed)
-    val spec = ProviderCatalog.spec(row.id)
+    val spec = if (isCustomProviderId(row.id)) null else ProviderCatalog.spec(row.id)
     SheetTitle(row.name)
     Column(Modifier.padding(bottom = 12.dp).fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(c.s2).padding(horizontal = 14.dp, vertical = 2.dp)) {
         KvRow(stringResource(R.string.st_pv_key), row.last4?.let { "••••$it" } ?: stringResource(R.string.st_key_none))
@@ -250,8 +267,11 @@ internal fun ColumnScope.ProviderSheet(row: ProviderRow, a: SettingsActions, toa
                 if (!armed) { armed = true; return@KBtn }
                 busy = true
                 scope.launch {
-                    val ok = a.removeProvider(row.id)
-                    busy = false
+                    val ok = try {
+                        a.removeProvider(row.id)
+                    } finally {
+                        busy = false
+                    }
                     if (ok) { close(); toast.show(removed) } else toast.show(failed)
                 }
             },
@@ -266,13 +286,14 @@ internal fun ColumnScope.ProviderSheet(row: ProviderRow, a: SettingsActions, toa
 @Composable
 internal fun ProviderListRow(p: ProviderRow, onClick: () -> Unit) {
     val c = Dsh.colors
+    val isCatalog = isCatalogProviderRow(p)
     val sub = buildString {
         append(p.last4?.let { stringResource(R.string.st_pv_key_dots, it) } ?: p.sub)
         p.models?.let { append(" · "); append(pluralStringResource(R.plurals.st_pv_models_n, it, it)) }
     }
     StRow(
         p.name, sub = sub,
-        leading = if (p.catalog) ({ ProviderTile(p.name, p.id) }) else null, icon = if (p.catalog) null else DshGlyphs.Server, tile = Si.c2,
+        leading = if (isCatalog) ({ ProviderTile(p.name, p.id) }) else null, icon = if (isCatalog) null else DshGlyphs.Server, tile = Si.c2,
         value = when (p.ok) { true -> stringResource(R.string.st_key_ok); false -> stringResource(R.string.st_key_bad); null -> null },
         valueColor = if (p.ok == false) c.danger else c.ok, chevron = true, onClick = onClick,
     )

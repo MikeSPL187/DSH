@@ -58,6 +58,9 @@ class RemoteHostRegistry(
         val canonicalFp = TlsFingerprint.parse(record.tlsFingerprint)?.canonicalHex()
         val normalizedUrl = record.baseUrl.trim().trimEnd('/')
         val resolvedId = record.id.trim().ifBlank { "host_" + sha256Hex(normalizedUrl).take(16) }
+        if (!isSafeRemoteHostId(resolvedId)) {
+            return@withLock Result.failure(IllegalArgumentException("Invalid or reserved remote host id"))
+        }
         val clean = record.copy(
             id = resolvedId,
             name = record.name.trim(),
@@ -65,15 +68,30 @@ class RemoteHostRegistry(
             tlsFingerprint = canonicalFp,
             addedAt = record.addedAt.takeIf { it > 0L } ?: System.currentTimeMillis(),
         )
+        val existing = _state.value.hosts.firstOrNull { it.id == clean.id }
+        val previousToken = if (existing != null) {
+            withContext(Dispatchers.IO) { tokenStore.use(existing.tokenVaultRef) { it } }
+        } else {
+            null
+        }
         val savedToken = withContext(Dispatchers.IO) { tokenStore.save(clean.tokenVaultRef, token.trim()) }
         if (!savedToken) {
+            if (previousToken != null && !tokenStore.has(clean.tokenVaultRef)) {
+                withContext(Dispatchers.IO) { tokenStore.save(clean.tokenVaultRef, previousToken) }
+            }
             return@withLock Result.failure(IllegalStateException("Failed to encrypt and store host token in Keystore"))
         }
         val nextHosts = _state.value.hosts.filterNot { it.id == clean.id } + clean
         val next = _state.value.copy(hosts = nextHosts)
         val persisted = withContext(Dispatchers.IO) { writeSnapshot(next) }
         if (!persisted) {
-            withContext(Dispatchers.IO) { tokenStore.delete(clean.tokenVaultRef) }
+            withContext(Dispatchers.IO) {
+                if (previousToken != null) {
+                    tokenStore.save(clean.tokenVaultRef, previousToken)
+                } else {
+                    tokenStore.delete(clean.tokenVaultRef)
+                }
+            }
             return@withLock Result.failure(IllegalStateException("Failed to persist remote host metadata"))
         }
         _state.value = next
@@ -87,6 +105,9 @@ class RemoteHostRegistry(
 
         val resolvedId = record.id.trim().ifBlank {
             "ssh_" + sha256Hex("${record.sshHost.trim()}:${record.sshWorkspace.trim()}").take(16)
+        }
+        if (!isSafeRemoteHostId(resolvedId)) {
+            return@withLock Result.failure(IllegalArgumentException("Invalid or reserved remote host id"))
         }
         val clean = record.copy(
             id = resolvedId,
@@ -114,6 +135,7 @@ class RemoteHostRegistry(
 
     suspend fun remove(hostId: String) = mutex.withLock {
         ensureLoadedLocked()
+        if (!isSafeRemoteHostId(hostId)) return@withLock
         val target = _state.value.hosts.firstOrNull { it.id == hostId }
         val remaining = _state.value.hosts.filterNot { it.id == hostId }
         val nextActive = if (_state.value.activeHostId == hostId) HostDescriptor.Local().id else _state.value.activeHostId
@@ -127,10 +149,16 @@ class RemoteHostRegistry(
 
     suspend fun replaceToken(hostId: String, token: String): Boolean = mutex.withLock {
         ensureLoadedLocked()
+        if (!isSafeRemoteHostId(hostId)) return@withLock false
         val target = _state.value.hosts.firstOrNull { it.id == hostId } ?: return@withLock false
         val trimmed = token.trim()
         if (trimmed.length !in 16..4096 || trimmed.any { it.isWhitespace() || it.isISOControl() }) return@withLock false
-        withContext(Dispatchers.IO) { tokenStore.save(target.tokenVaultRef, trimmed) }
+        val previousToken = withContext(Dispatchers.IO) { tokenStore.use(target.tokenVaultRef) { it } }
+        val saved = withContext(Dispatchers.IO) { tokenStore.save(target.tokenVaultRef, trimmed) }
+        if (!saved && previousToken != null && !tokenStore.has(target.tokenVaultRef)) {
+            withContext(Dispatchers.IO) { tokenStore.save(target.tokenVaultRef, previousToken) }
+        }
+        saved
     }
 
     suspend fun <T> withToken(hostId: String, block: suspend (String) -> T): T? {
@@ -171,7 +199,17 @@ class RemoteHostRegistry(
         return runCatching {
             val raw = file.readText(Charsets.UTF_8)
             val el = json.parseBoundedJson(raw)
-            json.decodeFromJsonElement(RemoteHostRegistrySnapshot.serializer(), el)
+            val decoded = json.decodeFromJsonElement(RemoteHostRegistrySnapshot.serializer(), el)
+            val safeHosts = decoded.hosts.filter { isSafeRemoteHostId(it.id) }
+            val safeActive = if (
+                decoded.activeHostId == HostDescriptor.Local().id ||
+                safeHosts.any { it.id == decoded.activeHostId }
+            ) {
+                decoded.activeHostId
+            } else {
+                HostDescriptor.Local().id
+            }
+            RemoteHostRegistrySnapshot(activeHostId = safeActive, hosts = safeHosts)
         }.getOrDefault(RemoteHostRegistrySnapshot())
     }
 
@@ -192,10 +230,28 @@ class RemoteHostRegistry(
     }.getOrDefault(false)
 
     companion object {
+        private val SAFE_HOST_ID_REGEX = Regex("^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$")
         private val SSH_HOST_REGEX = Regex("^[a-zA-Z0-9][a-zA-Z0-9_.@-]*$")
         private val SHA256_HEX_REGEX = Regex("^[0-9a-fA-F]{64}$")
 
+        fun isSafeRemoteHostId(id: String): Boolean {
+            if (id.isBlank() || id != id.trim()) return false
+            if (id.equals(HostDescriptor.Local().id, ignoreCase = true)) return false
+            if (id.contains("..")) return false
+            return SAFE_HOST_ID_REGEX.matches(id)
+        }
+
+        private fun validateOptionalHostId(rawId: String): String? {
+            if (rawId.isEmpty()) return null
+            if (rawId.trim().equals(HostDescriptor.Local().id, ignoreCase = true)) {
+                return "Host id '${HostDescriptor.Local().id}' is reserved for the local host"
+            }
+            if (!isSafeRemoteHostId(rawId)) return "Invalid remote host id"
+            return null
+        }
+
         fun validateGateway(record: RemoteHostRecord, token: String): String? {
+            validateOptionalHostId(record.id)?.let { return it }
             if (record.name.isBlank()) return "Host name is required"
             if (record.transport == RemoteHostTransport.SSH) return "Use addSsh for SSH transport"
             val url = record.baseUrl.trim().toHttpUrlOrNull() ?: return "Invalid host URL"
@@ -212,6 +268,7 @@ class RemoteHostRegistry(
         }
 
         fun validateSsh(record: RemoteHostRecord): String? {
+            validateOptionalHostId(record.id)?.let { return it }
             if (record.name.isBlank()) return "SSH host name is required"
             val host = record.sshHost.trim()
             if (!SSH_HOST_REGEX.matches(host)) return "Invalid SSH host alias"

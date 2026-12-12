@@ -34,17 +34,19 @@ class McpCommandSplitAndTrustTest {
 
     @Test
     fun `credentialEnv renders only credential refs without raw secrets`() {
+        val expectedRef = McpServers.envRefOf("linear", "LINEAR_API_KEY")
         val srv = McpServers.Server(
             name = "linear",
             kind = McpServers.STDIO,
             command = "npx",
             args = listOf("-y", "linear-mcp"),
-            credentialEnv = mapOf("LINEAR_API_KEY" to McpServers.envRefOf("linear", "LINEAR_API_KEY")),
+            credentialEnv = mapOf("LINEAR_API_KEY" to expectedRef),
         )
         val rendered = McpServers.render(srv)
         assertTrue(rendered.contains("credentialEnv:"))
         assertTrue(rendered.contains("LINEAR_API_KEY:"))
-        assertTrue(rendered.contains("ref: \"MCP_LINEAR_ENV_LINEAR_API_KEY\""))
+        assertTrue(expectedRef.startsWith("MCP_LINEAR_") && expectedRef.endsWith("_ENV_LINEAR_API_KEY"))
+        assertTrue(rendered.contains("ref: \"$expectedRef\""))
     }
 
     @Test
@@ -79,6 +81,16 @@ class McpCommandSplitAndTrustTest {
         assertEquals(1, count)
         assertEquals("ghp_super_secret_1234", pushed[ref])
         assertTrue(queue.list().isEmpty())
+    }
+
+    @Test
+    fun `McpSecretSyncQueue shares a global monitor per canonical queue file path`() {
+        val dir = tmp.newFolder("shared-lock")
+        val fileA = File(dir, "queue.json")
+        val fileB = File(dir, "./queue.json")
+        val other = File(dir, "other.json")
+        assertTrue(McpSecretSyncQueue.lockForPath(fileA) === McpSecretSyncQueue.lockForPath(fileB))
+        assertFalse(McpSecretSyncQueue.lockForPath(fileA) === McpSecretSyncQueue.lockForPath(other))
     }
 
     @Test

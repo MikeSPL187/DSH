@@ -2,6 +2,7 @@ package com.dsh.runtime.host
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -19,7 +20,13 @@ class McpServersTest {
         assertFalse(McpServers.validUrl("http://example.com/mcp"))
         assertFalse(McpServers.validUrl("https://"))
         assertFalse(McpServers.validUrl("https://a b"))
-        assertEquals("MCP_GIT_HUB_TOKEN", McpServers.tokenRefOf("git-hub"))
+        val gitHubTokenRef = McpServers.tokenRefOf("git-hub")
+        assertTrue(gitHubTokenRef.startsWith("MCP_GIT_HUB_") && gitHubTokenRef.endsWith("_TOKEN"))
+        assertTrue(McpServers.validCredentialRef(gitHubTokenRef))
+        assertNotEquals(McpServers.tokenRefOf("my-srv"), McpServers.tokenRefOf("my_srv"))
+        assertNotEquals(McpServers.tokenRefOf("my-srv"), McpServers.tokenRefOf("MY-SRV"))
+        assertNotEquals(McpServers.envRefOf("my-srv", "API_KEY"), McpServers.envRefOf("my_srv", "API_KEY"))
+        assertNotEquals(McpServers.envRefOf("a_env", "B"), McpServers.envRefOf("a", "ENV_B"))
         assertEquals("npx" to listOf("-y", "pkg"), McpServers.splitCommand("  npx   -y  pkg "))
     }
 
@@ -29,7 +36,7 @@ class McpServersTest {
         assertTrue(block.startsWith("# begin-android-mcp: github\n- insert:\n"))
         assertTrue(block.trimEnd().endsWith("# end-android-mcp: github"))
         assertTrue(block.contains("url: \"https://x.test/mcp?q=\\\"a\\\"#b\""))
-        assertTrue(block.contains("ref: \"MCP_GITHUB_TOKEN\""))
+        assertTrue(block.contains("ref: \"${McpServers.tokenRefOf("github")}\""))
         assertTrue(block.contains("prefix: \"Bearer \""))
         assertFalse(McpServers.render(http.copy(hasToken = false)).contains("credentialHeaders"))
         val s = McpServers.render(stdio)
@@ -52,7 +59,7 @@ class McpServersTest {
     }
 
     @Test
-    fun `put writes registry and patch, refuses names sharing a token ref`() {
+    fun `put writes registry and patch, allows distinct names without tokenRef collision`() {
         val root = kotlin.io.path.createTempDirectory("mcp").toFile()
         try {
             val layout = RuntimeLayout(baseDir = root, nativeLibraryDir = java.io.File(root, "lib"))
@@ -62,7 +69,10 @@ class McpServersTest {
             assertEquals(listOf("git-hub"), servers.list().map { it.name })
             assertFalse(java.io.File(root, "mcp.json").readText().contains("tokenTail"))
             assertTrue(patch.readText().contains("# begin-android-mcp: git-hub"))
-            assertTrue(runCatching { servers.put(stdio.copy(name = "GIT_HUB")) }.isFailure)
+            // Distinct names that previously collided on MCP_GIT_HUB_TOKEN now have unique token refs.
+            servers.put(stdio.copy(name = "git_hub"))
+            assertEquals(setOf("git-hub", "git_hub"), servers.list().map { it.name }.toSet())
+            servers.remove("git_hub")
             servers.put(stdio)
             servers.remove("git-hub")
             assertEquals(listOf("docs"), servers.list().map { it.name })

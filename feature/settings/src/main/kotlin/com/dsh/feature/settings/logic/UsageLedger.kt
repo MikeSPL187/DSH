@@ -1,6 +1,7 @@
 package com.dsh.feature.settings.logic
 
 import android.content.Context
+import android.content.SharedPreferences
 import com.dsh.core.model.parseBoundedJson
 import kotlinx.serialization.json.*
 import java.math.BigDecimal
@@ -10,6 +11,8 @@ import java.time.ZoneId
 
 /** Durable provider usage. Old token-only entries remain explicitly unpriced. */
 object UsageLedger {
+    private const val MAX_ENTRIES = 1_500
+    private const val ROLLUP_PREFIX = "rollup:"
     data class Entry(
         val key: String, val at: Long, val tokens: Long,
         val provider: String? = null, val model: String? = null,
@@ -32,6 +35,8 @@ object UsageLedger {
     private val revision = kotlinx.coroutines.flow.MutableStateFlow(0L)
     val changes: kotlinx.coroutines.flow.StateFlow<Long> = revision
     private const val PREFS = "dsh_usage_ledger_v1"
+    private var cachedPrefs: SharedPreferences? = null
+    private var cachedEntries: List<Entry>? = null
     private fun JsonObject.number(key: String) = (get(key) as? JsonPrimitive)?.longOrNull?.takeIf { it >= 0 }
     private fun JsonObject.string(key: String) = (get(key) as? JsonPrimitive)?.contentOrNull
 
@@ -64,22 +69,93 @@ object UsageLedger {
 
     @Synchronized fun record(context: Context, entry: Entry): Boolean {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val old = load(context)
+        val old = loadCached(prefs)
         // Replayed historical events retain the tariff snapshot captured on first receipt.
         val previous = old.firstOrNull { it.key == entry.key }
         val retained = if (previous != null && previous.at == entry.at && previous.tokens == entry.tokens) previous else entry
         val entries = old.filterNot { it.key == entry.key } + retained
-        val zone = ZoneId.systemDefault()
-        val cutoff = Instant.ofEpochMilli(System.currentTimeMillis()).atZone(zone).toLocalDate().minusMonths(2)
-            .withDayOfMonth(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        val now = System.currentTimeMillis()
+        val compacted = compact(entries, now = now)
         // Persist before returning: a process kill must not lose the latest completed request.
-        return prefs.edit().putString("entries", encode(entries.filter { it.at >= cutoff })).commit().also {
-            if (it) revision.value += 1
+        return prefs.edit().putString("entries", encode(compacted)).commit().also { ok ->
+            if (ok) {
+                cachedPrefs = prefs
+                cachedEntries = compacted
+                revision.value += 1
+            }
         }
     }
 
-    fun peek(context: Context, now: Long = System.currentTimeMillis()) = summarize(load(context), now)
-    private fun load(context: Context) = decode(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("entries", "[]").orEmpty())
+    @Synchronized fun peek(context: Context, now: Long = System.currentTimeMillis()): Summary {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        return summarize(loadCached(prefs), now)
+    }
+
+    @Synchronized internal fun clearCache() {
+        cachedPrefs = null
+        cachedEntries = null
+    }
+
+    private fun loadCached(prefs: SharedPreferences): List<Entry> {
+        val hit = cachedEntries
+        if (cachedPrefs === prefs && hit != null) return hit
+        val decoded = decode(prefs.getString("entries", "[]").orEmpty())
+        cachedPrefs = prefs
+        cachedEntries = decoded
+        return decoded
+    }
+
+    /**
+     * Prune records older than 2 months, collapse older days into daily rollups by currency,
+     * and enforce [maxEntries] so SharedPreferences stays bounded without losing monthly totals.
+     */
+    internal fun compact(
+        entries: List<Entry>,
+        now: Long,
+        zone: ZoneId = ZoneId.systemDefault(),
+        maxEntries: Int = MAX_ENTRIES,
+    ): List<Entry> {
+        val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+        val cutoff = today.minusMonths(2).withDayOfMonth(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        val keepRawFrom = today.minusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        val unique = entries.associateBy { it.key }.values.filter { it.at >= cutoff }
+        val (recent, older) = unique.partition { it.at >= keepRawFrom }
+
+        fun rollupGroup(rows: List<Entry>, keyPrefix: String): List<Entry> =
+            rows.groupBy { row ->
+                val day = Instant.ofEpochMilli(row.at).atZone(zone).toLocalDate()
+                day to row.estimate?.currency
+            }.map { (bucket, group) ->
+                val (day, currency) = bucket
+                val dayAt = day.atStartOfDay(zone).toInstant().toEpochMilli()
+                val totalTokens = group.fold(0L) { acc, e -> runCatching { Math.addExact(acc, e.tokens) }.getOrDefault(Long.MAX_VALUE) }
+                val est = currency?.let { curr ->
+                    val minSum = group.mapNotNull { it.estimate?.minimum }.fold(BigDecimal.ZERO, BigDecimal::add)
+                    val maxSum = group.mapNotNull { it.estimate?.maximum }.fold(BigDecimal.ZERO, BigDecimal::add)
+                    ModelTariffs.Estimate(curr, minSum, maxSum, "daily-rollup")
+                }
+                Entry(
+                    key = "$keyPrefix$day:${currency ?: "unpriced"}",
+                    at = dayAt,
+                    tokens = totalTokens,
+                    estimate = est,
+                )
+            }
+
+        val rolledOlder = rollupGroup(older, ROLLUP_PREFIX)
+        val combined = (rolledOlder + recent).sortedBy { it.at }
+        if (combined.size <= maxEntries) return combined
+
+        val keepRecentCount = (maxEntries - rolledOlder.size).coerceAtLeast(1)
+        val sortedRecent = recent.sortedBy { it.at }
+        val overflowCount = (sortedRecent.size - keepRecentCount).coerceAtLeast(0)
+        if (overflowCount == 0) return combined.takeLast(maxEntries)
+
+        val overflow = sortedRecent.take(overflowCount)
+        val keptRecent = sortedRecent.drop(overflowCount)
+        val mergedRollups = rollupGroup(rolledOlder + overflow, ROLLUP_PREFIX)
+        return (mergedRollups + keptRecent).sortedBy { it.at }
+    }
 
     internal fun encode(entries: List<Entry>): String = JsonArray(entries.map { e -> buildJsonObject {
         put("key", e.key); put("at", e.at); put("tokens", e.tokens)

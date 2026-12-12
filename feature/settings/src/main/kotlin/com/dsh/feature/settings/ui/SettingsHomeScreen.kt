@@ -505,13 +505,13 @@ fun SettingsHomeScreen(
                 }
             }
             KSheet(sheet == SUBAGENT_SHEET, onDismiss = { sheet = null }) {
-                SubagentEditorSheet(editingSubagent, actions, toast) { sheet = null }
+                SubagentEditorSheet(editingSubagent, actions, toast, ui.subagents.items) { sheet = null }
             }
             KSheet(sheet == HOOK_SHEET, onDismiss = { sheet = null }) {
                 HookEditorSheet(editingHook, actions, toast) { sheet = null }
             }
             KSheet(sheet == SKILL_SHEET, onDismiss = { sheet = null }) {
-                SkillEditorSheet(editingSkill, actions, toast) { sheet = null }
+                SkillEditorSheet(editingSkill, actions, toast, ui.skills.items) { sheet = null }
             }
             val lspId = sheet?.removePrefix(LSP_SHEET)?.takeIf { sheet?.startsWith(LSP_SHEET) == true }
             var lastLsp by remember { mutableStateOf<LspRow?>(null) }
@@ -525,7 +525,7 @@ fun SettingsHomeScreen(
             ui.customProviders.firstOrNull { it.id == provId }?.let { lastProv = it }
             KSheet(provId != null, onDismiss = { sheet = null }) {
                 lastProv?.let { r ->
-                    ProviderSheet(r, actions, toast, onReplace = if (r.catalog) ({ sheet = null; provSel = r.id; stack.push(StPage.ProvKey) }) else null) { sheet = null }
+                    ProviderSheet(r, actions, toast, onReplace = if (isCatalogProviderRow(r)) ({ sheet = null; provSel = r.id; stack.push(StPage.ProvKey) }) else null) { sheet = null }
                 }
             }
             // Лист факта памяти: «mem:new» или «mem:<id>»; держит последний факт на время анимации закрытия.
@@ -803,13 +803,18 @@ private fun KeySheet(custom: Boolean, a: SettingsActions, toast: ToastState, clo
         kotlinx.coroutines.delay(400)
         busy = true
         val input = (if (custom) committedUrl else null) to key.trim()
-        val result = try { a.checkKey(input.first, input.second) }
-            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-            catch (_: Exception) { KeyState.Offline }
+        val result = try {
+            a.checkKey(input.first, input.second)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            KeyState.Offline
+        } finally {
+            busy = false
+        }
         kotlinx.coroutines.currentCoroutineContext().ensureActive()
         checked = input
         state = result
-        busy = false
     }
     SheetTitle(stringResource(if (custom) R.string.st_custom else R.string.st_key_replace))
     Text(stringResource(if (custom) R.string.st_custom_lead else R.string.st_key_lead), style = body(14.5.sp, 21.sp), color = Dsh.colors.t2, modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 14.dp))

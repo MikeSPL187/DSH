@@ -1,5 +1,7 @@
 package com.dsh.runtime.host
 
+import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
+import org.apache.commons.compress.compressors.gzip.GzipCompressorInputStream
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
@@ -93,6 +95,79 @@ object SafeZip {
                     throw IOException("archive path escaped root during write: $relative")
                 }
                 files++
+            }
+        }
+        return files
+    }
+
+    /**
+     * Распаковать `.tgz`/`.tar.gz` из недоверенного источника с теми же гарантиями, что и [extract]:
+     * без симлинков/хардлинков/спецфайлов, без path traversal и с ограничением размера и числа записей.
+     */
+    fun extractTarGz(
+        input: InputStream,
+        destination: File,
+        limits: Limits = Limits(),
+    ): Int {
+        val destPath = destination.toPath()
+        if (Files.isSymbolicLink(destPath)) throw IOException("archive destination must not be a symlink")
+        val root = destination.apply { mkdirs() }.canonicalFile
+        val rootPath = root.toPath()
+        var entries = 0
+        var total = 0L
+        var files = 0
+        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+        GzipCompressorInputStream(input).use { gzip ->
+            TarArchiveInputStream(gzip).use { tar ->
+                while (true) {
+                    val entry = tar.nextTarEntry ?: break
+                    if (++entries > limits.maxEntries) throw IOException("archive has more than ${limits.maxEntries} entries")
+                    if (entry.isSymbolicLink || entry.isLink) {
+                        throw IOException("refusing symlink/hardlink in tar archive: ${entry.name}")
+                    }
+                    val relative = entry.name.removePrefix("./").trimEnd('/').takeIf { it.isNotEmpty() } ?: continue
+                    val target = targetOf(root, relative)
+                    if (entry.isDirectory) {
+                        ensureNoSymlinkDirs(rootPath, relative)
+                        continue
+                    }
+                    if (!entry.isFile) continue
+                    val parentRel = relative.substringBeforeLast('/', missingDelimiterValue = "")
+                    val safeParent = if (parentRel.isEmpty()) rootPath else ensureNoSymlinkDirs(rootPath, parentRel)
+                    val targetPath = safeParent.resolve(relative.substringAfterLast('/'))
+                    if (Files.isSymbolicLink(targetPath)) {
+                        throw IOException("refusing to overwrite symlink in archive target: $relative")
+                    }
+                    if (Files.isDirectory(targetPath, LinkOption.NOFOLLOW_LINKS)) {
+                        throw IOException("archive file conflicts with existing directory: $relative")
+                    }
+                    val parentCanonical = safeParent.toRealPath()
+                    if (!parentCanonical.startsWith(rootPath)) {
+                        throw IOException("archive path escapes the root: $relative")
+                    }
+                    var written = 0L
+                    Files.newOutputStream(
+                        targetPath,
+                        StandardOpenOption.CREATE,
+                        StandardOpenOption.TRUNCATE_EXISTING,
+                        StandardOpenOption.WRITE,
+                    ).use { out ->
+                        while (true) {
+                            val read = tar.read(buffer)
+                            if (read <= 0) break
+                            written += read
+                            total += read
+                            if (written > limits.maxEntryBytes) throw IOException("archive entry is too large: $relative")
+                            if (total > limits.maxTotalBytes) throw IOException("unpacked size exceeds ${limits.maxTotalBytes} bytes")
+                            out.write(buffer, 0, read)
+                        }
+                    }
+                    if (!target.canonicalFile.toPath().startsWith(rootPath)) {
+                        Files.deleteIfExists(targetPath)
+                        throw IOException("archive path escaped root during write: $relative")
+                    }
+                    files++
+                }
             }
         }
         return files
