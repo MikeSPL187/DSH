@@ -15,6 +15,9 @@ import java.io.File
  */
 object AttachmentImporter {
 
+    /** Предел размера одного импортируемого файла (250 МиБ), защита от исчерпания памяти/диска. */
+    const val MAX_FILE_BYTES: Long = 250L shl 20
+
     data class Result(
         val added: List<ChatAttachment>,
         /** Имена файлов, которые не удалось прочитать или скопировать (для тоста). */
@@ -29,13 +32,13 @@ object AttachmentImporter {
         for (uri in uris) {
             val meta = queryMeta(context, uri)
             val displayName = meta?.first ?: "file-${System.currentTimeMillis()}"
-            val sizeBytes = meta?.second ?: 0L
-            val target = uniqueFile(targetDir, displayName)
-            val copied = runCatching {
-                context.contentResolver.openInputStream(uri)?.use { input ->
-                    target.outputStream().use { output -> input.copyTo(output) }
-                } ?: error("openInputStream returned null")
+            val declaredSize = meta?.second ?: 0L
+            if (declaredSize > MAX_FILE_BYTES) {
+                skipped.add(displayName)
+                continue
             }
+            val target = uniqueFile(targetDir, displayName)
+            val copied = copyBounded(context, uri, target, MAX_FILE_BYTES)
             if (copied.isSuccess) {
                 added.add(
                     ChatAttachment(
@@ -54,24 +57,35 @@ object AttachmentImporter {
     }
 
     /** Импорт: скопировать любой файл из SAF в указанную папку рабочей области (её видит Host). */
-    fun importInto(context: Context, targetDir: File, uris: List<Uri>): Result {
+    fun importInto(
+        context: Context,
+        targetDir: File,
+        uris: List<Uri>,
+        workspaceRoot: File? = null,
+    ): Result {
         targetDir.mkdirs()
         val added = mutableListOf<ChatAttachment>()
         val skipped = mutableListOf<String>()
+        val baseCanonical = runCatching { (workspaceRoot ?: targetDir).canonicalFile }.getOrDefault(workspaceRoot ?: targetDir)
         for (uri in uris) {
             val meta = queryMeta(context, uri)
             val displayName = meta?.first ?: "file-${System.currentTimeMillis()}"
-            val target = uniqueFile(targetDir, displayName)
-            val copied = runCatching {
-                context.contentResolver.openInputStream(uri)?.use { input ->
-                    target.outputStream().use { output -> input.copyTo(output) }
-                } ?: error("openInputStream returned null")
+            val declaredSize = meta?.second ?: 0L
+            if (declaredSize > MAX_FILE_BYTES) {
+                skipped.add(displayName)
+                continue
             }
+            val target = uniqueFile(targetDir, displayName)
+            val copied = copyBounded(context, uri, target, MAX_FILE_BYTES)
             if (copied.isSuccess) {
+                val relPath = runCatching {
+                    val targetCanonical = target.canonicalFile
+                    targetCanonical.relativeTo(baseCanonical).path.replace('\\', '/')
+                }.getOrNull()?.takeIf { it.isNotBlank() && !it.startsWith("..") } ?: target.name
                 added.add(
                     ChatAttachment(
                         displayName = target.name,
-                        workspaceRelativePath = target.absolutePath,
+                        workspaceRelativePath = relPath,
                         sizeBytes = target.length(),
                         localPath = target.absolutePath,
                     ),
@@ -82,6 +96,22 @@ object AttachmentImporter {
             }
         }
         return Result(added = added, skipped = skipped)
+    }
+
+    private fun copyBounded(context: Context, uri: Uri, target: File, maxBytes: Long): kotlin.Result<Unit> = runCatching {
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            target.outputStream().use { output ->
+                val buf = ByteArray(64 * 1024)
+                var total = 0L
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    total += n
+                    if (total > maxBytes) error("attachment exceeds $maxBytes bytes")
+                    output.write(buf, 0, n)
+                }
+            }
+        } ?: error("openInputStream returned null")
     }
 
     /** Имя и размер файла из SAF; null при ошибке (тогда запасное имя). */

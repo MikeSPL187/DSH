@@ -55,10 +55,17 @@ internal class HostEventsClient(private val conn: HostConnection) : HostEventsAp
     private fun onConnectionReset() {
         forwardedClientId = null
         cancelAllTimeouts()
-        val activeHosts = forwardedJobs.keys.toList()
-        for (hostId in activeHosts) {
+        val activeHost = conn.currentActiveHostId()
+        val existingHosts = forwardedJobs.keys.toList()
+        var hadActiveHost = false
+        for (hostId in existingHosts) {
             forwardedJobs.remove(hostId)?.cancel()
-            ensureForwardedStream(hostId)
+            if (hostId == activeHost) {
+                hadActiveHost = true
+            }
+        }
+        if (hadActiveHost && baseUrl.isNotBlank()) {
+            ensureForwardedStream(activeHost)
         }
     }
 

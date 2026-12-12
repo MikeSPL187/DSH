@@ -19,6 +19,8 @@ data class SubagentSpec(
     val tools: List<String> = emptyList(),
     val disallowedTools: List<String> = emptyList(),
     val prompt: String = "",
+    val fileName: String = "$id.md",
+    val extraFrontmatter: List<String> = emptyList(),
 )
 
 /**
@@ -29,8 +31,12 @@ object SubagentsStore {
     const val MAX_FILE_BYTES = 256 * 1024
     val STANDARD_TOOLS: List<String> = listOf("bash", "fs", "search", "jobs", "skill", "todo", "web")
     private val ID_REGEX = Regex("^[a-z0-9][a-z0-9_-]{0,31}$")
+    private val SAFE_FILENAME_REGEX = Regex("^[A-Za-z0-9][A-Za-z0-9_-]{0,63}\\.md$")
+    private val KNOWN_KEYS = setOf("id", "name", "description", "tools", "disallowedTools", "disallowed_tools")
 
     fun validId(id: String): Boolean = ID_REGEX.matches(id)
+
+    fun validFileName(fileName: String): Boolean = SAFE_FILENAME_REGEX.matches(fileName)
 
     fun agentsDir(dshHome: File, projectDir: File?, scope: ConfigScope): File? = when (scope) {
         ConfigScope.GLOBAL -> File(dshHome, "agents")
@@ -58,15 +64,38 @@ object SubagentsStore {
             ?.sortedBy { it.name } ?: return
         for (f in files) {
             if (WorkspacePathGuard.isSymlink(f) || f.length() > MAX_FILE_BYTES) continue
-            val stem = f.name.removeSuffix(".md").lowercase()
-            if (!validId(stem)) continue
-            val safe = WorkspacePathGuard.resolveInside(baseDir, "$relRoot/$stem.md", allowRoot = false) ?: continue
+            val rawStem = f.name.removeSuffix(".md")
+            val normalizedStem = rawStem.lowercase()
+            if (!validId(normalizedStem)) continue
+            val safe = WorkspacePathGuard.resolveInside(baseDir, "$relRoot/${f.name}", allowRoot = false) ?: continue
             val raw = runCatching { safe.readText(Charsets.UTF_8) }.getOrNull() ?: continue
-            out += parseMarkdown(raw, fallbackId = stem, scope = scope)
+            out += parseMarkdown(raw, fallbackId = normalizedStem, scope = scope, fileName = f.name)
         }
     }
 
-    fun save(dshHome: File, projectDir: File?, spec: SubagentSpec): Boolean {
+    fun hasConflict(
+        dshHome: File,
+        projectDir: File?,
+        id: String,
+        scope: ConfigScope,
+        excludeFileName: String? = null,
+    ): Boolean {
+        val cleanId = id.trim().lowercase()
+        if (!validId(cleanId)) return false
+        val (baseDir, relRoot) = scopeAnchor(dshHome, projectDir, scope) ?: return false
+        val existing = mutableListOf<SubagentSpec>()
+        readScope(baseDir, relRoot, scope, existing)
+        return existing.any { item ->
+            if (excludeFileName != null && item.fileName == excludeFileName) return@any false
+            item.id.equals(cleanId, ignoreCase = true) ||
+                item.fileName.removeSuffix(".md").equals(cleanId, ignoreCase = true)
+        }
+    }
+
+    fun save(dshHome: File, projectDir: File?, spec: SubagentSpec): Boolean =
+        save(dshHome, projectDir, spec, allowOverwrite = true)
+
+    fun save(dshHome: File, projectDir: File?, spec: SubagentSpec, allowOverwrite: Boolean): Boolean {
         val id = spec.id.trim().lowercase()
         if (!validId(id)) return false
         val (baseDir, relRoot) = scopeAnchor(dshHome, projectDir, spec.scope) ?: return false
@@ -81,15 +110,48 @@ object SubagentsStore {
         val dir = WorkspacePathGuard.resolveInside(baseDir, relRoot, allowRoot = false) ?: return false
         if (WorkspacePathGuard.isSymlink(dir)) return false
         if (!dir.exists() && !dir.mkdirs()) return false
-        val target = WorkspacePathGuard.resolveInside(baseDir, "$relRoot/$id.md", allowRoot = false) ?: return false
+
+        val existing = mutableListOf<SubagentSpec>()
+        readScope(baseDir, relRoot, spec.scope, existing)
+
+        val requestedFileName = spec.fileName.trim().takeIf { validFileName(it) }
+        val existingMatch = existing.firstOrNull { requestedFileName != null && it.fileName == requestedFileName }
+            ?: existing.firstOrNull { it.id.equals(id, ignoreCase = true) }
+            ?: existing.firstOrNull { it.fileName.removeSuffix(".md").equals(id, ignoreCase = true) }
+
+        if (!allowOverwrite && existingMatch != null) return false
+
+        // Reject if another file with a different filename already claims this ID or collides case-insensitively.
+        val resolvedFileName = existingMatch?.fileName ?: requestedFileName ?: "$id.md"
+        val conflicting = existing.firstOrNull { other ->
+            other.fileName != resolvedFileName && (
+                other.id.equals(id, ignoreCase = true) ||
+                    other.fileName.equals(resolvedFileName, ignoreCase = true)
+                )
+        }
+        if (conflicting != null) return false
+
+        // Reject if resolvedFileName already exists on disk for a different subagent ID when creating/renaming.
+        if (existingMatch != null && !existingMatch.id.equals(id, ignoreCase = true) && requestedFileName != existingMatch.fileName) {
+            return false
+        }
+
+        val target = WorkspacePathGuard.resolveInside(baseDir, "$relRoot/$resolvedFileName", allowRoot = false) ?: return false
         if (WorkspacePathGuard.isSymlink(target)) return false
-        val content = renderMarkdown(spec.copy(id = id))
+
+        val mergedExtra = if (spec.extraFrontmatter.isNotEmpty()) {
+            spec.extraFrontmatter
+        } else {
+            existingMatch?.extraFrontmatter.orEmpty()
+        }
+        val content = renderMarkdown(spec.copy(id = id, fileName = resolvedFileName, extraFrontmatter = mergedExtra))
         if (content.toByteArray(Charsets.UTF_8).size > MAX_FILE_BYTES) return false
         return atomicWrite(target, content)
     }
 
     fun delete(dshHome: File, projectDir: File?, id: String, scope: ConfigScope): Boolean {
-        val clean = id.trim().lowercase()
+        val rawId = id.trim()
+        val clean = rawId.lowercase()
         if (!validId(clean)) return false
         val (baseDir, relRoot) = scopeAnchor(dshHome, projectDir, scope) ?: return false
         if (!baseDir.isDirectory || WorkspacePathGuard.isSymlink(baseDir)) return false
@@ -97,7 +159,17 @@ object SubagentsStore {
             val dotDsh = WorkspacePathGuard.resolveInside(baseDir, ".dsh", allowRoot = false) ?: return false
             if (!dotDsh.isDirectory || WorkspacePathGuard.isSymlink(dotDsh)) return false
         }
-        val target = WorkspacePathGuard.resolveInside(baseDir, "$relRoot/$clean.md", allowRoot = false) ?: return false
+        val dir = WorkspacePathGuard.resolveInside(baseDir, relRoot, allowRoot = false) ?: return false
+        if (!dir.isDirectory || WorkspacePathGuard.isSymlink(dir)) return false
+
+        val existing = mutableListOf<SubagentSpec>()
+        readScope(baseDir, relRoot, scope, existing)
+        val targetName = existing.firstOrNull { it.fileName == "$rawId.md" }?.fileName
+            ?: existing.firstOrNull { it.id.equals(clean, ignoreCase = true) }?.fileName
+            ?: existing.firstOrNull { it.fileName.removeSuffix(".md").equals(clean, ignoreCase = true) }?.fileName
+            ?: "$rawId.md"
+
+        val target = WorkspacePathGuard.resolveInside(baseDir, "$relRoot/$targetName", allowRoot = false) ?: return false
         return if (target.isFile && !WorkspacePathGuard.isSymlink(target)) target.delete() else false
     }
 
@@ -107,14 +179,17 @@ object SubagentsStore {
     }
 
     /** Разобрать `.dsh/agents/<id>.md` с YAML frontmatter (`name`, `description`, `tools`, `disallowedTools`). */
-    fun parseMarkdown(raw: String, fallbackId: String, scope: ConfigScope): SubagentSpec {
+    fun parseMarkdown(raw: String, fallbackId: String, scope: ConfigScope): SubagentSpec =
+        parseMarkdown(raw, fallbackId, scope, "$fallbackId.md")
+
+    fun parseMarkdown(raw: String, fallbackId: String, scope: ConfigScope, fileName: String): SubagentSpec {
         val normalized = raw.replace("\r\n", "\n")
         if (!normalized.startsWith("---\n")) {
-            return SubagentSpec(id = fallbackId, scope = scope, name = fallbackId, prompt = normalized.trim())
+            return SubagentSpec(id = fallbackId, scope = scope, name = fallbackId, prompt = normalized.trim(), fileName = fileName)
         }
         val endIdx = normalized.indexOf("\n---", startIndex = 4)
         if (endIdx < 0) {
-            return SubagentSpec(id = fallbackId, scope = scope, name = fallbackId, prompt = normalized.trim())
+            return SubagentSpec(id = fallbackId, scope = scope, name = fallbackId, prompt = normalized.trim(), fileName = fileName)
         }
         val fm = normalized.substring(4, endIdx)
         val bodyStart = normalized.indexOf('\n', endIdx + 4).let { if (it < 0) normalized.length else it + 1 }
@@ -125,11 +200,21 @@ object SubagentsStore {
         var description = ""
         val tools = mutableListOf<String>()
         val disallowed = mutableListOf<String>()
+        val extraFrontmatter = mutableListOf<String>()
 
         val lines = fm.lines()
         var currentListKey: String? = null
+        var capturingUnknown = false
         for (line in lines) {
             val trimmed = line.trim()
+            val isIndented = line.isNotEmpty() && (line[0] == ' ' || line[0] == '\t')
+            if (capturingUnknown) {
+                if (trimmed.isEmpty() || isIndented || trimmed.startsWith("- ")) {
+                    extraFrontmatter += line
+                    continue
+                }
+                capturingUnknown = false
+            }
             if (trimmed.isEmpty() || trimmed.startsWith("#")) continue
             if (trimmed.startsWith("- ") && currentListKey != null) {
                 val item = unquote(trimmed.removePrefix("- ").trim())
@@ -142,13 +227,19 @@ object SubagentsStore {
                 continue
             }
             val colon = trimmed.indexOf(':')
-            if (colon <= 0) {
+            if (colon <= 0 || isIndented) {
                 currentListKey = null
+                extraFrontmatter += line
                 continue
             }
             val key = trimmed.substring(0, colon).trim()
             val value = trimmed.substring(colon + 1).trim()
             currentListKey = null
+            if (key !in KNOWN_KEYS) {
+                extraFrontmatter += line
+                capturingUnknown = true
+                continue
+            }
             when (key) {
                 "id" -> {
                     val candidate = unquote(value).lowercase()
@@ -174,6 +265,8 @@ object SubagentsStore {
             tools = tools.distinct(),
             disallowedTools = disallowed.distinct(),
             prompt = prompt,
+            fileName = fileName,
+            extraFrontmatter = extraFrontmatter.dropLastWhile { it.isBlank() },
         )
     }
 
@@ -192,6 +285,9 @@ object SubagentsStore {
         if (spec.disallowedTools.isNotEmpty()) {
             append("disallowedTools:\n")
             spec.disallowedTools.distinct().forEach { append("  - ").append(yamlScalar(it)).append('\n') }
+        }
+        spec.extraFrontmatter.forEach { extraLine ->
+            append(extraLine.replace("\r", "")).append('\n')
         }
         append("---\n")
         if (spec.prompt.isNotBlank()) {

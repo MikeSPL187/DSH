@@ -38,6 +38,14 @@ class SshWorkspacesTest {
         assertNotNull(SshWorkspaces.validate(validSsh().copy(sshHelperHash = "deadbeef")))
         assertNotNull(SshWorkspaces.validate(validSsh().copy(sshLaunchKind = "shell")))
         assertNull(SshWorkspaces.validate(validSsh().copy(sshLaunchKind = "executable", sshNodePath = "")))
+        // Wave 5.6 strict host/path validation:
+        assertNotNull(SshWorkspaces.validate(validSsh().copy(sshHost = "a@b@c")))
+        assertNotNull(SshWorkspaces.validate(validSsh().copy(sshHost = "bad..host")))
+        assertNotNull(SshWorkspaces.validate(validSsh().copy(sshHost = "trailing-")))
+        assertNotNull(SshWorkspaces.validate(validSsh().copy(sshWorkspace = "/home/alice/../etc")))
+        assertNotNull(SshWorkspaces.validate(validSsh().copy(sshWorkspace = "/home/alice\u0000bad")))
+        assertNotNull(SshWorkspaces.validate(validSsh().copy(sshHelperPath = "/opt/dsh/")))
+        assertNotNull(SshWorkspaces.validate(validSsh().copy(sshNodePath = "/usr/bin/../node")))
     }
 
     @Test

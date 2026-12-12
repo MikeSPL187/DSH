@@ -124,6 +124,10 @@ fun MainAppHost(
         initialWorkspace = activeWorkspace,
         initialAllFilesAccess = StorageAccess.hasAccess(context),
     )
+    // Реактивная синхронизация настроек: любые фоновые изменения в settingsRepository отражаются в UI.
+    LaunchedEffect(persistedSettings) {
+        ui.currentAppSettings = persistedSettings
+    }
     LaunchedEffect(workspaceChoiceKey) {
         if (workspaceChoiceKey > 0) {
             ui.filesDir = activeWorkspace
@@ -283,6 +287,19 @@ fun MainAppHost(
     }
 
     val activeSession = sessions.find { it.sessionId == ui.selectedSessionId }
+    // Синхронизируем activeWorkspaceName с workdir выбранной сессии (ProjectCheckpoints, AgentMemory и G-50).
+    LaunchedEffect(activeSession?.sessionId, activeSession?.workspacePath, activeWorkspace) {
+        val wp = activeSession?.workspacePath?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        val wsRoot = activeWorkspace.absolutePath.trimEnd('/')
+        val folderName = when {
+            wp.startsWith("/workspace/") -> wp.removePrefix("/workspace/").substringBefore('/')
+            wp.startsWith("$wsRoot/") -> wp.removePrefix("$wsRoot/").substringBefore('/')
+            else -> null
+        }?.takeIf { it.isNotBlank() && it != "." && it != ".." }
+        if (folderName != null && folderName != runtimeUi.activeWorkspaceName) {
+            runtimeUi.activeWorkspaceName = folderName
+        }
+    }
 
     val messagesFlow = remember(dshRepository, ui.activeHostId, ui.selectedSessionId) {
         dshRepository.getMessages(ui.activeHostId, ui.selectedSessionId ?: "")
@@ -307,15 +324,17 @@ fun MainAppHost(
     }
 
 
-    // Уведомление о завершении: сессия перешла из «идёт ход» в «готово».
+    // Уведомление о завершении: сессия перешла из «идёт ход» в «готово» строго для той же пары (hostId, sessionId).
     // Ход, закончившийся ошибкой («⚠️ …»), уведомляет по настройке «Ошибки»
     // (раньше она только сохранялась), обычный — по «Завершение ответа».
+    val activeSessionKey = ui.selectedSessionId?.let { com.dsh.core.model.SessionKey(ui.activeHostId, it) }
     val sessionRunningNow = ui.selectedSessionId != null && ui.selectedSessionId in runningSessionIds
     val latestMessages by androidx.compose.runtime.rememberUpdatedState(messages)
-    LaunchedEffect(sessionRunningNow) {
-        if (runtimeUi.wasSessionRunning && !sessionRunningNow) {
+    LaunchedEffect(activeSessionKey, sessionRunningNow) {
+        val sameSession = activeSessionKey != null && runtimeUi.wasSessionRunningKey == activeSessionKey
+        if (sameSession && runtimeUi.wasSessionRunning && !sessionRunningNow) {
             val settings = ui.currentAppSettings
-            val title = sessions.find { it.sessionId == ui.selectedSessionId }?.title ?: context.getString(R.string.notify_session)
+            val title = sessions.find { it.sessionId == activeSessionKey.sessionId }?.title ?: context.getString(R.string.notify_session)
             val failed = latestMessages.lastOrNull()?.let {
                 it.role == MessageRole.ASSISTANT && it.visibleText().trimStart().startsWith("⚠️")
             } == true
@@ -327,6 +346,7 @@ fun MainAppHost(
                 }
             }
         }
+        runtimeUi.wasSessionRunningKey = activeSessionKey
         runtimeUi.wasSessionRunning = sessionRunningNow
     }
 
@@ -537,13 +557,16 @@ fun MainAppHost(
     )
     val hostJobs by dshRepository.tasks.jobsFlow.collectAsState()
     // Авто-сон (G-13): простой — это не только «нет хода агента». Живые команды терминала, фоновые процессы,
-    // ожидающие одобрения и вопросы держат Host.
+    // автоматизации, активный журнал отправок, ожидающие одобрения и вопросы держат Host.
+    val isLocalActiveHost = ui.activeHostId == com.dsh.core.model.HostDescriptor.Local().id
     IdleHostStopEffect(
         runtimeManager, runner, persistedSettings.idleStopMinutes,
         busy = runningSessionIds.isNotEmpty() || pendingApprovalWaterfalls.isNotEmpty() || pendingQuestions.isNotEmpty() ||
-            hostJobs.any { it.finishedAt == null } || com.dsh.terminal.TerminalHub.anyLive(),
+            hostJobs.any { it.finishedAt == null } || com.dsh.terminal.TerminalHub.anyLive() ||
+            AutomationRunner.hasActiveRuns() || savedPrompts.any { it.status in ChatRunJournal.ACTIVE },
         workspace = activeWorkspace,
         notificationsEnabled = ui.currentAppSettings.notificationsEnabled,
+        isLocalHost = isLocalActiveHost,
     )
     // Непоказанные бонусы аккаунта (account/getUnnotifiedBonuses); без бонусов ничего не рисуется.
     AccountBonusHost(
@@ -709,6 +732,11 @@ fun MainAppHost(
                 }
             },
             hostIdOf = { path -> dshRepository.hostWorkspacesFlow.value.forFolder(path, activeWorkspace)?.id },
+            onRenamed = { oldName, newName, oldPath, newPath ->
+                // Обновляем локально кэшированные пути сессий и перечитываем список с Host.
+                runSuspendCatching { dshRepository.renameWorkspacePaths(ui.activeHostId, oldName, newName, oldPath, newPath) }
+                runSuspendCatching { dshRepository.refreshSessions(ui.activeHostId) }
+            },
         )
     }
     WorkspaceDialogs(ui, runtimeUi, workspaceOps, scope, runningSessionIds)
@@ -887,7 +915,49 @@ fun MainAppHost(
         runCatching { BrowserActivity.launch(context, target, blockedPorts) }
     }
 
-    // Вывод фонового процесса (job/follow).
+    // Вывод фонового процесса (job/follow): привязан к LaunchedEffect, чтобы отменялся при закрытии окна.
+    LaunchedEffect(runtimeUi.jobOutputTarget?.id, ui.activeHostId) {
+        val job = runtimeUi.jobOutputTarget ?: return@LaunchedEffect
+        runtimeUi.jobOutputText = ""
+        runtimeUi.jobOutputStatus = null
+        runSuspendCatching {
+            dshRepository.tasks.followJob(
+                ui.activeHostId,
+                job.owner ?: ui.selectedSessionId,
+                job.id,
+            ).collect { frameJson ->
+                val frame = runCatching {
+                    kotlinx.serialization.json.Json
+                        .parseHostJson(frameJson)
+                        as? kotlinx.serialization.json.JsonObject
+                }.getOrNull() ?: return@collect
+                when ((frame["type"] as? kotlinx.serialization.json.JsonPrimitive)?.content) {
+                    "output" -> {
+                        val chunks = frame["chunks"] as? kotlinx.serialization.json.JsonArray
+                        chunks?.forEach { chunk ->
+                            val text = ((chunk as? kotlinx.serialization.json.JsonObject)
+                                ?.get("text") as? kotlinx.serialization.json.JsonPrimitive)?.content
+                            if (!text.isNullOrEmpty()) {
+                                runtimeUi.jobOutputText = (runtimeUi.jobOutputText + text).takeLast(60000)
+                            }
+                        }
+                    }
+                    "status" -> {
+                        val settled = frame["job"] as? kotlinx.serialization.json.JsonObject
+                        val jobStatus = (settled?.get("status") as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty()
+                        val detail = (settled?.get("detail") as? kotlinx.serialization.json.JsonPrimitive)?.content
+                        runtimeUi.jobOutputStatus = buildString {
+                            append(jobStatus)
+                            if (!detail.isNullOrBlank()) {
+                                append(" · ")
+                                append(detail)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
     runtimeUi.jobOutputTarget?.let { job ->
         JobOutputDialog(
             job = job,
@@ -906,7 +976,7 @@ fun MainAppHost(
         if (uris.isNotEmpty()) {
             scope.launch {
                 val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    com.dsh.AttachmentImporter.importInto(context, ui.filesDir, uris)
+                    com.dsh.AttachmentImporter.importInto(context, ui.filesDir, uris, activeWorkspace)
                 }
                 runtimeUi.filesRevision += 1
                 runtimeUi.workspaceRevision += 1
@@ -1208,66 +1278,13 @@ fun MainAppHost(
                                 teamTasks = teamTasks,
                                 hostJobs = hostJobs,
                                 onKillJob = { job ->
-                                    val sid = ui.selectedSessionId
-                                    if (sid != null) {
-                                        scope.launch {
-                                            dshRepository.tasks.killJob(ui.activeHostId, sid, job.id)
-                                        }
+                                    val sid = job.owner?.takeIf { it.isNotBlank() } ?: ui.selectedSessionId.orEmpty()
+                                    scope.launch {
+                                        dshRepository.tasks.killJob(ui.activeHostId, sid, job.id)
                                     }
                                 },
                                 onOpenJobOutput = { job ->
                                     runtimeUi.jobOutputTarget = job
-                                    runtimeUi.jobOutputText = ""
-                                    runtimeUi.jobOutputStatus = null
-                                    scope.launch {
-                                        dshRepository.tasks.followJob(
-                                            ui.activeHostId,
-                                            job.owner ?: ui.selectedSessionId,
-                                            job.id,
-                                        ).collect { frameJson ->
-                                            val frame = runCatching {
-                                                kotlinx.serialization.json.Json
-                                                    .parseHostJson(frameJson)
-                                                    as? kotlinx.serialization.json.JsonObject
-                                            }.getOrNull() ?: return@collect
-                                            when ((frame["type"]
-                                                as? kotlinx.serialization.json.JsonPrimitive)
-                                                ?.content) {
-                                                "output" -> {
-                                                    val chunks = frame["chunks"]
-                                                        as? kotlinx.serialization.json.JsonArray
-                                                    chunks?.forEach { chunk ->
-                                                        val text = ((chunk
-                                                            as? kotlinx.serialization.json.JsonObject)
-                                                            ?.get("text")
-                                                            as? kotlinx.serialization.json.JsonPrimitive)
-                                                            ?.content
-                                                        if (!text.isNullOrEmpty()) {
-                                                            runtimeUi.jobOutputText = (runtimeUi.jobOutputText + text)
-                                                                .takeLast(60000)
-                                                        }
-                                                    }
-                                                }
-                                                "status" -> {
-                                                    val settled = frame["job"]
-                                                        as? kotlinx.serialization.json.JsonObject
-                                                    val status = (settled?.get("status")
-                                                        as? kotlinx.serialization.json.JsonPrimitive)
-                                                        ?.content.orEmpty()
-                                                    val detail = (settled?.get("detail")
-                                                        as? kotlinx.serialization.json.JsonPrimitive)
-                                                        ?.content
-                                                    runtimeUi.jobOutputStatus = buildString {
-                                                        append(status)
-                                                        if (!detail.isNullOrBlank()) {
-                                                            append(" · ")
-                                                            append(detail)
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
                                 },
                                 inspectorEnabled = sessionInspectorEnabled,
                                 onOpenInspector = { ui.sessionInspectorOpen = true },

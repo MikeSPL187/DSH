@@ -72,4 +72,67 @@ class HooksStoreTest {
         assertFalse(File(outside, "hooks.json").exists())
         assertTrue(HooksStore.readScope(dshHome, project, ConfigScope.PROJECT).isEmpty())
     }
+
+    @Test
+    fun `refuses to overwrite corrupt hooks json file`() {
+        val dshHome = tmp.newFolder("dsh-home-corrupt")
+        val project = tmp.newFolder("proj-corrupt")
+        val hooksFile = File(project, ".dsh/hooks.json").apply {
+            parentFile!!.mkdirs()
+            writeText("{ broken json")
+        }
+        val rule = HookRule(HookEventName.PRE_TOOL_USE, ConfigScope.PROJECT, "bash", "echo hi", 10)
+        assertFalse(HooksStore.saveScope(dshHome, project, ConfigScope.PROJECT, listOf(rule)))
+        assertEquals("{ broken json", hooksFile.readText())
+    }
+
+    @Test
+    fun `preserves unknown events, non-command hooks and extra fields across saveScope round-trip`() {
+        val dshHome = tmp.newFolder("dsh-home-rt")
+        val project = tmp.newFolder("proj-rt")
+        val hooksFile = File(project, ".dsh/hooks.json").apply {
+            parentFile!!.mkdirs()
+            writeText(
+                """
+                {
+                  "schemaVersion": 2,
+                  "hooks": {
+                    "PreToolUse": [
+                      {
+                        "matcher": "bash",
+                        "customEntryFlag": true,
+                        "hooks": [
+                          { "type": "command", "command": "echo old", "timeout": 10, "async": true },
+                          { "type": "prompt", "prompt": "verify safety" }
+                        ]
+                      }
+                    ],
+                    "Notification": [
+                      {
+                        "matcher": "idle",
+                        "hooks": [
+                          { "type": "http", "url": "https://example.test/hook" }
+                        ]
+                      }
+                    ]
+                  }
+                }
+                """.trimIndent(),
+            )
+        }
+        val updated = listOf(
+            HookRule(HookEventName.PRE_TOOL_USE, ConfigScope.PROJECT, "bash", "echo old", 15),
+            HookRule(HookEventName.STOP, ConfigScope.PROJECT, "", "echo done", null),
+        )
+        assertTrue(HooksStore.saveScope(dshHome, project, ConfigScope.PROJECT, updated))
+        val savedText = hooksFile.readText()
+        assertTrue(savedText.contains("\"schemaVersion\""))
+        assertTrue(savedText.contains("\"Notification\""))
+        assertTrue(savedText.contains("\"type\": \"http\""))
+        assertTrue(savedText.contains("\"type\": \"prompt\""))
+        assertTrue(savedText.contains("\"verify safety\""))
+        assertTrue(savedText.contains("\"customEntryFlag\""))
+        assertTrue(savedText.contains("\"async\""))
+        assertEquals(updated, HooksStore.readScope(dshHome, project, ConfigScope.PROJECT))
+    }
 }

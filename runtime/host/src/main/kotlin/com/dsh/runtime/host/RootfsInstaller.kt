@@ -13,6 +13,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Paths
 import java.security.MessageDigest
 
@@ -80,6 +81,14 @@ class RootfsInstaller(
         .writeTimeout(120, java.util.concurrent.TimeUnit.SECONDS)
         .build(),
 ) {
+    internal data class Limits(
+        val maxDownloadBytes: Long = DEFAULT_MAX_DOWNLOAD_BYTES,
+        val maxTarEntries: Int = DEFAULT_MAX_TAR_ENTRIES,
+        val maxTarEntryBytes: Long = DEFAULT_MAX_TAR_ENTRY_BYTES,
+        val maxTarTotalBytes: Long = DEFAULT_MAX_TAR_TOTAL_BYTES,
+    )
+
+    internal var limits: Limits = Limits()
     private val json = Json { ignoreUnknownKeys = true }
 
     fun installedVersion(): String? {
@@ -199,6 +208,8 @@ class RootfsInstaller(
         if (previous.exists()) {
             SafeFiles.deleteTree(layout.rootfsDir)
             if (!previous.renameTo(layout.rootfsDir)) return
+        } else if (layout.rootfsDir.exists()) {
+            SafeFiles.deleteTree(layout.rootfsDir)
         }
         journal.delete()
     }
@@ -230,6 +241,16 @@ class RootfsInstaller(
         val journal = journalFile()
         var swapped = false
         try {
+            if (archive.length() > limits.maxDownloadBytes) {
+                return Result.failure(
+                    IllegalStateException(
+                        com.dsh.core.model.Tr.t(
+                            "Rootfs archive exceeds maximum allowed size (${limits.maxDownloadBytes} bytes)",
+                            "Архив rootfs превышает максимально допустимый размер (${limits.maxDownloadBytes} байт)",
+                        )
+                    )
+                )
+            }
             if (manifest.sha256.isNotBlank()) {
                 onProgress(InstallProgress(HostStrings.get(R.string.rt_verify, "Verifying rootfs SHA-256…"), 0.52f))
                 val actual = calculateSha256(archive)
@@ -342,9 +363,16 @@ class RootfsInstaller(
             return Result.success(Unit)
         } catch (e: Throwable) {
             SafeFiles.deleteTree(staging)
-            if (swapped && previous.exists()) {
+            if (swapped) {
                 SafeFiles.deleteTree(layout.rootfsDir)
-                previous.renameTo(layout.rootfsDir)
+                if (previous.exists()) {
+                    if (!previous.renameTo(layout.rootfsDir)) {
+                        runCatching {
+                            SafeFiles.copyTree(previous, layout.rootfsDir, overwrite = true)
+                            SafeFiles.deleteTree(previous)
+                        }
+                    }
+                }
             }
             if (!previous.exists()) journal.delete()
             return Result.failure(if (e is Exception) e else IllegalStateException(e))
@@ -388,14 +416,32 @@ class RootfsInstaller(
                 }
                 val body = response.body ?: return Result.failure(IllegalStateException(com.dsh.core.model.Tr.t("rootfs download response is empty", "Пустой ответ при загрузке rootfs")))
                 val total = body.contentLength()
+                if (total > limits.maxDownloadBytes) {
+                    return Result.failure(
+                        IllegalStateException(
+                            com.dsh.core.model.Tr.t(
+                                "Rootfs download exceeds maximum allowed size (${limits.maxDownloadBytes} bytes)",
+                                "Размер загрузки rootfs превышает допустимый лимит (${limits.maxDownloadBytes} байт)",
+                            )
+                        )
+                    )
+                }
                 body.byteStream().use { input ->
                     FileOutputStream(part).use { output ->
                         val buffer = ByteArray(64 * 1024)
                         var written = 0L
                         var read: Int
                         while (input.read(buffer).also { read = it } != -1) {
-                            output.write(buffer, 0, read)
                             written += read
+                            if (written > limits.maxDownloadBytes) {
+                                throw IllegalStateException(
+                                    com.dsh.core.model.Tr.t(
+                                        "Rootfs download exceeded maximum allowed size (${limits.maxDownloadBytes} bytes)",
+                                        "Загрузка rootfs превысила допустимый лимит (${limits.maxDownloadBytes} байт)",
+                                    )
+                                )
+                            }
+                            output.write(buffer, 0, read)
                             if (total > 0) onProgress((written.toFloat() / total).coerceIn(0f, 1f))
                         }
                     }
@@ -413,12 +459,24 @@ class RootfsInstaller(
         // Прогресс считаем от несжатого размера (gzip ISIZE): раньше делили на размер
         // сжатого архива, и индикатор упирался в 100% задолго до конца распаковки.
         val totalBytes = maxOf(gzipUncompressedSize(archive), archive.length()).coerceAtLeast(1)
+        val canonicalDest = destination.canonicalPath + File.separator
         FileInputStream(archive).use { fileIn ->
             GzipCompressorInputStream(fileIn).use { gzipIn ->
                 TarArchiveInputStream(gzipIn).use { tar ->
                     var processed = 0L
+                    var entryCount = 0
+                    val buffer = ByteArray(64 * 1024)
                     while (true) {
                         val entry = tar.nextEntry ?: break
+                        entryCount++
+                        if (entryCount > limits.maxTarEntries) {
+                            throw IllegalStateException(
+                                com.dsh.core.model.Tr.t(
+                                    "Rootfs archive exceeds maximum entry count (${limits.maxTarEntries})",
+                                    "Архив rootfs превышает лимит числа записей (${limits.maxTarEntries})",
+                                )
+                            )
+                        }
                         // В архивах часто префикс "./"; сначала нормализуем, затем проверяем выход за пределы.
                         val name = entry.name.replace('\\', '/')
                             .split('/')
@@ -426,10 +484,10 @@ class RootfsInstaller(
                             .joinToString("/")
                         if (name.isEmpty()) continue
                         val target = File(destination, name)
-                        val canonicalDest = destination.canonicalPath + File.separator
                         if (!target.canonicalPath.startsWith(canonicalDest)) {
                             throw IllegalStateException(com.dsh.core.model.Tr.t("rootfs archive contains an invalid path: $name", "Архив rootfs содержит недопустимый путь: $name"))
                         }
+                        ensureNoSymlinkParents(destination, target)
                         when {
                             entry.isDirectory -> target.mkdirs()
                             entry.isSymbolicLink -> {
@@ -449,24 +507,59 @@ class RootfsInstaller(
                                     .filter { it.isNotEmpty() && it != "." }
                                     .joinToString("/")
                                 val linkSource = File(destination, linkName)
-                                if (!linkSource.canonicalPath.startsWith(canonicalDest)) {
+                                if (!linkSource.canonicalPath.startsWith(canonicalDest) || Files.isSymbolicLink(linkSource.toPath())) {
                                     throw IllegalStateException(com.dsh.core.model.Tr.t("rootfs archive contains an escaping hard link: $name -> ${entry.linkName}", "Архив rootfs содержит выходящую наружу жёсткую ссылку: $name -> ${entry.linkName}"))
                                 }
                                 if (linkSource.isFile) {
+                                    val srcLen = linkSource.length()
+                                    if (srcLen > limits.maxTarEntryBytes || processed + srcLen > limits.maxTarTotalBytes) {
+                                        throw IllegalStateException(
+                                            com.dsh.core.model.Tr.t(
+                                                "Rootfs archive exceeds extraction size limit",
+                                                "Распаковка архива rootfs превысила лимит размера",
+                                            )
+                                        )
+                                    }
                                     target.parentFile?.mkdirs()
                                     linkSource.copyTo(target, overwrite = true)
+                                    processed += srcLen
                                     // Жёстким ссылкам тоже возвращается бит исполнения (от него зависят pnpm и другие программы).
                                     applyMode(target, entry.mode)
                                 }
                             }
                             else -> {
+                                if (entry.size > limits.maxTarEntryBytes) {
+                                    throw IllegalStateException(
+                                        com.dsh.core.model.Tr.t(
+                                            "Rootfs archive entry exceeds maximum size: $name",
+                                            "Файл в архиве rootfs превышает максимальный размер: $name",
+                                        )
+                                    )
+                                }
                                 target.parentFile?.mkdirs()
+                                var entryBytes = 0L
                                 FileOutputStream(target).use { output ->
-                                    val buffer = ByteArray(64 * 1024)
                                     var read: Int
                                     while (tar.read(buffer).also { read = it } != -1) {
-                                        output.write(buffer, 0, read)
+                                        entryBytes += read
                                         processed += read
+                                        if (entryBytes > limits.maxTarEntryBytes) {
+                                            throw IllegalStateException(
+                                                com.dsh.core.model.Tr.t(
+                                                    "Rootfs archive entry exceeds maximum size: $name",
+                                                    "Файл в архиве rootfs превышает максимальный размер: $name",
+                                                )
+                                            )
+                                        }
+                                        if (processed > limits.maxTarTotalBytes) {
+                                            throw IllegalStateException(
+                                                com.dsh.core.model.Tr.t(
+                                                    "Rootfs archive exceeds total unpacked size limit (${limits.maxTarTotalBytes} bytes)",
+                                                    "Общий размер распаковки rootfs превысил лимит (${limits.maxTarTotalBytes} байт)",
+                                                )
+                                            )
+                                        }
+                                        output.write(buffer, 0, read)
                                     }
                                 }
                                 applyMode(target, entry.mode)
@@ -476,6 +569,22 @@ class RootfsInstaller(
                     }
                 }
             }
+        }
+    }
+
+    private fun ensureNoSymlinkParents(destination: File, target: File) {
+        val rootPath = destination.toPath().normalize()
+        var current = target.parentFile?.toPath()?.normalize()
+        while (current != null && current != rootPath && current.startsWith(rootPath)) {
+            if (Files.isSymbolicLink(current)) {
+                throw IllegalStateException(
+                    com.dsh.core.model.Tr.t(
+                        "Rootfs archive traverses symlinked parent directory: $current",
+                        "Архив rootfs проходит через симлинк в родительской директории: $current",
+                    )
+                )
+            }
+            current = current.parent
         }
     }
 
@@ -523,6 +632,20 @@ class RootfsInstaller(
                 return Result.failure(IllegalStateException(com.dsh.core.model.Tr.t("Missing core runtime directory: ${dir.name}", "Нет основной папки среды: ${dir.name}")))
             }
         }
+        for (relBinary in REQUIRED_ROOTFS_BINARIES) {
+            val binPath = File(layout.rootfsDir, relBinary).toPath()
+            val present = Files.isRegularFile(binPath, LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(binPath)
+            if (!present) {
+                return Result.failure(
+                    IllegalStateException(
+                        com.dsh.core.model.Tr.t(
+                            "Missing required rootfs binary: $relBinary",
+                            "В образе rootfs отсутствует обязательный бинарник: $relBinary",
+                        )
+                    )
+                )
+            }
+        }
         return Result.success(Unit)
     }
 
@@ -552,6 +675,11 @@ class RootfsInstaller(
         const val MIB = 1024L * 1024
         /** Запас места сверх распаковки (слияние DSH_HOME, журналы, кэш npm). */
         const val SPACE_MARGIN_BYTES = 256L * MIB
+        const val DEFAULT_MAX_DOWNLOAD_BYTES = 1536L * MIB
+        const val DEFAULT_MAX_TAR_ENTRIES = 250_000
+        const val DEFAULT_MAX_TAR_ENTRY_BYTES = 512L * MIB
+        const val DEFAULT_MAX_TAR_TOTAL_BYTES = 4096L * MIB
+        val REQUIRED_ROOTFS_BINARIES = listOf("usr/bin/env", "usr/local/bin/node", "usr/bin/git")
     }
 
     @Serializable

@@ -15,8 +15,22 @@ class BackupExportController(private val scope: CoroutineScope) {
         if (mutable.value.busy || mutable.value.result != null) return
         mutable.value = State(busy = true)
         scope.launch {
-            val result = try { create() } catch (cancelled: kotlinx.coroutines.CancellationException) { mutable.value = State(); throw cancelled } catch (error: Exception) { Result.failure(error) }
-            mutable.value = State(result = result)
+            var settled = false
+            try {
+                val result = try {
+                    create()
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    Result.failure(error)
+                }
+                mutable.value = State(busy = false, result = result)
+                settled = true
+            } finally {
+                if (!settled) {
+                    mutable.value = State(busy = false, result = null)
+                }
+            }
         }
     }
     @Synchronized fun consume(): Result<File>? {

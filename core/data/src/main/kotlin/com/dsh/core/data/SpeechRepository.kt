@@ -26,7 +26,7 @@ class SpeechRepository internal constructor(private val calls: HostCalls) {
                 put("language", language)
             })
         }
-        return calls.rpc(hostId, "speech/configure", args).map { true }
+        return calls.valueOrThrow(hostId, "speech/configure", args).map { true }
     }
 
     /**
@@ -40,12 +40,12 @@ class SpeechRepository internal constructor(private val calls: HostCalls) {
                 put("options", buildJsonObject { put("downloadSource", downloadSource) })
             }
         }
-        return calls.rpc(hostId, "speech/prepare", args).map { true }
+        return calls.valueOrThrow(hostId, "speech/prepare", args).map { true }
     }
 
     /** Отменить идущую подготовку. */
     suspend fun speechCancelPrepare(hostId: String, providerId: String): Result<Boolean> =
-        calls.rpc(hostId, "speech/cancelPreparation", buildJsonObject { put("providerId", providerId) }).map { true }
+        calls.valueOrThrow(hostId, "speech/cancelPreparation", buildJsonObject { put("providerId", providerId) }).map { true }
 
     /**
      * Распознать запись.

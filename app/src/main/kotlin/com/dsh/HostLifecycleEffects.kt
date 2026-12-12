@@ -56,27 +56,35 @@ internal fun IdleHostStopEffect(
     busy: Boolean,
     workspace: File,
     notificationsEnabled: Boolean,
+    isLocalHost: Boolean = true,
 ) {
     val context = LocalContext.current
     val minutes by rememberUpdatedState(idleMinutes)
     val isBusy by rememberUpdatedState(busy)
     val notify by rememberUpdatedState(notificationsEnabled)
     val currentWorkspace by rememberUpdatedState(workspace)
+    val localHost by rememberUpdatedState(isLocalHost)
     LaunchedEffect(Unit) {
         var warnedFor = -1L
         while (true) {
             delay(30_000)
+            if (!localHost) continue
             val last = UserActivity.lastInteraction.value
             val now = android.os.SystemClock.elapsedRealtime()
             val phase = runner.statusFlow.value.phase
-            if (notify && warnedFor != last && idleWarningDue(minutes, phase, isBusy, last, now)) {
+            val effectiveBusy = isBusy || AutomationRunner.hasActiveRuns()
+            if (notify && warnedFor != last && idleWarningDue(minutes, phase, effectiveBusy, last, now)) {
                 warnedFor = last
                 DshNotifications.idleWarning(context)
             }
-            if (shouldIdleStopHost(minutes, phase, isBusy, last, now)) {
+            if (shouldIdleStopHost(minutes, phase, effectiveBusy, last, now)) {
                 DshNotifications.cancelIdleWarning(context)
                 UserActivity.stoppedForIdle = true
-                withContext(Dispatchers.IO) { runCatching { runtimeManager.stop(com.dsh.runtime.host.HostStopReason.IDLE) } }
+                withContext(Dispatchers.IO) {
+                    com.dsh.core.model.runSuspendCatching {
+                        runtimeManager.stop(com.dsh.runtime.host.HostStopReason.IDLE)
+                    }
+                }
                 if (UserActivity.lastInteraction.value != last) UserActivity.touch()
             }
         }
@@ -84,11 +92,15 @@ internal fun IdleHostStopEffect(
     LaunchedEffect(Unit) {
         UserActivity.lastInteraction.collect {
             DshNotifications.cancelIdleWarning(context)
+            if (!localHost) return@collect
             val status = runner.statusFlow.value
             if (UserActivity.stoppedForIdle && status.phase == RuntimePhase.STOPPED) {
                 UserActivity.stoppedForIdle = false
-                if (status.stopReason == com.dsh.runtime.host.HostStopReason.IDLE)
-                    withContext(Dispatchers.IO) { runCatching { runtimeManager.start(currentWorkspace.absolutePath) } }
+                if (status.stopReason == com.dsh.runtime.host.HostStopReason.IDLE) {
+                    withContext(Dispatchers.IO) {
+                        com.dsh.core.model.runSuspendCatching { runtimeManager.start(currentWorkspace.absolutePath) }
+                    }
+                }
             }
         }
     }

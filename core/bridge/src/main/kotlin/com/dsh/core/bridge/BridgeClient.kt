@@ -160,7 +160,26 @@ class BridgeClient(
     ): BridgeResult<T> = withContext(Dispatchers.IO) {
         try {
             client.newCall(request).execute().use { response ->
-                val body = response.body?.string().orEmpty()
+                val responseBody = response.body
+                val body = if (responseBody == null) {
+                    ""
+                } else {
+                    if (responseBody.contentLength() > MAX_BRIDGE_RESPONSE_BYTES) {
+                        return@use BridgeResult.Failure(
+                            BridgeErrorCode.TRANSPORT_DECODE_FAILED,
+                            "bridge response exceeds ${MAX_BRIDGE_RESPONSE_BYTES / (1024 * 1024)} MiB limit",
+                        )
+                    }
+                    val source = responseBody.source()
+                    if (source.request(MAX_BRIDGE_RESPONSE_BYTES + 1L)) {
+                        return@use BridgeResult.Failure(
+                            BridgeErrorCode.TRANSPORT_DECODE_FAILED,
+                            "bridge response exceeds ${MAX_BRIDGE_RESPONSE_BYTES / (1024 * 1024)} MiB limit",
+                        )
+                    }
+                    val charset = responseBody.contentType()?.charset(Charsets.UTF_8) ?: Charsets.UTF_8
+                    source.readString(charset)
+                }
                 // Ответ моста — данные Host и его плагинов: глубокая вложенность переполнила бы стек разбора.
                 if (com.dsh.core.model.jsonTooDeep(body)) {
                     return@use BridgeResult.Failure(BridgeErrorCode.INTERNAL_ERROR, "bridge response is nested too deeply")
@@ -205,6 +224,7 @@ class BridgeClient(
     }
 
     companion object {
+        const val MAX_BRIDGE_RESPONSE_BYTES: Long = 4L * 1024 * 1024
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
         /** OkHttp по умолчанию: короткие таймауты, мост отвечает по loopback. */

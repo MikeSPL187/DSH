@@ -43,12 +43,12 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
-import java.util.Collections
 
 /**
  * Данные приложения: Host (через [DshClientProtocol]) и локальный кэш Room.
@@ -139,6 +139,9 @@ class DshRepository(
      */
     /** Кэш последних аргументов инструментов по `(SessionKey, callId)` для fail-closed оценки риска. */
     private val recentToolArgs = BoundedLruCache<Pair<SessionKey, String>, String>(maxSize = 256)
+
+    /** Кэш `requestId` сообщений пользователя по `(hostId, sessionId, messageId)` для дедупликации оптимистичных и серверных записей. */
+    private val messageRequestIds = BoundedLruCache<Triple<String, String, String>, String>(maxSize = 512)
 
     /** Кэш `workspacePath` по `(hostId, sessionId)` для привязки гранулярных правил к проекту. */
     private val sessionWorkspaces = java.util.concurrent.ConcurrentHashMap<String, String>()
@@ -327,6 +330,22 @@ class DshRepository(
             put("title", title)
         })).map { }
 
+    /** Обновляет пути сессий в Room после переименования папки проекта (гостевой `/workspace/<name>` и хостовый путь). */
+    suspend fun renameWorkspacePaths(
+        hostId: String,
+        oldName: String,
+        newName: String,
+        oldPath: String,
+        newPath: String,
+    ) {
+        if (oldName.isNotBlank() && newName.isNotBlank() && oldName != newName) {
+            dao.updateSessionsWorkspacePath(hostId, "/workspace/$oldName", "/workspace/$newName")
+        }
+        if (oldPath.isNotBlank() && newPath.isNotBlank() && oldPath != newPath) {
+            dao.updateSessionsWorkspacePath(hostId, oldPath, newPath)
+        }
+    }
+
     /** Переставить рабочую папку перед [beforeWorkspaceId] (null — в конец) (`workspace/insertBefore`). */
     suspend fun moveWorkspace(hostId: String, workspaceId: String, beforeWorkspaceId: String?): Boolean =
         calls.ok(hostId, "workspace/insertBefore", requestOf(buildJsonObject {
@@ -349,14 +368,28 @@ class DshRepository(
                     isInjectedContextMessage(MessageBlocksCodec.visibleTextFromRaw(entity.contentJson, MessageRole.USER))
             }
             var previous: MessageEntity? = null
+            val seenRequestIds = mutableSetOf<String>()
             cleaned.filter { entity ->
                 val prev = previous
+                val reqId = messageRequestIds.get(Triple(entity.hostId, entity.sessionId, entity.messageId))
+                if (entity.role == "USER" && reqId != null && !seenRequestIds.add(reqId)) {
+                    return@filter false
+                }
+                if (entity.role == "USER" && prev != null && prev.role == "USER") {
+                    val prevReqId = messageRequestIds.get(Triple(prev.hostId, prev.sessionId, prev.messageId))
+                    val sameRequest = (reqId != null && (reqId == prev.messageId || reqId == prevReqId)) ||
+                        (prevReqId != null && prevReqId == entity.messageId)
+                    if (sameRequest) {
+                        return@filter false
+                    }
+                }
                 previous = entity
                 prev == null || !isLegacyEchoPair(prev, entity)
             }.map { entity ->
                 val role = runCatching { MessageRole.valueOf(entity.role ?: "USER") }.getOrDefault(MessageRole.USER)
                 val blocks = MessageBlocksCodec.decode(entity.contentJson, role)
                 val visible = MessageBlocksCodec.visibleText(blocks)
+                val reqId = messageRequestIds.get(Triple(entity.hostId, entity.sessionId, entity.messageId))
                 ChatMessage(
                     hostId = entity.hostId,
                     sessionId = entity.sessionId,
@@ -365,6 +398,7 @@ class DshRepository(
                     content = visible,
                     seq = entity.seq ?: 0L,
                     createdAt = entity.createdAt ?: System.currentTimeMillis(),
+                    retryMessageId = reqId,
                     blocks = blocks,
                 )
             }
@@ -618,12 +652,18 @@ class DshRepository(
         val value = calls.value(hostId, "session/attachment", requestOf(request)) as? JsonObject ?: return null
         val data = (value.takeIf { it["data"] != null } ?: value["value"] as? JsonObject ?: value).str("data")
             ?: return null
-        return runCatching { android.util.Base64.decode(data, android.util.Base64.DEFAULT) }.getOrNull()
+        return withContext(Dispatchers.Default) {
+            runCatching { android.util.Base64.decode(data, android.util.Base64.DEFAULT) }.getOrNull()
+        }
     }
 
     /** ZIP с журналом сессии (`session.export`). */
     suspend fun exportSessionLog(hostId: String, sessionId: String): ByteArray? =
         (client.downloadSessionExport(hostId, sessionId) as? RemoteResult.Success)?.data
+
+    /** Потоково выгрузить ZIP с журналом сессии в файл (`session.export`). */
+    suspend fun exportSessionLogToFile(hostId: String, sessionId: String, targetFile: java.io.File): Result<Long> =
+        client.downloadSessionExportToFile(hostId, sessionId, targetFile).toResult()
 
     /** Последние сырые кадры сессии (диагностика). */
     fun rawSessionFrames(sessionId: String): List<SessionRawFrame> = client.rawSessionFrames(sessionId)
@@ -709,44 +749,113 @@ class DshRepository(
 
     // ── События Host ──────────────────────────────────────────────────────────
 
-    private val subscribedHosts = Collections.synchronizedSet(mutableSetOf<String>())
+    private val subscriptionLock = Any()
+    @Volatile private var activeSubscribedHostId: String? = null
+    private val hostSubscriptionJobs = mutableListOf<Job>()
 
     /**
-     * Подписаться на все потоки событий Host. Повторный вызов для того же Host ничего
-     * не делает — иначе события пришли бы дважды.
+     * Подписаться на все потоки событий активного Host.
+     * Повторный вызов для того же активного Host (если подписки живы) ничего не делает;
+     * при переключении на другой Host ВСЕ Job предыдущего Host отменяются,
+     * чтобы исключить утечку и перекрёстное дублирование событий между хостами.
      */
     fun subscribeRemoteEvents(hostId: String) {
-        if (!subscribedHosts.add(hostId)) return
-        // Каждая подписка переживает обрыв и перезапуск Host (keepSubscribed): исключение потока
-        // в области приложения без обработчика роняло процесс, а оборванная подписка не возобновлялась.
-        scope.launch(Dispatchers.IO) { keepSubscribed { client.subscribeEvents(hostId).collect { onSessionEvent(hostId, it) } } }
-        scope.launch(Dispatchers.IO) { keepSubscribed { client.forwardedHostEvents(hostId).collect { onHostEvent(hostId, it) } } }
-        scope.launch(Dispatchers.IO) { keepSubscribed { client.watchAccount(hostId).collect(account::onAccountView) } }
-        scope.launch(Dispatchers.IO) { keepSubscribed { client.forwardedWaterfalls(hostId).collect { approvals.onWaterfall(hostId, it) } } }
-        scope.launch(Dispatchers.IO) { keepSubscribed { client.forwardedEventPayloads(hostId).collect(plugins::onEventPayload) } }
-        scope.launch(Dispatchers.IO) { keepSubscribed { client.sessionControl(hostId).collect { onControlFrame(hostId, it) } } }
-        scope.launch(Dispatchers.IO) {
-            keepSubscribed { client.workspaceFollow(hostId).collect { frame ->
-                val root = runCatching { hostJson.parseHostJson(frame) as? JsonObject }.getOrNull()
-                    ?: return@collect
-                workspaceTreeHost = hostId
-                _hostWorkspacesFlow.value = workspaceTree.apply(root)
-                // Закрепление и архив ведёт Host: без этого значок «закреплено» не появлялся вовсе,
-                // а архив с другого устройства не скрывал сессию.
-                workspaceTree.pinnedSessionIds?.let { dao.syncSessionsPinned(hostId, it.toList()) }
-                workspaceTree.archivedSessionIds?.let { dao.syncSessionsArchived(hostId, it.toList()) }
-                // Серия кадров — одно обновление списка сессий.
-                workspaceRefreshJob?.cancel()
-                workspaceRefreshJob = scope.launch {
-                    delay(250)
-                    refreshSessions(hostId)
+        synchronized(subscriptionLock) {
+            if (activeSubscribedHostId == hostId && hostSubscriptionJobs.any { it.isActive }) return
+            hostSubscriptionJobs.forEach { it.cancel() }
+            hostSubscriptionJobs.clear()
+            workspaceRefreshJob?.cancel()
+            workspaceRefreshJob = null
+            if (activeSubscribedHostId != null && activeSubscribedHostId != hostId) {
+                workspaceTreeHost = null
+                _hostWorkspacesFlow.value = emptyList()
+                liveSessionIdsFlow.value = emptySet()
+                runningSessionIdsFlow.value = emptySet()
+                _sessionModelFlow.value = emptyMap()
+            }
+            activeSubscribedHostId = hostId
+            // Каждая подписка переживает обрыв и перезапуск Host (keepSubscribed): исключение потока
+            // в области приложения без обработчика роняло процесс, а оборванная подписка не возобновлялась.
+            hostSubscriptionJobs += scope.launch(Dispatchers.IO) {
+                keepSubscribed {
+                    client.subscribeEvents(hostId).collect { event ->
+                        if (activeSubscribedHostId == hostId) onSessionEvent(hostId, event)
+                    }
                 }
-            } }
+            }
+            hostSubscriptionJobs += scope.launch(Dispatchers.IO) {
+                keepSubscribed {
+                    client.forwardedHostEvents(hostId).collect { name ->
+                        if (activeSubscribedHostId == hostId) onHostEvent(hostId, name)
+                    }
+                }
+            }
+            hostSubscriptionJobs += scope.launch(Dispatchers.IO) {
+                keepSubscribed {
+                    client.watchAccount(hostId).collect { view ->
+                        if (activeSubscribedHostId == hostId) account.onAccountView(view)
+                    }
+                }
+            }
+            hostSubscriptionJobs += scope.launch(Dispatchers.IO) {
+                keepSubscribed {
+                    client.forwardedWaterfalls(hostId).collect { waterfall ->
+                        if (activeSubscribedHostId == hostId && waterfall.hostId == hostId) {
+                            approvals.onWaterfall(hostId, waterfall)
+                        }
+                    }
+                }
+            }
+            hostSubscriptionJobs += scope.launch(Dispatchers.IO) {
+                keepSubscribed {
+                    client.forwardedEventPayloads(hostId).collect { payload ->
+                        if (activeSubscribedHostId == hostId) plugins.onEventPayload(payload)
+                    }
+                }
+            }
+            hostSubscriptionJobs += scope.launch(Dispatchers.IO) {
+                keepSubscribed {
+                    client.sessionControl(hostId).collect { frame ->
+                        if (activeSubscribedHostId == hostId) onControlFrame(hostId, frame)
+                    }
+                }
+            }
+            hostSubscriptionJobs += scope.launch(Dispatchers.IO) {
+                keepSubscribed {
+                    client.workspaceFollow(hostId).collect { frame ->
+                        if (activeSubscribedHostId != hostId) return@collect
+                        val root = runCatching { hostJson.parseHostJson(frame) as? JsonObject }.getOrNull()
+                            ?: return@collect
+                        workspaceTreeHost = hostId
+                        _hostWorkspacesFlow.value = workspaceTree.apply(root)
+                        // Закрепление и архив ведёт Host: без этого значок «закреплено» не появлялся вовсе,
+                        // а архив с другого устройства не скрывал сессию.
+                        workspaceTree.pinnedSessionIds?.let { dao.syncSessionsPinned(hostId, it.toList()) }
+                        workspaceTree.archivedSessionIds?.let { dao.syncSessionsArchived(hostId, it.toList()) }
+                        // Серия кадров — одно обновление списка сессий.
+                        synchronized(subscriptionLock) {
+                            if (activeSubscribedHostId != hostId) return@synchronized
+                            workspaceRefreshJob?.cancel()
+                            workspaceRefreshJob = scope.launch {
+                                delay(250)
+                                if (activeSubscribedHostId == hostId) refreshSessions(hostId)
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
     /** События сессий: ход, фрагменты текста, сообщения, изменения, результаты. */
     private suspend fun onSessionEvent(hostId: String, event: RemoteEvent) {
+        if (activeSubscribedHostId != null && activeSubscribedHostId != hostId) return
+        when (event) {
+            is RemoteEvent.Ready -> if (event.hostId != hostId) return
+            is RemoteEvent.MessageDone -> if (event.message.hostId != hostId) return
+            is RemoteEvent.SessionUpdated -> if (event.session.hostId != hostId) return
+            else -> Unit
+        }
         _sessionEvents.emit(hostId to event)
         when (event) {
             is RemoteEvent.TurnCompleted -> {
@@ -839,8 +948,9 @@ class DshRepository(
                     }
                 }
                 scope.launch(Dispatchers.IO) {
+                    if (activeSubscribedHostId != null && activeSubscribedHostId != hostId) return@launch
                     val summary = (client.fetchChangesSummary(hostId, event.sessionId, event.seq) as? RemoteResult.Success)?.data
-                    if (summary != null) {
+                    if (summary != null && (activeSubscribedHostId == null || activeSubscribedHostId == hostId)) {
                         synchronized(viewedSessionLock) {
                             val state = stateForLocked(key)
                             if (state.changesSeq == event.seq) {
@@ -863,9 +973,13 @@ class DshRepository(
                 }
             }
             is RemoteEvent.HistoryBatch -> {
-                if (event.messages.isNotEmpty()) {
-                    val entities = event.messages.map { message ->
+                val matching = event.messages.filter { it.hostId == hostId }
+                if (matching.isNotEmpty()) {
+                    val entities = matching.map { message ->
                         recordToolArgs(message)
+                        message.retryMessageId?.takeIf { it.isNotBlank() }?.let { reqId ->
+                            messageRequestIds.put(Triple(message.hostId, message.sessionId, message.messageId), reqId)
+                        }
                         MessageEntity(
                             hostId = message.hostId,
                             sessionId = message.sessionId,
@@ -886,6 +1000,9 @@ class DshRepository(
                 // turn/end вернуло бы сессию в работу, и кнопка «Стоп» залипла бы.
                 val message = event.message
                 recordToolArgs(message)
+                message.retryMessageId?.takeIf { it.isNotBlank() }?.let { reqId ->
+                    messageRequestIds.put(Triple(message.hostId, message.sessionId, message.messageId), reqId)
+                }
                 if (message.role == MessageRole.ASSISTANT) {
                     val key = SessionKey(message.hostId, message.sessionId)
                     synchronized(viewedSessionLock) {
@@ -916,6 +1033,7 @@ class DshRepository(
 
     /** Пересланные события Host: что-то изменилось — перечитать затронутое. */
     private suspend fun onHostEvent(hostId: String, name: String) {
+        if (activeSubscribedHostId != null && activeSubscribedHostId != hostId) return
         when (name) {
             // Те же события слушает выбор модели в веб-клиенте.
             "llm/adapters-updated", "settings/document-updated",
@@ -934,6 +1052,7 @@ class DshRepository(
 
     /** Кадр `session/control`: модели и проекции всех сессий (`Map<SessionKey, ...>`). */
     private fun onControlFrame(hostId: String, text: String) {
+        if (activeSubscribedHostId != null && activeSubscribedHostId != hostId) return
         val root = runCatching { hostJson.parseHostJson(text) as? JsonObject }.getOrNull() ?: return
         when (root.str("type")) {
             "baseline" -> {

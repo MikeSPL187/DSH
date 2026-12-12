@@ -42,6 +42,8 @@ class RuntimeInstallerAndBackupTest {
                         }
                         put("etc/os-release", "ID=debian\n")
                         put("usr/bin/env", "#!/bin/sh\n", 0b111_101_101)
+                        put("usr/local/bin/node", "#!/bin/sh\n", 0b111_101_101)
+                        put("usr/bin/git", "#!/bin/sh\n", 0b111_101_101)
                     }
                 }
             }

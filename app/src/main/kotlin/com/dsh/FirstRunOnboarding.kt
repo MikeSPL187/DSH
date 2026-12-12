@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
@@ -16,13 +17,16 @@ import com.dsh.core.protocol.parseHostJson
 import com.dsh.feature.runtime.KeyCheck
 import com.dsh.feature.runtime.LinuxInstall
 import com.dsh.feature.runtime.OnboardingKey
+import com.dsh.feature.runtime.OnboardingKeyDraft
 import com.dsh.feature.runtime.OnboardingProvider
 import com.dsh.feature.runtime.OnboardingScreen
 import com.dsh.runtime.host.HostRuntimeManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.concurrent.TimeUnit
@@ -111,18 +115,45 @@ internal fun FirstRunOnboarding(
             onConfirm = {
                 restorePlan = null
                 restoring = true
-                scope.launch {
-                    val wasRunning = com.dsh.core.model.runSuspendCatching { runtimeManager.getStatus().phase == com.dsh.runtime.host.RuntimePhase.RUNNING }.getOrDefault(false)
-                    if (wasRunning) com.dsh.core.model.runSuspendCatching { runtimeManager.stop() }
-                    val r = backup.applyRestore(plan)
-                    if (wasRunning) withContext(Dispatchers.IO) { com.dsh.core.model.runSuspendCatching { runtimeManager.start(activeWorkspace.absolutePath) } }
-                    restoring = false
-                    toast.show(
-                        r.fold(
-                            { context.getString(R.string.ob_restore_done, it) },
-                            { context.getString(R.string.settings_restore_apply_failed) },
-                        ),
-                    )
+                val appScope = (context.applicationContext as? DshApplication)?.applicationScope ?: scope
+                appScope.launch {
+                    try {
+                        val wasRunning = withContext(Dispatchers.IO) {
+                            com.dsh.core.model.runSuspendCatching {
+                                runtimeManager.getStatus().phase == com.dsh.runtime.host.RuntimePhase.RUNNING
+                            }.getOrDefault(false)
+                        }
+                        val stoppedOk = if (!wasRunning) {
+                            true
+                        } else {
+                            withContext(Dispatchers.IO) {
+                                com.dsh.core.model.runSuspendCatching { runtimeManager.stop() }
+                                val phase = com.dsh.core.model.runSuspendCatching {
+                                    runtimeManager.getStatus().phase
+                                }.getOrNull()
+                                phase != com.dsh.runtime.host.RuntimePhase.RUNNING
+                            }
+                        }
+                        val r = if (!stoppedOk) {
+                            backup.discardRestore(plan)
+                            Result.failure(IllegalStateException("Host did not stop before restore"))
+                        } else {
+                            withContext(Dispatchers.IO) { backup.applyRestore(plan) }
+                        }
+                        if (wasRunning) {
+                            withContext(Dispatchers.IO) {
+                                com.dsh.core.model.runSuspendCatching { runtimeManager.start(activeWorkspace.absolutePath) }
+                            }
+                        }
+                        toast.show(
+                            r.fold(
+                                { context.getString(R.string.ob_restore_done, it) },
+                                { context.getString(R.string.settings_restore_apply_failed) },
+                            ),
+                        )
+                    } finally {
+                        restoring = false
+                    }
                 }
             },
         )
@@ -181,15 +212,29 @@ internal fun FirstRunOnboarding(
             if (finishing) return@OnboardingScreen
             finishing = true
             scope.launch {
-                if (key != null) {
-                    applyKey(key, ui.activeHostId, modelProviders, dshRepository, oauthManager, context)
+                try {
+                    val trimmedKey = key?.let { it.copy(key = it.key.trim(), baseUrl = it.baseUrl.trim()) }
+                    if (trimmedKey == null || trimmedKey.key.isEmpty()) {
+                        OnboardingKeyDraft.clear()
+                    } else {
+                        val isLocal = ui.activeHostId == com.dsh.core.model.HostDescriptor.Local().id
+                        if (isLocal && !runtimeUi.localHostBound) {
+                            withTimeoutOrNull(15_000L) {
+                                snapshotFlow { runtimeUi.localHostBound }.first { it }
+                            }
+                        }
+                        applyKey(trimmedKey, ui.activeHostId, modelProviders, dshRepository, oauthManager, context)
+                        OnboardingKeyDraft.clear()
+                    }
+                    onboardingPreferences.markCompleted()
+                    // Первый запуск включает вид работы с кодом и обычный пресет агента.
+                    val updated = ui.currentAppSettings.copy(showCodingView = true, transcriptView = "standard")
+                    ui.currentAppSettings = updated
+                    settingsRepository.updateSettings { updated }
+                    runtimeUi.showOnboarding = false
+                } finally {
+                    finishing = false
                 }
-                onboardingPreferences.markCompleted()
-                // Первый запуск включает вид работы с кодом и обычный пресет агента.
-                val updated = ui.currentAppSettings.copy(showCodingView = true, transcriptView = "standard")
-                ui.currentAppSettings = updated
-                settingsRepository.updateSettings { updated }
-                runtimeUi.showOnboarding = false
             }
         },
     )
@@ -305,16 +350,18 @@ internal val keyClient: OkHttpClient by lazy {
  */
 internal suspend fun checkApiKey(provider: OnboardingProvider, baseUrl: String, key: String): KeyCheck =
     withContext(Dispatchers.IO) {
-        if (com.dsh.feature.settings.logic.ProviderCatalog.isSubscriptionToken(key)) {
+        val cleanKey = key.trim()
+        if (cleanKey.isEmpty()) return@withContext KeyCheck.Bad
+        if (com.dsh.feature.settings.logic.ProviderCatalog.isSubscriptionToken(cleanKey)) {
             return@withContext KeyCheck.Subscription
         }
         val url = when (provider) {
             OnboardingProvider.DEEPSEEK -> "https://api.deepseek.com/user/balance"
-            OnboardingProvider.CUSTOM -> baseUrl.trimEnd('/') + "/models"
+            OnboardingProvider.CUSTOM -> baseUrl.trim().trimEnd('/') + "/models"
         }
         if (!url.startsWith("https://")) return@withContext KeyCheck.Bad
         val request = runCatching {
-            Request.Builder().url(url).header("Authorization", "Bearer $key").get().build()
+            Request.Builder().url(url).header("Authorization", "Bearer $cleanKey").get().build()
         }.getOrNull() ?: return@withContext KeyCheck.Bad
         try {
             keyClient.newCall(request).execute().use { response ->
@@ -322,7 +369,8 @@ internal suspend fun checkApiKey(provider: OnboardingProvider, baseUrl: String, 
                     response.code == 401 || response.code == 403 -> KeyCheck.Bad
                     !response.isSuccessful -> if (response.code >= 500) KeyCheck.Offline else KeyCheck.Bad
                     else -> {
-                        val body = response.body?.string().orEmpty()
+                        val body = readBoundedResponseText(response.body, MAX_KEY_CHECK_BODY_BYTES)
+                            ?: return@withContext KeyCheck.Bad
                         when (provider) {
                             OnboardingProvider.DEEPSEEK -> KeyCheck.Ok(balance = parseBalance(body))
                             OnboardingProvider.CUSTOM -> KeyCheck.Ok(models = parseModels(body))

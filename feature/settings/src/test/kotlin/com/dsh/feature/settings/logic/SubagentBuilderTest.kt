@@ -98,4 +98,83 @@ class SubagentBuilderTest {
         assertFalse(SkillsStore.save(dshHome, project, skill))
         assertFalse(File(outside, "skills/evil-skill/SKILL.md").exists())
     }
+
+    @Test
+    fun `preserves mixed-case filenames, extra YAML frontmatter and detects conflicts`() {
+        val dshHome = tmp.newFolder("dsh-home-case")
+        val project = tmp.newFolder("proj-case")
+
+        val agentFile = File(project, ".dsh/agents/CodeReviewer.md").apply {
+            parentFile!!.mkdirs()
+            writeText(
+                """
+                ---
+                id: code-reviewer
+                name: Code Reviewer
+                model: deepseek-reasoner
+                maxTurns: 25
+                metadata:
+                  owner: qa
+                ---
+
+                Review strictly.
+                """.trimIndent(),
+            )
+        }
+        val listedAgents = SubagentsStore.list(dshHome, project)
+        assertEquals(1, listedAgents.size)
+        val loaded = listedAgents.single()
+        assertEquals("code-reviewer", loaded.id)
+        assertEquals("CodeReviewer.md", loaded.fileName)
+        assertTrue(loaded.extraFrontmatter.any { it.contains("model: deepseek-reasoner") })
+        assertTrue(SubagentsStore.hasConflict(dshHome, project, "code-reviewer", ConfigScope.PROJECT))
+
+        // Saving updated spec preserves filename case and extra frontmatter even if caller omits extraFrontmatter.
+        val edited = loaded.copy(description = "Updated desc", extraFrontmatter = emptyList())
+        assertTrue(SubagentsStore.save(dshHome, project, edited))
+        assertTrue(agentFile.isFile)
+        assertFalse(File(project, ".dsh/agents/code-reviewer.md").exists())
+        val savedAgentText = agentFile.readText()
+        assertTrue(savedAgentText.contains("model: deepseek-reasoner"))
+        assertTrue(savedAgentText.contains("maxTurns: 25"))
+        assertTrue(savedAgentText.contains("owner: qa"))
+
+        // allowOverwrite = false rejects creating a conflicting item.
+        assertFalse(
+            SubagentsStore.save(
+                dshHome,
+                project,
+                SubagentSpec(id = "code-reviewer", scope = ConfigScope.PROJECT, name = "Dup"),
+                allowOverwrite = false,
+            ),
+        )
+        assertTrue(SubagentsStore.delete(dshHome, project, "code-reviewer", ConfigScope.PROJECT))
+        assertFalse(agentFile.exists())
+
+        // Mixed-case skill directory + extra frontmatter preservation:
+        val skillFile = File(project, ".dsh/skills/ReleaseCheck/SKILL.md").apply {
+            parentFile!!.mkdirs()
+            writeText(
+                """
+                ---
+                name: Release Check
+                license: MIT
+                allowed-tools:
+                  - bash
+                ---
+
+                Run checks.
+                """.trimIndent(),
+            )
+        }
+        val loadedSkill = SkillsStore.list(dshHome, project).single()
+        assertEquals("releasecheck", loadedSkill.id)
+        assertEquals("ReleaseCheck", loadedSkill.fileName)
+        assertTrue(SkillsStore.hasConflict(dshHome, project, "releasecheck", ConfigScope.PROJECT))
+        assertTrue(SkillsStore.save(dshHome, project, loadedSkill.copy(description = "V2", extraFrontmatter = emptyList())))
+        assertTrue(skillFile.readText().contains("license: MIT"))
+        assertTrue(skillFile.readText().contains("allowed-tools:"))
+        assertTrue(SkillsStore.delete(dshHome, project, "releasecheck", ConfigScope.PROJECT))
+        assertFalse(skillFile.exists())
+    }
 }

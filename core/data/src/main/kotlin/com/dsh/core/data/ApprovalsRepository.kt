@@ -5,6 +5,8 @@ import com.dsh.core.protocol.DshClientProtocol
 import com.dsh.core.protocol.ForwardedWaterfall
 import com.dsh.core.protocol.QUESTION_TIMEOUT_MS
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -14,6 +16,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Запросы агента к пользователю: одобрение действия (`approval/request`) и вопросы
@@ -40,8 +43,12 @@ class ApprovalsRepository internal constructor(
     private val _approvalOutcomes = MutableSharedFlow<Triple<ForwardedWaterfall, Boolean, Boolean>>(extraBufferCapacity = 64)
     val approvalOutcomes: SharedFlow<Triple<ForwardedWaterfall, Boolean, Boolean>> = _approvalOutcomes.asSharedFlow()
 
+    /** Активные таймеры удержания по `(hostId, eventId)` — отменяются при ответе, повторе или очистке. */
+    private val holdJobs = ConcurrentHashMap<Pair<String, String>, Job>()
+
     /** Ответ пользователя на запрос одобрения: `allowed-once` или `rejected`. */
     suspend fun respondApprovalWaterfall(hostId: String, eventId: String, approved: Boolean) {
+        cancelHold(hostId, eventId)
         _pendingApprovalsFlow.value.firstOrNull { it.hostId == hostId && it.eventId == eventId }
             ?.let { _approvalOutcomes.tryEmit(Triple(it, approved, true)) }
         _pendingApprovalsFlow.update { list -> list.filterNot { it.hostId == hostId && it.eventId == eventId } }
@@ -50,6 +57,7 @@ class ApprovalsRepository internal constructor(
 
     /** Ответ на вопрос агента: `{answers:[{id,selected:[label],custom?}]}`. */
     suspend fun respondUserQuestion(hostId: String, eventId: String, answersJson: String) {
+        cancelHold(hostId, eventId)
         _pendingQuestionsFlow.update { list -> list.filterNot { it.hostId == hostId && it.eventId == eventId } }
         client.answerWaterfall(hostId, eventId, answersJson)
     }
@@ -58,6 +66,8 @@ class ApprovalsRepository internal constructor(
     suspend fun clearSession(hostId: String, agentId: String) {
         val approvals = _pendingApprovalsFlow.value.filter { it.hostId == hostId && it.agentId == agentId }
         val questions = _pendingQuestionsFlow.value.filter { it.hostId == hostId && it.agentId == agentId }
+        approvals.forEach { cancelHold(it.hostId, it.eventId) }
+        questions.forEach { cancelHold(it.hostId, it.eventId) }
         _pendingApprovalsFlow.update { list -> list.filterNot { it.hostId == hostId && it.agentId == agentId } }
         _pendingQuestionsFlow.update { list -> list.filterNot { it.hostId == hostId && it.agentId == agentId } }
         approvals.forEach { runCatching { client.answerWaterfall(it.hostId, it.eventId, approvalAnswer(false)) } }
@@ -84,12 +94,27 @@ class ApprovalsRepository internal constructor(
     }
 
     private fun hold(flow: MutableStateFlow<List<ForwardedWaterfall>>, waterfall: ForwardedWaterfall, timeoutMs: Long) {
+        val key = waterfall.hostId to waterfall.eventId
         flow.update { list -> list.filterNot { it.hostId == waterfall.hostId && it.eventId == waterfall.eventId } + waterfall }
-        scope.launch {
-            delay(timeoutMs)
-            flow.update { list -> list.filterNot { it.hostId == waterfall.hostId && it.eventId == waterfall.eventId } }
+        var launched: Job? = null
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                delay(timeoutMs)
+                flow.update { list -> list.filterNot { it.hostId == waterfall.hostId && it.eventId == waterfall.eventId } }
+            } finally {
+                launched?.let { holdJobs.remove(key, it) }
+            }
         }
+        launched = job
+        holdJobs.put(key, job)?.cancel()
+        job.start()
     }
+
+    private fun cancelHold(hostId: String, eventId: String) {
+        holdJobs.remove(hostId to eventId)?.cancel()
+    }
+
+    internal fun activeHoldCount(): Int = holdJobs.size
 
     private fun approvalAnswer(approved: Boolean) = if (approved) "\"allowed-once\"" else "\"rejected\""
 }

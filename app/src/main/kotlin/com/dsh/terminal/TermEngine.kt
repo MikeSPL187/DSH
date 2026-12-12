@@ -42,6 +42,9 @@ class TermLines(private val maxLines: Int = 3000) {
 
     val lineCount: Int get() = text.size
 
+    /** Суммарное число символов во всех строках блока (для байтового бюджета вкладки). */
+    val charCount: Int get() = text.sumOf { it.length + 1 }
+
     /** Последние [n] строк — без пересборки всего вывода на каждый кусок (H-3). */
     fun tail(n: Int): List<Pair<String, List<Tone>>> =
         (maxOf(0, text.size - n) until text.size).map { text[it].toString() to tones[it] }
@@ -227,8 +230,23 @@ class TermModel(
         blocks.add(b)
         // H-3: блоки вкладки не копятся без предела (каждый — до 3000 строк); самые старые уходят.
         if (blocks.size > MAX_BLOCKS) blocks.removeRange(0, blocks.size - MAX_BLOCKS)
+        trimTabBudget()
         echoPending = true
         return b
+    }
+
+    /** Удерживаем суммарный объём вывода вкладки в пределах [MAX_TAB_CHARS], вытесняя старые завершённые блоки. */
+    private fun trimTabBudget() {
+        var total = 0
+        for (idx in blocks.indices) {
+            total += blocks[idx].cmd.length + blocks[idx].out.charCount
+        }
+        while (total > MAX_TAB_CHARS && blocks.size > 1) {
+            val candidate = blocks[0]
+            if (candidate.state == BlockState.Live) break
+            total -= (candidate.cmd.length + candidate.out.charCount)
+            blocks.removeAt(0)
+        }
     }
 
     /** `clear`: блоки исчезают, а сама команда и её вывод не показываются. */
@@ -295,6 +313,7 @@ class TermModel(
             if (b.state == BlockState.Live && textOutputChanged) {
                 passwordPrompt = PASSWORD_PROMPT_REGEX.containsMatchIn(b.out.currentLine())
             }
+            if (textOutputChanged) trimTabBudget()
         }
     }
 
@@ -377,6 +396,8 @@ class TermModel(
         internal const val MAX_PENDING = 8 * 1024
         /** Сколько блоков (команд) хранит вкладка. */
         internal const val MAX_BLOCKS = 200
+        /** Суммарный бюджет символов на вкладку (~4 МиБ в UTF-16) против OOM от тяжёлых выводов. */
+        internal const val MAX_TAB_CHARS = 2 * 1024 * 1024
         /** Пока команда идёт, рисуется хвост вывода: весь блок пересобирается только по её завершении. */
         const val LIVE_TAIL_LINES = 400
         private const val NONCE_BYTES = 12

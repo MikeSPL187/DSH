@@ -87,6 +87,7 @@ class CtagsRunner(
                 pb.redirectError(ProcessBuilder.Redirect.to(File("/dev/null")))
                 val proc = pb.start()
                 val timedOut = AtomicBoolean(false)
+                val truncatedByLimit = AtomicBoolean(false)
                 try {
                     val stdout = coroutineScope {
                         val watchdog = launch {
@@ -95,19 +96,20 @@ class CtagsRunner(
                             proc.destroyForcibly()
                         }
                         try {
-                            readBoundedStdout(proc, MAX_STDOUT_BYTES)
+                            readBoundedStdout(proc, MAX_STDOUT_BYTES, truncatedByLimit)
                         } finally {
                             watchdog.cancel()
                         }
                     }
-                    if (timedOut.get()) return@runSuspendCatching emptyList()
-                    val finished = proc.waitFor(TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    val finished = proc.waitFor(if (timedOut.get() || truncatedByLimit.get()) 1L else TIMEOUT_SECONDS, TimeUnit.SECONDS)
                     if (!finished) {
+                        timedOut.set(true)
                         proc.destroyForcibly()
-                        return@runSuspendCatching emptyList()
+                        proc.waitFor(500L, TimeUnit.MILLISECONDS)
                     }
-                    if (proc.exitValue() != 0) return@runSuspendCatching emptyList()
-                    parseCtagsJson(stdout)
+                    val exitCode = if (!proc.isAlive) runCatching { proc.exitValue() }.getOrNull() else null
+                    val forcedStop = timedOut.get() || truncatedByLimit.get() || exitCode == 137 || exitCode == 143
+                    evaluateProcessOutput(stdout = stdout, exitCode = exitCode, forcedStop = forcedStop)
                 } catch (ce: CancellationException) {
                     proc.destroyForcibly()
                     throw ce
@@ -120,7 +122,7 @@ class CtagsRunner(
         }
     }
 
-    private fun readBoundedStdout(proc: Process, maxBytes: Int): String {
+    private fun readBoundedStdout(proc: Process, maxBytes: Int, truncatedByLimit: AtomicBoolean): String {
         val out = ByteArrayOutputStream()
         proc.inputStream.use { input ->
             val buf = ByteArray(16 * 1024)
@@ -134,6 +136,7 @@ class CtagsRunner(
                     total += take
                 }
                 if (total >= maxBytes) {
+                    truncatedByLimit.set(true)
                     proc.destroyForcibly()
                     break
                 }
@@ -159,6 +162,20 @@ class CtagsRunner(
             "--",
             guestFilePath,
         )
+
+        /**
+         * Преобразовать вывод `ctags`: при принудительном завершении по лимиту/таймауту (`forcedStop`, SIGKILL/137)
+         * возвращает уже собранные валидные символы вместо пустого списка.
+         */
+        internal fun evaluateProcessOutput(
+            stdout: String,
+            exitCode: Int?,
+            forcedStop: Boolean,
+        ): List<SymbolTag> {
+            if (forcedStop) return parseCtagsJson(stdout)
+            if (exitCode != 0) return emptyList()
+            return parseCtagsJson(stdout)
+        }
 
         /**
          * Чистый парсер NDJSON-вывода `universal-ctags --output-format=json --fields=+nKS`.

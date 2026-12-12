@@ -52,6 +52,7 @@ class WorkspaceCodeIntel(
     private val lspServers = LspServers(layout)
     private val ctagsRunner = CtagsRunner(layout, workspaceRoot)
     private val clientMutex = Mutex()
+    private val docSyncMutex = Mutex()
     private val clients = ConcurrentHashMap<String, StdioLspClient>()
     @Volatile private var closed = false
     private val docVersions = ConcurrentHashMap<String, AtomicInteger>()
@@ -66,16 +67,7 @@ class WorkspaceCodeIntel(
         val session = prepareDocument(relativePath, text) ?: return@withContext emptyList()
         val (client, uri, _) = session
         runSuspendCatching {
-            val epoch = client.diagnosticsEpoch(uri)
-            val version = docVersions.getOrPut(uri) { AtomicInteger(0) }.incrementAndGet()
-            if (openedDocs.add(uri)) {
-                val lang = lspServers.serverForPath(relativePath)?.let {
-                    it.extensionToLanguage[LspServers.finalExtension(relativePath)]
-                } ?: "plaintext"
-                client.didOpen(uri, lang, version, text)
-            } else {
-                client.didChange(uri, version, text)
-            }
+            val epoch = syncOpenOrChange(client, uri, relativePath, text)
             val list = client.awaitDiagnosticsAfter(uri, epoch)
             list.map { d ->
                 Diagnostic(
@@ -162,11 +154,14 @@ class WorkspaceCodeIntel(
         val guestPrefix = guestProjectPrefix()
         val cleanRel = relativePath.replace('\\', '/').trimStart('/')
         val uri = fileUriForGuestPath("$guestPrefix/$cleanRel")
-        if (!openedDocs.remove(uri)) return
-        docVersions.remove(uri)
-        val server = lspServers.serverForPath(relativePath) ?: return
-        val client = synchronized(clients) { clients[server.id] } ?: return
-        runSuspendCatching { client.didClose(uri) }
+        docSyncMutex.withLock {
+            if (!openedDocs.remove(uri)) return@withLock
+            docVersions.remove(uri)
+            val server = lspServers.serverForPath(relativePath) ?: return@withLock
+            val client = synchronized(clients) { clients[server.id] } ?: return@withLock
+            runSuspendCatching { client.didClose(uri) }
+            Unit
+        }
     }
 
     override fun close() {
@@ -186,7 +181,8 @@ class WorkspaceCodeIntel(
         uri: String,
         relativePath: String,
         text: String,
-    ) {
+    ): Int = docSyncMutex.withLock {
+        val epoch = client.diagnosticsEpoch(uri)
         val version = docVersions.getOrPut(uri) { AtomicInteger(0) }.incrementAndGet()
         if (openedDocs.add(uri)) {
             val lang = lspServers.serverForPath(relativePath)?.let {
@@ -196,6 +192,7 @@ class WorkspaceCodeIntel(
         } else {
             client.didChange(uri, version, text)
         }
+        epoch
     }
 
     private suspend fun prepareDocument(relativePath: String, text: String): Triple<StdioLspClient, String, String>? {
@@ -253,8 +250,10 @@ class WorkspaceCodeIntel(
         val server = lspServers.serverForPath(relativePath) ?: return
         clientMutex.withLock {
             val removed = synchronized(clients) { clients.remove(server.id) }
-            openedDocs.clear()
-            docVersions.clear()
+            docSyncMutex.withLock {
+                openedDocs.clear()
+                docVersions.clear()
+            }
             removed?.close()
         }
     }

@@ -1,7 +1,6 @@
 package com.dsh.core.protocol
 
 import com.dsh.core.model.runSuspendCatching
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -15,6 +14,7 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -134,6 +134,11 @@ internal class RemoteStreamMux(
             val sent = sendOpenFrame(immediateSocket, entry)
             if (sent) {
                 runCatching { callbacks.onOpen() }
+            } else {
+                streams.remove(streamId, entry)
+                if (entry.cancelled.compareAndSet(false, true)) {
+                    runCatching { callbacks.onTransportClosed(IOException("Failed to send open frame")) }
+                }
             }
         }
 
@@ -201,7 +206,7 @@ internal class RemoteStreamMux(
         }
         stateMachine.transitionTo(ConnectionState.Closed(host, newGen))
         runCatching { oldSocket?.close(1000, reason) }
-        val err = CancellationException(reason)
+        val err = IOException("Mux reset: $reason")
         for (stream in oldStreams) {
             if (stream.cancelled.compareAndSet(false, true)) {
                 runCatching { stream.callbacks.onTransportClosed(err) }
@@ -268,6 +273,13 @@ internal class RemoteStreamMux(
                     for (entry in toOpen) {
                         if (sendOpenFrame(webSocket, entry)) {
                             runCatching { entry.callbacks.onOpen() }
+                        } else {
+                            streams.remove(entry.streamId, entry)
+                            if (entry.cancelled.compareAndSet(false, true)) {
+                                runCatching {
+                                    entry.callbacks.onTransportClosed(IOException("Failed to send open frame"))
+                                }
+                            }
                         }
                     }
                 }
@@ -278,12 +290,8 @@ internal class RemoteStreamMux(
                     runCatching {
                         val root = conn.json.parseHostJson(text) as? JsonObject ?: return@runCatching
                         val type = root.optString("type") ?: return@runCatching
-                        val sid = root.optString("streamId")
-                        val target = when {
-                            sid != null -> streams[sid]
-                            streams.size == 1 -> streams.values.firstOrNull()
-                            else -> null
-                        } ?: return@runCatching
+                        val sid = root.optString("streamId") ?: return@runCatching
+                        val target = streams[sid] ?: return@runCatching
                         if (target.cancelled.get()) return@runCatching
                         when (type) {
                             "item" -> target.callbacks.onItem(root["value"])

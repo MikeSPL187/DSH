@@ -49,14 +49,25 @@ internal fun HostDataSync(
         }
     }
 
-    // При переключении на удалённый HTTPS-хост — привязываем его с SHA-256 TLS пиннингом
-    // и только затем обновляем данные (сериализовано через hostBindMutex, без двойного rebind).
-    LaunchedEffect(hostId, activeRecord?.baseUrl, activeRecord?.tlsFingerprint) {
+    // При переключении между локальным и удалённым хостом — привязываем нужный транспорт
+    // (TLS-pinned для удалённого или локальный порт при возврате на телефон) и обновляем данные.
+    LaunchedEffect(hostId, remote, activeRecord?.baseUrl, activeRecord?.tlsFingerprint) {
         val rec = activeRecord
         if (rec != null && rec.transport != com.dsh.core.model.RemoteHostTransport.SSH) {
             val boundOk = application.bindRemoteHost(rec).isSuccess
             runtimeUi.hostAuthFailed = !boundOk
             if (boundOk) {
+                repository.subscribeRemoteEvents(hostId)
+            } else {
+                return@LaunchedEffect
+            }
+        } else if (!remote) {
+            val localPort = status.port
+            if (localPort != null) {
+                val accepted = application.bindLocalHost(localPort, status.token)
+                runtimeUi.hostAuthFailed = !accepted
+                if (!accepted) return@LaunchedEffect
+                runtimeUi.localHostBound = true
                 repository.subscribeRemoteEvents(hostId)
             } else {
                 return@LaunchedEffect
@@ -72,15 +83,14 @@ internal fun HostDataSync(
         repository.tasks.refreshTeamTasks(hostId)
     }
 
-    // Локальный Host запущен: привязать клиент к его порту и токену и перечитать всё.
-    LaunchedEffect(status.phase, status.port, status.token) {
+    // Локальный Host запущен: привязать клиент к его порту и токену и перечитать всё (строго при !remote).
+    LaunchedEffect(status.phase, status.port, status.token, hostId, remote) {
+        if (remote) return@LaunchedEffect
         val port = status.port ?: return@LaunchedEffect
-        if (!remote) {
-            // Host не принял вход — сказать один раз и предложить перезапуск, а не сыпать отказами (G-19).
-            val accepted = application.bindLocalHost(port, status.token)
-            runtimeUi.hostAuthFailed = !accepted
-            if (!accepted) return@LaunchedEffect
-        }
+        // Host не принял вход — сказать один раз и предложить перезапуск, а не сыпать отказами (G-19).
+        val accepted = application.bindLocalHost(port, status.token)
+        runtimeUi.hostAuthFailed = !accepted
+        if (!accepted) return@LaunchedEffect
         repository.refreshSessions(hostId)
         modelProviders.refresh(hostId)
         repository.hostSettings.refreshModelCatalog(hostId)
@@ -104,18 +114,16 @@ internal fun HostDataSync(
         repository.hostSettings.syncHostLocale(hostId)
         // Отложенная синхронизация секретов MCP (`credentialEnv` / токены) и проектных пресетов `.dsh/agents/<id>.md`
         // выполняется ТОЛЬКО для локального Host, чтобы локальные ключи телефона никогда не уходили на удалённый сервер.
-        if (!remote) {
-            com.dsh.core.model.runSuspendCatching {
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    val queue = com.dsh.runtime.host.McpSecretSyncQueue(application.runtimeLayout)
-                    queue.flush(
-                        vault = com.dsh.feature.settings.logic.ApiKeyVault,
-                        setCredential = { ref, value -> repository.plugins.setCredential(hostId, ref, value) },
-                        unsetCredential = { ref -> repository.plugins.unsetCredential(hostId, ref) },
-                    )
-                }
-                repository.plugins.syncAgentPresets(hostId, "/workspace/${runtimeUi.activeWorkspaceName}")
+        com.dsh.core.model.runSuspendCatching {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val queue = com.dsh.runtime.host.McpSecretSyncQueue(application.runtimeLayout)
+                queue.flush(
+                    vault = com.dsh.feature.settings.logic.ApiKeyVault,
+                    setCredential = { ref, value -> repository.plugins.setCredential(hostId, ref, value) },
+                    unsetCredential = { ref -> repository.plugins.unsetCredential(hostId, ref) },
+                )
             }
+            repository.plugins.syncAgentPresets(hostId, "/workspace/${runtimeUi.activeWorkspaceName}")
         }
     }
 

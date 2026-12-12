@@ -111,9 +111,16 @@ class McpServers(private val layout: RuntimeLayout, private val registryFile: Fi
         /** Допустимая ссылка на секрет в хранилище Host. */
         fun validCredentialRef(ref: String): Boolean = CRED_REF.matches(ref)
 
-        /** Ссылка на секретную переменную окружения: `MCP_<ИМЯ>_ENV_<КЛЮЧ>`. */
+        private fun shortNameHash(name: String): String =
+            java.security.MessageDigest.getInstance("SHA-256")
+                .digest(name.toByteArray(Charsets.UTF_8))
+                .take(4)
+                .joinToString("") { "%02X".format(it) }
+
+        /** Ссылка на секретную переменную окружения: `MCP_<ИМЯ>_<ХЭШ>_ENV_<КЛЮЧ>` (без коллизий `-`/`_` и регистра). */
         fun envRefOf(serverName: String, envKey: String): String =
-            "MCP_" + serverName.uppercase().replace('-', '_') + "_ENV_" + envKey.uppercase()
+            "MCP_" + serverName.uppercase(java.util.Locale.ROOT).replace('-', '_') +
+                "_" + shortNameHash(serverName) + "_ENV_" + envKey.uppercase(java.util.Locale.ROOT)
 
         /** https-адрес или http только на этот телефон (`localhost`) — как политика сети приложения. */
         fun validUrl(url: String): Boolean = runCatching {
@@ -123,8 +130,10 @@ class McpServers(private val layout: RuntimeLayout, private val registryFile: Fi
                 !url.any { it.isWhitespace() } && (parsed.scheme == "https" || parsed.scheme == "http" && host in setOf("localhost", "127.0.0.1"))
         }.getOrDefault(false)
 
-        /** Ссылка на токен в хранилище ключей Host: `MCP_<ИМЯ>_TOKEN`, допустимая `credentialRef`. */
-        fun tokenRefOf(name: String): String = "MCP_" + name.uppercase().replace('-', '_') + "_TOKEN"
+        /** Ссылка на токен в хранилище ключей Host: `MCP_<ИМЯ>_<ХЭШ>_TOKEN`, допустимая `credentialRef`. */
+        fun tokenRefOf(name: String): String =
+            "MCP_" + name.uppercase(java.util.Locale.ROOT).replace('-', '_') +
+                "_" + shortNameHash(name) + "_TOKEN"
 
         /**
          * POSIX-совместимый разбор строки команды с поддержкой одиночных `'...'`, двойных `"..."`

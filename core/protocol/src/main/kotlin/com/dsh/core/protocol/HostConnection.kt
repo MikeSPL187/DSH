@@ -35,12 +35,19 @@ internal class HostConnection(
     @Volatile
     private var credentials: Pair<String, String?>? = null
     @Volatile
-    private var activeHostId: String = "local-host"
+    var activeHostId: String = "local-host"
+        private set
+    private val stateLock = Any()
+    private val bindGeneration = AtomicLong(0L)
     private val authMutex = Mutex()
     private val authEpoch = AtomicLong(0L)
     private val resetListeners = CopyOnWriteArrayList<() -> Unit>()
 
     fun currentAuthEpoch(): Long = authEpoch.get()
+
+    fun currentActiveHostId(): String = activeHostId
+
+    fun currentBindGeneration(): Long = bindGeneration.get()
 
     fun addResetListener(listener: () -> Unit) {
         resetListeners.add(listener)
@@ -48,12 +55,18 @@ internal class HostConnection(
 
     fun updateBaseUrl(newBaseUrl: String) {
         val normalized = newBaseUrl.trimEnd('/')
-        val changed = baseUrl != normalized
-        baseUrl = normalized
-        if (changed) {
-            if (credentials?.first != normalized) {
-                credentials = null
+        val changed: Boolean
+        synchronized(stateLock) {
+            changed = baseUrl != normalized
+            baseUrl = normalized
+            if (changed) {
+                bindGeneration.incrementAndGet()
+                if (credentials?.first != normalized) {
+                    credentials = null
+                }
             }
+        }
+        if (changed) {
             mux.reset("baseUrl changed")
             resetListeners.forEach { runCatching { it() } }
         }
@@ -62,19 +75,28 @@ internal class HostConnection(
     /** Переключить рабочий адрес и HTTP/WS-клиент (например, на pinned TLS-клиент удалённого Host). */
     fun rebind(newBaseUrl: String, newClient: OkHttpClient, hostId: String = activeHostId) {
         val normalized = newBaseUrl.trimEnd('/')
-        val changed = baseUrl != normalized || client !== newClient || activeHostId != hostId
-        activeHostId = hostId
-        baseUrl = normalized
-        client = newClient
+        val changed: Boolean
+        synchronized(stateLock) {
+            changed = baseUrl != normalized || client !== newClient || activeHostId != hostId
+            activeHostId = hostId
+            baseUrl = normalized
+            client = newClient
+            if (changed) {
+                bindGeneration.incrementAndGet()
+                credentials = null
+            }
+        }
         if (changed) {
-            credentials = null
             mux.reset("host rebound")
             resetListeners.forEach { runCatching { it() } }
         }
     }
 
     fun clearAuthState() {
-        credentials = null
+        synchronized(stateLock) {
+            bindGeneration.incrementAndGet()
+            credentials = null
+        }
         mux.clearAuthBlock()
         stateMachine.transitionTo(ConnectionState.Idle)
     }
@@ -91,13 +113,29 @@ internal class HostConnection(
         stateMachine.transitionTo(ConnectionState.FatalAuth(activeHostId, stateMachine.currentGeneration(), reason))
     }
 
-    override suspend fun authenticate(baseUrl: String, token: String?): RemoteResult<String> {
+    override suspend fun authenticate(baseUrl: String, token: String?): RemoteResult<String> = authMutex.withLock {
         val normalized = baseUrl.trimEnd('/')
-        val auth = HostAuthenticator(client = client)
-        return when (val res = auth.exchangeTokenForCookie(normalized, token)) {
+        val (genAtStart, httpClient) = synchronized(stateLock) {
+            bindGeneration.get() to client
+        }
+        val auth = HostAuthenticator(client = httpClient)
+        when (val res = auth.exchangeTokenForCookie(normalized, token)) {
             is RemoteResult.Success -> {
-                credentials = normalized to token
-                authEpoch.incrementAndGet()
+                val applied = synchronized(stateLock) {
+                    if (bindGeneration.get() != genAtStart) {
+                        false
+                    } else {
+                        credentials = normalized to token
+                        authEpoch.incrementAndGet()
+                        true
+                    }
+                }
+                if (!applied) {
+                    return@withLock RemoteResult.Failure(
+                        "dsh/auth/stale",
+                        "Host binding changed during authentication",
+                    )
+                }
                 mux.clearAuthBlock()
                 if (stateMachine.state.value is ConnectionState.FatalAuth) {
                     stateMachine.transitionTo(ConnectionState.Idle)
@@ -105,7 +143,8 @@ internal class HostConnection(
                 RemoteResult.Success("Authenticated, ${res.data.size} cookies acquired")
             }
             is RemoteResult.Failure -> {
-                if (res.isAuthRequired) markFatalAuth(res.message)
+                val stillCurrent = synchronized(stateLock) { bindGeneration.get() == genAtStart }
+                if (stillCurrent && res.isAuthRequired) markFatalAuth(res.message)
                 res
             }
         }
@@ -118,13 +157,27 @@ internal class HostConnection(
      */
     suspend fun renewAuthentication(failedEpoch: Long = authEpoch.get()): Boolean = authMutex.withLock {
         if (authEpoch.get() != failedEpoch) return@withLock true
-        val saved = credentials?.takeIf { it.first == baseUrl } ?: return@withLock false
-        val auth = HostAuthenticator(client = client)
+        val (genAtStart, saved, httpClient) = synchronized(stateLock) {
+            Triple(bindGeneration.get(), credentials?.takeIf { it.first == baseUrl }, client)
+        }
+        if (saved == null) return@withLock false
+        val auth = HostAuthenticator(client = httpClient)
         val res = auth.exchangeTokenForCookie(saved.first, saved.second)
         if (res is RemoteResult.Success) {
-            authEpoch.incrementAndGet()
-            mux.clearAuthBlock()
-            true
+            val applied = synchronized(stateLock) {
+                if (bindGeneration.get() != genAtStart) {
+                    false
+                } else {
+                    authEpoch.incrementAndGet()
+                    true
+                }
+            }
+            if (applied) {
+                mux.clearAuthBlock()
+                true
+            } else {
+                false
+            }
         } else {
             false
         }
@@ -207,7 +260,11 @@ internal class HostConnection(
             }
             runSuspendCatching {
                 executeWithAuth(buildRequest, retryOnAuth = true).use { response ->
-                    val text = response.body?.string().orEmpty()
+                    val text = readBoundedBody(response.body, MAX_RPC_RESPONSE_BYTES)
+                        ?: return@use RemoteResult.Failure(
+                            "dsh/rpc-too-large",
+                            "RPC response exceeds ${MAX_RPC_RESPONSE_BYTES / (1024 * 1024)} MiB limit",
+                        )
                     when {
                         response.isSuccessful -> RemoteResult.Success(text)
                         isAuthFailureCode(response.code) -> authFailure(response.code, extractRpcError(text))
@@ -218,4 +275,18 @@ internal class HostConnection(
                 RemoteResult.Failure("dsh/rpc-network", e.message ?: "rpc failed")
             }
         }
+
+    private fun readBoundedBody(body: okhttp3.ResponseBody?, maxBytes: Long): String? {
+        if (body == null) return ""
+        val contentLength = body.contentLength()
+        if (contentLength > maxBytes) return null
+        val source = body.source()
+        if (source.request(maxBytes + 1L)) return null
+        val charset = body.contentType()?.charset(Charsets.UTF_8) ?: Charsets.UTF_8
+        return source.readString(charset)
+    }
+
+    companion object {
+        const val MAX_RPC_RESPONSE_BYTES: Long = 8L * 1024 * 1024
+    }
 }

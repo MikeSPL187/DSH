@@ -63,6 +63,8 @@ data class SkillRow(
     val whenToUse: String = "",
     val modelInvocable: Boolean = true,
     val body: String = "",
+    val fileName: String = id,
+    val extraFrontmatter: List<String> = emptyList(),
 )
 
 @Immutable
@@ -145,6 +147,7 @@ internal fun ColumnScope.SkillEditorSheet(
     editing: SkillRow?,
     a: SettingsActions,
     toast: ToastState,
+    existingItems: List<SkillRow> = emptyList(),
     close: () -> Unit,
 ) {
     val c = Dsh.colors
@@ -161,9 +164,22 @@ internal fun ColumnScope.SkillEditorSheet(
 
     val cleanId = id.trim().lowercase()
     val idValid = SkillsStore.validId(cleanId)
+    val hasConflict = cleanId.isNotEmpty() && existingItems.any { item ->
+        val isSameEditing = editing != null &&
+            item.scope == editing.scope &&
+            (item.fileName == editing.fileName || item.id.equals(editing.id, ignoreCase = true))
+        !isSameEditing && item.scope == targetScope && (
+            item.id.equals(cleanId, ignoreCase = true) ||
+                item.fileName.equals(cleanId, ignoreCase = true)
+            )
+    }
     val savedMsg = stringResource(R.string.st_skills_saved)
     val failedMsg = stringResource(R.string.st_skills_save_failed)
     val deletedMsg = stringResource(R.string.st_skills_deleted)
+    val conflictMsg = com.dsh.core.model.Tr.t(
+        "A skill with this ID already exists in this scope.",
+        "Навык с таким ID уже существует в этой области.",
+    )
 
     Column(
         modifier = Modifier.fillMaxWidth().imePadding(),
@@ -177,9 +193,12 @@ internal fun ColumnScope.SkillEditorSheet(
                 { targetScope = if (it == 0) ConfigScope.PROJECT else ConfigScope.GLOBAL },
             )
             ObField(stringResource(R.string.st_skills_id), id, { id = it.lowercase().take(48) }, "release-check", mono = true)
+            if (hasConflict) {
+                Text(conflictMsg, style = small(12.sp, 16.sp), color = c.danger)
+            }
         } else {
             Text(
-                text = "/${editing.id} · SKILL.md",
+                text = "/${editing.id} · ${editing.fileName}/SKILL.md",
                 style = TextStyle(fontFamily = DshFonts.mono, fontSize = 12.5.sp),
                 color = c.t3,
                 maxLines = 1,
@@ -230,8 +249,11 @@ internal fun ColumnScope.SkillEditorSheet(
                         if (!armedDelete) { armedDelete = true; return@KBtn }
                         busy = true
                         scope.launch {
-                            val ok = a.deleteSkill(editing.id, editing.scope)
-                            busy = false
+                            val ok = try {
+                                a.deleteSkill(editing.id, editing.scope)
+                            } finally {
+                                busy = false
+                            }
                             if (ok) { close(); toast.show(deletedMsg) } else toast.show(failedMsg)
                         }
                     },
@@ -247,19 +269,28 @@ internal fun ColumnScope.SkillEditorSheet(
             KBtn(
                 stringResource(R.string.st_save),
                 {
+                    if (hasConflict) {
+                        toast.show(conflictMsg)
+                        return@KBtn
+                    }
                     busy = true
                     scope.launch {
-                        val spec = SkillSpec(
-                            id = cleanId,
-                            scope = targetScope,
-                            name = name.trim().ifBlank { cleanId },
-                            description = description.trim(),
-                            whenToUse = whenToUse.trim(),
-                            modelInvocable = modelInvocable,
-                            body = bodyText.trim(),
-                        )
-                        val ok = a.saveSkill(spec)
-                        busy = false
+                        val ok = try {
+                            val spec = SkillSpec(
+                                id = cleanId,
+                                scope = targetScope,
+                                name = name.trim().ifBlank { cleanId },
+                                description = description.trim(),
+                                whenToUse = whenToUse.trim(),
+                                modelInvocable = modelInvocable,
+                                body = bodyText.trim(),
+                                fileName = editing?.fileName ?: cleanId,
+                                extraFrontmatter = editing?.extraFrontmatter.orEmpty(),
+                            )
+                            a.saveSkill(spec)
+                        } finally {
+                            busy = false
+                        }
                         if (ok) { close(); toast.show(savedMsg) } else toast.show(failedMsg)
                     }
                 },
@@ -267,7 +298,7 @@ internal fun ColumnScope.SkillEditorSheet(
                 kind = BtnKind.Primary,
                 height = 50.dp,
                 radius = 16.dp,
-                enabled = idValid && !busy,
+                enabled = idValid && !hasConflict && !busy,
                 busy = busy,
             )
         }

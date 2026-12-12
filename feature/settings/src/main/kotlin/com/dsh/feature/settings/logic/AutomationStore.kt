@@ -62,15 +62,35 @@ object AutomationStore {
     var defaultModel by mutableStateOf("" to 0)
         private set
 
+    @Synchronized
     fun init(context: Context) {
         app = context.applicationContext
         val p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        items = runCatching { decode(JSONArray(p.getString("items", "[]"))) }.getOrDefault(emptyList())
+        val raw = p.getString("items", "[]") ?: "[]"
         defaultModel = (p.getString("model", "") ?: "") to p.getInt("reasoning", 0)
-        items = items.map { a -> a.copy(history = a.history.map { run ->
-            if (run.status == "run") run.copy(status = "err", result = com.dsh.core.model.Tr.t("Interrupted when the app stopped.", "Запуск прерван при остановке приложения.")) else run
-        }) }
-        save()
+        val parsed = runCatching { decode(JSONArray(raw)) }.getOrNull() ?: return
+        val (recovered, changed) = recoverInterruptedRuns(parsed)
+        items = recovered
+        if (changed) save()
+    }
+
+    internal fun recoverInterruptedRuns(list: List<Automation>): Pair<List<Automation>, Boolean> {
+        var anyChanged = false
+        val interruptedText = com.dsh.core.model.Tr.t("Interrupted when the app stopped.", "Запуск прерван при остановке приложения.")
+        val updated = list.map { a ->
+            var itemChanged = false
+            val history = a.history.map { run ->
+                if (run.status == "run") {
+                    itemChanged = true
+                    anyChanged = true
+                    run.copy(status = "err", result = interruptedText)
+                } else {
+                    run
+                }
+            }
+            if (itemChanged) a.copy(history = history) else a
+        }
+        return updated to anyChanged
     }
 
     fun setDefaultModel(model: String, reasoning: Int) {
@@ -129,24 +149,38 @@ object AutomationStore {
         }
     }
 
-    fun decode(arr: JSONArray): List<Automation> = (0 until arr.length()).map { i ->
-        val o = arr.getJSONObject(i)
-        val days = o.optJSONArray("days")?.let { d -> (0 until d.length()).map { d.getInt(it) } } ?: listOf(0)
-        val hist = o.optJSONArray("history")?.let { h ->
-            (0 until h.length()).map { k ->
-                val r = h.getJSONObject(k)
-                AutoRun(r.optLong("at"), r.optString("s"), r.optLong("d", -1).takeIf { it >= 0 }, r.optString("r"), r.optString("sid").ifBlank { null })
-            }
-        } ?: emptyList()
-        Automation(
-            id = o.getString("id"), name = o.optString("name"), icon = o.optString("icon", "flow"), tone = o.optString("tone"), on = o.optBoolean("on", true),
-            freq = runCatching { AutoFreq.valueOf(o.optString("freq")) }.getOrDefault(AutoFreq.Daily), time = o.optString("time", "09:00"), days = days,
-            charge = o.optBoolean("charge"), wifi = o.optBoolean("wifi"), perm = o.optString("perm", "read"), notify = o.optString("notify", "err"),
-            project = o.optString("project"), model = o.optString("model"), reasoning = o.optInt("reasoning"), prompt = o.optString("prompt"),
-            history = hist, createdAt = o.optLong("createdAt", 0L),
-            providerId = o.optString("providerId").takeUnless { it.isBlank() || it == "null" },
-            modelId = o.optString("modelId").takeUnless { it.isBlank() || it == "null" },
-            reasoningEffort = o.optString("reasoningEffort").takeUnless { it.isBlank() || it == "null" },
-        )
+    fun decode(arr: JSONArray): List<Automation> = (0 until arr.length()).mapNotNull { i ->
+        runCatching {
+            val o = arr.getJSONObject(i)
+            val id = o.getString("id")
+            if (id.isBlank()) return@runCatching null
+            val days = o.optJSONArray("days")?.let { d ->
+                (0 until d.length()).mapNotNull { idx -> runCatching { d.getInt(idx) }.getOrNull() }
+            }?.ifEmpty { listOf(0) } ?: listOf(0)
+            val hist = o.optJSONArray("history")?.let { h ->
+                (0 until h.length()).mapNotNull { k ->
+                    runCatching {
+                        val r = h.getJSONObject(k)
+                        AutoRun(
+                            r.optLong("at"),
+                            r.optString("s"),
+                            r.optLong("d", -1).takeIf { it >= 0 },
+                            r.optString("r"),
+                            r.optString("sid").ifBlank { null },
+                        )
+                    }.getOrNull()
+                }
+            } ?: emptyList()
+            Automation(
+                id = id, name = o.optString("name"), icon = o.optString("icon", "flow"), tone = o.optString("tone"), on = o.optBoolean("on", true),
+                freq = runCatching { AutoFreq.valueOf(o.optString("freq")) }.getOrDefault(AutoFreq.Daily), time = o.optString("time", "09:00"), days = days,
+                charge = o.optBoolean("charge"), wifi = o.optBoolean("wifi"), perm = o.optString("perm", "read"), notify = o.optString("notify", "err"),
+                project = o.optString("project"), model = o.optString("model"), reasoning = o.optInt("reasoning"), prompt = o.optString("prompt"),
+                history = hist, createdAt = o.optLong("createdAt", 0L),
+                providerId = o.optString("providerId").takeUnless { it.isBlank() || it == "null" },
+                modelId = o.optString("modelId").takeUnless { it.isBlank() || it == "null" },
+                reasoningEffort = o.optString("reasoningEffort").takeUnless { it.isBlank() || it == "null" },
+            )
+        }.getOrNull()
     }
 }

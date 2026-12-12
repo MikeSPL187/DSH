@@ -79,6 +79,9 @@ object UpdateCenter {
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
 
+    private val checkingFlag = java.util.concurrent.atomic.AtomicBoolean(false)
+    private const val MAX_RELEASES_RESPONSE_BYTES = 1024 * 1024
+
     @Volatile
     private var checked = false
 
@@ -92,7 +95,7 @@ object UpdateCenter {
     }
 
     suspend fun check(context: Context) {
-        if (_checking.value) return
+        if (!checkingFlag.compareAndSet(false, true)) return
         _checking.value = true
         _error.value = null
         try {
@@ -100,6 +103,7 @@ object UpdateCenter {
                 val connection = (URL(DSH_RELEASES_API).openConnection() as HttpURLConnection).apply {
                     connectTimeout = 10_000
                     readTimeout = 10_000
+                    instanceFollowRedirects = false
                     setRequestProperty("Accept", "application/vnd.github+json")
                     setRequestProperty("User-Agent", "dsh-android")
                 }
@@ -107,7 +111,8 @@ object UpdateCenter {
                     if (connection.responseCode !in 200..299) {
                         error(com.dsh.core.model.Tr.t("GitHub returned HTTP ${connection.responseCode}", "GitHub вернул HTTP ${connection.responseCode}"))
                     }
-                    val root = org.json.JSONArray(connection.inputStream.bufferedReader().readText())
+                    val body = readBoundedUtf8(connection.inputStream, MAX_RELEASES_RESPONSE_BYTES)
+                    val root = org.json.JSONArray(body)
                     // Источник обновлений — только выпущенные релизы самого приложения; rootfs-*, черновики
                     // и предрелизы пропускаются, из остальных берётся самая новая версия, а не первая в списке.
                     val items = (0 until root.length()).mapNotNull { root.optJSONObject(it) }
@@ -126,11 +131,32 @@ object UpdateCenter {
             }
             checked = true
             if (info != null) _update.value = info
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
         } catch (t: Throwable) {
             _error.value = t.message ?: com.dsh.core.model.Tr.t("Update check failed", "Не удалось проверить обновления")
         } finally {
+            checkingFlag.set(false)
             _checking.value = false
         }
+    }
+
+    private fun readBoundedUtf8(input: java.io.InputStream, maxBytes: Int): String {
+        val out = java.io.ByteArrayOutputStream(minOf(maxBytes, 16 * 1024))
+        val buf = ByteArray(8 * 1024)
+        var total = 0
+        input.use { stream ->
+            while (true) {
+                val n = stream.read(buf)
+                if (n < 0) break
+                total += n
+                if (total > maxBytes) {
+                    throw java.io.IOException("Update metadata exceeds $maxBytes bytes")
+                }
+                out.write(buf, 0, n)
+            }
+        }
+        return out.toString(Charsets.UTF_8.name())
     }
 
     suspend fun ensureChecked(context: Context) {

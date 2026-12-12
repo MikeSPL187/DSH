@@ -13,6 +13,8 @@ data class SkillSpec(
     val whenToUse: String = "",
     val modelInvocable: Boolean = true,
     val body: String = "",
+    val fileName: String = id,
+    val extraFrontmatter: List<String> = emptyList(),
 )
 
 /**
@@ -22,8 +24,12 @@ data class SkillSpec(
 object SkillsStore {
     const val MAX_FILE_BYTES = 256 * 1024
     private val ID_REGEX = Regex("^[a-z0-9][a-z0-9_-]{0,48}$")
+    private val SAFE_DIRNAME_REGEX = Regex("^[A-Za-z0-9][A-Za-z0-9_-]{0,48}$")
+    private val KNOWN_KEYS = setOf("name", "description", "whenToUse", "when_to_use", "modelInvocable", "model_invocable")
 
     fun validId(id: String): Boolean = ID_REGEX.matches(id)
+
+    fun validDirName(dirName: String): Boolean = SAFE_DIRNAME_REGEX.matches(dirName)
 
     fun skillsDir(dshHome: File, projectDir: File?, scope: ConfigScope): File? = when (scope) {
         ConfigScope.GLOBAL -> File(dshHome, "skills")
@@ -50,16 +56,38 @@ object SkillsStore {
         val dirs = root.listFiles()?.filter { it.isDirectory && !it.name.startsWith(".") }
             ?.sortedBy { it.name } ?: return
         for (dir in dirs) {
-            val id = dir.name.lowercase()
+            val rawDirName = dir.name
+            val id = rawDirName.lowercase()
             if (!validId(id) || WorkspacePathGuard.isSymlink(dir)) continue
-            val skillFile = WorkspacePathGuard.resolveInside(baseDir, "$relRoot/$id/SKILL.md", allowRoot = false) ?: continue
+            val skillFile = WorkspacePathGuard.resolveInside(baseDir, "$relRoot/$rawDirName/SKILL.md", allowRoot = false) ?: continue
             if (!skillFile.isFile || WorkspacePathGuard.isSymlink(skillFile) || skillFile.length() > MAX_FILE_BYTES) continue
             val raw = runCatching { skillFile.readText(Charsets.UTF_8) }.getOrNull() ?: continue
-            out += parseMarkdown(raw, fallbackId = id, scope = scope)
+            out += parseMarkdown(raw, fallbackId = id, scope = scope, fileName = rawDirName)
         }
     }
 
-    fun save(dshHome: File, projectDir: File?, spec: SkillSpec): Boolean {
+    fun hasConflict(
+        dshHome: File,
+        projectDir: File?,
+        id: String,
+        scope: ConfigScope,
+        excludeFileName: String? = null,
+    ): Boolean {
+        val cleanId = id.trim().lowercase()
+        if (!validId(cleanId)) return false
+        val (baseDir, relRoot) = scopeAnchor(dshHome, projectDir, scope) ?: return false
+        val existing = mutableListOf<SkillSpec>()
+        readScope(baseDir, relRoot, scope, existing)
+        return existing.any { item ->
+            if (excludeFileName != null && item.fileName == excludeFileName) return@any false
+            item.id.equals(cleanId, ignoreCase = true) || item.fileName.equals(cleanId, ignoreCase = true)
+        }
+    }
+
+    fun save(dshHome: File, projectDir: File?, spec: SkillSpec): Boolean =
+        save(dshHome, projectDir, spec, allowOverwrite = true)
+
+    fun save(dshHome: File, projectDir: File?, spec: SkillSpec, allowOverwrite: Boolean): Boolean {
         val id = spec.id.trim().lowercase()
         if (!validId(id)) return false
         val (baseDir, relRoot) = scopeAnchor(dshHome, projectDir, spec.scope) ?: return false
@@ -74,18 +102,45 @@ object SkillsStore {
         val root = WorkspacePathGuard.resolveInside(baseDir, relRoot, allowRoot = false) ?: return false
         if (WorkspacePathGuard.isSymlink(root)) return false
         if (!root.exists() && !root.mkdirs()) return false
-        val skillDir = WorkspacePathGuard.resolveInside(baseDir, "$relRoot/$id", allowRoot = false) ?: return false
+
+        val existing = mutableListOf<SkillSpec>()
+        readScope(baseDir, relRoot, spec.scope, existing)
+
+        val requestedDirName = spec.fileName.trim().takeIf { validDirName(it) }
+        val existingMatch = existing.firstOrNull { requestedDirName != null && it.fileName == requestedDirName }
+            ?: existing.firstOrNull { it.id.equals(id, ignoreCase = true) }
+            ?: existing.firstOrNull { it.fileName.equals(id, ignoreCase = true) }
+
+        if (!allowOverwrite && existingMatch != null) return false
+
+        val resolvedDirName = existingMatch?.fileName ?: requestedDirName ?: id
+        val conflicting = existing.firstOrNull { other ->
+            other.fileName != resolvedDirName && (
+                other.id.equals(id, ignoreCase = true) ||
+                    other.fileName.equals(resolvedDirName, ignoreCase = true)
+                )
+        }
+        if (conflicting != null) return false
+
+        val skillDir = WorkspacePathGuard.resolveInside(baseDir, "$relRoot/$resolvedDirName", allowRoot = false) ?: return false
         if (WorkspacePathGuard.isSymlink(skillDir)) return false
         if (!skillDir.exists() && !skillDir.mkdirs()) return false
-        val target = WorkspacePathGuard.resolveInside(baseDir, "$relRoot/$id/SKILL.md", allowRoot = false) ?: return false
+        val target = WorkspacePathGuard.resolveInside(baseDir, "$relRoot/$resolvedDirName/SKILL.md", allowRoot = false) ?: return false
         if (WorkspacePathGuard.isSymlink(target)) return false
-        val content = renderMarkdown(spec.copy(id = id))
+
+        val mergedExtra = if (spec.extraFrontmatter.isNotEmpty()) {
+            spec.extraFrontmatter
+        } else {
+            existingMatch?.extraFrontmatter.orEmpty()
+        }
+        val content = renderMarkdown(spec.copy(id = id, fileName = resolvedDirName, extraFrontmatter = mergedExtra))
         if (content.toByteArray(Charsets.UTF_8).size > MAX_FILE_BYTES) return false
         return atomicWrite(target, content)
     }
 
     fun delete(dshHome: File, projectDir: File?, id: String, scope: ConfigScope): Boolean {
-        val clean = id.trim().lowercase()
+        val rawId = id.trim()
+        val clean = rawId.lowercase()
         if (!validId(clean)) return false
         val (baseDir, relRoot) = scopeAnchor(dshHome, projectDir, scope) ?: return false
         if (!baseDir.isDirectory || WorkspacePathGuard.isSymlink(baseDir)) return false
@@ -93,9 +148,19 @@ object SkillsStore {
             val dotDsh = WorkspacePathGuard.resolveInside(baseDir, ".dsh", allowRoot = false) ?: return false
             if (!dotDsh.isDirectory || WorkspacePathGuard.isSymlink(dotDsh)) return false
         }
-        val skillDir = WorkspacePathGuard.resolveInside(baseDir, "$relRoot/$clean", allowRoot = false) ?: return false
+        val root = WorkspacePathGuard.resolveInside(baseDir, relRoot, allowRoot = false) ?: return false
+        if (!root.isDirectory || WorkspacePathGuard.isSymlink(root)) return false
+
+        val existing = mutableListOf<SkillSpec>()
+        readScope(baseDir, relRoot, scope, existing)
+        val targetDirName = existing.firstOrNull { it.fileName == rawId }?.fileName
+            ?: existing.firstOrNull { it.id.equals(clean, ignoreCase = true) }?.fileName
+            ?: existing.firstOrNull { it.fileName.equals(clean, ignoreCase = true) }?.fileName
+            ?: rawId
+
+        val skillDir = WorkspacePathGuard.resolveInside(baseDir, "$relRoot/$targetDirName", allowRoot = false) ?: return false
         if (!skillDir.isDirectory || WorkspacePathGuard.isSymlink(skillDir)) return false
-        val target = WorkspacePathGuard.resolveInside(baseDir, "$relRoot/$clean/SKILL.md", allowRoot = false) ?: return false
+        val target = WorkspacePathGuard.resolveInside(baseDir, "$relRoot/$targetDirName/SKILL.md", allowRoot = false) ?: return false
         val removed = if (target.isFile && !WorkspacePathGuard.isSymlink(target)) target.delete() else false
         if (removed && skillDir.listFiles().isNullOrEmpty()) runCatching { skillDir.delete() }
         return removed
@@ -106,14 +171,17 @@ object SkillsStore {
         ConfigScope.PROJECT -> projectDir?.let { it to ".dsh/skills" }
     }
 
-    fun parseMarkdown(raw: String, fallbackId: String, scope: ConfigScope): SkillSpec {
+    fun parseMarkdown(raw: String, fallbackId: String, scope: ConfigScope): SkillSpec =
+        parseMarkdown(raw, fallbackId, scope, fallbackId)
+
+    fun parseMarkdown(raw: String, fallbackId: String, scope: ConfigScope, fileName: String): SkillSpec {
         val normalized = raw.replace("\r\n", "\n")
         if (!normalized.startsWith("---\n")) {
-            return SkillSpec(id = fallbackId, scope = scope, name = fallbackId, body = normalized.trim())
+            return SkillSpec(id = fallbackId, scope = scope, name = fallbackId, body = normalized.trim(), fileName = fileName)
         }
         val endIdx = normalized.indexOf("\n---", startIndex = 4)
         if (endIdx < 0) {
-            return SkillSpec(id = fallbackId, scope = scope, name = fallbackId, body = normalized.trim())
+            return SkillSpec(id = fallbackId, scope = scope, name = fallbackId, body = normalized.trim(), fileName = fileName)
         }
         val fm = normalized.substring(4, endIdx)
         val bodyStart = normalized.indexOf('\n', endIdx + 4).let { if (it < 0) normalized.length else it + 1 }
@@ -123,11 +191,31 @@ object SkillsStore {
         var description = ""
         var whenToUse = ""
         var modelInvocable = true
+        val extraFrontmatter = mutableListOf<String>()
+
+        var capturingUnknown = false
         for (line in fm.lines()) {
             val t = line.trim()
+            val isIndented = line.isNotEmpty() && (line[0] == ' ' || line[0] == '\t')
+            if (capturingUnknown) {
+                if (t.isEmpty() || isIndented || t.startsWith("- ")) {
+                    extraFrontmatter += line
+                    continue
+                }
+                capturingUnknown = false
+            }
+            if (t.isEmpty() || t.startsWith("#")) continue
             val c = t.indexOf(':')
-            if (c <= 0) continue
+            if (c <= 0 || isIndented) {
+                extraFrontmatter += line
+                continue
+            }
             val k = t.substring(0, c).trim()
+            if (k !in KNOWN_KEYS) {
+                extraFrontmatter += line
+                capturingUnknown = true
+                continue
+            }
             val v = unquote(t.substring(c + 1).trim())
             when (k) {
                 "name" -> if (v.isNotBlank()) name = v
@@ -144,6 +232,8 @@ object SkillsStore {
             whenToUse = whenToUse,
             modelInvocable = modelInvocable,
             body = body,
+            fileName = fileName,
+            extraFrontmatter = extraFrontmatter.dropLastWhile { it.isBlank() },
         )
     }
 
@@ -157,6 +247,9 @@ object SkillsStore {
             append("whenToUse: ").append(yamlScalar(spec.whenToUse.trim())).append('\n')
         }
         append("modelInvocable: ").append(spec.modelInvocable).append('\n')
+        spec.extraFrontmatter.forEach { extraLine ->
+            append(extraLine.replace("\r", "")).append('\n')
+        }
         append("---\n")
         if (spec.body.isNotBlank()) {
             append('\n').append(spec.body.trim()).append('\n')

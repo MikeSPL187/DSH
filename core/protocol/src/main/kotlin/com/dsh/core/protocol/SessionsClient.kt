@@ -18,6 +18,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -65,18 +66,46 @@ internal class SessionsClient(private val conn: HostConnection) : SessionsApi {
     private val followReconnectJobs = ConcurrentHashMap<SessionKey, Job>()
     private val desiredFollows = ConcurrentHashMap.newKeySet<SessionKey>()
 
-    private val workflowRuns = ConcurrentHashMap<String, ConcurrentHashMap<String, WorkflowRunInfo>>()
-    private val rawFrames = ConcurrentHashMap<String, ConcurrentLinkedDeque<SessionRawFrame>>()
-    private val rawFrameCounters = ConcurrentHashMap<String, AtomicInteger>()
+    private val workflowRuns = BoundedLruCache<SessionKey, ConcurrentHashMap<String, WorkflowRunInfo>>(maxSize = MAX_CACHED_SESSIONS)
+    private val rawFrames = BoundedLruCache<SessionKey, ConcurrentLinkedDeque<SessionRawFrame>>(maxSize = MAX_CACHED_SESSIONS)
+    private val rawFrameCounters = BoundedLruCache<SessionKey, AtomicInteger>(maxSize = MAX_CACHED_SESSIONS)
 
-    private val eventBus = MutableSharedFlow<RemoteEvent>(extraBufferCapacity = 128)
-    private val historyCursors = ConcurrentHashMap<String, Long>()
-    private val historyHasMore = ConcurrentHashMap<String, Boolean>()
-    private val usageAttempts = ConcurrentHashMap<String, Long>()
+    private val eventBus = MutableSharedFlow<RemoteEvent>(extraBufferCapacity = 512)
+    private val criticalOverflow = Channel<RemoteEvent>(Channel.UNLIMITED)
+    private val pendingCritical = AtomicInteger(0)
+    private val criticalEmitLock = Any()
+
+    private val historyCursors = BoundedLruCache<SessionKey, Long>(maxSize = MAX_CACHED_SESSIONS)
+    private val historyHasMore = BoundedLruCache<SessionKey, Boolean>(maxSize = MAX_CACHED_SESSIONS)
+    private val usageAttempts = BoundedLruCache<Pair<SessionKey, String>, Long>(maxSize = MAX_USAGE_ATTEMPTS)
     private val toolMetaCache = BoundedLruCache<Pair<SessionKey, String>, ToolCallMeta>(maxSize = 512)
 
     init {
         conn.addResetListener { onConnectionReset() }
+        followScope.launch {
+            for (event in criticalOverflow) {
+                try {
+                    eventBus.emit(event)
+                } finally {
+                    pendingCritical.decrementAndGet()
+                }
+            }
+        }
+    }
+
+    private fun <K : Any, V : Any> BoundedLruCache<K, V>.getOrCreate(key: K, factory: () -> V): V {
+        get(key)?.let { return it }
+        val created = factory()
+        return if (putIfAbsent(key, created)) created else (get(key) ?: created)
+    }
+
+    /** Гарантированная FIFO-доставка критичных событий (`TurnCompleted`, `SessionSnapshot`, и т. п.). */
+    private fun emitCritical(event: RemoteEvent) {
+        synchronized(criticalEmitLock) {
+            if (pendingCritical.get() == 0 && eventBus.tryEmit(event)) return
+            pendingCritical.incrementAndGet()
+            criticalOverflow.trySend(event)
+        }
     }
 
     private fun onConnectionReset() {
@@ -85,7 +114,8 @@ internal class SessionsClient(private val conn: HostConnection) : SessionsApi {
         val handles = followHandles.keys.toList()
         handles.forEach { followHandles.remove(it)?.cancel() }
         followRetries.clear()
-        val toReopen = desiredFollows.toList()
+        val activeHost = conn.currentActiveHostId()
+        val toReopen = desiredFollows.filter { it.hostId == activeHost }
         if (baseUrl.isNotBlank()) {
             toReopen.forEach { key -> startSessionFollow(key.sessionId, key.hostId) }
         }
@@ -532,12 +562,13 @@ internal class SessionsClient(private val conn: HostConnection) : SessionsApi {
     }
 
     override fun rawSessionFrames(sessionId: String): List<SessionRawFrame> =
-        rawFrames[sessionId]?.toList() ?: emptyList()
+        rawFrames.get(SessionKey(conn.currentActiveHostId(), sessionId))?.toList() ?: emptyList()
 
-    private fun recordRawFrame(sessionId: String, type: String, text: String) {
-        val counter = rawFrameCounters.getOrPut(sessionId) { AtomicInteger(0) }
+    private fun recordRawFrame(hostId: String, sessionId: String, type: String, text: String) {
+        val key = SessionKey(hostId, sessionId)
+        val counter = rawFrameCounters.getOrCreate(key) { AtomicInteger(0) }
         val index = counter.incrementAndGet()
-        val queue = rawFrames.getOrPut(sessionId) { ConcurrentLinkedDeque() }
+        val queue = rawFrames.getOrCreate(key) { ConcurrentLinkedDeque() }
         queue.addLast(SessionRawFrame(index, type, text, System.currentTimeMillis()))
         while (queue.size > 500) queue.pollFirst()
     }
@@ -577,7 +608,7 @@ internal class SessionsClient(private val conn: HostConnection) : SessionsApi {
                 onItem = { valueEl ->
                     val value = valueEl as? JsonObject ?: return@MuxStreamCallbacks
                     val itemType = value.optString("type") ?: "item"
-                    recordRawFrame(sessionId, itemType, value.toString())
+                    recordRawFrame(hostId, sessionId, itemType, value.toString())
                     handleFollowValue(sessionId, hostId, value)
                 },
                 onError = { _, _ -> onTerminal() },
@@ -625,17 +656,18 @@ internal class SessionsClient(private val conn: HostConnection) : SessionsApi {
                     handleDurableEvent(sessionId, hostId, event, batchSink = batch)
                 }
                 if (batch.isNotEmpty()) {
-                    eventBus.tryEmit(RemoteEvent.HistoryBatch(sessionId, batch))
+                    emitCritical(RemoteEvent.HistoryBatch(sessionId, batch))
                 }
                 if (hasActiveAttempt) {
                     eventBus.tryEmit(RemoteEvent.ReasoningDelta(sessionId, baselineReasoning.toString(), baseline = true))
                     eventBus.tryEmit(RemoteEvent.MessageDelta(sessionId, baselineText.toString(), baseline = true))
                 }
+                val sessionKey = SessionKey(hostId, sessionId)
                 val hasMore = value.optBoolean("hasMore") ?: false
                 val cursor = value.optLong("cursor") ?: minSeq
-                if (cursor > 0) historyCursors[sessionId] = cursor
-                historyHasMore[sessionId] = hasMore
-                eventBus.tryEmit(RemoteEvent.SessionSnapshot(sessionId))
+                if (cursor > 0) historyCursors.put(sessionKey, cursor)
+                historyHasMore.put(sessionKey, hasMore)
+                emitCritical(RemoteEvent.SessionSnapshot(sessionId))
             }
             "event" -> {
                 val event = value["event"] as? JsonObject ?: return
@@ -657,6 +689,7 @@ internal class SessionsClient(private val conn: HostConnection) : SessionsApi {
 
     private fun scheduleFollowReconnect(key: SessionKey) {
         if (!desiredFollows.contains(key)) return
+        if (key.hostId != conn.currentActiveHostId()) return
         if (conn.stateMachine.state.value is ConnectionState.FatalAuth) return
         val attempt = followRetries.merge(key, 1, Int::plus) ?: 1
         if (attempt > FOLLOW_MAX_RETRIES) {
@@ -667,7 +700,7 @@ internal class SessionsClient(private val conn: HostConnection) : SessionsApi {
         val job = followScope.launch {
             delay(delayMs)
             followReconnectJobs.remove(key)
-            if (followHandles[key] == null && baseUrl.isNotBlank() && desiredFollows.contains(key)) {
+            if (followHandles[key] == null && baseUrl.isNotBlank() && desiredFollows.contains(key) && key.hostId == conn.currentActiveHostId()) {
                 runCatching { startSessionFollow(key.sessionId, key.hostId) }
             }
         }
@@ -684,6 +717,7 @@ internal class SessionsClient(private val conn: HostConnection) : SessionsApi {
         at: Long = System.currentTimeMillis(),
         batchSink: MutableList<ChatMessage>? = null,
         blocks: List<MessageBlock> = emptyList(),
+        retryMessageId: String? = null,
     ) {
         if (content.isBlank() && blocks.isEmpty()) return
         val message = ChatMessage(
@@ -694,22 +728,24 @@ internal class SessionsClient(private val conn: HostConnection) : SessionsApi {
             content = content,
             seq = seq,
             createdAt = at,
+            retryMessageId = retryMessageId,
             blocks = blocks,
         )
         if (batchSink != null) {
             batchSink.add(message)
         } else {
-            eventBus.tryEmit(RemoteEvent.MessageDone(sessionId = sessionId, message = message))
+            emitCritical(RemoteEvent.MessageDone(sessionId = sessionId, message = message))
         }
     }
 
     private fun applyWorkflowEvent(
+        hostId: String,
         sessionId: String,
         eventType: String,
         data: JsonObject,
     ) {
         val runId = data.optString("runId") ?: return
-        val runs = workflowRuns.getOrPut(sessionId) { ConcurrentHashMap() }
+        val runs = workflowRuns.getOrCreate(SessionKey(hostId, sessionId)) { ConcurrentHashMap() }
         val current = runs[runId] ?: WorkflowRunInfo(runId = runId)
 
         fun updateMembers(transform: (MutableList<WorkflowPhaseInfo>) -> Unit): List<WorkflowPhaseInfo> {
@@ -790,21 +826,27 @@ internal class SessionsClient(private val conn: HostConnection) : SessionsApi {
         val at = event.optLong("time") ?: System.currentTimeMillis()
         val sessionKey = SessionKey(hostId, sessionId)
 
-        fun emitMsg(messageId: String, role: MessageRole, content: String, blocks: List<MessageBlock> = emptyList()) {
-            emitDurableMessage(sessionId, hostId, seq, messageId, role, content, at, batchSink, blocks)
+        fun emitMsg(
+            messageId: String,
+            role: MessageRole,
+            content: String,
+            blocks: List<MessageBlock> = emptyList(),
+            retryMessageId: String? = null,
+        ) {
+            emitDurableMessage(sessionId, hostId, seq, messageId, role, content, at, batchSink, blocks, retryMessageId)
         }
 
-        val usageKey = "$sessionId/${data["turn"]}/${data["step"]}"
+        val usageKey = sessionKey to "${data["turn"]}/${data["step"]}"
         fun reportUsage() {
-            val report = JsonObject(data + ("_attempt" to JsonPrimitive(usageAttempts[usageKey] ?: 0L)))
+            val report = JsonObject(data + ("_attempt" to JsonPrimitive(usageAttempts.get(usageKey) ?: 0L)))
             eventBus.tryEmit(RemoteEvent.UsageReported(sessionId, seq, event.optLong("time") ?: 0L, report))
         }
 
         when (eventType) {
-            "llm/retry-started" -> { usageAttempts[usageKey] = seq }
+            "llm/retry-started" -> { usageAttempts.put(usageKey, seq) }
             "tool-workflow/run-start", "tool-workflow/agent-start",
             "tool-workflow/agent-end", "tool-workflow/run-end",
-            -> applyWorkflowEvent(sessionId, eventType, data)
+            -> applyWorkflowEvent(hostId, sessionId, eventType, data)
 
             "user/message" -> {
                 val sourceKind = (data["source"] as? JsonObject)?.optString("kind")
@@ -816,8 +858,9 @@ internal class SessionsClient(private val conn: HostConnection) : SessionsApi {
                     if (obj.optString("type") == "text") obj.optString("text") else null
                 }?.joinToString("").orEmpty()
                 val userMessageId = "user_$seq"
+                val reqId = data.optString("requestId") ?: message?.optString("requestId") ?: event.optString("requestId")
                 val userBlocks = if (body.isNotBlank()) listOf(MessageBlock.Text(body)) else emptyList()
-                emitMsg(userMessageId, MessageRole.USER, body, userBlocks)
+                emitMsg(userMessageId, MessageRole.USER, body, userBlocks, retryMessageId = reqId)
                 val imageRefs = blocks?.mapNotNull { part ->
                     val obj = part as? JsonObject ?: return@mapNotNull null
                     if (obj.optString("type") != "image") return@mapNotNull null
@@ -854,12 +897,12 @@ internal class SessionsClient(private val conn: HostConnection) : SessionsApi {
 
             "turn/start" -> {
                 val reqId = data.optString("requestId") ?: event.optString("requestId")
-                eventBus.tryEmit(RemoteEvent.SessionRunning(sessionId, true, seq, event.optLong("time") ?: 0L, reqId))
+                emitCritical(RemoteEvent.SessionRunning(sessionId, true, seq, event.optLong("time") ?: 0L, reqId))
             }
 
             "turn/end" -> {
                 val reqId = data.optString("requestId") ?: event.optString("requestId")
-                eventBus.tryEmit(RemoteEvent.SessionRunning(sessionId, false, seq, event.optLong("time") ?: 0L, reqId))
+                emitCritical(RemoteEvent.SessionRunning(sessionId, false, seq, event.optLong("time") ?: 0L, reqId))
                 val reason = data["reason"] as? JsonObject
                 val error = reason?.get("error") as? JsonObject
                 val message = error?.optString("message")
@@ -872,7 +915,7 @@ internal class SessionsClient(private val conn: HostConnection) : SessionsApi {
                     kind == "completed" -> RunStatus.SUCCEEDED
                     else -> RunStatus.FAILED
                 }
-                eventBus.tryEmit(
+                emitCritical(
                     RemoteEvent.TurnCompleted(
                         sessionId,
                         RunState(status, seq, event.optLong("time") ?: 0L, code, message?.let { friendlyRunError(code, it) }),
@@ -944,7 +987,7 @@ internal class SessionsClient(private val conn: HostConnection) : SessionsApi {
                     failureDetail.contains("read-only-unavailable", true)
                 val consentDenied = failureDetail.contains("[android-consent-required]")
                 if (failed && (unavailableSandbox || consentDenied)) {
-                    eventBus.tryEmit(
+                    emitCritical(
                         RemoteEvent.TurnCompleted(
                             sessionId,
                             RunState(
@@ -987,12 +1030,13 @@ internal class SessionsClient(private val conn: HostConnection) : SessionsApi {
         hostId: String,
         sessionId: String,
     ): RemoteResult<Boolean> {
-        if (historyHasMore[sessionId] != true) return RemoteResult.Success(false)
-        val through = historyCursors[sessionId] ?: return RemoteResult.Success(false)
+        val key = SessionKey(hostId, sessionId)
+        if (historyHasMore.get(key) != true) return RemoteResult.Success(false)
+        val through = historyCursors.get(key) ?: return RemoteResult.Success(false)
         val page = fetchSessionPage(sessionId, through, through)
             ?: return RemoteResult.Success(false)
         if (page.records.isEmpty()) {
-            historyHasMore[sessionId] = false
+            historyHasMore.put(key, false)
             return RemoteResult.Success(false)
         }
         val batch = mutableListOf<ChatMessage>()
@@ -1002,11 +1046,11 @@ internal class SessionsClient(private val conn: HostConnection) : SessionsApi {
             handleDurableEvent(sessionId, hostId, event, batchSink = batch)
         }
         if (batch.isNotEmpty()) {
-            eventBus.tryEmit(RemoteEvent.HistoryBatch(sessionId, batch))
+            emitCritical(RemoteEvent.HistoryBatch(sessionId, batch))
         }
-        if (page.minSeq > 1L) historyCursors[sessionId] = page.minSeq
+        if (page.minSeq > 1L) historyCursors.put(key, page.minSeq)
         val more = page.hasMore && page.minSeq > 1L
-        historyHasMore[sessionId] = more
+        historyHasMore.put(key, more)
         return RemoteResult.Success(more)
     }
 
@@ -1214,6 +1258,11 @@ internal class SessionsClient(private val conn: HostConnection) : SessionsApi {
     }
 
     override fun subscribeEvents(hostId: String): Flow<RemoteEvent> = eventBus
+
+    private companion object {
+        const val MAX_CACHED_SESSIONS = 128
+        const val MAX_USAGE_ATTEMPTS = 512
+    }
 }
 
 /**

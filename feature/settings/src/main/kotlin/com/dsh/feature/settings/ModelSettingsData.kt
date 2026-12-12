@@ -157,7 +157,7 @@ fun parseModelProviders(
         keyRef = "DEEPSEEK_API_KEY",
         keyConfigured = credentials["DEEPSEEK_API_KEY"]?.first ?: false,
         keyWritable = credentials["DEEPSEEK_API_KEY"]?.second ?: true,
-        settingsNs = "llm",
+        settingsNs = "llm-pi-ai",
         settingsPath = listOf("providers", "deepseek"),
         configured = credentials["DEEPSEEK_API_KEY"]?.first == true,
     )

@@ -42,7 +42,7 @@ internal fun StartupGate(
         val available = runtimeManager.availableRootfsVersion()
         runtimeUi.installedRootfsVersion = installed
         runtimeUi.availableRootfsVersion = available
-        val kind = runCatching { runtimeManager.rootfsUpdateKind() }
+        val kind = com.dsh.core.model.runSuspendCatching { runtimeManager.rootfsUpdateKind() }
             .getOrDefault(com.dsh.runtime.host.RootfsUpdateKind.NONE)
         val mandatory = kind == com.dsh.runtime.host.RootfsUpdateKind.MANDATORY
         runtimeUi.rootfsUpdateAvailable = mandatory
@@ -71,7 +71,7 @@ internal fun StartupGate(
                         runtimeUi.forceRootfsInstall = true
                         runtimeUi.rootfsReady = false
                         scope.launch {
-                            runCatching { runtimeManager.stop() }
+                            com.dsh.core.model.runSuspendCatching { runtimeManager.stop() }
                             runtimeUi.rootfsInstallAttempt += 1
                         }
                     },
@@ -82,7 +82,7 @@ internal fun StartupGate(
 
 
     LaunchedEffect(runtimeUi.rootfsInstallAttempt) {
-        if (runtimeManager.isRootfsInstalled()) {
+        if (!runtimeUi.forceRootfsInstall && runtimeManager.isRootfsInstalled()) {
             runtimeUi.forceRootfsInstall = false
             runtimeUi.rootfsReady = true
             return@LaunchedEffect
@@ -93,7 +93,7 @@ internal fun StartupGate(
         val availableVersion = runtimeManager.availableRootfsVersion()
         val rootfsFilesPresent = java.io.File(context.filesDir, "rootfs/etc/os-release").isFile ||
             java.io.File(context.filesDir, "rootfs/usr/bin/env").isFile
-        val kind = runCatching { runtimeManager.rootfsUpdateKind() }
+        val kind = com.dsh.core.model.runSuspendCatching { runtimeManager.rootfsUpdateKind() }
             .getOrDefault(com.dsh.runtime.host.RootfsUpdateKind.NONE)
         if (!runtimeUi.forceRootfsInstall && rootfsFilesPresent &&
             kind == com.dsh.runtime.host.RootfsUpdateKind.MANDATORY

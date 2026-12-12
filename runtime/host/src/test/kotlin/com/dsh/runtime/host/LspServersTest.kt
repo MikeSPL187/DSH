@@ -63,8 +63,8 @@ class LspServersTest {
         val text = patch.readText()
         assertTrue(text.contains("# begin-android-lsp: active"))
         assertTrue(text.contains("@deepseek-ai/dsh-lsp-stdio"))
-        assertTrue(text.contains("\"clangd\""))
-        assertTrue(text.contains("\"rust-analyzer\""))
+        assertTrue(text.contains("\"/usr/bin/clangd\""))
+        assertTrue(text.contains("\"/usr/bin/rust-analyzer\""))
         assertFalse(text.contains("typescript-language-server"))
         assertFalse(text.contains("kotlin-language-server"))
         assertTrue(text.contains("# begin-android-mcp: demo"))
@@ -75,8 +75,8 @@ class LspServersTest {
         // Выключаем cpp -> в патче остаётся только rust.
         assertTrue(servers.setEnabled("cpp", false))
         val afterDisable = patch.readText()
-        assertFalse(afterDisable.contains("\"clangd\""))
-        assertTrue(afterDisable.contains("\"rust-analyzer\""))
+        assertFalse(afterDisable.contains("\"/usr/bin/clangd\""))
+        assertTrue(afterDisable.contains("\"/usr/bin/rust-analyzer\""))
         assertTrue(servers.restartNeeded())
 
         // Выключаем последний -> блок KIND_LSP полностью очищается.
@@ -151,5 +151,23 @@ class LspServersTest {
         assertFalse(servers.remove("typescript"))
         assertTrue(servers.remove("zig"))
         assertFalse(servers.list().any { it.id == "zig" })
+    }
+
+    @Test
+    fun `resolves binaries in root local, cargo, and go bin directories including tilde paths`() {
+        val layout = RuntimeLayout(tmp.root, File(tmp.root, "lib"))
+        File(layout.rootfsDir, "root/.local/bin/pylsp").apply { parentFile?.mkdirs(); writeText("#!/bin/sh\n") }
+        File(layout.rootfsDir, "root/.cargo/bin/rust-analyzer").apply { parentFile?.mkdirs(); writeText("#!/bin/sh\n") }
+        File(layout.rootfsDir, "root/go/bin/gopls").apply { parentFile?.mkdirs(); writeText("#!/bin/sh\n") }
+
+        val servers = LspServers(layout)
+        assertEquals("/root/.local/bin/pylsp", servers.resolveGuestCommand("pylsp"))
+        assertEquals("/root/.local/bin/pylsp", servers.resolveGuestCommand("~/.local/bin/pylsp"))
+        assertEquals("/root/.cargo/bin/rust-analyzer", servers.resolveGuestCommand("rust-analyzer"))
+        assertEquals("/root/.cargo/bin/rust-analyzer", servers.resolveGuestCommand("~/.cargo/bin/rust-analyzer"))
+        assertEquals("/root/go/bin/gopls", servers.resolveGuestCommand("gopls"))
+        assertEquals("/root/go/bin/gopls", servers.resolveGuestCommand("~/go/bin/gopls"))
+        assertTrue(LspServers.validCommand("~/.cargo/bin/rust-analyzer"))
+        assertFalse(LspServers.validCommand("~/../etc/passwd"))
     }
 }

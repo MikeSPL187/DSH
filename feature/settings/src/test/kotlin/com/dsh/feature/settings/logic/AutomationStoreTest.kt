@@ -31,4 +31,21 @@ class AutomationStoreTest {
     @Test
     fun `turned off has no next run`() =
         assertNull(AutomationStore.nextRun(Automation("a", "x", on = false), sat, zone))
+
+    @Test
+    fun `recoverInterruptedRuns reports changed only when a run status transitions to err`() {
+        val clean = listOf(
+            Automation("a", "A", history = listOf(AutoRun(100L, "ok", 10L, "done"))),
+        )
+        val (cleanOut, cleanChanged) = AutomationStore.recoverInterruptedRuns(clean)
+        assertEquals(false, cleanChanged)
+        assertEquals(clean, cleanOut)
+
+        val running = listOf(
+            Automation("b", "B", history = listOf(AutoRun(200L, "run", null, "working"))),
+        )
+        val (recovered, changed) = AutomationStore.recoverInterruptedRuns(running)
+        assertEquals(true, changed)
+        assertEquals("err", recovered.single().history.single().status)
+    }
 }

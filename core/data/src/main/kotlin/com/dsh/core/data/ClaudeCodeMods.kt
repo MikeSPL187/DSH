@@ -67,13 +67,26 @@ internal fun parseBandSnapshot(value: JsonElement?): ClaudeCodeBandSnapshot? {
  *  переполняла стек при разборе и отрисовке (падение приложения). Настоящая полоса — единицы уровней. */
 internal const val MAX_BAND_DEPTH = 32
 
+/** Верхний предел общего числа узлов в одном снимке полосы (защита от DoS/OOM). */
+internal const val MAX_BAND_NODES = 512
+
 /** Разбор узла; незнакомый узел показывается как текст, чтобы содержимое не пропало. */
-internal fun parseBandNode(element: JsonElement?, depth: Int = 0): BandNode? {
-    if (depth > MAX_BAND_DEPTH) return null
+internal fun parseBandNode(element: JsonElement?, depth: Int = 0): BandNode? =
+    parseBandNodeBounded(element, depth, intArrayOf(MAX_BAND_NODES))
+
+private fun parseBandNodeBounded(element: JsonElement?, depth: Int, remainingNodes: IntArray): BandNode? {
+    if (element == null || depth > MAX_BAND_DEPTH || remainingNodes[0] <= 0) return null
+    remainingNodes[0] -= 1
     when (element) {
-        null -> return null
         is JsonPrimitive -> return element.contentOrNull?.let { BandNode.Text(text = it) }
-        is JsonArray -> return BandNode.Box(children = element.mapNotNull { parseBandNode(it, depth + 1) })
+        is JsonArray -> {
+            val children = ArrayList<BandNode>()
+            for (item in element) {
+                if (remainingNodes[0] <= 0) break
+                parseBandNodeBounded(item, depth + 1, remainingNodes)?.let { children.add(it) }
+            }
+            return BandNode.Box(children = children)
+        }
         is JsonObject -> {
             val type = (element["type"] as? JsonPrimitive)?.contentOrNull
             val props = element["props"] as? JsonObject
@@ -98,13 +111,20 @@ internal fun parseBandNode(element: JsonElement?, depth: Int = 0): BandNode? {
                     disabled = bool("disabled") || (element["actionId"] as? JsonPrimitive)?.contentOrNull.isNullOrBlank(),
                     actionId = (element["actionId"] as? JsonPrimitive)?.contentOrNull,
                 )
-                else -> BandNode.Box(
-                    row = text("flexDirection") == "row",
-                    border = bool("borderStyle") || bool("border"),
-                    padding = maxOf(number("padding"), number("paddingX"), number("paddingY")),
-                    gap = number("gap"),
-                    children = (element["children"] as? JsonArray).orEmpty().mapNotNull { parseBandNode(it, depth + 1) },
-                )
+                else -> {
+                    val children = ArrayList<BandNode>()
+                    for (item in (element["children"] as? JsonArray).orEmpty()) {
+                        if (remainingNodes[0] <= 0) break
+                        parseBandNodeBounded(item, depth + 1, remainingNodes)?.let { children.add(it) }
+                    }
+                    BandNode.Box(
+                        row = text("flexDirection") == "row",
+                        border = bool("borderStyle") || bool("border"),
+                        padding = maxOf(number("padding"), number("paddingX"), number("paddingY")),
+                        gap = number("gap"),
+                        children = children,
+                    )
+                }
             }
         }
         else -> return null

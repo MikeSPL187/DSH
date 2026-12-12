@@ -4,13 +4,13 @@ import com.dsh.core.model.WorkspacePathGuard
 import com.dsh.core.model.parseBoundedJson
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import java.io.File
 import java.io.FileOutputStream
@@ -90,8 +90,17 @@ object HooksStore {
         }
         val safe = WorkspacePathGuard.resolveInside(baseDir, relPath, allowRoot = false) ?: return false
         if (WorkspacePathGuard.isSymlink(safe)) return false
+        val existingRoot: JsonObject? = if (safe.exists()) {
+            if (!safe.isFile || safe.length() > MAX_FILE_BYTES) return false
+            val raw = runCatching { safe.readText(Charsets.UTF_8) }.getOrNull() ?: return false
+            val parsed = parseRootObjectOrNull(raw) ?: return false
+            if (parsed.containsKey("hooks") && parsed["hooks"] !is JsonObject) return false
+            parsed
+        } else {
+            null
+        }
         val filtered = rules.filter { it.scope == scope && it.command.isNotBlank() }
-        val text = renderJson(filtered)
+        val text = renderJson(filtered, existingRoot)
         if (text.toByteArray(Charsets.UTF_8).size > MAX_FILE_BYTES) return false
         return atomicWrite(safe, text)
     }
@@ -101,9 +110,18 @@ object HooksStore {
         ConfigScope.PROJECT -> projectDir?.let { it to ".dsh/hooks.json" }
     }
 
+    private fun parseRootObjectOrNull(raw: String): JsonObject? {
+        if (raw.isBlank()) return null
+        return runCatching { json.parseBoundedJson(raw) as? JsonObject }.getOrNull()
+    }
+
     fun parseJson(raw: String, scope: ConfigScope): List<HookRule> {
-        val root = runCatching { json.parseBoundedJson(raw).jsonObject }.getOrNull() ?: return emptyList()
-        val container = (root["hooks"] as? JsonObject) ?: root
+        val root = parseRootObjectOrNull(raw) ?: return emptyList()
+        val container = if (root.containsKey("hooks")) {
+            root["hooks"] as? JsonObject ?: return emptyList()
+        } else {
+            root
+        }
         val rules = mutableListOf<HookRule>()
         for ((eventKey, value) in container) {
             val event = HookEventName.fromWire(eventKey) ?: continue
@@ -124,6 +142,8 @@ object HooksStore {
                     }
                 } else {
                     // Упрощённая запись `{ "matcher": "...", "command": "..." }`
+                    val type = (entry["type"] as? JsonPrimitive)?.contentOrNull ?: "command"
+                    if (type != "command") continue
                     val cmd = (entry["command"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
                     if (cmd.isNotEmpty()) {
                         val timeout = (entry["timeout"] as? JsonPrimitive)?.intOrNull?.takeIf { it > 0 }
@@ -135,46 +155,146 @@ object HooksStore {
         return rules
     }
 
-    fun renderJson(rules: List<HookRule>): String {
+    fun renderJson(rules: List<HookRule>): String = renderJson(rules, null)
+
+    private fun renderJson(rules: List<HookRule>, existingRoot: JsonObject?): String {
+        val useBare = existingRoot != null && !existingRoot.containsKey("hooks")
+        val existingHooksMap: JsonObject? = when {
+            existingRoot == null -> null
+            useBare -> existingRoot
+            else -> existingRoot["hooks"] as? JsonObject
+        }
         val byEvent = rules.groupBy { it.event }
-        val root = buildJsonObject {
-            put(
-                "hooks",
-                buildJsonObject {
-                    for (event in HookEventName.entries) {
-                        val list = byEvent[event].orEmpty()
-                        if (list.isEmpty()) continue
+        val emittedEvents = mutableSetOf<String>()
+
+        val mergedHooksObject = buildJsonObject {
+            existingHooksMap?.forEach { (key, value) ->
+                val known = HookEventName.fromWire(key)
+                if (known == null) {
+                    put(key, value)
+                } else {
+                    emittedEvents += key
+                    if (value !is JsonArray && byEvent[known].isNullOrEmpty()) {
+                        put(key, value)
+                    } else {
+                        val merged = mergeKnownEvent(byEvent[known].orEmpty(), value as? JsonArray)
+                        if (merged.isNotEmpty()) put(key, merged)
+                    }
+                }
+            }
+            for (event in HookEventName.entries) {
+                if (event.wireName in emittedEvents) continue
+                val list = byEvent[event].orEmpty()
+                if (list.isEmpty()) continue
+                val merged = mergeKnownEvent(list, null)
+                if (merged.isNotEmpty()) put(event.wireName, merged)
+            }
+        }
+
+        val root = if (useBare) {
+            mergedHooksObject
+        } else {
+            buildJsonObject {
+                existingRoot?.forEach { (k, v) -> if (k != "hooks") put(k, v) }
+                put("hooks", mergedHooksObject)
+            }
+        }
+        return json.encodeToString(JsonObject.serializer(), root) + "\n"
+    }
+
+    private fun mergeKnownEvent(newRules: List<HookRule>, existingEntries: JsonArray?): JsonArray {
+        val nonCommandByMatcher = linkedMapOf<String, MutableList<JsonElement>>()
+        val extraEntryFieldsByMatcher = linkedMapOf<String, Map<String, JsonElement>>()
+        val extraCommandFields = mutableMapOf<Pair<String, String>, ArrayDeque<Map<String, JsonElement>>>()
+        val preservedRawEntries = mutableListOf<JsonElement>()
+        val existingMatcherOrder = linkedSetOf<String>()
+
+        existingEntries?.forEach { entryEl ->
+            if (entryEl !is JsonObject) {
+                preservedRawEntries += entryEl
+                return@forEach
+            }
+            val nestedHooks = entryEl["hooks"] as? JsonArray
+            if (nestedHooks != null) {
+                val matcher = (entryEl["matcher"] as? JsonPrimitive)?.contentOrNull.orEmpty().trim()
+                existingMatcherOrder += matcher
+                val entryExtra = entryEl.filterKeys { it != "matcher" && it != "hooks" }
+                if (entryExtra.isNotEmpty() && matcher !in extraEntryFieldsByMatcher) {
+                    extraEntryFieldsByMatcher[matcher] = entryExtra
+                }
+                nestedHooks.forEach { hEl ->
+                    if (hEl !is JsonObject) {
+                        nonCommandByMatcher.getOrPut(matcher) { mutableListOf() }.add(hEl)
+                        return@forEach
+                    }
+                    val type = (hEl["type"] as? JsonPrimitive)?.contentOrNull ?: "command"
+                    val cmd = (hEl["command"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                    if (type != "command" || cmd.isEmpty()) {
+                        nonCommandByMatcher.getOrPut(matcher) { mutableListOf() }.add(hEl)
+                    } else {
+                        val cmdExtra = hEl.filterKeys { it != "type" && it != "command" && it != "timeout" }
+                        if (cmdExtra.isNotEmpty()) {
+                            extraCommandFields.getOrPut(matcher to cmd) { ArrayDeque() }.addLast(cmdExtra)
+                        }
+                    }
+                }
+            } else {
+                val type = (entryEl["type"] as? JsonPrimitive)?.contentOrNull ?: "command"
+                val cmd = (entryEl["command"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                if (type != "command" || cmd.isEmpty()) {
+                    preservedRawEntries += entryEl
+                } else {
+                    val matcher = (entryEl["matcher"] as? JsonPrimitive)?.contentOrNull.orEmpty().trim()
+                    existingMatcherOrder += matcher
+                    val cmdExtra = entryEl.filterKeys { it != "matcher" && it != "type" && it != "command" && it != "timeout" }
+                    if (cmdExtra.isNotEmpty()) {
+                        extraCommandFields.getOrPut(matcher to cmd) { ArrayDeque() }.addLast(cmdExtra)
+                    }
+                }
+            }
+        }
+
+        val newByMatcher = newRules.groupBy { it.matcher.trim() }
+        val allMatchers = linkedSetOf<String>().apply {
+            existingMatcherOrder.forEach { m ->
+                if (m in newByMatcher || m in nonCommandByMatcher) add(m)
+            }
+            addAll(newByMatcher.keys)
+            addAll(nonCommandByMatcher.keys)
+        }
+
+        return buildJsonArray {
+            for (matcher in allMatchers) {
+                val cmdRules = newByMatcher[matcher].orEmpty()
+                val preserved = nonCommandByMatcher[matcher].orEmpty()
+                if (cmdRules.isEmpty() && preserved.isEmpty()) continue
+                add(
+                    buildJsonObject {
+                        extraEntryFieldsByMatcher[matcher]?.forEach { (k, v) -> put(k, v) }
+                        if (matcher.isNotEmpty()) put("matcher", matcher)
                         put(
-                            event.wireName,
+                            "hooks",
                             buildJsonArray {
-                                list.groupBy { it.matcher.trim() }.forEach { (matcher, group) ->
+                                cmdRules.forEach { r ->
+                                    val cmd = r.command.trim()
+                                    val extra = extraCommandFields[matcher to cmd]?.removeFirstOrNull()
                                     add(
                                         buildJsonObject {
-                                            if (matcher.isNotEmpty()) put("matcher", matcher)
-                                            put(
-                                                "hooks",
-                                                buildJsonArray {
-                                                    group.forEach { r ->
-                                                        add(
-                                                            buildJsonObject {
-                                                                put("type", "command")
-                                                                put("command", r.command.trim())
-                                                                r.timeoutSeconds?.takeIf { it > 0 }?.let { put("timeout", it) }
-                                                            },
-                                                        )
-                                                    }
-                                                },
-                                            )
+                                            extra?.forEach { (k, v) -> put(k, v) }
+                                            put("type", "command")
+                                            put("command", cmd)
+                                            r.timeoutSeconds?.takeIf { it > 0 }?.let { put("timeout", it) }
                                         },
                                     )
                                 }
+                                preserved.forEach { add(it) }
                             },
                         )
-                    }
-                },
-            )
+                    },
+                )
+            }
+            preservedRawEntries.forEach { add(it) }
         }
-        return json.encodeToString(JsonObject.serializer(), root) + "\n"
     }
 
     private fun atomicWrite(target: File, content: String): Boolean {

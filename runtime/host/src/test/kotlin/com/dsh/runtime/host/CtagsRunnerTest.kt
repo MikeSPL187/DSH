@@ -39,4 +39,16 @@ class CtagsRunnerTest {
         assertEquals("Builder", tags[1].scope)
         assertEquals("(name: String)", tags[1].signature)
     }
+
+    @Test
+    fun `evaluateProcessOutput preserves collected tags on forced termination exit 137`() {
+        val partial = """
+            {"_type": "tag", "name": "Alpha", "path": "/workspace/a.kt", "line": 2, "kind": "class"}
+            {"_type": "tag", "name": "Truncated
+        """.trimIndent()
+        val tags = CtagsRunner.evaluateProcessOutput(stdout = partial, exitCode = 137, forcedStop = true)
+        assertEquals(1, tags.size)
+        assertEquals("Alpha", tags.single().name)
+        assertTrue(CtagsRunner.evaluateProcessOutput(stdout = partial, exitCode = 2, forcedStop = false).isEmpty())
+    }
 }

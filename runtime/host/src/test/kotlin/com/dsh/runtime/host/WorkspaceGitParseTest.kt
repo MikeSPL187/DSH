@@ -82,4 +82,44 @@ class WorkspaceGitParseTest {
             out,
         )
     }
+
+    @Test
+    fun porcelainAndRevertPlanHandleRenameCopyAndIntentToAdd() {
+        val raw = "R  moved.kt\u0000orig.kt\u0000C  copy.kt\u0000src.kt\u0000 A intent.kt\u0000"
+        val entries = WorkspaceGit.parsePorcelainEntries(raw)
+        assertEquals(3, entries.size)
+        assertEquals(WorkspaceGit.Kind.RENAMED, entries[0].kind)
+        assertEquals("orig.kt", entries[0].oldPath)
+        assertEquals(WorkspaceGit.Kind.ADDED, entries[1].kind)
+        assertEquals("src.kt", entries[1].oldPath)
+        assertEquals(WorkspaceGit.Kind.ADDED, entries[2].kind)
+        assertEquals(' ', entries[2].x)
+        assertEquals('A', entries[2].y)
+
+        val renamePlan = WorkspaceGit.planRevert(
+            change = WorkspaceGit.Change("moved.kt", WorkspaceGit.Kind.RENAMED, 0, 0),
+            live = entries[0],
+            hasHead = true,
+            pathInHead = false,
+        )
+        assertEquals(WorkspaceGit.RevertStrategy.RENAME_RESTORE_OLD, renamePlan.strategy)
+        assertEquals("orig.kt", renamePlan.oldPath)
+        assertEquals(false, renamePlan.restoreTargetFromHead)
+
+        val copyPlan = WorkspaceGit.planRevert(
+            change = WorkspaceGit.Change("copy.kt", WorkspaceGit.Kind.ADDED, 0, 0),
+            live = entries[1],
+            hasHead = true,
+            pathInHead = false,
+        )
+        assertEquals(WorkspaceGit.RevertStrategy.UNSTAGE_AND_DELETE_OR_RESTORE, copyPlan.strategy)
+
+        val intentPlan = WorkspaceGit.planRevert(
+            change = WorkspaceGit.Change("intent.kt", WorkspaceGit.Kind.MODIFIED, 0, 0),
+            live = entries[2],
+            hasHead = true,
+            pathInHead = false,
+        )
+        assertEquals(WorkspaceGit.RevertStrategy.UNSTAGE_AND_DELETE_OR_RESTORE, intentPlan.strategy)
+    }
 }

@@ -1,5 +1,6 @@
 package com.dsh
 
+import com.dsh.core.model.runSuspendCatching
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -44,25 +45,26 @@ class WorkspaceOps(
     private val host: WorkspaceHost,
     private val created: CreatedProjectsLog = CreatedProjectsLog.NONE,
     private val hostIdOf: (path: String) -> String?,
+    private val onRenamed: suspend (oldName: String, newName: String, oldPath: String, newPath: String) -> Unit = { _, _, _, _ -> },
 ) {
     /** Папка проекта по пути или по имени в корне. */
     fun folderOf(name: String, path: String): File = if (path.isNotBlank()) File(path) else File(root, name)
 
     /** Создать папку и зарегистрировать её у Host. Возвращает имя созданного проекта. */
-    suspend fun create(rawName: String): Result<String> = runCatching {
+    suspend fun create(rawName: String): Result<String> = runSuspendCatching {
         val name = cleanName(rawName)
         val dir = File(root, name)
-        val existed = dir.isDirectory
+        val existed = withContext(Dispatchers.IO) { dir.isDirectory }
         val ok = withContext(Dispatchers.IO) { inside(dir) && (dir.isDirectory || dir.mkdirs()) }
         if (!ok) fail(WorkspaceProblem.DISK)
         // Папку создал DSH — Host может сделать в ней git init для «Изменений»; чужую существующую — нет (G-38).
         if (!existed) created.add(name)
-        if (!runCatching { host.create(dir.absolutePath) }.getOrDefault(false)) fail(WorkspaceProblem.HOST_REJECTED)
+        if (!runSuspendCatching { host.create(dir.absolutePath) }.getOrDefault(false)) fail(WorkspaceProblem.HOST_REJECTED)
         name
     }
 
     /** Переименовать папку проекта; Host получает новое название. Возвращает новое имя. */
-    suspend fun rename(name: String, path: String, rawNewName: String): Result<String> = runCatching {
+    suspend fun rename(name: String, path: String, rawNewName: String): Result<String> = runSuspendCatching {
         val newName = cleanName(rawNewName)
         val target = folderOf(name, path)
         val renamed = File(target.parentFile, newName)
@@ -74,12 +76,13 @@ class WorkspaceOps(
             if (!target.isDirectory || !target.renameTo(renamed)) fail(WorkspaceProblem.DISK)
         }
         val id = hostIdOf(path.ifBlank { target.absolutePath })
-        if (id != null && !runCatching { host.rename(id, newName) }.getOrDefault(false)) {
+        if (id != null && !runSuspendCatching { host.rename(id, newName) }.getOrDefault(false)) {
             // Host не принял новое имя — вернуть папку, иначе Host и диск разойдутся.
             withContext(Dispatchers.IO) { renamed.renameTo(target) }
             fail(WorkspaceProblem.HOST_REJECTED)
         }
         created.rename(name, newName)
+        runSuspendCatching { onRenamed(name, newName, target.absolutePath, renamed.absolutePath) }
         newName
     }
 
@@ -87,13 +90,13 @@ class WorkspaceOps(
      * Удалить проект (G-12): «Default» и проект, где сейчас работает агент ([busy]), не удаляются; путь проверяется
      * до вызова Host; Host должен снять проект — иначе папка остаётся (у Host не будет ссылки на удалённое).
      */
-    suspend fun delete(name: String, path: String, busy: Boolean = false): Result<Unit> = runCatching {
+    suspend fun delete(name: String, path: String, busy: Boolean = false): Result<Unit> = runSuspendCatching {
         if (name == DEFAULT_WORKSPACE_DIR_NAME) fail(WorkspaceProblem.DEFAULT_PROTECTED)
         if (busy) fail(WorkspaceProblem.SESSION_RUNNING)
         val target = folderOf(name, path)
         if (!withContext(Dispatchers.IO) { inside(target) }) fail(WorkspaceProblem.OUTSIDE_ROOT)
         val id = hostIdOf(path.ifBlank { target.absolutePath })
-        if (id != null && !runCatching { host.delete(id) }.getOrDefault(false)) fail(WorkspaceProblem.HOST_REJECTED)
+        if (id != null && !runSuspendCatching { host.delete(id) }.getOrDefault(false)) fail(WorkspaceProblem.HOST_REJECTED)
         val removed = withContext(Dispatchers.IO) {
             com.dsh.runtime.host.SafeFiles.deleteTree(target)
             !target.exists()
@@ -102,11 +105,11 @@ class WorkspaceOps(
     }
 
     /** Переименовать сессию; false — то же имя или пустое (ничего не делать), отказ Host — исключение. */
-    suspend fun renameSession(sessionId: String, oldTitle: String, rawTitle: String): Result<Boolean> = runCatching {
+    suspend fun renameSession(sessionId: String, oldTitle: String, rawTitle: String): Result<Boolean> = runSuspendCatching {
         val title = rawTitle.trim()
-        if (title.isEmpty() || title == oldTitle) return@runCatching false
+        if (title.isEmpty() || title == oldTitle) return@runSuspendCatching false
         // Раньше `runCatching { … }.isSuccess` при Boolean-результате считал отказ Host успехом (G-27).
-        if (!runCatching { host.renameSession(sessionId, title) }.getOrDefault(false)) fail(WorkspaceProblem.HOST_REJECTED)
+        if (!runSuspendCatching { host.renameSession(sessionId, title) }.getOrDefault(false)) fail(WorkspaceProblem.HOST_REJECTED)
         true
     }
 

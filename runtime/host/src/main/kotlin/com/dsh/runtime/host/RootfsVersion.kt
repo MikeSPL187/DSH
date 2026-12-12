@@ -201,25 +201,62 @@ data class UpdateAssessment(
  * @return отрицательное — left старее, 0 — равны, положительное — left новее; несравнимы — null.
  */
 fun comparePluginVersions(left: String?, right: String?): Int? {
-    fun parse(raw: String?): Pair<List<Int>, Boolean>? {
+    data class ParsedSemver(val core: List<Int>, val prerelease: List<String>)
+    fun parse(raw: String?): ParsedSemver? {
         val text = raw?.trim()?.removePrefix("v")?.takeIf { it.isNotBlank() } ?: return null
-        val numeric = text.substringBefore('-').substringBefore('+')
-        val segments = numeric.split('.')
+        val withoutBuild = text.substringBefore('+')
+        val dashIdx = withoutBuild.indexOf('-')
+        val corePart = if (dashIdx >= 0) withoutBuild.substring(0, dashIdx) else withoutBuild
+        val prePart = if (dashIdx >= 0) withoutBuild.substring(dashIdx + 1) else null
+        if (prePart != null && prePart.isEmpty()) return null
+        val segments = corePart.split('.')
         if (segments.size != 3) return null
-        val numbers = segments.map { it.toIntOrNull() ?: return null }
-        return numbers to text.contains('-')
+        val numbers = segments.map { it.toIntOrNull()?.takeIf { n -> n >= 0 } ?: return null }
+        val preIds = if (prePart == null) {
+            emptyList()
+        } else {
+            val parts = prePart.split('.')
+            if (parts.any { it.isEmpty() }) return null
+            parts
+        }
+        return ParsedSemver(numbers, preIds)
     }
+    fun normalizeSign(value: Int): Int = when {
+        value < 0 -> -1
+        value > 0 -> 1
+        else -> 0
+    }
+    fun isNumericSegment(segment: String): Boolean =
+        segment.isNotEmpty() && segment.all { it in '0'..'9' }
+
     val a = parse(left) ?: return null
     val b = parse(right) ?: return null
     for (index in 0..2) {
-        val difference = a.first[index].compareTo(b.first[index])
-        if (difference != 0) return difference
+        val difference = a.core[index].compareTo(b.core[index])
+        if (difference != 0) return normalizeSign(difference)
     }
-    return when {
-        a.second == b.second -> 0
-        a.second -> -1
-        else -> 1
+    val aPre = a.prerelease
+    val bPre = b.prerelease
+    if (aPre.isEmpty() && bPre.isEmpty()) return 0
+    if (aPre.isNotEmpty() && bPre.isEmpty()) return -1
+    if (aPre.isEmpty() && bPre.isNotEmpty()) return 1
+
+    val common = minOf(aPre.size, bPre.size)
+    for (i in 0 until common) {
+        val segA = aPre[i]
+        val segB = bPre[i]
+        if (segA == segB) continue
+        val numA = isNumericSegment(segA)
+        val numB = isNumericSegment(segB)
+        val cmp = when {
+            numA && numB -> java.math.BigInteger(segA).compareTo(java.math.BigInteger(segB))
+            numA && !numB -> -1
+            !numA && numB -> 1
+            else -> segA.compareTo(segB)
+        }
+        if (cmp != 0) return normalizeSign(cmp)
     }
+    return normalizeSign(aPre.size.compareTo(bPre.size))
 }
 
 /**

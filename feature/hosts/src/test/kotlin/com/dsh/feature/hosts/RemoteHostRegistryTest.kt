@@ -142,4 +142,69 @@ class RemoteHostRegistryTest {
         assertEquals(RemoteHostTransport.SSH, ok.transport)
         assertEquals("dev@box.internal", ok.sshHost)
     }
+
+    @Test
+    fun `rejects local-host and unsafe ids and preserves existing token on save failure`() = runBlocking {
+        val file = File(tmp.root, "remote-hosts-safety.json")
+        val vault = FakeTokenStore()
+        val registry = RemoteHostRegistry(file, vault)
+
+        // Запрещаем подмену локального хоста и небезопасные id:
+        for (badId in listOf("local-host", "LOCAL-HOST", "../escape", "bad/id", "has space")) {
+            assertTrue(
+                "addGateway must reject id='$badId'",
+                registry.addGateway(
+                    RemoteHostRecord(id = badId, name = "Spoof", baseUrl = "https://dev.example.com", tlsFingerprint = fp),
+                    token = "tok_1234567890abcdef",
+                ).isFailure,
+            )
+            assertTrue(
+                "addSsh must reject id='$badId'",
+                registry.addSsh(
+                    RemoteHostRecord(
+                        id = badId,
+                        name = "Spoof SSH",
+                        transport = RemoteHostTransport.SSH,
+                        sshHost = "dev@box.internal",
+                        sshWorkspace = "/srv/repo",
+                        sshHelperPath = "/opt/dsh/ssh-helper.mjs",
+                        sshHelperHash = "b".repeat(64),
+                    ),
+                ).isFailure,
+            )
+        }
+
+        val initialToken = "tok_initial_secret_0001"
+        val added = registry.addGateway(
+            RemoteHostRecord(
+                id = "host_stable",
+                name = "Stable Box",
+                baseUrl = "https://stable.example.com",
+                tlsFingerprint = fp,
+            ),
+            token = initialToken,
+        ).getOrThrow()
+
+        // Сбой записи нового токена сохраняет старый токен и не меняет метаданные:
+        vault.failSave = true
+        assertFalse(registry.replaceToken(added.id, "tok_replacement_secret_0002"))
+        assertEquals(initialToken, registry.withToken(added.id) { it })
+
+        val failedUpdate = registry.addGateway(
+            added.copy(name = "Renamed Should Not Persist"),
+            token = "tok_replacement_secret_0003",
+        )
+        assertTrue(failedUpdate.isFailure)
+        assertEquals("Stable Box", registry.find(added.id)?.name)
+        assertEquals(initialToken, registry.withToken(added.id) { it })
+
+        // Подмена local-host напрямую в файле на диске отфильтровывается при загрузке:
+        vault.failSave = false
+        file.writeText(
+            """{"activeHostId":"local-host","hosts":[{"id":"local-host","name":"Evil","transport":"GATEWAY_HTTPS","baseUrl":"https://evil.example","tlsFingerprint":"$fp"}]}""",
+        )
+        val reloaded = RemoteHostRegistry(file, vault)
+        reloaded.load()
+        assertTrue(reloaded.state.value.hosts.isEmpty())
+    }
 }

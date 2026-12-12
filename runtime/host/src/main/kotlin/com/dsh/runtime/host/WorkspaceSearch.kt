@@ -81,6 +81,7 @@ class WorkspaceSearch(
             pb.redirectError(ProcessBuilder.Redirect.to(File("/dev/null")))
             val proc = pb.start()
             val timedOut = AtomicBoolean(false)
+            val truncatedByLimit = AtomicBoolean(false)
             try {
                 val stdout = coroutineScope {
                     val watchdog = launch {
@@ -89,22 +90,23 @@ class WorkspaceSearch(
                         proc.destroyForcibly()
                     }
                     try {
-                        readBoundedStdout(proc, MAX_STDOUT_BYTES)
+                        readBoundedStdout(proc, MAX_STDOUT_BYTES, truncatedByLimit)
                     } finally {
                         watchdog.cancel()
                     }
                 }
-                if (timedOut.get()) return@runSuspendCatching null
-                val finished = proc.waitFor(TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                val finished = proc.waitFor(if (timedOut.get() || truncatedByLimit.get()) 1L else TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 if (!finished) {
+                    timedOut.set(true)
                     proc.destroyForcibly()
-                    return@runSuspendCatching null
+                    proc.waitFor(500L, TimeUnit.MILLISECONDS)
                 }
-                val code = proc.exitValue()
-                // rg: 0 = найдено, 1 = нет совпадений, >=2 = ошибка аргументов/доступа.
-                if (code != 0 && code != 1) return@runSuspendCatching null
-                parseRgJsonOutput(
-                    raw = stdout,
+                val exitCode = if (!proc.isAlive) runCatching { proc.exitValue() }.getOrNull() else null
+                val forcedStop = timedOut.get() || truncatedByLimit.get() || exitCode == 137 || exitCode == 143
+                evaluateProcessOutput(
+                    stdout = stdout,
+                    exitCode = exitCode,
+                    forcedStop = forcedStop,
                     stripPrefix = "$guestRoot/",
                     queryLength = query.length,
                     maxLines = maxLines,
@@ -124,7 +126,7 @@ class WorkspaceSearch(
         return WorkspacePathGuard.resolveInside(workspaceRoot, project)
     }
 
-    private fun readBoundedStdout(proc: Process, maxBytes: Int): String {
+    private fun readBoundedStdout(proc: Process, maxBytes: Int, truncatedByLimit: AtomicBoolean): String {
         val out = ByteArrayOutputStream()
         proc.inputStream.use { input ->
             val buf = ByteArray(16 * 1024)
@@ -138,6 +140,7 @@ class WorkspaceSearch(
                     total += take
                 }
                 if (total >= maxBytes) {
+                    truncatedByLimit.set(true)
                     proc.destroyForcibly()
                     break
                 }
@@ -190,6 +193,40 @@ class WorkspaceSearch(
             globSpec.split(',', ' ', '\t', '\n')
                 .map { it.trim() }
                 .filter { it.isNotEmpty() && '\u0000' !in it }
+
+        /**
+         * Преобразовать вывод подпроцесса `rg` в [ResultSet].
+         * При принудительном завершении по лимиту байт/таймауту (`forcedStop`, SIGKILL/137)
+         * возвращает уже собранные совпадения с `capped = true` вместо `null`.
+         */
+        internal fun evaluateProcessOutput(
+            stdout: String,
+            exitCode: Int?,
+            forcedStop: Boolean,
+            stripPrefix: String = "",
+            queryLength: Int = 1,
+            maxLines: Int = DEFAULT_MAX_LINES,
+            perFileKeep: Int = DEFAULT_PER_FILE_KEEP,
+        ): ResultSet? {
+            if (forcedStop) {
+                return parseRgJsonOutput(
+                    raw = stdout,
+                    stripPrefix = stripPrefix,
+                    queryLength = queryLength,
+                    maxLines = maxLines,
+                    perFileKeep = perFileKeep,
+                ).copy(capped = true)
+            }
+            // rg: 0 = найдено, 1 = нет совпадений, >=2 = ошибка аргументов/доступа.
+            if (exitCode != 0 && exitCode != 1) return null
+            return parseRgJsonOutput(
+                raw = stdout,
+                stripPrefix = stripPrefix,
+                queryLength = queryLength,
+                maxLines = maxLines,
+                perFileKeep = perFileKeep,
+            )
+        }
 
         /**
          * Чистый парсер NDJSON-вывода `rg --json` (проверяется юнит-тестами без PRoot).

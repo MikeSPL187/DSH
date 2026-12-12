@@ -23,15 +23,45 @@ class DefaultHostRuntimeManager(
     private var bridgeServer: BridgeServer? = null
 
     /**
-     * Прокси сети агента (G-50, гигиена): запускается с первым Host и живёт, пока жив процесс — его адрес с
-     * паролем уходит в окружение каждого запуска Host. Что пропускать, решает [AgentNetworkPolicy].
+     * Прокси сети агента (G-50, гигиена): запускается при старте Host и останавливается при stop()/сбое старта.
+     * Что пропускать, решает [AgentNetworkPolicy].
      */
-    private val networkProxy by lazy {
-        AgentNetworkPolicy.init(context)
-        AgentNetworkProxy(
-            decide = { host -> AgentNetworkPolicy.isAllowed(host) },
-            onBlocked = { host -> AgentNetworkPolicy.noteBlocked(host) },
-        ).also { it.start() }
+    @Volatile
+    private var activeNetworkProxy: AgentNetworkProxy? = null
+    private val proxyLock = Any()
+
+    private fun ensureNetworkProxy(): AgentNetworkProxy = synchronized(proxyLock) {
+        activeNetworkProxy ?: run {
+            AgentNetworkPolicy.init(context)
+            AgentNetworkProxy(
+                decide = { host -> AgentNetworkPolicy.isAllowed(host) },
+                onBlocked = { host -> AgentNetworkPolicy.noteBlocked(host) },
+            ).also {
+                it.start()
+                activeNetworkProxy = it
+            }
+        }
+    }
+
+    private fun stopNetworkProxy() = synchronized(proxyLock) {
+        runCatching { activeNetworkProxy?.stop() }
+        activeNetworkProxy = null
+    }
+
+    private fun stopHostService() {
+        val serviceIntent = Intent(context, HostService::class.java).apply {
+            action = HostService.ACTION_STOP
+        }
+        // В фоне (например, после смахивания из недавних) startService может выбросить IllegalStateException;
+        // процесс Host уже завершён, и остановка службы не должна ронять вызывающего.
+        runCatching { context.startService(serviceIntent) }
+    }
+
+    private fun cleanupStartFailure(bridge: BridgeServer?) {
+        runCatching { bridge?.stop() }
+        if (bridgeServer === bridge) bridgeServer = null
+        stopNetworkProxy()
+        stopHostService()
     }
     private val lifecycle = HostLifecycleLock()
 
@@ -350,11 +380,23 @@ class DefaultHostRuntimeManager(
         return texts
     }
 
-    /** Подключён ли пакет в патче (`name:` в одинарных, двойных кавычках или без них). */
-    private fun rowMounted(patchText: String, packageName: String): Boolean =
-        patchText.contains("name: $packageName") ||
-            patchText.contains("name: \"$packageName\"") ||
-            patchText.contains("name: '$packageName'")
+    /** Подключён ли пакет в патче: точное совпадение значения после `name:` (без ложных префиксов). */
+    internal fun rowMounted(patchText: String, packageName: String): Boolean {
+        val wanted = packageName.trim()
+        if (wanted.isEmpty()) return false
+        for (rawLine in patchText.lineSequence()) {
+            val trimmed = rawLine.trim().removePrefix("-").trim()
+            if (!trimmed.startsWith("name:")) continue
+            val valuePart = trimmed.substringAfter("name:").trim()
+            val candidate = when {
+                valuePart.startsWith("\"") -> valuePart.substring(1).substringBefore("\"")
+                valuePart.startsWith("'") -> valuePart.substring(1).substringBefore("'")
+                else -> valuePart.substringBefore('#').trim()
+            }
+            if (candidate == wanted) return true
+        }
+        return false
+    }
 
     /**
      * Объявлена ли в `package.json` половина для браузера (`dsh.client`).
@@ -669,21 +711,44 @@ class DefaultHostRuntimeManager(
         kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO
     )
 
-    /** Разобрать домены и записать в /etc/hosts; неразрешённые пропускаются. */
+    /** Разобрать домены параллельно с жёстким таймаутом и записать в /etc/hosts; неразрешённые пропускаются. */
     private fun writeHostsFile(hosts: List<String>) {
-        runCatching {
-            val entries = hosts.distinct().take(160).mapNotNull { host ->
-                runCatching { java.net.InetAddress.getByName(host).hostAddress }.getOrNull()
-                    ?.let { "$it $host" }
+        val unique = hosts.distinct().take(160)
+        if (unique.isEmpty()) return
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(minOf(8, unique.size))
+        try {
+            val futures = unique.map { host ->
+                host to pool.submit<String?> {
+                    runCatching { java.net.InetAddress.getByName(host).hostAddress }.getOrNull()
+                }
+            }
+            val deadlineNs = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(3L)
+            val entries = mutableListOf<String>()
+            for ((host, future) in futures) {
+                val remainingNs = deadlineNs - System.nanoTime()
+                if (remainingNs <= 0L) {
+                    future.cancel(true)
+                    continue
+                }
+                val ip = runCatching {
+                    future.get(remainingNs, java.util.concurrent.TimeUnit.NANOSECONDS)
+                }.getOrNull()
+                if (!ip.isNullOrBlank()) {
+                    entries += "$ip $host"
+                }
             }
             if (entries.isNotEmpty()) {
-                File(layout.rootfsDir, "etc/hosts").writeText(entries.joinToString("\n", postfix = "\n"))
+                runCatching {
+                    File(layout.rootfsDir, "etc/hosts").writeText(entries.joinToString("\n", postfix = "\n"))
+                }
             }
+        } finally {
+            pool.shutdownNow()
         }
     }
 
     override val bridgePort: Int get() = bridgeServer?.localPort ?: 0
-    override val proxyPort: Int get() = networkProxy.port
+    override val proxyPort: Int get() = activeNetworkProxy?.port ?: 0
 
     /** Номер последней завершённой попытки запуска и её результат (см. [start]). */
     private val startAttempts = java.util.concurrent.atomic.AtomicLong(0)
@@ -874,16 +939,22 @@ class DefaultHostRuntimeManager(
             ?.filter { it.name.startsWith(".credentials.yaml.lock") }
             ?.forEach { it.delete() }
 
-        // 1. Запустить локальный BridgeServer и получить порт loopback; токен пишется в DSH_HOME гостя,
+        // 1. Запустить локальный BridgeServer и прокси сетевой политики; токен пишется в DSH_HOME гостя,
         // патчи Host передают его в запросах (см. BridgeAuth).
+        val proxy = ensureNetworkProxy()
         val bridge = BridgeServer(
             context = context,
             tokenFile = layout.bridgeTokenFile,
             workspacePath = workspacePath,
-            proxyEnv = { agentProxyEnv(networkProxy.url) },
+            proxyEnv = { agentProxyEnv(proxy.url) },
             isUiUnlockedAndForeground = { HostRuntimeHolder.isUiInteractive?.invoke() == true },
         )
-        val bridgePort = bridge.start()
+        val bridgePort = try {
+            bridge.start()
+        } catch (t: Throwable) {
+            stopNetworkProxy()
+            throw t
+        }
         bridgeServer = bridge
 
         // 2. Запустить фоновую службу Android, чтобы процесс жил.
@@ -919,7 +990,7 @@ class DefaultHostRuntimeManager(
                 "DSH_ANDROID" to "1",
                 // Явный сигнал для dsh-sandbox-local, что контур android-consent-policy смонтирован.
                 "DSH_ANDROID_CONSENT_ENFORCED" to "1",
-            ) + agentProxyEnv(networkProxy.url)
+            ) + agentProxyEnv(proxy.url)
         )
         val cmd = ProotCommandBuilder.build(launchConfig)
         // Запуск через shell: прямой exec proot унаследовал бы окружение компоновщика процесса приложения,
@@ -928,12 +999,12 @@ class DefaultHostRuntimeManager(
 
         HostLog.rotate(layout.logsDir, "host_", ".log", HostLog.KEEP_LOGS)
         val log = HostLog(File(layout.logsDir, "host_${System.currentTimeMillis()}.log"))
-        log.append("[CMD]", cmd.joinToString(" ").replace(networkProxy.token, "****"))
+        log.append("[CMD]", cmd.joinToString(" ").replace(proxy.token, "****"))
         val endpointDeferred = CompletableDeferred<ProcessOutputParser.ParsedEndpoint>()
 
         // Пока готовились, пришла остановка (восстановление копии, авто-сон, «Стоп»): процесс не поднимаем.
         if (lifecycle.stopRequested) {
-            bridge.stop()
+            cleanupStartFailure(bridge)
             return@withContext fail(IllegalStateException(com.dsh.core.model.Tr.t("Host start was cancelled by a stop request", "Запуск Host отменён: пришла остановка")))
         }
         val launchResult = runner.launchProcess(
@@ -955,7 +1026,7 @@ class DefaultHostRuntimeManager(
         )
 
         if (launchResult.isFailure) {
-            bridge.stop()
+            cleanupStartFailure(bridge)
             return@withContext Result.failure(launchResult.exceptionOrNull()!!)
         }
         backgroundScope.launch {
@@ -985,14 +1056,14 @@ class DefaultHostRuntimeManager(
             if (failed.phase == RuntimePhase.ERROR) {
                 // Процесс уже вышел во время запуска: оставить ошибку от сторожа (с кодом выхода и хвостом журнала),
                 // а не затирать настоящую причину «таймаутом».
-                bridge.stop()
+                cleanupStartFailure(bridge)
                 return@withContext Result.failure(
                     IllegalStateException(failed.lastError ?: HostStrings.get(R.string.rt_host_exited, "The Host process exited during startup"))
                 )
             }
             if (failed.phase == RuntimePhase.STOPPED) {
                 // Остановлено пользователем: STOPPED, процесс не убиваем, ERROR не пишем и мост не оставляем полузапущенным.
-                bridge.stop()
+                cleanupStartFailure(bridge)
                 return@withContext Result.success(failed)
             }
             // Порт так и не появился: убить процесс и записать в состояние последний вывод. Пользователю нужна не
@@ -1002,7 +1073,7 @@ class DefaultHostRuntimeManager(
             val detail = if (tail.isEmpty()) HostStrings.get(R.string.rt_no_output, "no output") else tail.joinToString("\n")
             val message = HostStrings.get(R.string.rt_host_timeout, "Host startup timed out (no port or token within %1\$d s):\n%2\$s", ENDPOINT_TIMEOUT_MS / 1000, detail)
             runner.markError(message)
-            bridge.stop()
+            cleanupStartFailure(bridge)
             return@withContext Result.failure(IllegalStateException(message))
         }
 
@@ -1025,14 +1096,10 @@ class DefaultHostRuntimeManager(
             HostRuntimeHolder.isUiVisible?.invoke() == true) return@withContext Result.success(Unit)
         bridgeServer?.stop()
         bridgeServer = null
+        stopNetworkProxy()
 
         val result = runner.terminate(reason)
-        val serviceIntent = Intent(context, HostService::class.java).apply {
-            action = HostService.ACTION_STOP
-        }
-        // В фоне (например, после смахивания из недавних) startService может выбросить IllegalStateException;
-        // процесс Host уже завершён, и остановка службы не должна ронять вызывающего.
-        runCatching { context.startService(serviceIntent) }
+        stopHostService()
         result
     }
 

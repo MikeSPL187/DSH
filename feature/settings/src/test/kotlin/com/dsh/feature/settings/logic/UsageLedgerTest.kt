@@ -26,4 +26,24 @@ class UsageLedgerTest {
         assertEquals(0L, summary.today)
         assertEquals(60L, summary.month)
     }
+
+    @Test fun compactRollsUpOldDailyRecordsWithoutLosingTotals() {
+        val zone = ZoneOffset.UTC
+        val dayMs = 86_400_000L
+        val now = 20L * dayMs + 10_000L // 1970-01-21
+        val oldDay = 10L * dayMs + 5_000L // 1970-01-11 (same month, >1 day before now)
+        val usd = ModelTariffs.Estimate("USD", java.math.BigDecimal("0.01"), java.math.BigDecimal("0.02"), "t")
+        val entries = (1..10).map { i ->
+            UsageLedger.Entry("h/s/1/$i/0", oldDay + i * 1000L, 100L, estimate = usd)
+        } + UsageLedger.Entry("h/s/2/1/0", now - 1000L, 50L, estimate = usd)
+
+        val compacted = UsageLedger.compact(entries, now = now, zone = zone)
+        // 10 entries from oldDay collapse into 1 daily rollup + 1 recent entry = 2 entries total.
+        assertEquals(2, compacted.size)
+        val beforeSummary = UsageLedger.summarize(entries, now, zone)
+        val afterSummary = UsageLedger.summarize(compacted, now, zone)
+        assertEquals(beforeSummary.today, afterSummary.today)
+        assertEquals(beforeSummary.month, afterSummary.month)
+        assertEquals(beforeSummary.monthCost.currencies["USD"], afterSummary.monthCost.currencies["USD"])
+    }
 }

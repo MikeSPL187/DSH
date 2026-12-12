@@ -74,11 +74,11 @@ class Wave2MuxProtocolTest {
         val http = OkHttpClient.Builder().proxy(Proxy.NO_PROXY).build()
         val client = RemoteClient(server1.url("/").toString().trimEnd('/'), http)
         val jobs = listOf(
-            launch(Dispatchers.IO) { runSuspendCatching { client.workspaceFollow("local").collect {} } },
-            launch(Dispatchers.IO) { runSuspendCatching { client.sessionControl("local").collect {} } },
+            launch(Dispatchers.IO) { runSuspendCatching { client.workspaceFollow("local-host").collect {} } },
+            launch(Dispatchers.IO) { runSuspendCatching { client.sessionControl("local-host").collect {} } },
         )
         try {
-            client.followSession("local", "s-mux")
+            client.followSession("local-host", "s-mux")
             assertTrue("expected 3 streams on mux", threeOpened.await(5, TimeUnit.SECONDS))
             assertEquals("all 3 streams must share 1 physical WS", 1, server1.requestCount)
             assertTrue(client.connectionState.value is ConnectionState.Ready)
@@ -106,7 +106,7 @@ class Wave2MuxProtocolTest {
         val http = OkHttpClient.Builder().proxy(Proxy.NO_PROXY).build()
         val client = RemoteClient(server.url("/").toString().trimEnd('/'), http)
         try {
-            client.followSession("local", "s-auth")
+            client.followSession("local-host", "s-auth")
             val deadline = System.currentTimeMillis() + 5_000
             while (client.connectionState.value !is ConnectionState.FatalAuth && System.currentTimeMillis() < deadline) {
                 delay(50)
@@ -252,10 +252,10 @@ class Wave2MuxProtocolTest {
         try {
             val events = async(start = CoroutineStart.UNDISPATCHED) {
                 withTimeout(5_000) {
-                    client.subscribeEvents("local").takeWhile { it !is RemoteEvent.SessionSnapshot }.toList()
+                    client.subscribeEvents("local-host").takeWhile { it !is RemoteEvent.SessionSnapshot }.toList()
                 }
             }
-            client.followSession("local", "s-batch")
+            client.followSession("local-host", "s-batch")
             val collected = events.await()
             val batches = collected.filterIsInstance<RemoteEvent.HistoryBatch>()
             assertEquals("snapshot must emit one HistoryBatch", 1, batches.size)
@@ -327,15 +327,15 @@ class Wave2MuxProtocolTest {
         try {
             // 1. Waterfall timeout регистрируется до tryEmit и отменяется при ответе.
             val wfDeferred = async(start = CoroutineStart.UNDISPATCHED) {
-                withTimeout(5_000) { eventsClient.forwardedWaterfalls("local").first() }
+                withTimeout(5_000) { eventsClient.forwardedWaterfalls("local-host").first() }
             }
             eventsJob = launch(Dispatchers.IO) {
-                eventsClient.forwardedHostEvents("local").collect {}
+                eventsClient.forwardedHostEvents("local-host").collect {}
             }
             val wf = wfDeferred.await()
             assertEquals("wf-1", wf.eventId)
             assertEquals(1, eventsClient.activeTimeoutCount())
-            eventsClient.answerWaterfall("local", "wf-1", "{}")
+            eventsClient.answerWaterfall("local-host", "wf-1", "{}")
             assertEquals(0, eventsClient.activeTimeoutCount())
 
             // 2. TerminalClient.openTerminal возвращает Failure при HTTP 500 от terminal/create.

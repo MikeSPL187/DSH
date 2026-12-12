@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -25,6 +26,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -60,6 +63,11 @@ import com.dsh.core.protocol.TlsFingerprint
 import com.dsh.feature.settings.R
 import com.dsh.runtime.host.SshWorkspaces
 import kotlinx.coroutines.launch
+
+internal fun isValidRemoteToken(token: String): Boolean {
+    val t = token.trim()
+    return t.length in 16..4096 && t.none { it.isWhitespace() || it.isISOControl() }
+}
 
 internal fun hostTransportGlyph(transport: RemoteHostTransport) = when (transport) {
     RemoteHostTransport.GATEWAY_HTTPS -> DshGlyphs.Server
@@ -175,6 +183,8 @@ internal fun HostAddPage(
 ) {
     val c = Dsh.colors
     val scope = rememberCoroutineScope()
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
     var tab by rememberSaveable { mutableIntStateOf(0) } // 0 = HTTPS/Cloud, 1 = SSH
     var isCloud by rememberSaveable { mutableStateOf(false) }
     var name by rememberSaveable { mutableStateOf("") }
@@ -211,7 +221,7 @@ internal fun HostAddPage(
             return@remember badFpMsg
         }
         val t = token.trim()
-        if (t.isNotEmpty() && (t.length !in 16..4096 || t.any { it.isWhitespace() || it.isISOControl() })) {
+        if (t.isNotEmpty() && !isValidRemoteToken(t)) {
             return@remember badTokenMsg
         }
         ""
@@ -242,7 +252,7 @@ internal fun HostAddPage(
         StChips(
             listOf(stringResource(R.string.st_host_tab_https), stringResource(R.string.st_host_tab_ssh)),
             tab,
-            { tab = it; serverError = "" },
+            { focus.clearFocus(); keyboard?.hide(); tab = it; serverError = "" },
             Modifier.padding(bottom = 12.dp),
         )
         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -281,7 +291,7 @@ internal fun HostAddPage(
                     ObField(
                         stringResource(R.string.st_host_token),
                         token,
-                        { token = it.trim(); serverError = "" },
+                        { token = it; serverError = "" },
                         "tok_…",
                         mono = true,
                         icon = DshGlyphs.Key,
@@ -306,26 +316,31 @@ internal fun HostAddPage(
                 val canSave = if (qrPayload.isNotBlank()) {
                     !busy
                 } else {
-                    gatewayError.isEmpty() && name.isNotBlank() && url.isNotBlank() && fingerprint.isNotBlank() && token.isNotBlank() && !busy
+                    gatewayError.isEmpty() && name.isNotBlank() && url.isNotBlank() && fingerprint.isNotBlank() && isValidRemoteToken(token) && !busy
                 }
                 KBtn(
                     stringResource(if (qrPayload.isNotBlank()) R.string.st_host_pair_go else R.string.st_host_add_go),
                     {
+                        focus.clearFocus()
+                        keyboard?.hide()
                         busy = true
                         serverError = ""
                         scope.launch {
-                            val err = if (qrPayload.isNotBlank()) {
-                                a.pairRemoteQr(qrPayload.trim(), if (isCloud) RemoteHostTransport.CLOUD else RemoteHostTransport.GATEWAY_HTTPS)
-                            } else {
-                                a.addGatewayHost(
-                                    name = name.trim(),
-                                    baseUrl = url.trim(),
-                                    tlsFingerprint = fingerprint.trim(),
-                                    token = token.trim(),
-                                    transport = if (isCloud) RemoteHostTransport.CLOUD else RemoteHostTransport.GATEWAY_HTTPS,
-                                )
+                            val err = try {
+                                if (qrPayload.isNotBlank()) {
+                                    a.pairRemoteQr(qrPayload.trim(), if (isCloud) RemoteHostTransport.CLOUD else RemoteHostTransport.GATEWAY_HTTPS)
+                                } else {
+                                    a.addGatewayHost(
+                                        name = name.trim(),
+                                        baseUrl = url.trim(),
+                                        tlsFingerprint = fingerprint.trim(),
+                                        token = token.trim(),
+                                        transport = if (isCloud) RemoteHostTransport.CLOUD else RemoteHostTransport.GATEWAY_HTTPS,
+                                    )
+                                }
+                            } finally {
+                                busy = false
                             }
-                            busy = false
                             if (err == null) {
                                 token = ""
                                 qrPayload = ""
@@ -368,11 +383,16 @@ internal fun HostAddPage(
                 KBtn(
                     stringResource(R.string.st_host_add_go),
                     {
+                        focus.clearFocus()
+                        keyboard?.hide()
                         busy = true
                         serverError = ""
                         scope.launch {
-                            val err = a.addSshHost(sshRecordPreview)
-                            busy = false
+                            val err = try {
+                                a.addSshHost(sshRecordPreview)
+                            } finally {
+                                busy = false
+                            }
                             if (err == null) {
                                 onDone()
                                 toast.show(addedMsg)
@@ -404,6 +424,8 @@ internal fun ColumnScope.HostDetailSheet(
 ) {
     val c = Dsh.colors
     val scope = rememberCoroutineScope()
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
     var armed by remember(row.id) { mutableStateOf(false) }
     var busy by remember(row.id) { mutableStateOf(false) }
     var editingToken by remember(row.id) { mutableStateOf(row.authRequired) }
@@ -448,16 +470,18 @@ internal fun ColumnScope.HostDetailSheet(
     }
 
     if (row.transport != RemoteHostTransport.SSH && editingToken) {
-        Column(Modifier.padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        val tokenValid = isValidRemoteToken(newToken)
+        Column(Modifier.padding(bottom = 12.dp).imePadding(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             ObField(
                 stringResource(R.string.st_host_token_new),
                 newToken,
-                { newToken = it.trim() },
+                { newToken = it },
                 "tok_…",
                 mono = true,
                 icon = DshGlyphs.Key,
                 secret = !showToken,
                 keyboard = KeyboardType.Password,
+                verdict = if (newToken.isBlank()) null else tokenValid,
             ) {
                 val label = stringResource(if (showToken) R.string.st_mcp_hide else R.string.st_mcp_show)
                 Box(
@@ -467,13 +491,21 @@ internal fun ColumnScope.HostDetailSheet(
                     contentAlignment = Alignment.Center,
                 ) { Icon(DshGlyphs.Eye, null, tint = if (showToken) c.accent else c.t3, modifier = Modifier.size(18.dp)) }
             }
+            if (newToken.isNotBlank() && !tokenValid) {
+                Text(tokenFailedMsg, style = small(12.5.sp, 17.sp), color = c.danger)
+            }
             KBtn(
                 stringResource(R.string.st_host_token_save),
                 {
+                    focus.clearFocus()
+                    keyboard?.hide()
                     busy = true
                     scope.launch {
-                        val ok = a.replaceHostToken(row.id, newToken.trim())
-                        busy = false
+                        val ok = try {
+                            a.replaceHostToken(row.id, newToken.trim())
+                        } finally {
+                            busy = false
+                        }
                         if (ok) {
                             newToken = ""
                             editingToken = false
@@ -488,7 +520,7 @@ internal fun ColumnScope.HostDetailSheet(
                 height = 48.dp,
                 radius = 14.dp,
                 fontSize = 15.sp,
-                enabled = newToken.trim().length >= 16 && !busy,
+                enabled = tokenValid && !busy,
                 busy = busy,
             )
         }
@@ -512,8 +544,11 @@ internal fun ColumnScope.HostDetailSheet(
                 if (!armed) { armed = true; return@KBtn }
                 busy = true
                 scope.launch {
-                    a.removeHost(row.id)
-                    busy = false
+                    try {
+                        a.removeHost(row.id)
+                    } finally {
+                        busy = false
+                    }
                     close()
                     toast.show(removedMsg)
                 }
@@ -531,13 +566,18 @@ internal fun ColumnScope.HostDetailSheet(
         KBtn(
             stringResource(if (row.active) R.string.st_done else R.string.st_host_connect),
             {
+                focus.clearFocus()
+                keyboard?.hide()
                 if (row.active) {
                     close()
                 } else {
                     busy = true
                     scope.launch {
-                        val err = a.selectHost(row.id)
-                        busy = false
+                        val err = try {
+                            a.selectHost(row.id)
+                        } finally {
+                            busy = false
+                        }
                         if (err == null) {
                             close()
                             toast.show(switchedMsg)

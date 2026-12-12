@@ -127,4 +127,19 @@ class HostProcessRunnerTest {
     } else {
         listOf("sh", "-c", "echo boom 1>&2; exit 3")
     }
+
+    @Test
+    fun `readBoundedLines caps overly long lines without newline to prevent OOM`() {
+        val huge = "A".repeat(128 * 1024) + "\nok-line\r\ntail"
+        val lines = mutableListOf<String>()
+        HostProcessRunner.readBoundedLines(
+            input = java.io.ByteArrayInputStream(huge.toByteArray(Charsets.UTF_8)),
+            maxLineBytes = 64 * 1024,
+        ) { lines += it }
+        assertEquals(3, lines.size)
+        assertTrue(lines[0].endsWith("… [truncated]"))
+        assertTrue(lines[0].length <= 64 * 1024 + 32)
+        assertEquals("ok-line", lines[1])
+        assertEquals("tail", lines[2])
+    }
 }

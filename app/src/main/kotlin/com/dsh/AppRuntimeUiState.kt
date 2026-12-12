@@ -49,6 +49,8 @@ class AppRuntimeUiState(
     var isSending by mutableStateOf(false)
     var chatPlanMode by mutableStateOf(false)
     var wasSessionRunning by mutableStateOf(false)
+    /** Пара `(hostId, sessionId)` для которой отслеживался переход `running -> done` уведомления «Ответ готов». */
+    var wasSessionRunningKey by mutableStateOf<com.dsh.core.model.SessionKey?>(null)
     var didInitialResume by mutableStateOf(false)
     var rawSessionFrames by mutableStateOf<List<SessionRawFrame>>(emptyList())
 

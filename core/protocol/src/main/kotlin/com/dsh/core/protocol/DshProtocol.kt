@@ -319,6 +319,22 @@ interface ChangesApi {
         sessionId: String,
     ): RemoteResult<ByteArray>
 
+    /** `/api/session.export`: потоково выгрузить ZIP с журналом сессии в [targetFile]. */
+    suspend fun downloadSessionExportToFile(
+        hostId: String,
+        sessionId: String,
+        targetFile: java.io.File,
+    ): RemoteResult<Long> = when (val res = downloadSessionExport(hostId, sessionId)) {
+        is RemoteResult.Success -> runCatching {
+            targetFile.parentFile?.mkdirs()
+            targetFile.writeBytes(res.data)
+            RemoteResult.Success(res.data.size.toLong())
+        }.getOrElse { e ->
+            RemoteResult.Failure("dsh/session-export-io", e.message ?: "failed to write export file")
+        }
+        is RemoteResult.Failure -> res
+    }
+
     /** `/api/changes.summary`: файлы, изменённые за ход. */
     suspend fun fetchChangesSummary(
         hostId: String,

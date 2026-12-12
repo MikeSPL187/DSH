@@ -26,12 +26,14 @@ import com.dsh.core.model.Tr
 import com.dsh.core.protocol.DshClientProtocol
 import com.dsh.core.protocol.ForwardedEvent
 import com.dsh.core.protocol.RemoteResult
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -249,8 +251,10 @@ class PluginsRepository internal constructor(
 
     private suspend fun credentialCallOk(hostId: String, method: String, args: JsonObject): Boolean {
         val raw = calls.rpc(hostId, method, args).getOrNull() ?: return false
-        val root = runCatching { hostJson.parseHostJson(raw) as? JsonObject }.getOrNull() ?: return false
-        return ((root["result"] as? JsonObject)?.get("ok") as? JsonPrimitive)?.booleanOrNull == true
+        return withContext(Dispatchers.Default) {
+            val root = runCatching { hostJson.parseHostJson(raw) as? JsonObject }.getOrNull() ?: return@withContext false
+            ((root["result"] as? JsonObject)?.get("ok") as? JsonPrimitive)?.booleanOrNull == true
+        }
     }
 
     /**
@@ -289,7 +293,8 @@ class PluginsRepository internal constructor(
      * и `warnings` интерфейс обязан сказать пользователю.
      */
     suspend fun setBundleEnabled(hostId: String, packageName: String, enabled: Boolean): Result<BundleChangeOutcome> {
-        _pluginManagerSnapshotFlow.value?.let { current ->
+        val previousSnapshot = _pluginManagerSnapshotFlow.value
+        previousSnapshot?.let { current ->
             _pluginManagerSnapshotFlow.value = current.copy(
                 experimentalBundles = current.experimentalBundles.map {
                     if (it.packageName == packageName) it.copy(enabled = enabled) else it
@@ -300,16 +305,40 @@ class PluginsRepository internal constructor(
             )
         }
         val args = buildJsonObject { put("name", packageName); put("enabled", enabled) }
-        return calls.valueOrThrow(hostId, "pluginManager/setBundleEnabled", args).mapCatching { value ->
-            val result = value as? JsonObject
+        val result = calls.valueOrThrow(hostId, "pluginManager/setBundleEnabled", args).mapCatching { value ->
+            val obj = value as? JsonObject
                 ?: error(Tr.t("Host returned no change result", "Host не вернул результат изменения"))
-            BundleChangeOutcome(
-                application = result.str("application"),
-                restartReason = result.str("restartReason"),
-                warnings = (result["warnings"] as? JsonArray).orEmpty()
+            val outcome = BundleChangeOutcome(
+                application = obj.str("application"),
+                restartReason = obj.str("restartReason"),
+                warnings = (obj["warnings"] as? JsonArray).orEmpty()
                     .mapNotNull { (it as? JsonPrimitive)?.contentOrNull },
             )
+            if (outcome.application == "failed") {
+                val errObj = obj["error"] as? JsonObject
+                val reason = errObj?.str("message")
+                    ?: errObj?.str("code")
+                    ?: outcome.warnings.firstOrNull()
+                    ?: Tr.t("Failed to apply bundle change", "Не удалось применить изменение набора плагинов")
+                error(reason)
+            }
+            outcome
         }
+        if (result.isFailure && previousSnapshot != null) {
+            val prevExp = previousSnapshot.experimentalBundles.firstOrNull { it.packageName == packageName }?.enabled
+            val prevInst = previousSnapshot.installedBundles.firstOrNull { it.packageName == packageName }?.enabled
+            _pluginManagerSnapshotFlow.value?.let { current ->
+                _pluginManagerSnapshotFlow.value = current.copy(
+                    experimentalBundles = current.experimentalBundles.map {
+                        if (it.packageName == packageName && prevExp != null) it.copy(enabled = prevExp) else it
+                    },
+                    installedBundles = current.installedBundles.map {
+                        if (it.packageName == packageName && prevInst != null) it.copy(enabled = prevInst) else it
+                    },
+                )
+            }
+        }
+        return result
     }
 
     /**
@@ -345,9 +374,12 @@ class PluginsRepository internal constructor(
      * @return результат; null, пока индекс ещё не прочитан.
      */
     suspend fun marketSearch(hostId: String, url: String, queryJson: String): Result<MarketListing?> {
+        val parsedQuery = withContext(Dispatchers.Default) {
+            runCatching { hostJson.parseHostJson(queryJson) }.getOrNull() ?: JsonObject(emptyMap())
+        }
         val args = buildJsonObject {
             put("url", url)
-            put("query", runCatching { hostJson.parseHostJson(queryJson) }.getOrNull() ?: JsonObject(emptyMap()))
+            put("query", parsedQuery)
         }
         return calls.valueOrThrow(hostId, "pluginMarket/search", args).mapCatching(::parseMarketSearch)
     }

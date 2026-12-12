@@ -58,10 +58,44 @@ data class SavedPrompt(
  */
 class ChatRunJournal(private val file: File, private val checkpointScope: CoroutineScope) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
-    private val mutable = MutableStateFlow(runCatching {
-        json.decodeFromString<List<SavedPrompt>>(file.readText())
-    }.getOrDefault(emptyList()))
+    private val mutable = MutableStateFlow(loadInitialRecords())
     val records = mutable.asStateFlow()
+
+    private fun loadInitialRecords(): List<SavedPrompt> {
+        if (!file.exists()) return emptyList()
+        val decoded = try {
+            json.decodeFromString<List<SavedPrompt>>(file.readText())
+        } catch (error: Exception) {
+            // Не теряем повреждённый журнал молча — сохраняем `.corrupt` резервную копию рядом.
+            val corrupt = File(file.parentFile, "${file.name}.corrupt-${System.currentTimeMillis()}")
+            runCatching { Files.move(file.toPath(), corrupt.toPath(), StandardCopyOption.REPLACE_EXISTING) }
+            LOGGER.log(Level.WARNING, "Corrupt chat journal moved to ${corrupt.name}", error)
+            return emptyList()
+        }
+        // Осиротевшие ACTIVE-записи без sessionId (процесс умер до создания сессии на Host)
+        // никогда не получат SessionSnapshot — сразу помечаем их прерванными для повтора.
+        var changed = false
+        val cleaned = decoded.map { item ->
+            if (item.status in ACTIVE && item.sessionId == null) {
+                changed = true
+                item.copy(status = RunStatus.INTERRUPTED, error = item.error ?: interruptedText())
+            } else {
+                item
+            }
+        }
+        if (changed) {
+            runCatching {
+                file.parentFile?.mkdirs()
+                val temp = File(file.parentFile, file.name + ".tmp")
+                java.io.FileOutputStream(temp).use { stream ->
+                    stream.write(json.encodeToString(cleaned).toByteArray(Charsets.UTF_8))
+                    stream.fd.sync()
+                }
+                Files.move(temp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+            }
+        }
+        return cleaned
+    }
     /** Live replies use repository streams; this projection only changes chat history/navigation. */
     val messageRecords = records.map(::forMessages).distinctUntilChanged()
         .stateIn(checkpointScope, SharingStarted.Eagerly, forMessages(mutable.value))
@@ -116,6 +150,27 @@ class ChatRunJournal(private val file: File, private val checkpointScope: Corout
     }
 
     @Synchronized fun remove(id: String) { commit(currentRecords().filterNot { it.id == id }) }
+
+    /**
+     * Сбросить осиротевшие ACTIVE-записи для [hostId], если Host остановлен и не исполняет их.
+     */
+    @Synchronized fun markOrphanedActiveInterrupted(hostId: String) {
+        val current = currentRecords()
+        var changed = false
+        val updated = current.map { req ->
+            if (req.hostId == hostId && req.status in ACTIVE) {
+                changed = true
+                req.copy(status = RunStatus.INTERRUPTED, error = req.error ?: interruptedText())
+            } else {
+                req
+            }
+        }
+        if (changed) {
+            commit(updated) {
+                recovering.removeAll(updated.filter { it.hostId == hostId }.mapTo(mutableSetOf()) { it.id })
+            }
+        }
+    }
 
     private fun recordSeq(host: String, sessionId: String, seq: Long) {
         if (seq <= 0L) return

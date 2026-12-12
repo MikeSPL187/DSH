@@ -1,7 +1,9 @@
 package com.dsh.core.data
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 
 /**
  * Держать подписку на поток Host (WebSocket `remote.mux`) живой.
@@ -19,14 +21,17 @@ internal suspend fun keepSubscribed(
 ) {
     var failures = 0
     while (true) {
+        currentCoroutineContext().ensureActive()
         val startedAt = System.currentTimeMillis()
         try {
             collect()
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
+            currentCoroutineContext().ensureActive()
             // Обрыв соединения или битый кадр: переподключимся после паузы.
         }
+        currentCoroutineContext().ensureActive()
         // Соединение жило долго — значит, Host был доступен: снова короткая пауза.
         failures = if (System.currentTimeMillis() - startedAt > 10_000L) 1 else failures + 1
         delay(pauseMs(failures))
