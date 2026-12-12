@@ -118,7 +118,7 @@ internal fun SubagentsPage(
                             title = item.name,
                             icon = DshGlyphs.Spark,
                             tile = Si.c2,
-                            sub = item.description.ifBlank { ".dsh/agents/${item.id}.md" },
+                            sub = item.description.ifBlank { ".dsh/agents/${item.fileName}" },
                             value = if (item.model.isNotBlank()) "${item.id} · ${item.model}" else item.id,
                             chevron = true,
                             onClick = { onEdit(item) },
@@ -138,7 +138,7 @@ internal fun SubagentsPage(
                             title = item.name,
                             icon = DshGlyphs.Cpu,
                             tile = Si.c6,
-                            sub = item.description.ifBlank { "\$DSH_HOME/agents/${item.id}.md" },
+                            sub = item.description.ifBlank { "\$DSH_HOME/agents/${item.fileName}" },
                             value = if (item.model.isNotBlank()) "${item.id} · ${item.model}" else item.id,
                             chevron = true,
                             onClick = { onEdit(item) },
@@ -361,7 +361,7 @@ internal fun ColumnScope.SubagentEditorSheet(
                         busy = true
                         scope.launch {
                             val ok = try {
-                                a.deleteSubagent(editing.id, editing.scope)
+                                a.deleteSubagent(editing.id, editing.scope, editing.fileName)
                             } finally {
                                 busy = false
                             }

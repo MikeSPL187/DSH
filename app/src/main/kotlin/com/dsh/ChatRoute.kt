@@ -613,14 +613,19 @@ internal fun ChatRoute(d: ChatDeps) {
             scope.launch { d.settingsRepository.updateSettings { it.copy(defaultReasoningLevel = level.name) } }
         },
         stats = stats,
-        // Provider usage is recorded from durable events, independently of opening Settings; read off the main thread.
-        spentToday = androidx.compose.runtime.produceState<String?>(null, sessionId, stats) {
-            value = withContext(Dispatchers.IO) {
-                val usage = com.dsh.feature.settings.logic.UsageLedger.peek(context)
-                usage.todayCost.display()?.let { if (usage.todayCost.unknown > 0) "$it *" else it }
-                    ?: context.getString(R.string.usage_tokens, usage.today)
-            }
-        }.value,
+        // Provider usage is recorded from durable events, independently of opening Settings;
+        // refresh on ledger updates, midnight/timezone change and ON_RESUME (DSH-153).
+        spentToday = run {
+            val usageRev by com.dsh.feature.settings.logic.UsageLedger.changes.collectAsState()
+            val dayTick = rememberDayBoundaryTick()
+            androidx.compose.runtime.produceState<String?>(null, sessionId, stats, usageRev, dayTick) {
+                value = withContext(Dispatchers.IO) {
+                    val usage = com.dsh.feature.settings.logic.UsageLedger.peek(context)
+                    usage.todayCost.display()?.let { if (usage.todayCost.unknown > 0) "$it *" else it }
+                        ?: context.getString(R.string.usage_tokens, usage.today)
+                }
+            }.value
+        },
         onOpenSpending = {
             ui.settingsInitialSection = com.dsh.feature.settings.ui.StPage.Models
             ui.activePage = ActivePage.SETTINGS
@@ -636,11 +641,17 @@ internal fun ChatRoute(d: ChatDeps) {
         voiceLevel = runtimeUi.voiceLevel,
         voiceBusy = runtimeUi.voiceBusy,
         voiceError = runtimeUi.voiceError,
-        voiceTranscript = runtimeUi.voiceTranscript,
+        voiceTranscript = runtimeUi.voiceTranscript?.takeIf {
+            val target = runtimeUi.voiceTranscriptTarget
+            target == null || target == "$hostId|${sessionId ?: "pending"}"
+        },
         onVoiceStart = d.voice::start,
         onVoiceStop = d.voice::stop,
         onVoiceCancel = d.voice::cancel,
-        onVoiceTranscriptConsumed = { runtimeUi.voiceTranscript = null },
+        onVoiceTranscriptConsumed = {
+            runtimeUi.voiceTranscript = null
+            runtimeUi.voiceTranscriptTarget = null
+        },
         translateReasoning = if (d.translateReasoning) {
             { text -> repository.translation.cotTranslationTranslate(hostId, text, ui.selectedSessionId.orEmpty()) }
         } else null,

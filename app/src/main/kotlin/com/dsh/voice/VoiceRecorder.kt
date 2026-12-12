@@ -32,6 +32,18 @@ internal class VoiceRecorder {
     @Volatile
     var onLevel: ((Float) -> Unit)? = null
 
+    /** Сбой чтения аудиовхода (`AudioRecord.read() < 0` или исключение) (DSH-120). */
+    @Volatile
+    var onError: (() -> Unit)? = null
+
+    /** Ограничение на размер сырых PCM-байт (из `SpeechCatalog.maxAudioBytes - 44`) (DSH-136). */
+    @Volatile
+    var maxPcmBytes: Long = Long.MAX_VALUE
+
+    /** Достигнут лимит [maxPcmBytes]: пора остановить запись и отправить на распознавание (DSH-136). */
+    @Volatile
+    var onMaxBytesReached: (() -> Unit)? = null
+
     /**
      * Начать запись.
      * @returns удалось ли начать (нет микрофона или он занят — false).
@@ -72,18 +84,25 @@ internal class VoiceRecorder {
             while (running.get()) {
                 val read = runCatching { recorder.read(buffer, 0, buffer.size) }.getOrDefault(-1)
                 if (read < 0) {
-                    running.set(false)
+                    if (running.getAndSet(false)) {
+                        onError?.invoke()
+                    }
                     break
                 }
                 if (read > 0) {
                     val evenBytes = read and 1.inv()
                     if (evenBytes > 0) {
-                        output.write(buffer, 0, evenBytes)
+                        val limit = maxPcmBytes
+                        val remaining = (limit - output.size().toLong()).coerceAtLeast(0L)
+                        val toWrite = minOf(evenBytes.toLong(), remaining).toInt() and 1.inv()
+                        if (toWrite > 0) {
+                            output.write(buffer, 0, toWrite)
+                        }
                         // Уровень RMS: корень из среднего квадрата отсчётов PCM16, в диапазоне 0..1.
                         var sum = 0.0
                         var index = 0
-                        val samplePairs = evenBytes / 2
-                        while (index + 1 < evenBytes) {
+                        val samplePairs = toWrite / 2
+                        while (index + 1 < toWrite) {
                             val sample = ((buffer[index + 1].toInt() shl 8) or (buffer[index].toInt() and 0xFF)).toShort()
                             val value = sample / 32768.0
                             sum += value * value
@@ -91,6 +110,12 @@ internal class VoiceRecorder {
                         }
                         val rms = if (samplePairs > 0) kotlin.math.sqrt(sum / samplePairs) else 0.0
                         onLevel?.invoke((rms * 4).coerceIn(0.0, 1.0).toFloat())
+                        if (output.size().toLong() >= limit) {
+                            if (running.getAndSet(false)) {
+                                onMaxBytesReached?.invoke()
+                            }
+                            break
+                        }
                     }
                 }
             }
@@ -109,7 +134,7 @@ internal class VoiceRecorder {
         val thread: Thread?
         val output: ByteArrayOutputStream?
         synchronized(lock) {
-            if (!running.getAndSet(false)) return null
+            running.set(false)
             recorder = record
             record = null
             thread = worker
@@ -117,6 +142,8 @@ internal class VoiceRecorder {
             output = pcm
             pcm = null
         }
+        // Всегда освобождаем AudioRecord, даже если поток уже сбросил running при read < 0 (DSH-120).
+        if (recorder == null && thread == null && output == null) return null
         try {
             // Сначала stop(), чтобы разблокировать audio.read() до join(), затем освобождение в finally.
             if (recorder != null) {
@@ -139,13 +166,14 @@ internal class VoiceRecorder {
         val recorder: AudioRecord?
         val thread: Thread?
         synchronized(lock) {
-            if (!running.getAndSet(false)) return
+            running.set(false)
             recorder = record
             record = null
             thread = worker
             worker = null
             pcm = null
         }
+        if (recorder == null && thread == null) return
         try {
             if (recorder != null) {
                 runCatching { recorder.stop() }

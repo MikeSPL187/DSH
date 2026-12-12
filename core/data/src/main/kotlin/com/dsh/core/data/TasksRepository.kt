@@ -163,6 +163,10 @@ class TasksRepository internal constructor(
     suspend fun killJob(hostId: String, sessionId: String, jobId: String): String? =
         (client.killJob(hostId, sessionId, jobId) as? RemoteResult.Success)?.data
 
+    /** Остановить фоновый процесс (`job/kill`) с сохранением причины ошибки для UI (DSH-135). */
+    suspend fun killJobResult(hostId: String, sessionId: String, jobId: String): RemoteResult<String> =
+        client.killJob(hostId, sessionId, jobId)
+
     /** Stop only this session's jobs started by the cancelled turn, then observe their exit. */
     suspend fun cancelRunJobs(hostId: String, sessionId: String, since: Long): Boolean =
         try { kotlinx.coroutines.withTimeoutOrNull(10_000) {

@@ -2,6 +2,7 @@ package com.dsh
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -115,13 +116,20 @@ internal fun AgentWaitingNotificationsEffect(
     approvalIds: List<String>,
     questionIds: List<String>,
     notificationsEnabled: Boolean,
+    notifAskEnabled: Boolean = com.dsh.feature.settings.logic.DshUserPrefs.notifAsk,
 ) {
     val context = LocalContext.current
     val notified = remember { mutableSetOf<String>() }
-    LaunchedEffect(approvalIds, questionIds) {
+    val isForeground by UserActivity.isForegroundFlow.collectAsState()
+    LaunchedEffect(approvalIds, questionIds, isForeground, notificationsEnabled, notifAskEnabled) {
+        val activeIds = (approvalIds + questionIds).toSet()
+        notified.retainAll(activeIds)
+        // Проверяем DshUserPrefs.notifAsk (DSH-185) и не сжигаем eventId на переднем плане (DSH-189).
+        if (isForeground || !notificationsEnabled || !notifAskEnabled) return@LaunchedEffect
         val waiting = approvalIds.map { it to true } + questionIds.map { it to false }
         waiting.forEach { (eventId, isApproval) ->
-            if (notified.add(eventId) && !UserActivity.isForeground && notificationsEnabled) {
+            if (eventId !in notified) {
+                notified.add(eventId)
                 DshNotifications.notify(
                     context,
                     context.getString(if (isApproval) R.string.approval_request_title else R.string.question_request_title),

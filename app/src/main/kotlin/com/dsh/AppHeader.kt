@@ -22,6 +22,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -184,7 +185,11 @@ fun ModernTopAppBar(
             // Фоновые задачи сессии (job/list): число и точка «идёт».
             if (hostJobs.isNotEmpty()) {
                 val liveCount = hostJobs.count { it.status == "running" || it.status == "stopping" }
-                val label = if (liveCount > 0) stringResource(R.string.header_jobs_running, liveCount) else stringResource(R.string.header_jobs_idle, hostJobs.size)
+                val label = if (liveCount > 0) {
+                    pluralStringResource(R.plurals.header_jobs_running, liveCount, liveCount)
+                } else {
+                    pluralStringResource(R.plurals.header_jobs_idle, hostJobs.size, hostJobs.size)
+                }
                 Box(
                     Modifier.height(44.dp).clip(CircleShape).clickable { jobsPanelOpen = !jobsPanelOpen },
                     contentAlignment = Alignment.Center,

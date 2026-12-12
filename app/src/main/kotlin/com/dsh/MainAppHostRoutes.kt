@@ -128,9 +128,10 @@ internal fun buildWorkspaceOps(
     },
     hostIdOf = { path -> dshRepository.hostWorkspacesFlow.value.forFolder(path, activeWorkspace)?.id },
     onRenamed = { oldName, newName, oldPath, newPath ->
-        // Переносим каталог контрольных точек при переименовании проекта (DSH-020).
+        // Переносим каталог контрольных точек (DSH-020) и факты памяти проекта (DSH-083) при переименовании.
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             runCatching { ProjectCheckpoints.onProjectRenamed(File(oldPath), File(newPath), layout) }
+            runCatching { com.dsh.core.data.AgentMemory.onProjectRenamed(oldPath, newPath) }
         }
         runSuspendCatching { dshRepository.renameWorkspacePaths(ui.activeHostId, oldName, newName, oldPath, newPath) }
         runSuspendCatching { dshRepository.refreshSessions(ui.activeHostId) }
@@ -220,7 +221,16 @@ internal fun MainAppHostChatTopBar(
             hostJobs = if (codingMode) hostJobs else emptyList(),
             onKillJob = { job ->
                 val sid = job.owner?.takeIf { it.isNotBlank() } ?: ui.selectedSessionId.orEmpty()
-                scope.launch { dshRepository.tasks.killJob(ui.activeHostId, sid, job.id) }
+                scope.launch {
+                    val result = dshRepository.tasks.killJobResult(ui.activeHostId, sid, job.id)
+                    if (result is com.dsh.core.protocol.RemoteResult.Failure) {
+                        val msg = com.dsh.core.model.Tr.t(
+                            "Couldn't stop task: ${result.message}",
+                            "Не удалось остановить задачу: ${result.message}",
+                        )
+                        android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_LONG).show()
+                    }
+                }
             },
             onOpenJobOutput = { job -> runtimeUi.jobOutputTarget = job },
             inspectorEnabled = codingMode && sessionInspectorEnabled,
@@ -324,6 +334,7 @@ internal fun MainAppHostFilesContent(
         onAttach = { f -> attachToChat(f); ui.activePage = ActivePage.CHAT },
         onAsk = { f ->
             attachToChat(f)
+            runtimeUi.voiceTranscriptTarget = null
             runtimeUi.voiceTranscript = askTemplate.format(f.name)
             ui.activePage = ActivePage.CHAT
         },
@@ -351,6 +362,7 @@ internal fun MainAppHostFilesContent(
             )
         },
         onAskText = { text ->
+            runtimeUi.voiceTranscriptTarget = null
             runtimeUi.voiceTranscript = text
             ui.activePage = ActivePage.CHAT
         },

@@ -91,7 +91,8 @@ internal fun DshAutomationRoute(
             }
         }
         override fun openSession(sessionId: String) = onOpenSession(sessionId)
-        override fun cancelAgentTask(id: String) { hostTasks.firstOrNull { it.id == id }?.let(HostSchedules::cancel) }
+        override suspend fun cancelAgentTask(id: String): Boolean =
+            hostTasks.firstOrNull { it.id == id }?.let { HostSchedules.cancel(it) } ?: false
     }
     val tasks = hostTasks.filter { it.status.isBlank() || it.status == "pending" || it.status == "scheduled" || it.status == "active" }.map { s ->
         com.dsh.feature.settings.ui.AgentTask(s.id, s.title.ifBlank { s.prompt.take(60) }, scheduleText(context, s), s.sessionId.ifBlank { null })
@@ -149,17 +150,13 @@ object HostSchedules {
         refresh = { runSuspendCatching { repository.tasks.refreshScheduleCatalog(hostId) } }
         scope.launch { refresh?.invoke() }
         canceller = { schedule ->
-            scope.launch {
-                runSuspendCatching {
-                    repository.tasks.deleteSchedule(hostId, schedule.sessionId, schedule.id)
-                }
-            }
+            runSuspendCatching {
+                repository.tasks.deleteSchedule(hostId, schedule.sessionId, schedule.id)
+            }.getOrDefault(false)
         }
     }
 
-    private var canceller: ((ScheduleInfo) -> Unit)? = null
+    private var canceller: (suspend (ScheduleInfo) -> Boolean)? = null
 
-    fun cancel(schedule: ScheduleInfo) {
-        canceller?.invoke(schedule)
-    }
+    suspend fun cancel(schedule: ScheduleInfo): Boolean = canceller?.invoke(schedule) ?: false
 }

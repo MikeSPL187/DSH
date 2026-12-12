@@ -188,11 +188,11 @@ interface SettingsActions {
     suspend fun addCatalogProvider(id: String, key: String): Boolean = false
     suspend fun removeProvider(id: String): Boolean = false
     fun openProviderSite(id: String) {}
-    fun setMemoryOn(on: Boolean) {}
-    fun setMemoryAuto(on: Boolean) {}
-    fun saveMemory(id: Long?, text: String, target: MemoryTarget): Boolean = false
-    fun removeMemory(id: Long) {}
-    fun clearMemory() {}
+    suspend fun setMemoryOn(on: Boolean): Boolean = false
+    suspend fun setMemoryAuto(on: Boolean): Boolean = false
+    suspend fun saveMemory(id: Long?, text: String, target: MemoryTarget): Boolean = false
+    suspend fun removeMemory(id: Long): Boolean = false
+    suspend fun clearMemory(): Boolean = false
     fun manageKeysOnSite() {}
     suspend fun deleteKey(): Boolean = false
     fun setTheme(value: String) {}
@@ -234,13 +234,25 @@ interface SettingsActions {
     suspend fun mcpTrustProject(sha256: String): Boolean = false
     suspend fun mcpRevokeProject(): Boolean = false
     suspend fun saveSubagent(spec: com.dsh.feature.settings.logic.SubagentSpec): Boolean = false
-    suspend fun deleteSubagent(id: String, scope: com.dsh.feature.settings.logic.ConfigScope): Boolean = false
-    suspend fun saveHook(editIndex: Int?, rule: com.dsh.feature.settings.logic.HookRule): Boolean = false
-    suspend fun deleteHook(index: Int, scope: com.dsh.feature.settings.logic.ConfigScope): Boolean = false
+    suspend fun deleteSubagent(id: String, scope: com.dsh.feature.settings.logic.ConfigScope, fileName: String? = null): Boolean = false
+    suspend fun saveHook(
+        editIndex: Int?,
+        rule: com.dsh.feature.settings.logic.HookRule,
+        expectedFingerprint: String? = null,
+        expectedOccurrence: Int = 0,
+        expectedRevision: String? = null,
+    ): Boolean = false
+    suspend fun deleteHook(
+        index: Int,
+        scope: com.dsh.feature.settings.logic.ConfigScope,
+        expectedFingerprint: String? = null,
+        expectedOccurrence: Int = 0,
+        expectedRevision: String? = null,
+    ): Boolean = false
     suspend fun hooksTrustProject(sha256: String): Boolean = false
     suspend fun hooksRevokeProject(): Boolean = false
     suspend fun saveSkill(spec: com.dsh.feature.settings.logic.SkillSpec): Boolean = false
-    suspend fun deleteSkill(id: String, scope: com.dsh.feature.settings.logic.ConfigScope): Boolean = false
+    suspend fun deleteSkill(id: String, scope: com.dsh.feature.settings.logic.ConfigScope, fileName: String? = null): Boolean = false
     suspend fun lspSetEnabled(id: String, enabled: Boolean): Boolean = false
     suspend fun lspAdd(id: String, name: String, command: String, args: List<String>, extensionToLanguage: Map<String, String>): Boolean = false
     suspend fun lspRemove(id: String): Boolean = false

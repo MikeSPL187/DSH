@@ -138,10 +138,21 @@ object SkillsStore {
         return atomicWrite(target, content)
     }
 
-    fun delete(dshHome: File, projectDir: File?, id: String, scope: ConfigScope): Boolean {
+    fun delete(
+        dshHome: File,
+        projectDir: File?,
+        id: String,
+        scope: ConfigScope,
+        fileName: String? = null,
+    ): Boolean {
         val rawId = id.trim()
         val clean = rawId.lowercase()
-        if (!validId(clean)) return false
+        val explicitDir = fileName?.trim()?.takeIf { it.isNotEmpty() }
+        if (explicitDir != null) {
+            if (!validDirName(explicitDir)) return false
+        } else if (!validId(clean)) {
+            return false
+        }
         val (baseDir, relRoot) = scopeAnchor(dshHome, projectDir, scope) ?: return false
         if (!baseDir.isDirectory || WorkspacePathGuard.isSymlink(baseDir)) return false
         if (scope == ConfigScope.PROJECT) {
@@ -153,10 +164,14 @@ object SkillsStore {
 
         val existing = mutableListOf<SkillSpec>()
         readScope(baseDir, relRoot, scope, existing)
-        val targetDirName = existing.firstOrNull { it.fileName == rawId }?.fileName
-            ?: existing.firstOrNull { it.id.equals(clean, ignoreCase = true) }?.fileName
-            ?: existing.firstOrNull { it.fileName.equals(clean, ignoreCase = true) }?.fileName
-            ?: rawId
+        val targetDirName = if (explicitDir != null) {
+            existing.firstOrNull { it.fileName == explicitDir }?.fileName ?: return false
+        } else {
+            existing.firstOrNull { it.fileName == rawId }?.fileName
+                ?: existing.firstOrNull { it.id.equals(clean, ignoreCase = true) }?.fileName
+                ?: existing.firstOrNull { it.fileName.equals(clean, ignoreCase = true) }?.fileName
+                ?: return false
+        }
 
         val skillDir = WorkspacePathGuard.resolveInside(baseDir, "$relRoot/$targetDirName", allowRoot = false) ?: return false
         if (!skillDir.isDirectory || WorkspacePathGuard.isSymlink(skillDir)) return false
@@ -194,9 +209,34 @@ object SkillsStore {
         val extraFrontmatter = mutableListOf<String>()
 
         var capturingUnknown = false
+        var blockKey: String? = null
+        var blockHeader: YamlBlockHeader? = null
+        val blockLines = mutableListOf<String>()
+
+        fun flushBlock() {
+            val k = blockKey ?: return
+            val h = blockHeader ?: return
+            val decoded = decodeYamlBlockScalar(blockLines, h)
+            when (k) {
+                "name" -> if (decoded.isNotBlank()) name = decoded
+                "description" -> description = decoded
+                "whenToUse", "when_to_use" -> whenToUse = decoded
+            }
+            blockKey = null
+            blockHeader = null
+            blockLines.clear()
+        }
+
         for (line in fm.lines()) {
             val t = line.trim()
             val isIndented = line.isNotEmpty() && (line[0] == ' ' || line[0] == '\t')
+            if (blockKey != null) {
+                if (t.isEmpty() || isIndented) {
+                    blockLines += line
+                    continue
+                }
+                flushBlock()
+            }
             if (capturingUnknown) {
                 if (t.isEmpty() || isIndented || t.startsWith("- ")) {
                     extraFrontmatter += line
@@ -216,7 +256,14 @@ object SkillsStore {
                 capturingUnknown = true
                 continue
             }
-            val v = unquote(t.substring(c + 1).trim())
+            val rawVal = t.substring(c + 1).trim()
+            val header = if (k != "modelInvocable" && k != "model_invocable") parseYamlBlockHeader(rawVal) else null
+            if (header != null) {
+                blockKey = k
+                blockHeader = header
+                continue
+            }
+            val v = unquote(rawVal)
             when (k) {
                 "name" -> if (v.isNotBlank()) name = v
                 "description" -> description = v
@@ -224,6 +271,7 @@ object SkillsStore {
                 "modelInvocable", "model_invocable" -> modelInvocable = !v.equals("false", ignoreCase = true)
             }
         }
+        flushBlock()
         return SkillSpec(
             id = fallbackId,
             scope = scope,
@@ -241,10 +289,10 @@ object SkillsStore {
         append("---\n")
         append("name: ").append(yamlScalar(spec.name.ifBlank { spec.id })).append('\n')
         if (spec.description.isNotBlank()) {
-            append("description: ").append(yamlScalar(spec.description.trim())).append('\n')
+            appendYamlField(this, "description", spec.description.trim())
         }
         if (spec.whenToUse.isNotBlank()) {
-            append("whenToUse: ").append(yamlScalar(spec.whenToUse.trim())).append('\n')
+            appendYamlField(this, "whenToUse", spec.whenToUse.trim())
         }
         append("modelInvocable: ").append(spec.modelInvocable).append('\n')
         spec.extraFrontmatter.forEach { extraLine ->

@@ -17,8 +17,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.snapshots.SnapshotStateMap
+import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -114,9 +118,13 @@ internal fun ChatMessageList(
         messages.lastOrNull { it.role == MessageRole.ASSISTANT }?.messageId?.let(::hostMessageIdOf)
     }
 
-    LaunchedEffect(listState.firstVisibleItemIndex, messages.size) {
-        if (messages.isNotEmpty() && listState.firstVisibleItemIndex <= 0) {
-            onLoadOlder()
+    val currentMessageCount by rememberUpdatedState(messages.size)
+    val currentOnLoadOlder by rememberUpdatedState(onLoadOlder)
+    LaunchedEffect(listState) {
+        snapshotFlow {
+            currentMessageCount > 0 && listState.firstVisibleItemIndex <= 0
+        }.distinctUntilChanged().collect { nearTop ->
+            if (nearTop) currentOnLoadOlder()
         }
     }
 

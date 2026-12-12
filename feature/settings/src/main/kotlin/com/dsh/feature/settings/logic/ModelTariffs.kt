@@ -75,6 +75,13 @@ object ModelTariffs {
         return Estimate(rate.currency, minimum, maximum, rate.version)
     }
 
+    /** Только точные ID и явные датированные/ревизионные суффиксы (`-YYYY-MM-DD`, `-YYYYMMDD`, `-preview-MM-DD`, `-001`) (DSH-122). */
+    private val DATED_SUFFIX_REGEX = Regex("""^(?:-\d{4}-\d{2}-\d{2}|-\d{8}|-preview-\d{2}-\d{2}|-\d{3})$""")
+
+    private fun matchesModel(model: String, vararg exactBases: String): Boolean = exactBases.any { base ->
+        model == base || (model.startsWith(base) && DATED_SUFFIX_REGEX.matches(model.removePrefix(base)))
+    }
+
     private fun lookupRate(provider: String, model: String): Rate? = when (provider) {
         "deepseek-official" -> when (model) {
             "deepseek-flash", "deepseek-v4-flash", "deepseek-v4-flash-vision-exp" -> cnyDeepSeek("1", "4", "0.02")
@@ -85,51 +92,55 @@ object ModelTariffs {
         }
 
         "anthropic", "anthropic-official", "claude" -> when {
-            model.startsWith("claude-opus-4") -> usd("15", "75", "1.5", "18.75")
-            model.startsWith("claude-sonnet-4") || model.startsWith("claude-3-7-sonnet") || model.startsWith("claude-3-5-sonnet") ->
-                usd("3", "15", "0.3", "3.75")
-            model.startsWith("claude-haiku-4") || model.startsWith("claude-3-5-haiku") ->
+            matchesModel(model, "claude-opus-4", "claude-opus-4-0", "claude-opus-4-1", "claude-opus-4-5", "claude-opus-4-6") ->
+                usd("15", "75", "1.5", "18.75")
+            matchesModel(
+                model,
+                "claude-sonnet-4", "claude-sonnet-4-0", "claude-sonnet-4-5", "claude-sonnet-4-6",
+                "claude-3-7-sonnet", "claude-3-7-sonnet-latest", "claude-3-5-sonnet", "claude-3-5-sonnet-latest",
+            ) -> usd("3", "15", "0.3", "3.75")
+            matchesModel(model, "claude-haiku-4", "claude-haiku-4-5", "claude-3-5-haiku", "claude-3-5-haiku-latest") ->
                 usd("0.8", "4", "0.08", "1")
             else -> null
         }
 
         "openai", "openai-official" -> when {
-            model == "gpt-5" || model.startsWith("gpt-5-") && !model.contains("mini") && !model.contains("nano") ->
-                usd("1.25", "10", "0.125")
-            model.startsWith("gpt-5-mini") -> usd("0.25", "2", "0.025")
-            model == "gpt-4.1" || model.startsWith("gpt-4.1-20") -> usd("2", "8", "0.5")
-            model.startsWith("gpt-4.1-mini") -> usd("0.4", "1.6", "0.1")
-            model == "gpt-4o" || model.startsWith("gpt-4o-20") -> usd("2.5", "10", "1.25")
-            model.startsWith("gpt-4o-mini") -> usd("0.15", "0.6", "0.075")
-            model == "o3" || model.startsWith("o3-20") -> usd("2", "8", "0.5")
-            model.startsWith("o4-mini") -> usd("1.1", "4.4", "0.275")
+            matchesModel(model, "gpt-5") -> usd("1.25", "10", "0.125")
+            matchesModel(model, "gpt-5-mini") -> usd("0.25", "2", "0.025")
+            matchesModel(model, "gpt-4.1") -> usd("2", "8", "0.5")
+            matchesModel(model, "gpt-4.1-mini") -> usd("0.4", "1.6", "0.1")
+            matchesModel(model, "gpt-4o") -> usd("2.5", "10", "1.25")
+            matchesModel(model, "gpt-4o-mini") -> usd("0.15", "0.6", "0.075")
+            matchesModel(model, "o3") -> usd("2", "8", "0.5")
+            matchesModel(model, "o4-mini") -> usd("1.1", "4.4", "0.275")
             else -> null
         }
 
         "google", "google-official", "gemini" -> when {
-            model.startsWith("gemini-2.5-pro") -> usd("1.25", "10", "0.3125")
-            model.startsWith("gemini-2.5-flash") -> usd("0.3", "2.5", "0.075")
-            model.startsWith("gemini-2.0-flash") -> usd("0.1", "0.4", "0.025")
+            matchesModel(model, "gemini-2.5-pro", "gemini-2.5-pro-preview") -> usd("1.25", "10", "0.3125")
+            matchesModel(model, "gemini-2.5-flash", "gemini-2.5-flash-preview") -> usd("0.3", "2.5", "0.075")
+            matchesModel(model, "gemini-2.0-flash") -> usd("0.1", "0.4", "0.025")
             else -> null
         }
 
         "kimi", "moonshot", "moonshot-official" -> when {
-            model.startsWith("kimi-k2") -> usd("0.6", "2.5", "0.15")
-            model.startsWith("moonshot-v1") -> usd("0.8", "2.4", "0.2")
+            matchesModel(model, "kimi-k2", "kimi-k2-0711-preview", "kimi-k2-0905-preview", "kimi-k2-turbo-preview", "kimi-k2-thinking") ->
+                usd("0.6", "2.5", "0.15")
+            matchesModel(model, "moonshot-v1-8k", "moonshot-v1-32k", "moonshot-v1-128k") -> usd("0.8", "2.4", "0.2")
             else -> null
         }
 
         "qwen", "dashscope", "qwen-official" -> when {
-            model.startsWith("qwen3-coder") -> usd("1", "5", "0.2")
-            model.startsWith("qwen-max") -> usd("1.6", "6.4", "0.4")
-            model.startsWith("qwen-plus") -> usd("0.4", "1.2", "0.1")
-            model.startsWith("qwen-turbo") -> usd("0.05", "0.2", "0.01")
+            matchesModel(model, "qwen3-coder", "qwen3-coder-plus", "qwen3-coder-flash") -> usd("1", "5", "0.2")
+            matchesModel(model, "qwen-max", "qwen-max-latest") -> usd("1.6", "6.4", "0.4")
+            matchesModel(model, "qwen-plus", "qwen-plus-latest") -> usd("0.4", "1.2", "0.1")
+            matchesModel(model, "qwen-turbo", "qwen-turbo-latest") -> usd("0.05", "0.2", "0.01")
             else -> null
         }
 
         "minimax", "minimax-official" -> when {
-            model.startsWith("minimax-m2") || model.startsWith("minimax-m1") -> usd("0.4", "2.2", "0.1")
-            model.startsWith("minimax-text") -> usd("0.2", "1.1", "0.05")
+            matchesModel(model, "minimax-m2", "minimax-m2.5", "minimax-m1") -> usd("0.4", "2.2", "0.1")
+            matchesModel(model, "minimax-text-01") -> usd("0.2", "1.1", "0.05")
             else -> null
         }
 

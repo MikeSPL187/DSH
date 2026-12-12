@@ -34,12 +34,34 @@ class McpServers(private val layout: RuntimeLayout, private val registryFile: Fi
 
     private val json = Json { ignoreUnknownKeys = true; prettyPrint = true }
 
-    fun list(): List<Server> = runCatching {
+    private fun backupCorruptRegistry(raw: String) {
+        runCatching {
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(raw.toByteArray(Charsets.UTF_8))
+                .take(4)
+                .joinToString("") { "%02x".format(it) }
+            val corruptFile = File(registryFile.parentFile, "${registryFile.name}.corrupt-$digest")
+            if (!corruptFile.exists()) {
+                atomicWrite(corruptFile, raw)
+            }
+        }
+    }
+
+    /** Строгое чтение реестра: при повреждённом JSON сохраняет `.corrupt`-копию и бросает ошибку (DSH-085). */
+    private fun readRegistryStrict(): List<Server> {
+        if (!registryFile.isFile) return emptyList()
         val raw = registryFile.readText()
-        val servers = json.decodeFromString<List<Server>>(raw)
-        if ("\"tokenTail\"" in raw) atomicWrite(registryFile, json.encodeToString(servers))
-        servers
-    }.getOrDefault(emptyList())
+        val servers = try {
+            json.decodeFromString<List<Server>>(raw)
+        } catch (t: Exception) {
+            backupCorruptRegistry(raw)
+            throw IllegalStateException("Corrupted MCP registry: ${registryFile.name}", t)
+        }
+        if ("\"tokenTail\"" in raw) runCatching { atomicWrite(registryFile, json.encodeToString(servers)) }
+        return servers
+    }
+
+    fun list(): List<Server> = runCatching { readRegistryStrict() }.getOrDefault(emptyList())
 
     fun fingerprint(): String = java.security.MessageDigest.getInstance("SHA-256")
         .digest(json.encodeToString(list()).toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
@@ -78,21 +100,28 @@ class McpServers(private val layout: RuntimeLayout, private val registryFile: Fi
             }
             else -> error("bad kind")
         }
-        val others = list().filter { it.name != server.name }
+        val others = readRegistryStrict().filter { it.name != server.name }
         // Ссылка на токен не различает регистр и «-»/«_»: «a-b» и «A_B» делили бы один токен.
         require(others.none { it.tokenRef == server.tokenRef }) { "name taken" }
         val next = others + server
         save(next)
     }
 
-    fun remove(name: String) = save(list().filter { it.name != name })
+    fun remove(name: String) = save(readRegistryStrict().filter { it.name != name })
 
     private fun save(servers: List<Server>) {
-        registryFile.parentFile?.mkdirs()
-        atomicWrite(registryFile, json.encodeToString(servers))
+        // Проверяем наличие патч-слоя и применяем патч ДО фиксации реестра; при ошибке откатываем патч (DSH-084).
         val patch = webAppPatchFile(layout)
         if (!patch.isFile) error("dsh-web-app patch layer is missing")
+        val prevPatch = patch.readText()
         WebAppPatchStore.replaceKind(patch, WebAppPatchStore.KIND_MCP, servers.map { it.name to renderBody(it) })
+        try {
+            registryFile.parentFile?.mkdirs()
+            atomicWrite(registryFile, json.encodeToString(servers))
+        } catch (t: Throwable) {
+            runCatching { atomicWrite(patch, prevPatch) }
+            throw t
+        }
     }
 
     companion object {

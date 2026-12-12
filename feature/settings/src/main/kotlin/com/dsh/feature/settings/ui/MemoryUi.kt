@@ -18,8 +18,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -102,19 +104,31 @@ internal fun MemoryPage(ui: MemoryUi, a: SettingsActions, toast: ToastState, onO
     val autoOn = stringResource(R.string.st_mem_auto_toggled_on)
     val autoOff = stringResource(R.string.st_mem_auto_toggled_off)
     val cleared = stringResource(R.string.st_mem_cleared)
+    val saveFailed = stringResource(R.string.st_inst_failed)
+    val scope = rememberCoroutineScope()
     val arm = rememberArm()
     var query by rememberSaveable { mutableStateOf("") }
     FsView {
         Gl {
             row {
                 StToggle(
-                    stringResource(R.string.st_mem_on), ui.on, { on -> a.setMemoryOn(on); toast.show(if (on) onMsg else offMsg) },
+                    stringResource(R.string.st_mem_on), ui.on, { on ->
+                        scope.launch {
+                            val ok = a.setMemoryOn(on)
+                            toast.show(if (!ok) saveFailed else if (on) onMsg else offMsg)
+                        }
+                    },
                     icon = DshGlyphs.Mem, tile = Si.c3, sub = stringResource(if (ui.on) R.string.st_mem_on_sub else R.string.st_mem_off_sub),
                 )
             }
             if (ui.on) row {
                 StToggle(
-                    stringResource(R.string.st_mem_auto), ui.auto, { on -> a.setMemoryAuto(on); toast.show(if (on) autoOn else autoOff) },
+                    stringResource(R.string.st_mem_auto), ui.auto, { on ->
+                        scope.launch {
+                            val ok = a.setMemoryAuto(on)
+                            toast.show(if (!ok) saveFailed else if (on) autoOn else autoOff)
+                        }
+                    },
                     icon = DshGlyphs.get("bolt"), tile = Si.c4, sub = stringResource(if (ui.auto) R.string.st_mem_auto_on_sub else R.string.st_mem_auto_off_sub),
                 )
             }
@@ -143,7 +157,13 @@ internal fun MemoryPage(ui: MemoryUi, a: SettingsActions, toast: ToastState, onO
                     StRow(
                         if (arm.armed) pluralStringResource(R.plurals.st_mem_clear_arm, ui.rows.size, ui.rows.size) else stringResource(R.string.st_mem_clear),
                         icon = DshGlyphs.Trash, tile = Si.c5, titleColor = c.danger,
-                        onClick = { arm.tap { a.clearMemory(); toast.show(cleared) } },
+                        onClick = {
+                            arm.tap {
+                                scope.launch {
+                                    toast.show(if (a.clearMemory()) cleared else saveFailed)
+                                }
+                            }
+                        },
                     )
                 }
             }
@@ -210,6 +230,8 @@ internal fun ColumnScope.MemorySheet(ui: MemoryUi, row: MemoryRow?, forProject: 
     val saved = stringResource(R.string.st_mem_saved)
     val edited = stringResource(R.string.st_mem_edited)
     val deleted = stringResource(R.string.st_mem_deleted)
+    val saveFailed = stringResource(R.string.st_inst_failed)
+    val scope = rememberCoroutineScope()
     // Второй вариант — текущий проект или чужой проект факта (его можно только вернуть в «Все проекты» и обратно).
     val projectLabel = when {
         row?.project != null && !row.here -> row.project
@@ -221,14 +243,32 @@ internal fun ColumnScope.MemorySheet(ui: MemoryUi, row: MemoryRow?, forProject: 
     val foreign = row?.project != null && !row.here
     MemoryFactSheet(
         initial = row?.text.orEmpty(), isNew = row == null,
-        issue = { text, scope -> memoryIssue(ui, text, row?.id, here = scope == 1 && !foreign) },
-        onSave = { text, scope ->
+        issue = { text, scopeIdx -> memoryIssue(ui, text, row?.id, here = scopeIdx == 1 && !foreign) },
+        onSave = { text, scopeIdx ->
             // 0 — все проекты; 1 — текущий проект, а у факта чужого проекта — тот же проект.
-            val target = when { scope == 0 -> MemoryTarget.ALL; foreign -> MemoryTarget.KEEP; else -> MemoryTarget.HERE }
-            if (a.saveMemory(row?.id, text, target)) { close(); toast.show(if (row == null) saved else edited) }
+            val target = when { scopeIdx == 0 -> MemoryTarget.ALL; foreign -> MemoryTarget.KEEP; else -> MemoryTarget.HERE }
+            scope.launch {
+                if (a.saveMemory(row?.id, text, target)) {
+                    close()
+                    toast.show(if (row == null) saved else edited)
+                } else {
+                    toast.show(saveFailed)
+                }
+            }
         },
         onCancel = close,
-        onDelete = row?.let { r -> { a.removeMemory(r.id); close(); toast.show(deleted) } },
+        onDelete = row?.let { r ->
+            {
+                scope.launch {
+                    if (a.removeMemory(r.id)) {
+                        close()
+                        toast.show(deleted)
+                    } else {
+                        toast.show(saveFailed)
+                    }
+                }
+            }
+        },
         scopes = scopes, initialScope = initialScope,
     )
 }

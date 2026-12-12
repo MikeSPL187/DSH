@@ -20,6 +20,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -49,6 +52,17 @@ fun JobsPanel(
     onOpenOutput: (HostJobInfo) -> Unit,
 ) {
     val c = Dsh.colors
+    var pendingKillIds by remember { mutableStateOf(emptySet<String>()) }
+    LaunchedEffect(jobs) {
+        val activeIds = jobs.filter { it.status == "running" || it.status == "stopping" }.mapTo(HashSet()) { it.id }
+        pendingKillIds = pendingKillIds.intersect(activeIds)
+    }
+    LaunchedEffect(pendingKillIds) {
+        if (pendingKillIds.isNotEmpty()) {
+            kotlinx.coroutines.delay(4_000)
+            pendingKillIds = emptySet()
+        }
+    }
     DshSheetTitle(stringResource(R.string.jobs_title))
     if (jobs.isEmpty()) {
         Text(stringResource(R.string.jobs_empty), style = ckBody(14.5.sp, 21.sp), color = c.t3, modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp))
@@ -84,10 +98,22 @@ fun JobsPanel(
                     }
                     if (sub.isNotBlank()) Text(sub, style = ckBody(12.5.sp, 17.sp), color = c.t3, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
+                val stopping = job.status == "stopping" || job.id in pendingKillIds
                 if (running) Box(
-                    Modifier.heightIn(min = 40.dp).clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button) { onKill(job) }.padding(horizontal = 10.dp),
+                    Modifier.heightIn(min = 40.dp).clip(RoundedCornerShape(12.dp))
+                        .clickable(enabled = !stopping, role = Role.Button) {
+                            pendingKillIds = pendingKillIds + job.id
+                            onKill(job)
+                        }
+                        .padding(horizontal = 10.dp),
                     contentAlignment = Alignment.Center,
-                ) { Text(stringResource(R.string.jobs_kill), style = ckBody(13.5.sp, 18.sp, FontWeight.Medium), color = c.danger) }
+                ) {
+                    Text(
+                        stringResource(R.string.jobs_kill),
+                        style = ckBody(13.5.sp, 18.sp, FontWeight.Medium),
+                        color = if (stopping) c.t3 else c.danger,
+                    )
+                }
             }
         }
     }

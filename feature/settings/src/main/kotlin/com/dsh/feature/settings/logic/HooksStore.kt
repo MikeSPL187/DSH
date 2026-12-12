@@ -40,6 +40,12 @@ data class HookRule(
     val timeoutSeconds: Int? = null,
 )
 
+/** Снимок правил хуков области вместе с SHA-256 ревизией файла `hooks.json` (DSH-078). */
+data class HookScopeSnapshot(
+    val rules: List<HookRule>,
+    val revision: String,
+)
+
 /**
  * Хранилище Lifecycle Hooks для `<project>/.dsh/hooks.json` и `$DSH_HOME/hooks.json`.
  *
@@ -49,7 +55,25 @@ data class HookRule(
  */
 object HooksStore {
     const val MAX_FILE_BYTES = 256 * 1024
+    const val EMPTY_REVISION = "EMPTY"
     private val json = Json { ignoreUnknownKeys = true; prettyPrint = true }
+
+    /** Стабильный отпечаток правила хука для безопасного редактирования/удаления (DSH-078). */
+    fun ruleFingerprint(rule: HookRule): String {
+        val canonical = buildString {
+            append(rule.event.wireName).append('\u0000')
+            append(rule.scope.name).append('\u0000')
+            append(rule.matcher.trim()).append('\u0000')
+            append(rule.command.trim()).append('\u0000')
+            append(rule.timeoutSeconds ?: -1)
+        }
+        return sha256Hex(canonical)
+    }
+
+    private fun sha256Hex(text: String): String =
+        java.security.MessageDigest.getInstance("SHA-256")
+            .digest(text.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
 
     fun hooksFile(dshHome: File, projectDir: File?, scope: ConfigScope): File? = when (scope) {
         ConfigScope.GLOBAL -> File(dshHome, "hooks.json")
@@ -65,17 +89,26 @@ object HooksStore {
         return out
     }
 
-    fun readScope(dshHome: File, projectDir: File?, scope: ConfigScope): List<HookRule> {
-        val (baseDir, relPath) = scopeAnchor(dshHome, projectDir, scope) ?: return emptyList()
-        if (!baseDir.isDirectory || WorkspacePathGuard.isSymlink(baseDir)) return emptyList()
+    fun readScope(dshHome: File, projectDir: File?, scope: ConfigScope): List<HookRule> =
+        readScopeSnapshot(dshHome, projectDir, scope).rules
+
+    /** Прочитать правила области вместе со стабильной SHA-256 ревизией исходного `hooks.json` (DSH-078). */
+    fun readScopeSnapshot(dshHome: File, projectDir: File?, scope: ConfigScope): HookScopeSnapshot {
+        val (baseDir, relPath) = scopeAnchor(dshHome, projectDir, scope) ?: return HookScopeSnapshot(emptyList(), EMPTY_REVISION)
+        if (!baseDir.isDirectory || WorkspacePathGuard.isSymlink(baseDir)) return HookScopeSnapshot(emptyList(), EMPTY_REVISION)
         if (scope == ConfigScope.PROJECT) {
-            val dotDsh = WorkspacePathGuard.resolveInside(baseDir, ".dsh", allowRoot = false) ?: return emptyList()
-            if (!dotDsh.isDirectory || WorkspacePathGuard.isSymlink(dotDsh)) return emptyList()
+            val dotDsh = WorkspacePathGuard.resolveInside(baseDir, ".dsh", allowRoot = false)
+                ?: return HookScopeSnapshot(emptyList(), EMPTY_REVISION)
+            if (!dotDsh.isDirectory || WorkspacePathGuard.isSymlink(dotDsh)) return HookScopeSnapshot(emptyList(), EMPTY_REVISION)
         }
-        val safe = WorkspacePathGuard.resolveInside(baseDir, relPath, allowRoot = false) ?: return emptyList()
-        if (!safe.isFile || WorkspacePathGuard.isSymlink(safe) || safe.length() > MAX_FILE_BYTES) return emptyList()
-        val raw = runCatching { safe.readText(Charsets.UTF_8) }.getOrNull() ?: return emptyList()
-        return parseJson(raw, scope)
+        val safe = WorkspacePathGuard.resolveInside(baseDir, relPath, allowRoot = false)
+            ?: return HookScopeSnapshot(emptyList(), EMPTY_REVISION)
+        if (!safe.isFile || WorkspacePathGuard.isSymlink(safe) || safe.length() > MAX_FILE_BYTES) {
+            return HookScopeSnapshot(emptyList(), EMPTY_REVISION)
+        }
+        val raw = runCatching { safe.readText(Charsets.UTF_8) }.getOrNull()
+            ?: return HookScopeSnapshot(emptyList(), EMPTY_REVISION)
+        return HookScopeSnapshot(parseJson(raw, scope), sha256Hex(raw))
     }
 
     fun saveScope(dshHome: File, projectDir: File?, scope: ConfigScope, rules: List<HookRule>): Boolean {

@@ -123,7 +123,8 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
         if (ApiKeyVault.lost(DEEPSEEK_VAULT_REF)) toast.show(context.getString(R.string.key_lost_reenter))
         balance = result?.second
     }
-    LaunchedEffect(Unit) {
+    val usageDayTick = rememberDayBoundaryTick()
+    LaunchedEffect(usageDayTick) {
         com.dsh.feature.settings.logic.UsageLedger.changes.collect {
             usage = withContext(Dispatchers.IO) { com.dsh.feature.settings.logic.UsageLedger.peek(context) }
         }
@@ -238,10 +239,18 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
         status?.pid,
     ) {
         value = withContext(Dispatchers.IO) {
-            val globalRules = com.dsh.feature.settings.logic.HooksStore.readScope(d.layout.dshHomeDir, d.activeProjectDir, com.dsh.feature.settings.logic.ConfigScope.GLOBAL)
-            val projRules = com.dsh.feature.settings.logic.HooksStore.readScope(d.layout.dshHomeDir, d.activeProjectDir, com.dsh.feature.settings.logic.ConfigScope.PROJECT)
-            val rows = projRules.mapIndexed { idx, r -> com.dsh.feature.settings.ui.HookRow(idx, r.event, r.scope, r.matcher, r.command, r.timeoutSeconds) } +
-                globalRules.mapIndexed { idx, r -> com.dsh.feature.settings.ui.HookRow(idx, r.event, r.scope, r.matcher, r.command, r.timeoutSeconds) }
+            val globalSnap = com.dsh.feature.settings.logic.HooksStore.readScopeSnapshot(d.layout.dshHomeDir, d.activeProjectDir, com.dsh.feature.settings.logic.ConfigScope.GLOBAL)
+            val projSnap = com.dsh.feature.settings.logic.HooksStore.readScopeSnapshot(d.layout.dshHomeDir, d.activeProjectDir, com.dsh.feature.settings.logic.ConfigScope.PROJECT)
+            fun toRows(snap: com.dsh.feature.settings.logic.HookScopeSnapshot): List<com.dsh.feature.settings.ui.HookRow> {
+                val counts = HashMap<String, Int>()
+                return snap.rules.mapIndexed { idx, r ->
+                    val fp = com.dsh.feature.settings.logic.HooksStore.ruleFingerprint(r)
+                    val occ = counts[fp] ?: 0
+                    counts[fp] = occ + 1
+                    com.dsh.feature.settings.ui.HookRow(idx, r.event, r.scope, r.matcher, r.command, r.timeoutSeconds, fp, occ, snap.revision)
+                }
+            }
+            val rows = toRows(projSnap) + toRows(globalSnap)
             val projTrust = hooksProjectTrust.inspectProject(d.activeProjectDir)
                 ?.takeIf { it.commandCount > 0 }
                 ?.let {
@@ -264,7 +273,10 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
     val skillsUi by androidx.compose.runtime.produceState(com.dsh.feature.settings.ui.SkillsUi(projectName = d.activeProjectDir.name), skillsTick, d.activeProjectDir) {
         value = withContext(Dispatchers.IO) {
             val rows = com.dsh.feature.settings.logic.SkillsStore.list(d.layout.dshHomeDir, d.activeProjectDir).map {
-                com.dsh.feature.settings.ui.SkillRow(it.id, it.scope, it.name, it.description, it.whenToUse, it.modelInvocable, it.body)
+                com.dsh.feature.settings.ui.SkillRow(
+                    it.id, it.scope, it.name, it.description, it.whenToUse, it.modelInvocable, it.body,
+                    fileName = it.fileName, extraFrontmatter = it.extraFrontmatter,
+                )
             }
             com.dsh.feature.settings.ui.SkillsUi(projectName = d.activeProjectDir.name, items = rows)
         }
@@ -488,6 +500,7 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
                     com.dsh.feature.settings.logic.InstructionScope.LOCAL -> context.getString(com.dsh.feature.settings.R.string.st_inst_local_path, f.file.name)
                 },
                 f.bytes,
+                f.memoryBytes,
             )
         },
         theme = HostTheme.preference,

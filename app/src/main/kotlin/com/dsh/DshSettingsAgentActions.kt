@@ -231,20 +231,20 @@ internal class SettingsAgentActions(
         return true
     }
 
-    fun setMemoryOn(on: Boolean) { AgentMemory.setOn(on) }
-    fun setMemoryAuto(on: Boolean) { AgentMemory.setAuto(on) }
+    suspend fun setMemoryOn(on: Boolean): Boolean = withContext(Dispatchers.IO) { AgentMemory.setOn(on) }
+    suspend fun setMemoryAuto(on: Boolean): Boolean = withContext(Dispatchers.IO) { AgentMemory.setAuto(on) }
 
-    fun saveMemory(id: Long?, text: String, target: MemoryTarget): Boolean {
+    suspend fun saveMemory(id: Long?, text: String, target: MemoryTarget): Boolean = withContext(Dispatchers.IO) {
         val project = when (target) {
             MemoryTarget.ALL -> null
             MemoryTarget.HERE -> currentMemProject()
             MemoryTarget.KEEP -> currentMemory().facts.firstOrNull { it.id == id }?.project
         }
-        return (if (id == null) AgentMemory.add(text, fromChat = false, project = project) else AgentMemory.edit(id, text, project)) == null
+        (if (id == null) AgentMemory.add(text, fromChat = false, project = project) else AgentMemory.edit(id, text, project)) == null
     }
 
-    fun removeMemory(id: Long) { AgentMemory.remove(id) }
-    fun clearMemory() { AgentMemory.clear() }
+    suspend fun removeMemory(id: Long): Boolean = withContext(Dispatchers.IO) { AgentMemory.remove(id) }
+    suspend fun clearMemory(): Boolean = withContext(Dispatchers.IO) { AgentMemory.clear() }
 
     fun setAutoApprove(auto: Boolean) {
         val options = HostPermissionPreset.options.map { it.value }
@@ -316,9 +316,9 @@ internal class SettingsAgentActions(
         return ok
     }
 
-    suspend fun deleteSubagent(id: String, scope: ConfigScope): Boolean {
+    suspend fun deleteSubagent(id: String, scope: ConfigScope, fileName: String? = null): Boolean {
         val ok = withContext(Dispatchers.IO) {
-            SubagentsStore.delete(d.layout.dshHomeDir, d.activeProjectDir, id, scope)
+            SubagentsStore.delete(d.layout.dshHomeDir, d.activeProjectDir, id, scope, fileName)
         }
         if (ok) {
             runSuspendCatching {
@@ -329,13 +329,44 @@ internal class SettingsAgentActions(
         return ok
     }
 
-    suspend fun saveHook(editIndex: Int?, rule: HookRule): Boolean {
+    private fun resolveHookIndex(
+        existing: List<HookRule>,
+        fallbackIndex: Int?,
+        expectedFingerprint: String?,
+        expectedOccurrence: Int,
+    ): Int? {
+        if (expectedFingerprint.isNullOrBlank()) {
+            return fallbackIndex?.takeIf { it in existing.indices }
+        }
+        var seen = 0
+        for (i in existing.indices) {
+            if (HooksStore.ruleFingerprint(existing[i]) == expectedFingerprint) {
+                if (seen == expectedOccurrence) return i
+                seen++
+            }
+        }
+        return null
+    }
+
+    suspend fun saveHook(
+        editIndex: Int?,
+        rule: HookRule,
+        expectedFingerprint: String? = null,
+        expectedOccurrence: Int = 0,
+        expectedRevision: String? = null,
+    ): Boolean {
         val ok = withContext(Dispatchers.IO) {
             val priorTrust = if (rule.scope == ConfigScope.PROJECT) hooksProjectTrust.inspectProject(d.activeProjectDir) else null
             val wasCleanOrTrusted = priorTrust == null || priorTrust.trusted
-            val existing = HooksStore.readScope(d.layout.dshHomeDir, d.activeProjectDir, rule.scope).toMutableList()
-            if (editIndex != null && editIndex in existing.indices) {
-                existing[editIndex] = rule
+            val snapshot = HooksStore.readScopeSnapshot(d.layout.dshHomeDir, d.activeProjectDir, rule.scope)
+            if (!expectedRevision.isNullOrBlank() && snapshot.revision != expectedRevision) {
+                return@withContext false
+            }
+            val existing = snapshot.rules.toMutableList()
+            if (editIndex != null || !expectedFingerprint.isNullOrBlank()) {
+                val targetIdx = resolveHookIndex(existing, editIndex, expectedFingerprint, expectedOccurrence)
+                    ?: return@withContext false
+                existing[targetIdx] = rule
             } else {
                 existing += rule
             }
@@ -354,13 +385,24 @@ internal class SettingsAgentActions(
         return ok
     }
 
-    suspend fun deleteHook(index: Int, scope: ConfigScope): Boolean {
+    suspend fun deleteHook(
+        index: Int,
+        scope: ConfigScope,
+        expectedFingerprint: String? = null,
+        expectedOccurrence: Int = 0,
+        expectedRevision: String? = null,
+    ): Boolean {
         val ok = withContext(Dispatchers.IO) {
             val priorTrust = if (scope == ConfigScope.PROJECT) hooksProjectTrust.inspectProject(d.activeProjectDir) else null
             val wasCleanOrTrusted = priorTrust == null || priorTrust.trusted
-            val existing = HooksStore.readScope(d.layout.dshHomeDir, d.activeProjectDir, scope).toMutableList()
-            if (index !in existing.indices) return@withContext false
-            existing.removeAt(index)
+            val snapshot = HooksStore.readScopeSnapshot(d.layout.dshHomeDir, d.activeProjectDir, scope)
+            if (!expectedRevision.isNullOrBlank() && snapshot.revision != expectedRevision) {
+                return@withContext false
+            }
+            val existing = snapshot.rules.toMutableList()
+            val targetIdx = resolveHookIndex(existing, index, expectedFingerprint, expectedOccurrence)
+                ?: return@withContext false
+            existing.removeAt(targetIdx)
             val saved = HooksStore.saveScope(d.layout.dshHomeDir, d.activeProjectDir, scope, existing)
             if (saved) {
                 if (scope == ConfigScope.PROJECT && wasCleanOrTrusted) {
@@ -412,9 +454,9 @@ internal class SettingsAgentActions(
         return ok
     }
 
-    suspend fun deleteSkill(id: String, scope: ConfigScope): Boolean {
+    suspend fun deleteSkill(id: String, scope: ConfigScope, fileName: String? = null): Boolean {
         val ok = withContext(Dispatchers.IO) {
-            SkillsStore.delete(d.layout.dshHomeDir, d.activeProjectDir, id, scope)
+            SkillsStore.delete(d.layout.dshHomeDir, d.activeProjectDir, id, scope, fileName)
         }
         if (ok) {
             d.ui.selectedSessionId?.let { sid ->

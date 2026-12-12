@@ -18,9 +18,13 @@ internal object UserActivity {
         _lastInteraction.value = now
     }
 
-    /** Видна ли сейчас Activity (между onResume и onPause). */
-    @Volatile
-    var isForeground: Boolean = false
+    /** Видна ли сейчас Activity (между onResume и onPause), реактивно для уведомлений (DSH-189). */
+    private val _isForeground = MutableStateFlow(false)
+    val isForegroundFlow: StateFlow<Boolean> = _isForeground
+
+    var isForeground: Boolean
+        get() = _isForeground.value
+        set(value) { _isForeground.value = value }
 
     /** Owned by the application, so Activity recreation cannot forget how to wake the Host. */
     var stoppedForIdle by androidx.compose.runtime.mutableStateOf(false)

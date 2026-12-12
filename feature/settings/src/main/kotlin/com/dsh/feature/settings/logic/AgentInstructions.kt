@@ -6,8 +6,13 @@ import java.io.File
 /** Где лежит файл инструкций: общий для всех проектов, проектный или личный (вне git). */
 enum class InstructionScope { GLOBAL, PROJECT, LOCAL }
 
-/** Файл инструкций на диске: что редактировать для [scope] и сколько он сейчас весит (null — файла нет). */
-data class InstructionFile(val scope: InstructionScope, val file: File, val bytes: Long?)
+/** Файл инструкций на диске: что редактировать для [scope], сколько он сейчас весит (null — файла нет) и размер скрытого блока памяти. */
+data class InstructionFile(
+    val scope: InstructionScope,
+    val file: File,
+    val bytes: Long?,
+    val memoryBytes: Long = 0L,
+)
 
 /**
  * Файлы, которые читает `dsh-agent-instructions`: `$DSH_HOME/AGENTS.md`, затем в проекте `AGENTS.md`/`CLAUDE.md`
@@ -36,7 +41,12 @@ object AgentInstructions {
         val file = names.map { File(dir, it) }.firstOrNull { WorkspacePathGuard.isSafeTarget(it, dir) && it.isFile }
             ?: File(dir, names.first())
         val bytes = file.takeIf { WorkspacePathGuard.isSafeTarget(it, dir) && it.isFile }?.length()
-        InstructionFile(scope, file, bytes)
+        val memoryBytes = if (bytes != null && bytes <= MAX_SOURCE) {
+            existingMemoryBlock(file).let { if (it.isEmpty()) 0L else it.toByteArray(Charsets.UTF_8).size.toLong() + 3L }
+        } else {
+            0L
+        }
+        InstructionFile(scope, file, bytes, memoryBytes)
     }
 
     /** Сумма весов существующих файлов — для «12 КБ из 64 КБ». */
@@ -67,10 +77,13 @@ object AgentInstructions {
         val memory = existingMemoryBlock(file)
         @Suppress("NAME_SHADOWING")
         val text = if (memory.isEmpty()) text else com.dsh.core.data.AgentMemory.merge(text, memory).orEmpty()
+        val utf8Bytes = text.toByteArray(Charsets.UTF_8)
+        // Не сохранять файл больше MAX_SOURCE, иначе read() затем откажется его открыть (DSH-081).
+        if (utf8Bytes.size.toLong() > MAX_SOURCE) return@runCatching false
         val tmp = File(file.parentFile, ".${file.name}.dsh-tmp-${System.nanoTime()}")
         try {
             java.io.FileOutputStream(tmp).use { out ->
-                out.write(text.toByteArray(Charsets.UTF_8))
+                out.write(utf8Bytes)
                 out.fd.sync()
             }
             if (!tmp.renameTo(file)) error("cannot replace ${file.name}")

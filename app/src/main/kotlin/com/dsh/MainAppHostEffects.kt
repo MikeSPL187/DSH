@@ -217,28 +217,50 @@ internal fun MainAppHostPreGateEffects(
         }
     }
 
-    // Уведомление о завершении хода (строго для той же пары hostId, sessionId).
+    // Уведомление о завершении хода любой фоновой сессии по TurnCompleted/RunStatus строго при !UserActivity.isForeground (DSH-186, DSH-187, DSH-188).
     val activeSessionKey = ui.selectedSessionId?.let { com.dsh.core.model.SessionKey(ui.activeHostId, it) }
     val sessionRunningNow = ui.selectedSessionId != null && ui.selectedSessionId in runningSessionIds
-    val latestMessages by rememberUpdatedState(messages)
+    val latestSessions by rememberUpdatedState(sessions)
+    val latestSettings by rememberUpdatedState(ui.currentAppSettings)
     LaunchedEffect(activeSessionKey, sessionRunningNow) {
-        val sameSession = activeSessionKey != null && runtimeUi.wasSessionRunningKey == activeSessionKey
-        if (sameSession && runtimeUi.wasSessionRunning && !sessionRunningNow) {
-            val settings = ui.currentAppSettings
-            val title = sessions.find { it.sessionId == activeSessionKey.sessionId }?.title ?: context.getString(R.string.notify_session)
-            val failed = latestMessages.lastOrNull()?.let {
-                it.role == MessageRole.ASSISTANT && it.visibleText().trimStart().startsWith("⚠️")
-            } == true
-            if (settings.notificationsEnabled) {
-                if (failed && settings.notifyOnError) {
-                    DshNotifications.notify(context, context.getString(R.string.notify_error_title), context.getString(R.string.notify_error_body, title))
-                } else if (!failed && settings.notifyOnTurnComplete) {
-                    DshNotifications.notify(context, context.getString(R.string.notify_done_title), context.getString(R.string.notify_done_body, title))
-                }
-            }
-        }
         runtimeUi.wasSessionRunningKey = activeSessionKey
         runtimeUi.wasSessionRunning = sessionRunningNow
+    }
+    LaunchedEffect(dshRepository) {
+        val lastNotifiedSeq = HashMap<com.dsh.core.model.SessionKey, Long>()
+        dshRepository.sessionEvents.collect { (eventHostId, event) ->
+            if (event !is com.dsh.core.protocol.RemoteEvent.TurnCompleted) return@collect
+            if (AutomationRunner.ownsSession(eventHostId, event.sessionId)) return@collect
+            val key = com.dsh.core.model.SessionKey(eventHostId, event.sessionId)
+            val seq = event.state.seq
+            if (seq > 0L && lastNotifiedSeq[key] == seq) return@collect
+            if (seq > 0L) lastNotifiedSeq[key] = seq
+            val settings = latestSettings
+            if (!settings.notificationsEnabled || UserActivity.isForeground) return@collect
+            val title = latestSessions.find { it.sessionId == event.sessionId }?.title
+                ?: context.getString(R.string.notify_session)
+            when (event.state.status) {
+                com.dsh.core.model.RunStatus.FAILED -> if (settings.notifyOnError) {
+                    DshNotifications.notify(
+                        context,
+                        context.getString(R.string.notify_error_title),
+                        context.getString(R.string.notify_error_body, title),
+                    )
+                }
+                com.dsh.core.model.RunStatus.SUCCEEDED -> if (settings.notifyOnTurnComplete) {
+                    DshNotifications.notify(
+                        context,
+                        context.getString(R.string.notify_done_title),
+                        context.getString(R.string.notify_done_body, title),
+                    )
+                }
+                com.dsh.core.model.RunStatus.CANCELLED,
+                com.dsh.core.model.RunStatus.INTERRUPTED,
+                com.dsh.core.model.RunStatus.QUEUED,
+                com.dsh.core.model.RunStatus.RUNNING,
+                -> Unit
+            }
+        }
     }
 
     // Кэш каталога моделей на Dispatchers.IO, изолированно по `ui.activeHostId` (DSH-086).
@@ -311,6 +333,7 @@ internal fun MainAppHostPreGateEffects(
     LaunchedEffect(ui.pendingComposerText, ui.activePage) {
         val text = ui.pendingComposerText
         if (text != null && ui.activePage == ActivePage.CHAT) {
+            runtimeUi.voiceTranscriptTarget = null
             runtimeUi.voiceTranscript = text
             ui.pendingComposerText = null
         }

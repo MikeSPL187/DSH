@@ -70,6 +70,9 @@ data class HookRow(
     val matcher: String,
     val command: String,
     val timeoutSeconds: Int? = null,
+    val fingerprint: String = "",
+    val occurrence: Int = 0,
+    val scopeRevision: String = "",
 ) {
     fun toRule(): HookRule = HookRule(event, scope, matcher, command, timeoutSeconds)
 }
@@ -345,7 +348,13 @@ internal fun ColumnScope.HookEditorSheet(
                         if (!armedDelete) { armedDelete = true; return@KBtn }
                         busy = true
                         scope.launch {
-                            val ok = a.deleteHook(editing.index, editing.scope)
+                            val ok = a.deleteHook(
+                                index = editing.index,
+                                scope = editing.scope,
+                                expectedFingerprint = editing.fingerprint.ifBlank { null },
+                                expectedOccurrence = editing.occurrence,
+                                expectedRevision = editing.scopeRevision.ifBlank { null },
+                            )
                             busy = false
                             if (ok) { close(); toast.show(deletedMsg) } else toast.show(failedMsg)
                         }
@@ -371,7 +380,13 @@ internal fun ColumnScope.HookEditorSheet(
                             command = command.trim(),
                             timeoutSeconds = timeoutText.toIntOrNull()?.takeIf { it > 0 },
                         )
-                        val ok = a.saveHook(editing?.index, rule)
+                        val ok = a.saveHook(
+                            editIndex = editing?.index,
+                            rule = rule,
+                            expectedFingerprint = editing?.fingerprint?.ifBlank { null },
+                            expectedOccurrence = editing?.occurrence ?: 0,
+                            expectedRevision = editing?.scopeRevision?.ifBlank { null },
+                        )
                         busy = false
                         if (ok) { close(); toast.show(savedMsg) } else toast.show(failedMsg)
                     }

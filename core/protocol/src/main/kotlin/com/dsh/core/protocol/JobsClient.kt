@@ -2,9 +2,12 @@ package com.dsh.core.protocol
 
 import com.dsh.core.model.runSuspendCatching
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -40,13 +43,13 @@ internal class JobsClient(private val conn: HostConnection) : JobsApi {
                         val jobs = (value["jobs"] as? JsonArray)?.mapNotNull(::parseJobView)
                         if (jobs != null) trySend(jobs)
                     },
-                    onError = { _, _ -> close() },
+                    onError = { code, message -> close(IllegalStateException("job/list error ($code): $message")) },
                     onEnd = { close() },
                     onTransportClosed = { err -> close(err) },
                 ),
             )
             awaitClose { handle.cancel() }
-        }
+        }.buffer(Channel.CONFLATED)
 
     /** Поток `job/follow`: кадры opened / output / status передаются как есть поверх общего мультиплексора. */
     override fun jobFollow(
@@ -55,6 +58,8 @@ internal class JobsClient(private val conn: HostConnection) : JobsApi {
         jobId: String,
         from: Long?,
     ): Flow<String> = callbackFlow {
+        val statusLock = Any()
+        var pendingStatusFrame: String? = null
         val handle = conn.mux.openStream(
             hostId = hostId,
             endpoint = "job/follow",
@@ -69,15 +74,45 @@ internal class JobsClient(private val conn: HostConnection) : JobsApi {
             },
             callbacks = MuxStreamCallbacks(
                 onItem = { valueEl ->
-                    valueEl?.let { trySend(it.toString()) }
+                    val frameText = valueEl?.toString() ?: return@MuxStreamCallbacks
+                    val isStatus = (valueEl as? JsonObject)?.optString("type") == "status"
+                    if (trySend(frameText).isFailure && isStatus) {
+                        // Гарантируем доставку финального статуса при перегрузке буфера (DSH-134).
+                        synchronized(statusLock) { pendingStatusFrame = frameText }
+                        launch {
+                            val toSend = synchronized(statusLock) {
+                                val s = pendingStatusFrame
+                                pendingStatusFrame = null
+                                s
+                            }
+                            if (toSend != null) runSuspendCatching { send(toSend) }
+                        }
+                    }
                 },
-                onError = { _, _ -> close() },
-                onEnd = { close() },
+                // Пробрасываем причину ошибки подписки в close(cause), чтобы .catch показал сбой (DSH-133).
+                onError = { code, message ->
+                    close(IllegalStateException("job/follow error ($code): $message"))
+                },
+                onEnd = {
+                    val trailingStatus = synchronized(statusLock) {
+                        val s = pendingStatusFrame
+                        pendingStatusFrame = null
+                        s
+                    }
+                    if (trailingStatus != null) {
+                        launch {
+                            runSuspendCatching { send(trailingStatus) }
+                            close()
+                        }
+                    } else {
+                        close()
+                    }
+                },
                 onTransportClosed = { err -> close(err) },
             ),
         )
         awaitClose { handle.cancel() }
-    }
+    }.buffer(capacity = 1024)
 
     /** `job/kill`: остановить фоновую задачу вручную. */
     override suspend fun killJob(

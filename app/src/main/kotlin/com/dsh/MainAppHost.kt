@@ -214,7 +214,13 @@ fun MainAppHost(
 
     NotificationPermissionEffect(ui.currentAppSettings.notificationsEnabled)
     val latestStatus by rememberUpdatedState(status)
-    val voice = rememberVoiceInput(runtimeUi, dshRepository, { ui.activeHostId }, scope) {
+    val voice = rememberVoiceInput(
+        runtimeUi = runtimeUi,
+        repository = dshRepository,
+        hostId = { ui.activeHostId },
+        scope = scope,
+        activeChatKey = { "${ui.activeHostId}|${ui.selectedSessionId ?: "pending"}" },
+    ) {
         ui.chatMode != com.dsh.core.model.ChatMode.AGENT || latestStatus.phase != RuntimePhase.RUNNING
     }
     val pluginSlotEntries by dshRepository.plugins.pluginSlotEntriesFlow.collectAsState()
@@ -273,6 +279,7 @@ fun MainAppHost(
         approvalIds = pendingApprovalWaterfalls.map { it.eventId },
         questionIds = pendingQuestions.map { it.eventId },
         notificationsEnabled = ui.currentAppSettings.notificationsEnabled,
+        notifAskEnabled = com.dsh.feature.settings.logic.DshUserPrefs.notifAsk,
     )
     val hostJobs by dshRepository.tasks.jobsFlow.collectAsState()
     IdleHostStopEffect(
@@ -467,7 +474,7 @@ fun MainAppHost(
         AppChatServices(
             context, dshRepository, ui, scope,
             checkpoints = { ProjectCheckpoints.of(File(currentWorkspace.value, runtimeUi.activeWorkspaceName), layout) },
-            onDraft = { text -> runtimeUi.voiceTranscript = text },
+            onDraft = { text -> runtimeUi.voiceTranscriptTarget = null; runtimeUi.voiceTranscript = text },
         )
     }
     val runInTerminal: ((String) -> Unit)? = if (terminalSupported) ({ code ->

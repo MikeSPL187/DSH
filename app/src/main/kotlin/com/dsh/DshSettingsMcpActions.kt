@@ -83,16 +83,50 @@ internal class SettingsMcpActions(
                 pendingSecrets[ref] = value
             }
         }
+        // Снимаем резервную копию прежних значений секретов для полного отката при сбое Keystore (DSH-084).
+        val priorVaultSecrets = LinkedHashMap<String, String?>()
+        for (ref in pendingSecrets.keys) {
+            val vKey = mcpSyncQueue.vaultKeyFor(ref)
+            priorVaultSecrets[ref] = if (ApiKeyVault.has(vKey)) ApiKeyVault.use(vKey) { it } else null
+        }
+        val writtenRefs = mutableListOf<String>()
         val isLocalHost = hostId == HostDescriptor.Local().id
         for ((ref, secretValue) in pendingSecrets) {
-            if (!ApiKeyVault.save(mcpSyncQueue.vaultKeyFor(ref), secretValue)) {
-                // Откатываем запись сервера при ошибке Keystore, если это было создание нового сервера.
-                if (!editing) {
-                    withContext(Dispatchers.IO) { runSuspendCatching { mcpServers.remove(name) } }
+            val vKey = mcpSyncQueue.vaultKeyFor(ref)
+            if (!ApiKeyVault.save(vKey, secretValue)) {
+                // Откатываем все уже записанные секреты и саму запись сервера как при создании, так и при editing=true (DSH-084).
+                for (rollbackRef in writtenRefs.asReversed()) {
+                    val rk = mcpSyncQueue.vaultKeyFor(rollbackRef)
+                    val oldVal = priorVaultSecrets[rollbackRef]
+                    if (oldVal != null) {
+                        ApiKeyVault.save(rk, oldVal)
+                        val restoredNow = if (isLocalHost) {
+                            runSuspendCatching { d.repository.plugins.setCredential(hostId, rollbackRef, oldVal) }.getOrDefault(false)
+                        } else false
+                        withContext(Dispatchers.IO) {
+                            if (restoredNow) mcpSyncQueue.markSynced(rollbackRef)
+                            else mcpSyncQueue.enqueue(rollbackRef, McpSecretSyncQueue.Action.SET)
+                        }
+                    } else {
+                        ApiKeyVault.delete(rk)
+                        val unsetNow = if (isLocalHost) {
+                            runSuspendCatching { d.repository.plugins.unsetCredential(hostId, rollbackRef) }.getOrDefault(false)
+                        } else false
+                        withContext(Dispatchers.IO) {
+                            if (unsetNow) mcpSyncQueue.markSynced(rollbackRef)
+                            else mcpSyncQueue.enqueue(rollbackRef, McpSecretSyncQueue.Action.UNSET)
+                        }
+                    }
+                }
+                withContext(Dispatchers.IO) {
+                    runSuspendCatching {
+                        if (editing && prev != null) mcpServers.put(prev) else mcpServers.remove(name)
+                    }
                 }
                 onMcpChanged()
                 return false
             }
+            writtenRefs += ref
             // Локальные секреты MCP телефона никогда не отправляются на удалённый Host:
             // если сейчас активен удалённый хост, ставим запись в очередь синхронизации для локального Host.
             val syncedNow = if (isLocalHost) {

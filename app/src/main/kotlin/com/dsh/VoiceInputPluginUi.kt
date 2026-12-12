@@ -122,9 +122,9 @@ private fun VoicePreparationSection(speech: SpeechHooks) {
     val scope = rememberCoroutineScope()
     var catalog by remember { mutableStateOf<SpeechCatalog?>(null) }
     var loadError by remember { mutableStateOf<String?>(null) }
+    var actionError by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var reload by remember { mutableStateOf(0) }
-    var downloadSource by remember { mutableStateOf("") }
 
     LaunchedEffect(reload) {
         speech.catalog().fold(
@@ -151,6 +151,8 @@ private fun VoicePreparationSection(speech: SpeechHooks) {
         com.dsh.core.designsystem.kit.SubNote(stringResource(R.string.voice_unavailable), top = 0.dp)
         return
     }
+    // Привязываем выбранный источник загрузки к provider.id (DSH-151).
+    var downloadSource by remember(provider.id) { mutableStateOf("") }
 
     com.dsh.core.designsystem.kit.GLabel(stringResource(R.string.voice_service))
     ChoiceChipFlow(
@@ -160,7 +162,11 @@ private fun VoicePreparationSection(speech: SpeechHooks) {
         onSelect = { providerId ->
             scope.launch {
                 busy = true
-                speech.configure(providerId, current.language).onSuccess { reload += 1 }
+                actionError = null
+                speech.configure(providerId, current.language).fold(
+                    onSuccess = { reload += 1 },
+                    onFailure = { err -> actionError = err.message?.takeIf { it.isNotBlank() } ?: context.getString(R.string.voice_unavailable) },
+                )
                 busy = false
             }
         },
@@ -177,7 +183,11 @@ private fun VoicePreparationSection(speech: SpeechHooks) {
         onSelect = { language ->
             scope.launch {
                 busy = true
-                speech.configure(provider.id, language).onSuccess { reload += 1 }
+                actionError = null
+                speech.configure(provider.id, language).fold(
+                    onSuccess = { reload += 1 },
+                    onFailure = { err -> actionError = err.message?.takeIf { it.isNotBlank() } ?: context.getString(R.string.voice_unavailable) },
+                )
                 busy = false
             }
         },
@@ -254,8 +264,15 @@ private fun VoicePreparationSection(speech: SpeechHooks) {
                     {
                         scope.launch {
                             busy = true
-                            speech.prepare(provider.id, downloadSource.ifBlank { null })
-                            reload += 1
+                            actionError = null
+                            // Передаём только валидный источник текущего провайдера (DSH-151) и не делаем ложный reload при сбое (DSH-125).
+                            val validSource = downloadSource.takeIf { it.isNotBlank() && it in provider.downloadSources }
+                            speech.prepare(provider.id, validSource).fold(
+                                onSuccess = { reload += 1 },
+                                onFailure = { err ->
+                                    actionError = err.message?.takeIf { it.isNotBlank() } ?: context.getString(R.string.voice_unavailable)
+                                },
+                            )
                             busy = false
                         }
                     },
@@ -268,14 +285,27 @@ private fun VoicePreparationSection(speech: SpeechHooks) {
                     {
                         scope.launch {
                             busy = true
-                            speech.cancelPrepare(provider.id)
-                            reload += 1
+                            actionError = null
+                            speech.cancelPrepare(provider.id).fold(
+                                onSuccess = { reload += 1 },
+                                onFailure = { err ->
+                                    actionError = err.message?.takeIf { it.isNotBlank() } ?: context.getString(R.string.voice_unavailable)
+                                },
+                            )
                             busy = false
                         }
                     },
                     height = 44.dp, enabled = !busy,
                 )
             }
+        }
+        actionError?.let { err ->
+            Text(
+                stringResource(R.string.voice_prepare_failed, err),
+                style = com.dsh.core.designsystem.Dsh.type.footnote,
+                color = c.danger,
+                modifier = Modifier.padding(top = 8.dp),
+            )
         }
     }
 }
