@@ -6,10 +6,12 @@ import android.content.pm.ApplicationInfo
 import android.graphics.Bitmap
 import android.net.Uri
 import android.util.Log
-import android.webkit.CookieManager
+import android.view.ViewGroup
 import android.webkit.ConsoleMessage
-import android.webkit.JavascriptInterface
+import android.webkit.CookieManager
 import android.webkit.WebChromeClient
+import android.webkit.WebMessage
+import android.webkit.WebMessagePort
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -44,11 +46,18 @@ class WebIslandContainer(
     @Serializable
     private data class BridgeEnvelope(val type: String, val payload: kotlinx.serialization.json.JsonElement? = null)
 
-    /** Последний удачный адрес — для [reloadLast]. */
+    /** Последний удачный адрес (без `?token=`) — для [reloadLast]. */
     private var lastUrl: String? = null
 
     /** Загружена ли страница; скрипт фокуса ждёт её загрузки. */
     private var pageFinished = false
+
+    /** Флаг освобождения WebView: после `release()`/`destroy()` отложенные вызовы игнорируются. */
+    @Volatile
+    private var released = false
+
+    /** Нативная сторона канала `WebMessagePort` (API 23+), привязанного строго к `allowedOrigin`. */
+    private var nativeBridgePort: WebMessagePort? = null
 
     /** Подписи раздела настроек, который открыть сразу (текст `settings.section` плагина). */
     private var focusLabels: List<String> = emptyList()
@@ -102,11 +111,12 @@ class WebIslandContainer(
             setAcceptThirdPartyCookies(this@WebIslandContainer, false)
         }
 
-        // JS-интерфейс виден всем фреймам страницы (и iframe сторонних плагинов). Регистрируется,
-        // только если вызывающему нужны сообщения, — меньше поверхность атаки (аудит F-11).
-        if (onBridgeMessage != null) {
-            addJavascriptInterface(JsBridge(), "DshNativeBridge")
-        }
+        // Загрузки файлов из островка плагина отключены.
+        setDownloadListener { _, _, _, _, _ -> }
+
+        // Мост JS → Kotlin переведён на WebMessageChannel + postWebMessage с жёстким targetOrigin
+        // (см. installWebMessageBridge): addJavascriptInterface не используется, чтобы дочерние
+        // iframe и data:/blob: документы не имели доступа к нативному мосту.
 
         // В отладочной сборке WebView виден в chrome://inspect (нужно для отладки с Host).
         if (debugLogs) {
@@ -119,30 +129,40 @@ class WebIslandContainer(
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 super.onPageStarted(view, url, favicon)
                 pageFinished = false
+                closeBridgeChannel()
                 onLoadingChanged?.invoke(true)
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
+                if (released) return
                 pageFinished = true
                 onLoadingChanged?.invoke(false)
                 debugLog { "onPageFinished ${redactToken(url)} viewport=${view?.width}x${view?.height}" }
+                if (allowedOriginFor(url, allowedHost, allowedPort) != null) {
+                    // Убираем ?token= из URL/истории через history.replaceState и ставим no-referrer,
+                    // чтобы токен не утекал в Referer и стек навигации WebView.
+                    view?.evaluateJavascript(SCRUB_TOKEN_SCRIPT, null)
+                    if (url != null && TOKEN_QUERY.containsMatchIn(url)) {
+                        runCatching { view?.clearHistory() }
+                    }
+                    installWebMessageBridge(url)
+                }
                 // При нулевой высоте вьюпорта сначала исправить её, потом управлять интерфейсом веб-клиента — панель
                 // настроек раскладывается по `100vh` и при сломанном вьюпорте получит высоту 0, останется только серая пелена.
                 repairViewportIfNeeded()
                 // Ошибку запуска веб-клиент рисует на странице; читаем её, чтобы хост знал,
                 // что WebView так и не вошёл в интерфейс приложения.
                 view?.evaluateJavascript(BOOT_FAILURE_PROBE) { result ->
+                    if (released) return@evaluateJavascript
                     val text = result?.trim()
                     if (text != null && text.length > 2 && text != "null") {
                         val message = text.removeSurrounding("\"")
                         if (message.isNotBlank()) onFailed?.invoke(message)
                     }
                 }
-                // Открыть раздел настроек плагина: маршрутов URL у веб-клиента нет, только управление
-                // его интерфейсом (боковая панель → меню аккаунта → настройки → строка раздела). Скрипт на странице
-                // ждёт монтирования React; не вышло — остаётся обычный интерфейс, просмотру не мешает.
-                if (focusLabels.isNotEmpty()) {
+                // Открыть раздел настроек плагина через стандартные DOM/ARIA и CustomEvent без React fiber.
+                if (focusLabels.isNotEmpty() || focusSectionId != null) {
                     view?.evaluateJavascript(focusScript(focusLabels, focusSectionId)) { result ->
                         debugLog { "focus script (page finished): $result" }
                     }
@@ -200,10 +220,13 @@ class WebIslandContainer(
             }
 
             override fun onRenderProcessGone(view: WebView?, detail: android.webkit.RenderProcessGoneDetail?): Boolean {
-                // Защита при падении: сообщить хосту (ошибка и «Повторить») и освободить этот WebView.
+                // Защита при падении: закрыть мост, сообщить хосту и безопасно освободить WebView.
+                pageFinished = false
+                pendingLoad = null
+                closeBridgeChannel()
                 onLoadingChanged?.invoke(false)
                 onFailed?.invoke("WebView renderer crashed")
-                destroy()
+                release()
                 return true
             }
         }
@@ -221,21 +244,71 @@ class WebIslandContainer(
         }
     }
 
-    private inner class JsBridge {
-        @JavascriptInterface
-        fun postMessage(jsonString: String) {
-            if (jsonString.length > MAX_BRIDGE_MESSAGE_CHARS || com.dsh.core.model.jsonTooDeep(jsonString)) return
-            try {
-                val envelope = Json.decodeFromString<BridgeEnvelope>(jsonString)
-                onBridgeMessage?.invoke(envelope.type, envelope.payload?.toString() ?: "")
-            } catch (e: Exception) {
-                // Ignore parse errors from untrusted web
+    private fun closeBridgeChannel() {
+        val port = nativeBridgePort
+        nativeBridgePort = null
+        if (port != null) {
+            runCatching { port.close() }
+        }
+    }
+
+    private fun installWebMessageBridge(loadedUrl: String?) {
+        if (released || onBridgeMessage == null) return
+        val origin = allowedOriginFor(loadedUrl, allowedHost, allowedPort) ?: return
+        val originUri = Uri.parse(origin)
+        closeBridgeChannel()
+        evaluateJavascript(BRIDGE_SHIM) {
+            if (released) return@evaluateJavascript
+            val currentOrigin = allowedOriginFor(url, allowedHost, allowedPort)
+            if (currentOrigin != origin) return@evaluateJavascript
+            runCatching {
+                val channel = createWebMessageChannel()
+                if (channel.size < 2) return@runCatching
+                val nativePort = channel[0]
+                val webPort = channel[1]
+                nativeBridgePort = nativePort
+                nativePort.setWebMessageCallback(object : WebMessagePort.WebMessageCallback() {
+                    override fun onMessage(port: WebMessagePort?, message: WebMessage?) {
+                        if (released || port !== nativeBridgePort) return
+                        val jsonString = message?.data ?: return
+                        handleBridgeMessage(jsonString)
+                    }
+                })
+                postWebMessage(WebMessage(BRIDGE_INIT_MESSAGE, arrayOf(webPort)), originUri)
             }
         }
     }
 
+    private fun handleBridgeMessage(jsonString: String) {
+        if (jsonString.length > MAX_BRIDGE_MESSAGE_CHARS || com.dsh.core.model.jsonTooDeep(jsonString)) return
+        try {
+            val envelope = Json.decodeFromString<BridgeEnvelope>(jsonString)
+            onBridgeMessage?.invoke(envelope.type, envelope.payload?.toString() ?: "")
+        } catch (_: Exception) {
+            // Ignore parse errors from untrusted web
+        }
+    }
+
+    /** Безопасное освобождение ресурсов WebView для `AndroidView(onRelease = { it.release() })` и падений рендерера. */
+    fun release() {
+        if (released) return
+        released = true
+        pageFinished = false
+        pendingLoad = null
+        closeBridgeChannel()
+        runCatching { stopLoading() }
+        runCatching { loadUrl("about:blank") }
+        runCatching { (parent as? ViewGroup)?.removeView(this) }
+        runCatching { super.destroy() }
+    }
+
+    override fun destroy() {
+        release()
+    }
+
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
+        if (released) return
         debugLog { "onSizeChanged ${oldw}x${oldh} -> ${w}x${h} pendingLoad=${pendingLoad != null}" }
         if (w > 0 && h > 0) {
             val run = pendingLoad
@@ -253,13 +326,15 @@ class WebIslandContainer(
      * на 1px и обратно проводит настоящие layout/resize, и вьюпорт обновляется.
      */
     private fun nudgeViewport() {
-        val params = layoutParams as? android.view.ViewGroup.LayoutParams ?: return
+        if (released) return
+        val params = layoutParams as? ViewGroup.LayoutParams ?: return
         if (width <= 0 || height <= 0) return
         val originalHeight = params.height
         debugLog { "nudgeViewport on ${width}x${height} params=$originalHeight" }
         params.height = height + 1
         requestLayout()
         postDelayed({
+            if (released) return@postDelayed
             params.height = originalHeight
             requestLayout()
         }, 80)
@@ -267,7 +342,9 @@ class WebIslandContainer(
 
     /** Сломана ли высота вьюпорта (`100vh` = 0); если да — исправить, не больше двух попыток. */
     private fun repairViewportIfNeeded(attempt: Int = 0) {
+        if (released) return
         evaluateJavascript(VIEWPORT_PROBE) { result ->
+            if (released) return@evaluateJavascript
             val ok = result?.contains("ok") == true
             debugLog { "viewport probe (attempt $attempt): $result" }
             if (ok || attempt >= 2) return@evaluateJavascript
@@ -278,6 +355,7 @@ class WebIslandContainer(
 
     /** Перезагрузить последний адрес; если загрузок не было — ничего. */
     fun reloadLast() {
+        if (released) return
         val target = lastUrl ?: return
         onLoadingChanged?.invoke(true)
         loadUrl(target)
@@ -286,21 +364,18 @@ class WebIslandContainer(
     /**
      * Сразу открыть раздел настроек плагина.
      *
-     * Веб-клиент — SPA без маршрутов URL (`/` — всегда одна оболочка), поэтому «полный интерфейс»
-     * — это загрузить клиент целиком и провести его интерфейс к разделу плагина. Сначала напрямую
-     * `openSection(sectionId)` хранилища панели настроек (не зависит от раскрытия боковой панели и меню), иначе
-     * путь нажатиями; скрипт повторяет попытки какое-то время — на случай медленного запуска клиента,
-     * позднего окна предварительной версии, онбординга, закрывающего панель.
-     *
+     * Использует только стандартные DOM/ARIA-селекторы и публичное событие `dsh:focus-section`
+     * без обращения к внутренним полям React fiber.
      * Не вышло — ничего: остаётся сам веб-клиент, по нему можно пройти вручную.
      *
      * @param labels подписи-кандидаты (на языке интерфейса, id регистрации).
      * @param sectionId id регистрации `settings.section` плагина (тот же в веб-клиенте).
      */
     fun focusSettingsSection(labels: List<String>, sectionId: String? = null) {
+        if (released) return
         focusLabels = labels.filter { it.isNotBlank() }
         focusSectionId = sectionId?.takeIf { it.isNotBlank() }
-        if (!pageFinished || focusLabels.isEmpty()) return
+        if (!pageFinished || (focusLabels.isEmpty() && focusSectionId == null)) return
         evaluateJavascript(focusScript(focusLabels, focusSectionId)) { result ->
             debugLog { "focus script: $result" }
         }
@@ -326,17 +401,9 @@ class WebIslandContainer(
     }
 
     /**
-     * Скрипт, ведущий веб-клиент к нужному разделу.
-     *
-     * Сначала `openSection(sectionId)` хранилища панели настроек (найден через props волокна React):
-     * не зависит от раскрытой боковой панели и меню аккаунта, закрытого онбордингом; затем по DOM проверяется,
-     * что строка раздела `aria-current`. Иначе — путь нажатиями (launcher → пункт меню → строка раздела).
-     *
-     * Скрипт пробует каждые 250 мс около 30 секунд: скорость запуска клиента, окно предварительной версии
-     * и онбординг пустой сессии могут поменять интерфейс в любой момент. Удача — выход.
-     *
-     * @param labels подписи раздела-кандидаты (на языке интерфейса).
-     * @param sectionId id регистрации `settings.section`, может быть null (только по подписи).
+     * Безопасный скрипт фокуса раздела настроек без обхода внутренних структур React fiber:
+     * применяет мобильные стили, отправляет публичное событие `dsh:focus-section` и, если диалог
+     * настроек открыт или доступен через стандартные ARIA/data-атрибуты, активирует нужную вкладку.
      */
     private fun focusScript(labels: List<String>, sectionId: String?): String = """
         (async () => {
@@ -359,34 +426,31 @@ class WebIslandContainer(
           const clickElement = (el) => {
             if (!el) return;
             try { el.scrollIntoView({ block: 'center', inline: 'center' }); } catch (error) { /* noop */ }
-            try { el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'mouse' })); } catch (error) { /* noop */ }
-            try { el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); } catch (error) { /* noop */ }
-            try { el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true })); } catch (error) { /* noop */ }
+            try { el.focus(); } catch (error) { /* noop */ }
             try { el.click(); } catch (error) { /* noop */ }
           };
           const settingsDialog = () =>
-            document.querySelector('[role="dialog"][aria-modal="true"]:has(> nav)');
+            document.querySelector('[role="dialog"][aria-modal="true"]');
           const activeNav = () => {
             const dialog = settingsDialog();
             if (!dialog) return null;
-            return dialog.querySelector('nav button[aria-current="true"]')
-              || Array.from(dialog.querySelectorAll('nav button')).find((b) => {
-                const cls = typeof b.className === 'string' ? b.className : '';
-                return /(^|[ _-])active($|[ _-])/i.test(cls);
-              }) || null;
+            return dialog.querySelector('nav button[aria-current="true"], nav [role="tab"][aria-selected="true"]') || null;
           };
-          const isNav = (b) => labels.some(
-            (label) => label.toLowerCase() === (((b.innerText || '').trim()).toLowerCase()),
-          );
+          const matchesTarget = (el) => {
+            if (!el) return false;
+            if (sectionId !== null) {
+              const dataId = el.getAttribute('data-section-id') || el.getAttribute('data-settings-section');
+              if (dataId === sectionId) return true;
+            }
+            const text = (el.innerText || el.getAttribute('aria-label') || '').trim().toLowerCase();
+            return text.length > 0 && labels.some((label) => label.toLowerCase() === text);
+          };
           const navButton = () => {
             const dialog = settingsDialog();
             if (!dialog) return null;
-            const inDialog = Array.from(dialog.querySelectorAll('button')).filter(visible);
-            return inDialog.find(isNav) || null;
+            const candidates = Array.from(dialog.querySelectorAll('nav button, [role="tab"], button')).filter(visible);
+            return candidates.find(matchesTarget) || null;
           };
-          // Веб-клиент рассчитан на десктоп: на ширине телефона панель настроек остаётся в две колонки
-          // «навигация 188px + содержимое», на содержимое меньше 200px, и текст идёт по слову в строке. Узкая раскладка
-          // делает тот же интерфейс читаемым на телефоне: навигация — прокрутка сверху, содержимое во всю ширину.
           const responsiveCss = [
             '@media (max-width: 700px) {',
             '  [role="dialog"][aria-modal="true"]:has(> nav) { flex-direction: column !important; width: calc(100vw - 16px) !important; max-width: calc(100vw - 16px) !important; height: calc(100vh - 40px) !important; }',
@@ -408,122 +472,58 @@ class WebIslandContainer(
             style.textContent = responsiveCss;
           };
           const dismissPreview = () => {
-            if (!(document.body.innerText || '').includes('预览版说明')) return false;
+            if (!(document.body && (document.body.innerText || '').includes('预览版说明'))) return false;
             const cont = byText('继续') || byText('Continue');
             if (!cont) return false;
             clickElement(cont);
             return true;
           };
-          /**
-           * Подняться по волокну React от launcher настроек к actions панели настроек.
-           * SettingsRoot передаёт actions хранилища в props внутренним компонентам, поэтому вверх по волокну
-           * обязательно найдётся слой с openSection — это API самого веб-клиента, а не подделка состояния.
-           */
-          const settingsActions = () => {
-            const candidates = Array.from(document.querySelectorAll(
-              '[data-slot="sidebar.settings"] button, [data-slot="settings.launcher"] button, button[aria-haspopup="dialog"]',
-            ));
-            for (const element of candidates) {
-              const key = Object.keys(element).find(
-                (name) => name.startsWith('__reactFiber$') || name.startsWith('__reactInternalInstance$'),
-              );
-              if (!key) continue;
-              let fiber = element[key];
-              let guard = 0;
-              while (fiber && guard < 120) {
-                const props = fiber.memoizedProps;
-                const actions = props && props.actions;
-                if (actions && typeof actions.openSection === 'function') return actions;
-                fiber = fiber.return;
-                guard += 1;
-              }
-            }
-            return null;
-          };
-          const deadline = Date.now() + 45000;
-          let dispatched = false;
-          // Если панель открыта, но активной строки ещё нет, нужно несколько подтверждений подряд, что
-          // онбординг её не закрыл, — иначе «открыли → закрыли → времени не осталось».
-          let stableChecks = 0;
-          let lastNote = '';
           ensureResponsiveStyle();
+          if (sectionId !== null) {
+            try {
+              window.dispatchEvent(new CustomEvent('dsh:focus-section', { detail: { sectionId, labels } }));
+            } catch (error) { /* noop */ }
+          }
+          const deadline = Date.now() + 15000;
+          let lastNote = '';
           while (Date.now() < deadline) {
             try {
               if (dismissPreview()) {
-                await sleep(450);
+                await sleep(400);
                 continue;
               }
-              let dialog = settingsDialog();
-              let active = activeNav();
-              if (dialog && active && isNav(active)) {
+              const active = activeNav();
+              if (active && matchesTarget(active)) {
                 ensureResponsiveStyle();
                 return 'focused:' + ((active.innerText || '').trim() || sectionId || 'section');
               }
-              // Открыли по id, панель есть и активная строка тоже: ещё несколько тактов подтверждения, что
-              // онбординг не закрыл панель сразу (тогда окно пропадает и счётчик обнуляется).
-              if (dialog && active && dispatched) {
-                stableChecks += 1;
-                if (stableChecks >= 3) {
-                  ensureResponsiveStyle();
-                  return 'focused-id:' + ((active.innerText || '').trim() || sectionId || 'section');
-                }
-              } else {
-                stableChecks = 0;
-              }
-              // 1. Напрямую через хранилище: без зависимости от раскрытия боковой панели и меню аккаунта.
-              if (sectionId !== null) {
-                let actions = null;
-                try { actions = settingsActions(); } catch (error) { lastNote = 'fiber:' + error; }
-                if (actions) {
-                  try {
-                    actions.openSection(sectionId);
-                    dispatched = true;
-                  } catch (error) {
-                    lastNote = 'openSection:' + error;
-                  }
-                  await sleep(400);
-                  ensureResponsiveStyle();
-                  dialog = settingsDialog();
-                  if (dialog) {
-                    const target = navButton();
-                    if (target) {
-                      clickElement(target);
-                      await sleep(300);
-                    }
-                  }
-                  await sleep(250);
-                  continue;
-                }
-                lastNote = 'settings actions not found';
-              }
-              // 2. Иначе нажатиями: launcher настроек → пункт «Настройки» → строка раздела.
               const existing = navButton();
               if (existing) {
                 clickElement(existing);
-                await sleep(500);
+                await sleep(350);
                 continue;
               }
-              if (!dialog) {
+              if (!settingsDialog()) {
                 const trigger = (document.querySelector('[data-slot="sidebar.settings"] button')
                   || document.querySelector('[data-slot="settings.launcher"] button')
-                  || byAria('账号菜单') || byAria('设置'));
+                  || byAria('账号菜单') || byAria('设置') || byAria('Settings'));
                 if (trigger) {
                   clickElement(trigger);
-                  await sleep(350);
+                  await sleep(300);
                 }
                 const menuItem = await waitFor(
                   () => Array.from(document.querySelectorAll('button[role="menuitem"]'))
                     .find((b) => /^\s*(设置|Settings)\s*$/.test(b.innerText || '')),
-                  1200,
+                  1000,
                 );
                 if (menuItem) {
                   clickElement(menuItem);
-                  await sleep(500);
+                  await sleep(400);
                 }
-                const target = await waitFor(navButton, 1500);
+                const target = await waitFor(navButton, 1200);
                 if (target) {
                   clickElement(target);
-                  await sleep(500);
+                  await sleep(350);
                 }
               }
             } catch (error) {
@@ -536,6 +536,7 @@ class WebIslandContainer(
     """.trimIndent()
 
     fun loadSurface(surfaceSlot: String, pluginId: String, isolated: Boolean = true, token: String? = null) {
+        if (released) return
         val run = { performLoad(surfaceSlot, pluginId, isolated, token) }
         // Загрузка при 0×0 фиксирует нулевую высоту вьюпорта (см. [pendingLoad]) — ждём измерения.
         if (width > 0 && height > 0) {
@@ -547,6 +548,7 @@ class WebIslandContainer(
     }
 
     private fun performLoad(surfaceSlot: String, pluginId: String, isolated: Boolean, token: String?) {
+        if (released) return
         val base = "http://$allowedHost:$allowedPort"
         val queryParts = mutableListOf<String>()
         if (isolated) {
@@ -560,25 +562,23 @@ class WebIslandContainer(
             ""
         }
         val targetUrl = "$base/$query"
+        // В lastUrl всегда храним чистый URL без token=, чтобы перезагрузка и история не держали токен.
+        lastUrl = targetUrl
 
-        // Токен запуска — **страничный** пропуск: на запрос с токеном Host отдаёт полный HTML (со списком boot),
-        // но cookie в ответе не ставит — обмен делает JS самой страницы. Поэтому с токеном надо остаться
-        // на этом адресе, не переходить сразу на адрес без токена: там упрощённый HTML,
-        // и клиент застрянет на «Failed to load plugins». Целевой адрес — после того, как cookie получен.
+        // Токен запуска используется один раз для первичного обмена на cookie сессии, если cookie ещё нет;
+        // сразу после загрузки страницы SCRUB_TOKEN_SCRIPT удаляет ?token= через history.replaceState.
         if (!token.isNullOrBlank()) {
             val cm = CookieManager.getInstance()
             val existing = cm.getCookie(base)
             if (existing.isNullOrBlank() || !existing.contains("dsh-web-session")) {
                 val separator = if (query.isEmpty()) "?" else "&"
-                val url = "$base/$query${separator}token=${Uri.encode(token)}"
-                lastUrl = url
+                val bootstrapUrl = "$base/$query${separator}token=${Uri.encode(token)}"
                 onLoadingChanged?.invoke(true)
-                loadUrl(url)
+                loadUrl(bootstrapUrl)
                 return
             }
         }
 
-        lastUrl = targetUrl
         onLoadingChanged?.invoke(true)
         loadUrl(targetUrl)
     }
@@ -593,6 +593,67 @@ class WebIslandContainer(
 
         /** Предел одного сообщения JS → нативный код. */
         const val MAX_BRIDGE_MESSAGE_CHARS = 256 * 1024
+
+        /** Сигнальное имя сообщения для передачи MessagePort главному фрейму. */
+        const val BRIDGE_INIT_MESSAGE = "__dsh_bridge_init__"
+
+        /**
+         * Минимальная обёртка в главном фрейме: принимает перенесённый `MessagePort` из
+         * `WebView.postWebMessage(..., allowedOrigin)` и предоставляет совместимый `window.DshNativeBridge.postMessage`.
+         */
+        const val BRIDGE_SHIM = """
+            (() => {
+              if (window.__dshBridgeInstalled) return;
+              window.__dshBridgeInstalled = true;
+              let bridgePort = null;
+              const queue = [];
+              window.DshNativeBridge = {
+                postMessage(msg) {
+                  const text = String(msg);
+                  if (bridgePort) {
+                    bridgePort.postMessage(text);
+                  } else if (queue.length < 32) {
+                    queue.push(text);
+                  }
+                }
+              };
+              window.addEventListener('message', function onInit(ev) {
+                if (ev.data === '__dsh_bridge_init__' && ev.ports && ev.ports.length > 0) {
+                  bridgePort = ev.ports[0];
+                  window.removeEventListener('message', onInit);
+                  while (queue.length > 0) {
+                    bridgePort.postMessage(queue.shift());
+                  }
+                }
+              });
+            })();
+        """
+
+        /** Удалить `?token=` / `auth=` / `access_token=` из URL через `history.replaceState` и запретить Referer. */
+        const val SCRUB_TOKEN_SCRIPT = """
+            (() => {
+              try {
+                if (document.head && !document.querySelector('meta[name="referrer"]')) {
+                  const meta = document.createElement('meta');
+                  meta.name = 'referrer';
+                  meta.content = 'no-referrer';
+                  document.head.appendChild(meta);
+                }
+                const u = new URL(window.location.href);
+                let changed = false;
+                for (const key of ['token', 'auth', 'access_token']) {
+                  if (u.searchParams.has(key)) {
+                    u.searchParams.delete(key);
+                    changed = true;
+                  }
+                }
+                if (changed && window.history && typeof window.history.replaceState === 'function') {
+                  const clean = u.pathname + (u.search ? u.search : '') + (u.hash ? u.hash : '');
+                  window.history.replaceState(window.history.state, '', clean);
+                }
+              } catch (e) {}
+            })();
+        """
 
         private val TOKEN_QUERY = Regex("""([?&](?:token|auth|access_token)=)[^&#\s]*""", RegexOption.IGNORE_CASE)
 
@@ -633,6 +694,20 @@ class WebIslandContainer(
             })()
         """
     }
+}
+
+/**
+ * Строгий origin (`scheme://host:port`), если [url] совпадает с разрешённым адресом и портом Host; иначе `null`.
+ * Используется для проверки `targetOrigin` при `WebView.postWebMessage` и очистки `?token=`.
+ */
+internal fun allowedOriginFor(url: String?, allowedHost: String?, allowedPort: Int): String? {
+    if (url.isNullOrBlank() || allowedHost.isNullOrBlank() || allowedPort !in 1..65535) return null
+    val uri = runCatching { java.net.URI(url) }.getOrNull() ?: return null
+    val scheme = uri.scheme?.lowercase() ?: return null
+    if (scheme != "http" && scheme != "https") return null
+    val port = if (uri.port != -1) uri.port else if (scheme == "https") 443 else 80
+    if (uri.host != allowedHost || port != allowedPort) return null
+    return "$scheme://$allowedHost:$allowedPort"
 }
 
 /**

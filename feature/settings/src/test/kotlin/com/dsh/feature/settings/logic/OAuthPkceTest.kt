@@ -54,4 +54,24 @@ class OAuthPkceTest {
         assertTrue(url.contains("state=${pair.state}"))
         assertTrue(url.contains("scope=mcp%3Aread%20mcp%3Atools"))
     }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun `buildAuthorizationUrl rejects wildcard 0_0_0_0 endpoint`() {
+        OAuthPkce.buildAuthorizationUrl(
+            authorizationEndpoint = "https://0.0.0.0/authorize",
+            clientId = "dsh-mobile",
+            redirectUri = "app.dsh.mobile://oauth/mcp",
+            pair = OAuthPkce.createPair(),
+        )
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun `buildAuthorizationUrl rejects parameter injection in endpoint query`() {
+        OAuthPkce.buildAuthorizationUrl(
+            authorizationEndpoint = "https://auth.example.com/authorize?redirect_uri=https://evil.example/cb",
+            clientId = "dsh-mobile",
+            redirectUri = "app.dsh.mobile://oauth/mcp",
+            pair = OAuthPkce.createPair(),
+        )
+    }
 }

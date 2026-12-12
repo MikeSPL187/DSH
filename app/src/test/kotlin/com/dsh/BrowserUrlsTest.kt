@@ -21,12 +21,25 @@ class BrowserUrlsTest {
         assertEquals("http://127.0.0.1:8080/api", BrowserUrls.normalize("127.0.0.1:8080/api"))
         assertEquals("https://developer.android.com", BrowserUrls.normalize("developer.android.com"))
         assertEquals("https://example.com/a", BrowserUrls.normalize("https://example.com/a"))
+        // Публичные IPv4 без схемы получают https://, а частные/link-local — http:// (и отклоняются политикой loopback).
+        assertEquals("https://1.1.1.1", BrowserUrls.normalize("1.1.1.1"))
+        assertEquals("https://8.8.8.8:8443/dns", BrowserUrls.normalize("8.8.8.8:8443/dns"))
+        assertEquals("https://172.32.0.1/status", BrowserUrls.normalize("172.32.0.1/status"))
+        assertEquals("https://192.169.0.1", BrowserUrls.normalize("192.169.0.1"))
+        assertNull(BrowserUrls.normalize("10.0.0.1"))
+        assertNull(BrowserUrls.normalize("192.168.1.5:3000"))
+        assertNull(BrowserUrls.normalize("172.16.0.1"))
+        assertNull(BrowserUrls.normalize("172.31.255.254"))
+        assertNull(BrowserUrls.normalize("169.254.169.254"))
+        assertNull(BrowserUrls.normalize("0.0.0.0:3000"))
         assertNull(BrowserUrls.normalize("http://example.com"))
         assertNull(BrowserUrls.normalize("file:///data/data/app.dsh.mobile/files/key"))
         assertNull(BrowserUrls.normalize("javascript:alert(1)"))
         assertNull(BrowserUrls.normalize("intent://scan#Intent;end"))
         assertNull(BrowserUrls.normalize("two words"))
         assertNull(BrowserUrls.normalize(""))
+        // Некорректная %-последовательность в shownAddress не должна ронять UI.
+        assertEquals("broken%ZZpath", shownAddress("https://dsh.workspace/broken%ZZpath"))
     }
 
     @Test

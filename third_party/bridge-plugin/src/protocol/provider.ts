@@ -71,7 +71,7 @@ export function requiredString(
   args: Readonly<Record<string, unknown>>,
   field: string,
 ): string {
-  const value = args[field]
+  const value = Object.hasOwn(args, field) ? args[field] : undefined
   if (typeof value !== 'string' || value === '') {
     throw new BridgeFailure('args/invalid', `args.${field} must be a non-empty string`)
   }
@@ -89,7 +89,7 @@ export function optionalString(
   args: Readonly<Record<string, unknown>>,
   field: string,
 ): string | undefined {
-  const value = args[field]
+  const value = Object.hasOwn(args, field) ? args[field] : undefined
   if (value === undefined) return undefined
   if (typeof value !== 'string') {
     throw new BridgeFailure('args/invalid', `args.${field} must be a string when present`)
@@ -137,6 +137,22 @@ export function optionalLocale(
  * @param configured - the Host's configured tags, in preference order.
  * @returns the tags to try, most preferred first.
  */
+/**
+ * Expand one BCP-47 tag into its progressively shorter fallback chain, most
+ * specific first (e.g. `zh_Hans_CN` → `['zh-Hans-CN', 'zh-Hans', 'zh']`,
+ * `ru-RU` → `['ru-RU', 'ru']`).
+ */
+export function expandBcp47Subtags(raw: string): string[] {
+  const normalized = raw.trim().replaceAll('_', '-')
+  if (normalized === '') return []
+  const parts = normalized.split('-').filter(part => part.length > 0)
+  const chain: string[] = []
+  for (let count = parts.length; count >= 1; count -= 1) {
+    chain.push(parts.slice(0, count).join('-'))
+  }
+  return chain
+}
+
 export function preferredLocaleTags(
   requested: string | undefined,
   configured: readonly string[],
@@ -152,11 +168,11 @@ export function preferredLocaleTags(
     tags.push(tag)
   }
   if (requested !== undefined) {
-    add(requested)
-    const base = requested.split('-')[0]
-    if (base !== undefined) add(base)
+    for (const candidate of expandBcp47Subtags(requested)) add(candidate)
   }
-  for (const tag of configured) add(tag)
+  for (const tag of configured) {
+    for (const candidate of expandBcp47Subtags(tag)) add(candidate)
+  }
   return tags
 }
 
@@ -175,7 +191,7 @@ export function optionalPositiveInt(
   fallback: number,
   maximum: number,
 ): number {
-  const value = args[field]
+  const value = Object.hasOwn(args, field) ? args[field] : undefined
   if (value === undefined) return fallback
   if (typeof value !== 'number' || !Number.isInteger(value) || value < 1) {
     throw new BridgeFailure('args/invalid', `args.${field} must be a positive integer when present`)
@@ -194,7 +210,7 @@ export function optionalObject(
   args: Readonly<Record<string, unknown>>,
   field: string,
 ): Readonly<Record<string, unknown>> | undefined {
-  const value = args[field]
+  const value = Object.hasOwn(args, field) ? args[field] : undefined
   if (value === undefined) return undefined
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     throw new BridgeFailure('args/invalid', `args.${field} must be an object when present`)
@@ -261,8 +277,8 @@ export class ProviderRegistry {
     if (provider === undefined) {
       throw new BridgeFailure('provider/unknown', `unknown provider: ${providerId}`)
     }
-    const handler = provider.ops[op]
-    if (handler === undefined) {
+    const handler = Object.hasOwn(provider.ops, op) ? provider.ops[op] : undefined
+    if (typeof handler !== 'function') {
       throw new BridgeFailure('op/unknown', `provider ${providerId} has no operation ${op}`, 200, {
         capabilities: Object.keys(provider.ops),
       })

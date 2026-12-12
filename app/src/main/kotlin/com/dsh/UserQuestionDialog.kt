@@ -33,6 +33,12 @@ fun UserQuestionDialog(
     onSubmit: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    if (com.dsh.core.designsystem.LocalScreenLocked.current ||
+        com.dsh.core.designsystem.ScreenLockState.locked ||
+        (com.dsh.feature.settings.logic.DshUserPrefs.biometric && BiometricLock.locked && BiometricLock.isAvailable)
+    ) {
+        return
+    }
     val parsed = remember(questions) {
         questions.mapNotNull { element ->
             val obj = element as? JsonObject ?: return@mapNotNull null

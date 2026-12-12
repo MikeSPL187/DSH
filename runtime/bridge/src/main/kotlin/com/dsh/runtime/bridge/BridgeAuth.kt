@@ -68,13 +68,35 @@ object BridgeAuth {
         file.parentFile?.mkdirs()
         val temp = File(file.parentFile, "${file.name}.tmp-${System.nanoTime()}")
         try {
-            temp.writeText(token)
-            temp.setReadable(false, false)
-            temp.setWritable(false, false)
-            temp.setReadable(true, true)
-            temp.setWritable(true, true)
+            // Создаём временный файл СРАЗУ с правами 0600 до записи секрета (без окна гонки umask).
+            val tempPath = temp.toPath()
+            val createdPosix = runCatching {
+                val attrs = java.nio.file.attribute.PosixFilePermissions.asFileAttribute(
+                    java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"),
+                )
+                java.nio.file.Files.createFile(tempPath, attrs)
+                true
+            }.getOrDefault(false)
+            if (!createdPosix) {
+                if (!temp.createNewFile()) throw java.io.IOException("Failed to create temp token file")
+                temp.setReadable(false, false)
+                temp.setWritable(false, false)
+                temp.setReadable(true, true)
+                temp.setWritable(true, true)
+            }
+            java.nio.file.Files.write(
+                tempPath,
+                token.toByteArray(Charsets.UTF_8),
+                java.nio.file.StandardOpenOption.WRITE,
+                java.nio.file.StandardOpenOption.TRUNCATE_EXISTING,
+            )
             if (!temp.renameTo(file)) {
-                file.writeText(token)
+                java.nio.file.Files.move(
+                    tempPath,
+                    file.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                )
             }
             file.setReadable(false, false)
             file.setWritable(false, false)

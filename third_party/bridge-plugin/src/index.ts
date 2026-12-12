@@ -280,13 +280,16 @@ function assembleProviders(
     },
   }))
 
-  // A Host that serves a prebuilt web client only exposes slot declarations through
-  // the client halves on disk; saying so is better than silently serving nothing.
-  const roots = installModulesPaths()
-  if (roots.length === 0) {
+  // Scanning `node_modules` client bundles on disk is strictly gated on
+  // `config.clientBundleScan`. When disabled (the default), only composed boot
+  // graph entries and the official roster are consulted.
+  const roots = config.clientBundleScan ? installModulesPaths() : []
+  if (config.clientBundleScan && roots.length === 0) {
     warnings.push('client bundles: the Host installation could not be located on disk')
   }
-  if (profileRootsNote !== undefined) warnings.push(profileRootsNote)
+  if (config.clientBundleScan && profileRootsNote !== undefined) {
+    warnings.push(profileRootsNote)
+  }
 
   registry.add(createClientSlotsProvider({
     clientModules,
@@ -299,13 +302,8 @@ function assembleProviders(
     maxIconSize: config.maxIconSize,
     iconViewBox: config.iconViewBox,
     installModules: () => installModulesPath(),
-    // A prebuilt web client composes no boot graph, so the client halves on disk are
-    // the only place its real slot declarations can be read from.
-    // Text is read for static extraction; execution stays behind its own switch.
-    clientRoots: () => roots,
-    // Evaluating client bundles runs plugin code inside the Host. On a phone Host
-    // that path has crashed the process for an official bundle, so execution stays
-    // off: the static transpiler reads the same declarations from bundle text.
+    clientBundleScan: config.clientBundleScan,
+    clientRoots: () => (config.clientBundleScan ? roots : []),
     executeBundles: false,
     localeTags: config.localeTags,
     // A native control press runs the action the plugin's Host half registered;

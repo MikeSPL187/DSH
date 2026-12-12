@@ -5,7 +5,8 @@
  * Everything here comes from what the Host itself serves the official shell —
  * `clientModules.graph()` and the bundle files it resolved. The provider parses
  * no React and interprets no UI; it only reports facts a native client cannot
- * see for itself.
+ * see for itself, enforcing strict byte ceilings on every response and BCP-47
+ * locale fallback (`ru-RU` → `ru`, `en-US` → `en`, `zh-Hans-CN` → `zh-Hans` → `zh`).
  */
 import { type Provider } from '../protocol/provider.ts';
 /** Boot graph row as the Host composes it. */
@@ -54,7 +55,22 @@ export interface ClientAssetsOptions {
     readonly clientModules: () => ClientModulesFace | undefined;
     /** Loader row names mounted in this Host, for boot-graph diagnostics. */
     readonly loaderRows?: () => readonly string[];
+    /** Optional ceiling on serialized JSON response bytes for `boot-graph`, `loader-rows`, and `locale`. */
+    readonly maxResponseBytes?: number;
+    /** Optional ceiling on one locale dictionary file size in bytes. */
+    readonly maxLocaleBytes?: number;
 }
+/**
+ * Choose the best matching available locale tag using BCP-47 subtag fallback.
+ *
+ * Examples:
+ * - `ru-RU` / `ru_RU` → `ru`
+ * - `en-US` → `en`
+ * - `zh-Hans-CN` → `zh-Hans` → `zh`
+ *
+ * Falls back to `en` (when published) and finally the first available tag.
+ */
+export declare function selectLocaleTag(requested: string, available: readonly string[]): string;
 /**
  * Build the `client-assets` provider.
  * @param options - service accessor and budgets.

@@ -145,7 +145,7 @@ class WorkspaceGit(private val layout: RuntimeLayout, private val workspaceRoot:
     /** Индексировать отдельный ханк в unified-diff формате (`git apply --cached --unidiff-zero -`). */
     suspend fun stageHunk(project: String, patchText: String): Boolean = withContext(Dispatchers.IO) {
         val projectDir = resolveProjectDir(project) ?: return@withContext false
-        if (!available() || !repoConfigSafe(projectDir) || patchText.isBlank()) return@withContext false
+        if (!available() || !isSafeRepoDir(projectDir) || patchText.isBlank()) return@withContext false
         val base = listOf(GIT) + HARDENING + listOf("-c", "core.quotepath=off", "-C", "/workspace/$project")
         val (code, _) = runWithStdin(
             base + listOf("apply", "--cached", "--unidiff-zero", "-"),
@@ -160,7 +160,7 @@ class WorkspaceGit(private val layout: RuntimeLayout, private val workspaceRoot:
      */
     suspend fun commit(project: String, message: String, stagedOnly: Boolean = false): Result<String> = withContext(Dispatchers.IO) {
         val projectDir = resolveProjectDir(project) ?: return@withContext Result.failure(IllegalStateException("git"))
-        if (!available() || !repoConfigSafe(projectDir)) return@withContext Result.failure(IllegalStateException("git"))
+        if (!available() || !isSafeRepoDir(projectDir)) return@withContext Result.failure(IllegalStateException("git"))
         val base = listOf(GIT) + HARDENING + listOf("-c", "core.quotepath=off", "-C", "/workspace/$project")
         if (!stagedOnly) {
             val add = run(base + listOf("add", "-A"))
@@ -185,7 +185,7 @@ class WorkspaceGit(private val layout: RuntimeLayout, private val workspaceRoot:
         if (!available()) return@withContext Result.failure(IllegalStateException("git"))
         if (!GitHubPush.validBranch(branch)) return@withContext Result.failure(IllegalArgumentException("bad branch name"))
         val projectDir = resolveProjectDir(project) ?: return@withContext Result.failure(IllegalArgumentException("invalid project"))
-        if (!repoConfigSafe(projectDir)) return@withContext Result.failure(IllegalStateException("unsafe git config"))
+        if (!isSafeRepoDir(projectDir)) return@withContext Result.failure(IllegalStateException("unsafe git config"))
         val base = listOf(GIT) + HARDENING + listOf("-c", "core.quotepath=off", "-C", "/workspace/$project")
         val (code, out) = run(base + listOf("switch", branch))
         if (code != 0) Result.failure(IllegalStateException(lastLine(out, "git switch"))) else Result.success(Unit)
@@ -199,7 +199,7 @@ class WorkspaceGit(private val layout: RuntimeLayout, private val workspaceRoot:
             return@withContext Result.failure(IllegalArgumentException("bad start point"))
         }
         val projectDir = resolveProjectDir(project) ?: return@withContext Result.failure(IllegalArgumentException("invalid project"))
-        if (!repoConfigSafe(projectDir)) return@withContext Result.failure(IllegalStateException("unsafe git config"))
+        if (!isSafeRepoDir(projectDir)) return@withContext Result.failure(IllegalStateException("unsafe git config"))
         val base = listOf(GIT) + HARDENING + listOf("-c", "core.quotepath=off", "-C", "/workspace/$project")
         val cmd = if (startPoint.isNullOrBlank()) listOf("checkout", "-b", branch) else listOf("checkout", "-b", branch, startPoint)
         val (code, out) = run(base + cmd)
@@ -221,15 +221,37 @@ class WorkspaceGit(private val layout: RuntimeLayout, private val workspaceRoot:
             return@withContext Result.failure(IllegalArgumentException("bad worktree start point"))
         }
         val projectDir = resolveProjectDir(project) ?: return@withContext Result.failure(IllegalArgumentException("invalid project"))
-        if (!repoConfigSafe(projectDir)) return@withContext Result.failure(IllegalStateException("unsafe git config"))
+        if (!isSafeRepoDir(projectDir)) return@withContext Result.failure(IllegalStateException("unsafe git config"))
         val safeRel = ".agents/worktrees/$name"
         if (WorkspacePathGuard.resolveInside(projectDir, safeRel, allowRoot = false) == null) {
             return@withContext Result.failure(IllegalArgumentException("unsafe worktree path"))
         }
         val base = listOf(GIT) + HARDENING + listOf("-c", "core.quotepath=off", "-C", "/workspace/$project")
         val targetPath = "/workspace/$project/$safeRel"
-        val (code, out) = run(base + listOf("worktree", "add", "-b", name, targetPath, from), timeoutSec = 60)
+        val (code, out) = run(
+            base + listOf(
+                "-c", "filter.lfs.clean=",
+                "-c", "filter.lfs.smudge=",
+                "-c", "filter.lfs.process=",
+                "-c", "filter.lfs.required=false",
+                "worktree", "add", "--no-checkout", "-b", name, targetPath, from,
+            ),
+            timeoutSec = 60,
+        )
         if (code != 0) return@withContext Result.failure(IllegalStateException(lastLine(out, "git worktree add")))
+        val wtBase = listOf(GIT) + HARDENING + listOf(
+            "-c", "core.quotepath=off",
+            "-c", "filter.lfs.clean=",
+            "-c", "filter.lfs.smudge=",
+            "-c", "filter.lfs.process=",
+            "-c", "filter.lfs.required=false",
+            "-C", targetPath,
+        )
+        val (coCode, coOut) = run(wtBase + listOf("checkout", "--", "."), timeoutSec = 60)
+        if (coCode != 0) {
+            run(base + listOf("worktree", "remove", "--force", "--", targetPath), timeoutSec = 30)
+            return@withContext Result.failure(IllegalStateException(lastLine(coOut, "git worktree checkout")))
+        }
         val created = listWorktrees(project).firstOrNull { it.path == targetPath || it.branch == name }
             ?: WorktreeInfo(path = targetPath, branch = name, head = git(project, "rev-parse", "HEAD")?.trim().orEmpty())
         Result.success(created)
@@ -239,7 +261,7 @@ class WorkspaceGit(private val layout: RuntimeLayout, private val workspaceRoot:
     suspend fun removeWorktree(project: String, path: String, force: Boolean = false): Result<Unit> = withContext(Dispatchers.IO) {
         if (!available()) return@withContext Result.failure(IllegalStateException("git"))
         val projectDir = resolveProjectDir(project) ?: return@withContext Result.failure(IllegalArgumentException("invalid project"))
-        if (!repoConfigSafe(projectDir)) return@withContext Result.failure(IllegalStateException("unsafe git config"))
+        if (!isSafeRepoDir(projectDir)) return@withContext Result.failure(IllegalStateException("unsafe git config"))
         val existing = listWorktrees(project)
         val match = existing.firstOrNull { it.path == path }
             ?: return@withContext Result.failure(IllegalArgumentException("worktree not found"))
@@ -313,7 +335,7 @@ class WorkspaceGit(private val layout: RuntimeLayout, private val workspaceRoot:
         if (!available()) return@withContext Result.failure(IllegalStateException("git"))
         val projectDir = resolveProjectDir(project)
             ?: return@withContext Result.failure(IllegalArgumentException("invalid project"))
-        if (!repoConfigSafe(projectDir)) {
+        if (!isSafeRepoDir(projectDir)) {
             return@withContext Result.failure(IllegalStateException("unsafe git config"))
         }
         val trimmedUrl = url.trim()
@@ -345,9 +367,11 @@ class WorkspaceGit(private val layout: RuntimeLayout, private val workspaceRoot:
         return WorkspacePathGuard.resolveInside(workspaceRoot, project)
     }
 
+    private fun isSafeRepoDir(projectDir: File): Boolean = GitConfigGuard.isRepoSafe(projectDir, workspaceRoot)
+
     private fun git(project: String, vararg args: String): String? {
         val projectDir = resolveProjectDir(project) ?: return null
-        if (!repoConfigSafe(projectDir)) return null
+        if (!isSafeRepoDir(projectDir)) return null
         val (code, out) = run(listOf(GIT) + HARDENING + listOf("-c", "core.quotepath=off", "-C", "/workspace/$project") + args)
         return if (code == 0) out else null
     }
@@ -356,7 +380,12 @@ class WorkspaceGit(private val layout: RuntimeLayout, private val workspaceRoot:
         runWithStdin(argv, null, timeoutSec)
 
     private fun runWithStdin(argv: List<String>, stdinBytes: ByteArray?, timeoutSec: Long = 30): Pair<Int, String> = runCatching {
-        val exec = ProotCommandBuilder.buildExec(layout, argv, workspaceRoot.absolutePath)
+        val exec = ProotCommandBuilder.buildExec(
+            layout = layout,
+            argv = argv,
+            workspacePath = workspaceRoot.absolutePath,
+            customEnv = mapOf("GIT_CEILING_DIRECTORIES" to "/workspace"),
+        )
         val process = ProcessBuilder(exec.command).apply {
             environment().putAll(exec.environment)
             redirectErrorStream(true)
@@ -428,7 +457,8 @@ class WorkspaceGit(private val layout: RuntimeLayout, private val workspaceRoot:
          * Можно ли запускать git в [dir]: проверка ближайшей `.git` вверх по дереву через JGit [Config],
          * включая `.git/config.worktree`, `.git/modules/**/config` и запрет симлинков `.git`.
          */
-        internal fun repoConfigSafe(dir: File): Boolean = GitConfigGuard.isRepoSafe(dir)
+        internal fun repoConfigSafe(dir: File, workspaceRoot: File? = null): Boolean =
+            GitConfigGuard.isRepoSafe(dir, workspaceRoot)
         private const val MAX_LINES = 2_000
         private const val MAX_GIT_OUTPUT_BYTES = 4 * 1024 * 1024
 

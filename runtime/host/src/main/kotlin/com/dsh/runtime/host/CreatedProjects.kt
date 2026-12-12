@@ -15,7 +15,7 @@ object CreatedProjects {
 
     @Synchronized
     fun add(layout: RuntimeLayout, name: String) {
-        if (name.isBlank() || name.contains('\n')) return
+        if (!com.dsh.core.model.WorkspacePathGuard.isSafeSegment(name)) return
         val current = names(layout)
         if (name in current) return
         runCatching { SafeFiles.writeAtomically(file(layout), (current + name).sorted().joinToString("\n") + "\n") }
@@ -23,6 +23,7 @@ object CreatedProjects {
 
     @Synchronized
     fun rename(layout: RuntimeLayout, from: String, to: String) {
+        if (!com.dsh.core.model.WorkspacePathGuard.isSafeSegment(to)) return
         val current = names(layout)
         if (from !in current) return
         runCatching { SafeFiles.writeAtomically(file(layout), (current - from + to).sorted().joinToString("\n") + "\n") }

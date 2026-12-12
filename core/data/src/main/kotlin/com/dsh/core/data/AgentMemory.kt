@@ -3,6 +3,7 @@ package com.dsh.core.data
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.File
@@ -65,6 +66,23 @@ object AgentMemory {
     private var stateFile: File? = null
     private var agentsMd: File? = null
     private val lock = Any()
+    private val ioLock = Any()
+    private val ioScope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO.limitedParallelism(1),
+    )
+
+    private fun isMainThread(): Boolean = runCatching {
+        val main = android.os.Looper.getMainLooper()
+        main != null && android.os.Looper.myLooper() == main
+    }.getOrDefault(false)
+
+    private fun dispatchIo(block: () -> Unit) {
+        if (isMainThread()) {
+            ioScope.launch { synchronized(ioLock) { block() } }
+        } else {
+            synchronized(ioLock) { block() }
+        }
+    }
 
     /** Прочитать сохранённое и вывести блоки для агента. [agentsFile] — `~/.agents/AGENTS.md` внутри rootfs. */
     fun init(file: File, agentsFile: File) = synchronized(lock) {
@@ -77,7 +95,8 @@ object AgentMemory {
     /** Сменилась рабочая папка: её блок выводится заново (папку могли создать или очистить). */
     fun setProject(dir: File?) {
         _project.value = dir?.absolutePath
-        dir?.let { synchronized(lock) { runCatching { writeProject(it, _state.value) } } }
+        val snap = synchronized(lock) { _state.value }
+        dir?.let { target -> dispatchIo { runCatching { writeProject(target, snap) } } }
     }
 
     /** Заново вывести все блоки (после переустановки Linux файлов может не быть). */
@@ -132,31 +151,43 @@ object AgentMemory {
     fun contains(text: String, project: String? = null): Boolean =
         normalize(text).let { t -> _state.value.facts.any { it.project == project && it.text.equals(t, ignoreCase = true) } }
 
-    private fun update(change: (MemoryState) -> MemoryState) = synchronized(lock) {
-        val before = _state.value
-        val next = change(before)
-        if (next == before) return@synchronized
-        _state.value = next
-        stateFile?.let { f ->
-            runCatching {
-                if (com.dsh.core.model.WorkspacePathGuard.isSymlink(f)) return@runCatching
-                f.parentFile?.mkdirs()
-                val tmp = File(f.parentFile, ".${f.name}.tmp-${System.nanoTime()}")
-                try {
-                    java.io.FileOutputStream(tmp).use { out ->
-                        out.write(json.encodeToString(MemoryState.serializer(), next).toByteArray(Charsets.UTF_8))
-                        out.fd.sync()
+    private fun update(change: (MemoryState) -> MemoryState) {
+        val pair = synchronized(lock) {
+            val before = _state.value
+            val next = change(before)
+            if (next == before) return
+            _state.value = next
+            Triple(before, next, stateFile to agentsMd)
+        }
+        val (before, next, files) = pair
+        val (targetStateFile, targetAgentsMd) = files
+        val affectedProjects = if (before.on != next.on || before.facts != next.facts) {
+            (projectsOf(before) + projectsOf(next))
+        } else {
+            emptySet()
+        }
+        val blocksChanged = before.on != next.on || before.facts != next.facts
+        dispatchIo {
+            targetStateFile?.let { f ->
+                runCatching {
+                    if (com.dsh.core.model.WorkspacePathGuard.isSymlink(f)) return@runCatching
+                    f.parentFile?.mkdirs()
+                    val tmp = File(f.parentFile, ".${f.name}.tmp-${System.nanoTime()}")
+                    try {
+                        java.io.FileOutputStream(tmp).use { out ->
+                            out.write(json.encodeToString(MemoryState.serializer(), next).toByteArray(Charsets.UTF_8))
+                            out.fd.sync()
+                        }
+                        if (!tmp.renameTo(f)) error("cannot replace ${f.name}")
+                    } finally {
+                        if (tmp.exists()) tmp.delete()
                     }
-                    if (!tmp.renameTo(f)) error("cannot replace ${f.name}")
-                } finally {
-                    if (tmp.exists()) tmp.delete()
                 }
             }
-        }
-        // Блоки, которые могли измениться: общий и проекты до и после (факт переехал или удалён последний).
-        if (before.on != next.on || before.facts != next.facts) {
-            agentsMd?.let { runCatching { writeBlock(it, render(next)) } }
-            (projectsOf(before) + projectsOf(next)).forEach { runCatching { writeProject(File(it), next) } }
+            if (blocksChanged) {
+                targetAgentsMd?.let { runCatching { writeBlock(it, render(next)) } }
+                affectedProjects.forEach { runCatching { writeProject(File(it), next) } }
+            }
         }
     }
 
@@ -168,13 +199,21 @@ object AgentMemory {
      * Нормализация факта: схлопывает пробелы и вырезает HTML-комментарии (`<!--`, `-->`) и
      * вложенные теги `<dsh-memory>` / `</dsh-memory>`, чтобы факт не мог досрочно закрыть маркер [END].
      */
-    fun normalize(text: String): String = text
-        .replace(Regex("<!--[\\s\\S]*?-->"), "")
-        .replace("<!--", "")
-        .replace("-->", "")
-        .replace(Regex("(?i)</?dsh-memory[^>]*>"), "")
-        .trim()
-        .replace(Regex("\\s+"), " ")
+    fun normalize(text: String): String {
+        var current = text
+        repeat(16) {
+            val next = current
+                .replace(Regex("<!--[\\s\\S]*?-->"), "")
+                .replace("<!--", "")
+                .replace("-->", "")
+                .replace(Regex("(?i)</?dsh-memory[^>]*>"), "")
+            if (next == current) return@repeat
+            current = next
+        }
+        return current
+            .trim()
+            .replace(Regex("\\s+"), " ")
+    }
 
     private val SECRET = listOf(
         Regex("""\bsk-[A-Za-z0-9_\-]{12,}"""),
@@ -281,7 +320,7 @@ object AgentMemory {
     fun withoutBlock(text: String?): String {
         val e = text ?: return ""
         val b = e.indexOf(BEGIN)
-        val en = e.indexOf(END)
+        val en = e.lastIndexOf(END)
         return if (b >= 0 && en > b) (e.substring(0, b).trimEnd() + "\n" + e.substring(en + END.length).trimStart()).trim().let { if (it.isEmpty()) "" else it + "\n" } else e
     }
 
@@ -289,7 +328,7 @@ object AgentMemory {
     fun blockOf(text: String?): String {
         val e = text ?: return ""
         val b = e.indexOf(BEGIN)
-        val en = e.indexOf(END)
+        val en = e.lastIndexOf(END)
         return if (b >= 0 && en > b) e.substring(b, en + END.length) else ""
     }
 
@@ -317,8 +356,9 @@ object AgentMemory {
         exclude.appendText((if (lines.isNotEmpty() && exclude.readText().endsWith("\n").not()) "\n" else "") + "/$PROJECT_FILE\n")
     }
 
-    /** Разрешить общую папку `.git` (для worktree — через `gitdir:` и `commondir`), отклоняя симлинки. */
+    /** Разрешить общую папку `.git` (для worktree — через `gitdir:` и `commondir`), отклоняя симлинки ДО канонизации. */
     private fun resolveGitCommonDir(dir: File): File? {
+        if (com.dsh.core.model.WorkspacePathGuard.isSymlink(dir)) return null
         val dotGit = File(dir, ".git")
         if (com.dsh.core.model.WorkspacePathGuard.isSymlink(dotGit)) return null
         if (dotGit.isDirectory) return dotGit
@@ -326,15 +366,17 @@ object AgentMemory {
         val line = runCatching { dotGit.readText() }.getOrNull()?.lines()?.firstOrNull()?.trim() ?: return null
         if (!line.startsWith("gitdir:", ignoreCase = true)) return null
         val rawPath = line.substringAfter(':').trim()
-        if (rawPath.isEmpty()) return null
-        val gitDir = File(rawPath).let { if (it.isAbsolute) it else File(dir, rawPath) }.canonicalFile
-        if (com.dsh.core.model.WorkspacePathGuard.isSymlink(gitDir) || !gitDir.isDirectory) return null
+        if (rawPath.isEmpty() || rawPath.contains('\u0000')) return null
+        val rawGitDir = File(rawPath).let { if (it.isAbsolute) it else File(dir, rawPath) }.toPath().normalize().toFile()
+        if (com.dsh.core.model.WorkspacePathGuard.isSymlink(rawGitDir) || !rawGitDir.isDirectory) return null
+        val gitDir = runCatching { rawGitDir.canonicalFile }.getOrNull() ?: return null
         val commonFile = File(gitDir, "commondir")
         if (commonFile.isFile && !com.dsh.core.model.WorkspacePathGuard.isSymlink(commonFile) && commonFile.length() <= 4096) {
             val commonRel = runCatching { commonFile.readText().trim() }.getOrNull().orEmpty()
-            if (commonRel.isNotEmpty()) {
-                val common = File(commonRel).let { if (it.isAbsolute) it else File(gitDir, commonRel) }.canonicalFile
-                if (!com.dsh.core.model.WorkspacePathGuard.isSymlink(common) && common.isDirectory) return common
+            if (commonRel.isNotEmpty() && !commonRel.contains('\u0000')) {
+                val rawCommon = File(commonRel).let { if (it.isAbsolute) it else File(gitDir, commonRel) }.toPath().normalize().toFile()
+                if (com.dsh.core.model.WorkspacePathGuard.isSymlink(rawCommon) || !rawCommon.isDirectory) return null
+                return runCatching { rawCommon.canonicalFile }.getOrNull()
             }
         }
         return gitDir

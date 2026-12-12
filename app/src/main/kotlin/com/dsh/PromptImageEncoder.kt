@@ -26,8 +26,9 @@ internal object PromptImageEncoder {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.absolutePath, bounds)
         val longest = maxOf(bounds.outWidth, bounds.outHeight)
-        val small = file.length() <= PASS_THROUGH_BYTES && longest in 1..MAX_SIDE
-        if (small || mediaType == "image/gif" && file.length() <= PASS_THROUGH_BYTES) {
+        val hasGpsExif = hasSensitiveExif(file)
+        val small = file.length() <= PASS_THROUGH_BYTES && longest in 1..MAX_SIDE && !hasGpsExif
+        if (small || (mediaType == "image/gif" && file.length() <= PASS_THROUGH_BYTES)) {
             return PromptImagePart(mediaType = mediaType, base64 = base64(file.readBytes()), name = name)
         }
         if (longest <= 0) return null
@@ -48,6 +49,20 @@ internal object PromptImageEncoder {
             name = name.substringBeforeLast('.') + ".jpg",
         )
     }
+
+    /** Есть ли в EXIF геолокация GPS или метаданные камеры, которые нужно удалить перекодированием. */
+    @android.annotation.SuppressLint("ExifInterface")
+    private fun hasSensitiveExif(file: File): Boolean = runCatching {
+        val exif = android.media.ExifInterface(file.absolutePath)
+        listOf(
+            android.media.ExifInterface.TAG_GPS_LATITUDE,
+            android.media.ExifInterface.TAG_GPS_LONGITUDE,
+            android.media.ExifInterface.TAG_GPS_ALTITUDE,
+            android.media.ExifInterface.TAG_GPS_PROCESSING_METHOD,
+            android.media.ExifInterface.TAG_GPS_TIMESTAMP,
+            android.media.ExifInterface.TAG_GPS_DATESTAMP,
+        ).any { tag -> !exif.getAttribute(tag).isNullOrBlank() }
+    }.getOrDefault(false)
 
     private fun scaleDown(bitmap: Bitmap): Bitmap {
         val longest = maxOf(bitmap.width, bitmap.height)

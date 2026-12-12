@@ -42,13 +42,14 @@ internal object TestCrashRecorder {
             appendLine("----- logcat (this process) -----")
             append(recentLogcat())
         }
-        val text = SECRET.replace(report) { m ->
+        val scrubbed = com.dsh.runtime.host.SecretScrubber.scrub(report)
+        val text = SECRET.replace(scrubbed) { m ->
             (m.groups[1]?.value ?: m.groups[2]?.value ?: "") + "***"
         }
-        val dir = listOf(
-            File(Environment.getExternalStorageDirectory(), "Documents/DSH-Test-Logs"),
-            File(app.getExternalFilesDir(null), "crash"),
-        ).firstOrNull { it.mkdirs() || it.isDirectory } ?: return
+        // Пишем строго в приватный каталог приложения getExternalFilesDir("crash"), а не в общий Documents/.
+        val dir = app.getExternalFilesDir("crash")?.takeIf { it.mkdirs() || it.isDirectory }
+            ?: File(app.filesDir, "crash").takeIf { it.mkdirs() || it.isDirectory }
+            ?: return
         File(dir, "crash-$stamp.txt").writeText(text)
     }
 

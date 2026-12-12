@@ -11,7 +11,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import {
-  bundleDictionaries, chooseBundleDictionary, resolveDictionaryKey, tokenize,
+  bundleDictionaries, chooseBundleDictionary, decodeEscapes, resolveDictionaryKey, tokenize,
 } from '../src/slots/bundle-locale.ts'
 
 describe('tokenize', () => {
@@ -30,6 +30,25 @@ describe('tokenize', () => {
   it('distinguishes a regex literal from division', () => {
     assert.deepEqual(tokenize('a = /x+/g').map(t => t.kind), ['ident', 'punct', 'regex'])
     assert.deepEqual(tokenize('a = b / c').map(t => t.kind), ['ident', 'punct', 'ident', 'punct', 'ident'])
+  })
+
+  it('preserves astral code points (surrogate pairs) inside strings, templates, and escaped sequences', () => {
+    const tokens = tokenize('const label = "🚀 \\🚀 𠀀"; const t = `✨ ${x} 🎉`')
+    assert.equal(tokens[3]?.kind, 'string')
+    assert.equal(decodeEscapes(tokens[3]!.value), '🚀 🚀 𠀀')
+    assert.equal(tokens[8]?.kind, 'template')
+    assert.equal(tokens[8]!.value, '✨ ${x} 🎉')
+  })
+})
+
+describe('decodeEscapes', () => {
+  it('handles code points, surrogate pairs, escaped backslashes, and out-of-range escapes safely', () => {
+    assert.equal(decodeEscapes('\\u{1F680}'), '🚀')
+    assert.equal(decodeEscapes('\\uD83D\\uDE80'), '🚀')
+    assert.equal(decodeEscapes('\\\\n'), '\\n')
+    assert.equal(decodeEscapes('\\\\u{1F680}'), '\\u{1F680}')
+    assert.equal(decodeEscapes('\\u{9999999}'), '\uFFFD')
+    assert.equal(decodeEscapes('\\🚀'), '🚀')
   })
 })
 

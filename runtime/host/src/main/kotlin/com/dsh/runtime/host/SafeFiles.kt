@@ -69,6 +69,36 @@ object SafeFiles {
     ) {
         val sourceRoot = source.toPath()
         val targetRoot = target.toPath()
+        if (Files.isSymbolicLink(targetRoot)) {
+            throw IOException("Refusing to copy into symlink target: $targetRoot")
+        }
+        if (Files.exists(targetRoot, LinkOption.NOFOLLOW_LINKS) && !Files.isDirectory(targetRoot, LinkOption.NOFOLLOW_LINKS)) {
+            throw IOException("Copy target is not a directory: $targetRoot")
+        }
+        Files.createDirectories(targetRoot)
+
+        fun ensureSafeTargetDir(relPath: String): Path {
+            if (relPath.isEmpty()) return targetRoot
+            var cursor = targetRoot
+            for (segment in relPath.split('/')) {
+                if (segment.isEmpty() || segment == "." || segment == "..") {
+                    throw IOException("Unsafe relative copy path: $relPath")
+                }
+                cursor = cursor.resolve(segment)
+                if (Files.isSymbolicLink(cursor)) {
+                    throw IOException("Refusing to traverse symlink in copy target: $cursor")
+                }
+                if (Files.exists(cursor, LinkOption.NOFOLLOW_LINKS)) {
+                    if (!Files.isDirectory(cursor, LinkOption.NOFOLLOW_LINKS)) {
+                        throw IOException("Copy target segment is not a directory: $cursor")
+                    }
+                } else {
+                    Files.createDirectory(cursor)
+                }
+            }
+            return cursor
+        }
+
         Files.walkFileTree(sourceRoot, object : SimpleFileVisitor<Path>() {
             private fun relative(path: Path): String =
                 sourceRoot.relativize(path).toString().replace(File.separatorChar, '/')
@@ -76,18 +106,27 @@ object SafeFiles {
             override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
                 val rel = relative(dir)
                 if (rel.isNotEmpty() && skip(rel)) return FileVisitResult.SKIP_SUBTREE
-                Files.createDirectories(targetRoot.resolve(rel))
+                ensureSafeTargetDir(rel)
                 return FileVisitResult.CONTINUE
             }
 
             override fun visitFile(path: Path, attrs: BasicFileAttributes): FileVisitResult {
                 val rel = relative(path)
                 if (skip(rel)) return FileVisitResult.CONTINUE
-                val destination = targetRoot.resolve(rel)
+                val parentRel = rel.substringBeforeLast('/', missingDelimiterValue = "")
+                val fileName = rel.substringAfterLast('/')
+                if (fileName.isEmpty() || fileName == "." || fileName == "..") {
+                    throw IOException("Unsafe copy entry name: $rel")
+                }
+                val safeParent = ensureSafeTargetDir(parentRel)
+                val destination = safeParent.resolve(fileName)
                 if (Files.exists(destination, LinkOption.NOFOLLOW_LINKS)) {
                     if (!overwrite) return FileVisitResult.CONTINUE
-                    if (Files.isDirectory(destination, LinkOption.NOFOLLOW_LINKS)) deleteTree(destination.toFile())
-                    else Files.delete(destination)
+                    if (Files.isSymbolicLink(destination) || !Files.isDirectory(destination, LinkOption.NOFOLLOW_LINKS)) {
+                        Files.delete(destination)
+                    } else {
+                        deleteTree(destination.toFile())
+                    }
                 }
                 if (attrs.isSymbolicLink) {
                     Files.createSymbolicLink(destination, Files.readSymbolicLink(path))

@@ -1,25 +1,39 @@
 /**
  * `client-slots`: the generic compatibility primitive.
  *
- * It evaluates official client bundles in the isolated VM, captures their slot
- * registrations as data, and renders a captured component under the React stub
- * so a native client can obtain official artwork without a WebView.
+ * Reads client bundle slot registrations statically (without executing untrusted
+ * JavaScript in `node:vm`), resolves localized labels from inline copy tables
+ * and package locale files, and serves official artwork and UI dispatch events.
  *
- * Execution is deterministic and side-effect free: the VM provides no DOM, no
- * timers, and no network, and one evaluation is cached per bundle revision so a
- * repeated query re-reads nothing.
+ * All filesystem operations are asynchronous (`node:fs/promises`), reject
+ * symlinks escaping their root, and store parsed results in bounded LRU caches.
  */
 import { type Provider } from '../protocol/provider.ts';
 import type { SlotRegistration } from '../protocol/types.ts';
 import { DEFAULT_RENDER_BUDGET, type RenderBudget } from '../slots/render-tree.ts';
 import type { ClientModulesFace } from './client-assets.ts';
+/**
+ * Bounded least-recently-used cache backed by JavaScript `Map` insertion order.
+ */
+export declare class LruCache<K, V> {
+    private readonly entries;
+    readonly maxEntries: number;
+    constructor(maxEntries: number);
+    get size(): number;
+    has(key: K): boolean;
+    get(key: K): V | undefined;
+    set(key: K, value: V): void;
+    delete(key: K): boolean;
+    clear(): void;
+    keys(): IterableIterator<K>;
+}
 /** `client-slots` configuration. */
 export interface ClientSlotsOptions {
     /** Resolve the client-modules service, or undefined when absent. */
     readonly clientModules: () => ClientModulesFace | undefined;
-    /** Entry ids to evaluate, in order. Empty means every composed entry. */
+    /** Entry ids to scan from the boot graph, in order. Empty means every composed entry. */
     readonly entryIds: readonly string[];
-    /** Ceilings applied to one `render-tree` call. */
+    /** Ceilings applied to one render call. */
     readonly renderBudget: RenderBudget;
     /** Largest `size` an `icon-svg` call may request. */
     readonly maxIconSize: number;
@@ -30,16 +44,24 @@ export interface ClientSlotsOptions {
     /** Directories whose packages may ship a `lib/client.js` client half. */
     readonly clientRoots?: () => readonly string[];
     /**
-     * Whether a bundle may be *executed* in the VM.
+     * Whether scanning `clientRoots` on disk is enabled.
      *
-     * Reading a bundle's text is always safe; running it is not, because a Client/Host
-     * package's `apply` performs real mount work (`ctx.slots.provideRoot`, transports) and
-     * throwing there has taken the Host down. Execution therefore stays opt-in and never
-     * happens behind an icon or format request.
+     * Strictly opt-in (`false` by default): when disabled, the provider does not
+     * walk `clientRoots` on disk and only inspects explicitly composed boot-graph
+     * entries or the official roster.
+     */
+    readonly clientBundleScan?: boolean;
+    /**
+     * Deprecated legacy switch for `node:vm` execution.
+     *
+     * Untrusted bundle execution in `node:vm` is disabled unconditionally for
+     * security; passing `true` never executes JavaScript and only emits a warning.
      */
     readonly executeBundles?: boolean;
-    /** How many client bundles one request may evaluate; discovery beyond it is skipped. */
+    /** How many client bundles one request may scan (unused when static scan runs). */
     readonly maxClientBundles?: number;
+    /** Optional override for bounded LRU cache capacity (defaults to 64/128). */
+    readonly maxCacheEntries?: number;
     /** Locale tags to read the official roster's text with, preferred first. */
     readonly localeTags?: readonly string[];
     /**
@@ -56,9 +78,6 @@ export interface ClientSlotsOptions {
     readonly emit?: (event: string, payload: Readonly<Record<string, unknown>>) => void;
     /**
      * Run the action a native control reported, when the plugin registered one.
-     *
-     * A transpiled tree carries no onClick closure: the closure lives in the plugin's
-     * client half. The plugin's Host half registers actions through the mobileUi`n   * service, and dispatch calls them here before the generic bus event.
      */
     readonly runAction?: (componentId: string, actionId: string, payload: Readonly<Record<string, unknown>>) => Promise<boolean>;
 }
@@ -72,22 +91,5 @@ export declare function createClientSlotsProvider(options: ClientSlotsOptions): 
 export { DEFAULT_RENDER_BUDGET };
 /**
  * Remove the duplicate registrations one bundle contributes through more than one root.
- *
- * A phone Host locates its installation's `node_modules` through several path forms
- * (a `require.resolve` answer, the running entry point, and the profile's own
- * `node_modules` symlink). Walking each root re-discovers the same client halves, so
- * the same `settings.section` contribution arrived three times and the Settings page
- * listed it three times. Identity is the contribution itself, not the path it was
- * found through:
- *
- * ```
- * `${slot}|${id ?? key ?? ''}|${package}`
- * ```
- *
- * The first occurrence wins, which is discovery order: roots are ordered install-first,
- * so the authoritative copy supplies the row (and its localized label).
- *
- * @param registrations rows in discovery order.
- * @returns one row per contribution identity, in the original order.
  */
 export declare function dedupeRegistrations(registrations: readonly SlotRegistration[]): SlotRegistration[];

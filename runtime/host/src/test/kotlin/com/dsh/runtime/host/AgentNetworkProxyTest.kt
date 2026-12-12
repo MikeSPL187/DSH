@@ -104,7 +104,10 @@ class AgentNetworkProxyTest {
 
     @Test
     fun dnsRebindingAndPrivateAddressesAreBlocked() {
-        val blockedIps = listOf("127.0.0.1", "::1", "10.0.0.1", "169.254.169.254", "172.16.0.1", "192.168.1.1", "100.64.0.1", "fc00::1")
+        val blockedIps = listOf(
+            "127.0.0.1", "::1", "10.0.0.1", "169.254.169.254", "172.16.0.1", "192.168.1.1",
+            "100.64.0.1", "fc00::1", "64:ff9b::127.0.0.1", "::127.0.0.1", "2002:7f00:0001::1",
+        )
         for (ip in blockedIps) {
             val addr = InetAddress.getByName(ip)
             assertTrue("Expected $ip to be blocked", AgentNetworkProxy.isBlockedAddress(addr))

@@ -16,7 +16,7 @@ object ClonedProjects {
 
     @Synchronized
     fun add(layout: RuntimeLayout, name: String) {
-        if (name.isBlank() || name.contains('\n') || contains(layout, name)) return
+        if (!com.dsh.core.model.WorkspacePathGuard.isSafeSegment(name) || contains(layout, name)) return
         write(layout, names(layout) + name)
     }
 
@@ -28,6 +28,7 @@ object ClonedProjects {
 
     @Synchronized
     fun rename(layout: RuntimeLayout, from: String, to: String) {
+        if (!com.dsh.core.model.WorkspacePathGuard.isSafeSegment(to)) return
         if (contains(layout, from)) write(layout, names(layout) - from + to)
     }
 

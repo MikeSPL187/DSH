@@ -17,15 +17,28 @@ import kotlinx.coroutines.withContext
  * @param workspace папка проекта сессии (путь внутри Linux или путь телефона).
  */
 internal suspend fun inspectDeletion(rootfs: File, workspaceRoot: File, workspace: String?, paths: List<String>): DangerInfo = withContext(Dispatchers.IO) {
-    fun linuxPath(path: String): File = when {
-        path == "~" -> File(rootfs, "root")
-        path.startsWith("~/") -> File(rootfs, "root/" + path.drop(2))
-        path == "/workspace" -> workspaceRoot
-        path.startsWith("/workspace/") -> File(workspaceRoot, path.removePrefix("/workspace/"))
-        // Путь телефона (папка проекта из списка проектов) — как есть.
-        path.startsWith(workspaceRoot.absolutePath) -> File(path)
-        path.startsWith("/") -> File(rootfs, path.removePrefix("/"))
-        else -> File(path)
+    fun normalizeGuest(raw: String): String {
+        val expanded = when {
+            raw == "~" -> "/root"
+            raw.startsWith("~/") -> "/root/" + raw.drop(2)
+            else -> raw
+        }
+        return if (expanded.startsWith("/")) {
+            runCatching { java.nio.file.Paths.get(expanded).normalize().toString() }.getOrDefault(expanded)
+        } else {
+            expanded
+        }
+    }
+    fun linuxPath(path: String): File {
+        val norm = normalizeGuest(path)
+        return when {
+            norm == "/workspace" -> workspaceRoot
+            norm.startsWith("/workspace/") -> File(workspaceRoot, norm.removePrefix("/workspace/"))
+            // Путь телефона (папка проекта из списка проектов) — как есть.
+            norm.startsWith(workspaceRoot.absolutePath) -> File(norm)
+            norm.startsWith("/") -> File(rootfs, norm.removePrefix("/"))
+            else -> File(norm)
+        }
     }
     val ws = workspace?.let(::linuxPath)?.takeIf { it.isDirectory }
     val wsPath = ws?.let { runCatching { it.canonicalFile.toPath() }.getOrNull() }

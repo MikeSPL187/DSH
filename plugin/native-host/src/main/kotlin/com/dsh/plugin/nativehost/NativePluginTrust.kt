@@ -5,9 +5,10 @@ import android.content.Context
 /**
  * Одобренная пользователем личность компаньона: pluginId привязан к «имени пакета + отпечатку подписи».
  *
- * Код компаньона загружается в процесс приложения (см. [NativePluginLoader]) со всеми его правами,
- * поэтому сам pluginId доверия не даёт: такой id может объявить в meta-data любой APK.
- * Загружается только пара (packageName, fingerprint), которую подтвердил пользователь.
+ * Компаньон подключается исключительно по защищённому IPC Bound Service (см. [NativePluginLoader],
+ * чужой DEX никогда не загружается в процесс DSH), однако сам pluginId доверия не даёт: такой id
+ * может объявить в meta-data любой APK. Подключается только пара (packageName, fingerprint),
+ * которую подтвердил пользователь (TOFU SHA-256).
  *
  * @property packageName имя пакета компаньона при одобрении.
  * @property fingerprint SHA-256 сертификата подписи при одобрении (hex в нижнем регистре).
@@ -76,6 +77,11 @@ class NativePluginTrustStore(context: Context) {
                 ),
             )
             .apply()
+    }
+
+    /** Отозвать доверие для [pluginId]: повторное подключение потребует явного подтверждения. */
+    fun revoke(pluginId: String) {
+        prefs.edit().remove(pluginId).apply()
     }
 
     private companion object {

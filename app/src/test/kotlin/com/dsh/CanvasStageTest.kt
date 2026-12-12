@@ -91,10 +91,31 @@ class CanvasStageTest {
         assertTrue(CanvasStage.CANVAS_CSP.contains("connect-src 'none'"))
 
         val svgDoc = CanvasHtmlBuilder.buildDocument(
-            CanvasStage.StagedCanvas("00000000-0000-0000-0000-000000000001", "svg", "<svg><script>alert(1)</script></svg>", "Icon", true, 0L),
+            CanvasStage.StagedCanvas(
+                "00000000-0000-0000-0000-000000000001",
+                "svg",
+                "<svg onload=\"alert(1)\"><script>alert(1)</script><foreignObject><div>x</div></foreignObject><a xlink:href=\"javascript:alert(2)\"><circle r=\"10\" onclick=\"evil()\"/></a></svg>",
+                "Icon",
+                true,
+                0L,
+            ),
         )
         assertTrue(svgDoc.contains("color-scheme"))
-        assertFalse(svgDoc.contains("</script><script>alert(1)"))
+        assertTrue(svgDoc.contains("script-src 'none'"))
+        assertTrue(svgDoc.contains("img-src data:"))
+        assertFalse(svgDoc.contains("<script", ignoreCase = true))
+        assertTrue(svgDoc.contains("data:image/svg+xml;base64,"))
+        assertEquals(CanvasStage.SVG_CANVAS_CSP, CanvasStage.cspFor("svg"))
+        assertEquals(CanvasStage.CANVAS_CSP, CanvasStage.cspFor("html"))
+
+        val b64 = svgDoc.substringAfter("data:image/svg+xml;base64,").substringBefore("\"")
+        val decodedSvg = String(java.util.Base64.getDecoder().decode(b64), Charsets.UTF_8)
+        assertTrue(decodedSvg.contains("xmlns=\"http://www.w3.org/2000/svg\""))
+        assertFalse(decodedSvg.contains("<script", ignoreCase = true))
+        assertFalse(decodedSvg.contains("foreignObject", ignoreCase = true))
+        assertFalse(decodedSvg.contains("onload", ignoreCase = true))
+        assertFalse(decodedSvg.contains("onclick", ignoreCase = true))
+        assertFalse(decodedSvg.contains("javascript:", ignoreCase = true))
 
         val latexDoc = CanvasHtmlBuilder.buildDocument(
             CanvasStage.StagedCanvas("00000000-0000-0000-0000-000000000002", "latex", "\\alpha^2 + \\frac{1}{2}", "Eq", false, 0L),
@@ -107,5 +128,33 @@ class CanvasStageTest {
         )
         assertTrue(mermaidDoc.contains("sequencediagram"))
         assertTrue(mermaidDoc.contains("100dvh"))
+    }
+
+    @Test
+    fun `enforces 1_5 MiB envelope limit on write and read and prunes after write`() {
+        val cache = tmp.newFolder("cache-envelope")
+        val stageDir = CanvasStage.stageDir(cache).apply { mkdirs() }
+
+        // JSON-конверт > 1.5 MiB на записи отклоняется (экранирование кавычек увеличивает размер в 2 раза).
+        val quotes = "\"".repeat(900 * 1024) // 900 KiB raw (< 1 MiB), но ~1.8 MiB в JSON-конверте (> 1.5 MiB)
+        assertNull(CanvasStage.stage(cache, "html", quotes))
+
+        // JSON-конверт > 1.5 MiB на чтении отклоняется.
+        val oversizedId = "22222222-2222-2222-2222-222222222222"
+        File(stageDir, "$oversizedId.json").writeBytes(ByteArray(CanvasStage.MAX_ENVELOPE_BYTES + 1) { ' '.code.toByte() })
+        assertNull(CanvasStage.load(cache, oversizedId))
+
+        // Запись свыше MAX_STAGED_FILES чистит лишние файлы ПОСЛЕ записи, сохраняя новый артефакт.
+        val pruneCache = tmp.newFolder("cache-post-prune")
+        val baseNow = 2_100_000_000_000L
+        var lastId = ""
+        repeat(CanvasStage.MAX_STAGED_FILES + 4) { idx ->
+            val item = CanvasStage.stage(pruneCache, "html", "<p>$idx</p>", nowMs = baseNow + idx * 1000L)
+            assertNotNull(item)
+            lastId = item!!.id
+        }
+        val remaining = CanvasStage.stageDir(pruneCache).listFiles()?.filter { it.name.endsWith(".json") }.orEmpty()
+        assertEquals(CanvasStage.MAX_STAGED_FILES, remaining.size)
+        assertNotNull(CanvasStage.load(pruneCache, lastId))
     }
 }

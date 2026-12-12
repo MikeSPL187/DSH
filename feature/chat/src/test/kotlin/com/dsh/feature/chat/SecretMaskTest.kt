@@ -22,4 +22,14 @@ class SecretMaskTest {
         assertFalse(SecretMask.ranges("git push origin main").isNotEmpty())
         assertTrue(SecretMask.ranges("AKIAIOSFODNN7EXAMPLE").isNotEmpty())
     }
+
+    @Test
+    fun `camelCase keys and escaped json strings are masked`() {
+        val maskedCamel = SecretMask.mask("""{"githubToken":"tok_1234567890abcd"}""")
+        assertTrue(maskedCamel.contains("••••abcd"))
+        assertFalse(maskedCamel.contains("tok_1234567890"))
+        val maskedEscaped = SecretMask.mask("""\"apiKey\":\"mySuperSecretKey9999\"""")
+        assertTrue(maskedEscaped.contains("••••9999"))
+        assertFalse(maskedEscaped.contains("mySuperSecretKey"))
+    }
 }

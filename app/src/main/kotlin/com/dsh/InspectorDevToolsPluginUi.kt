@@ -1,11 +1,17 @@
 package com.dsh
 
 import android.annotation.SuppressLint
-import android.webkit.CookieManager
+import android.os.Build
+import android.view.ViewGroup
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -17,21 +23,25 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.foundation.clickable
 import com.dsh.core.designsystem.LocalDshPanelColors
-import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.Request
+import java.io.ByteArrayInputStream
+import java.io.FilterInputStream
+import java.io.InputStream
 
 /**
  * Диагностика NodeJS (Chrome DevTools) в «Инструментах разработчика».
@@ -51,8 +61,10 @@ internal fun NodeJsDevToolsPane() {
     val context = LocalContext.current
     val app = context.applicationContext as? DshApplication
     val port = app?.localHostPort ?: 0
-    val token = app?.localHostToken
-    var reloadKey by remember { mutableStateOf(0) }
+    var reloadKey by remember { mutableIntStateOf(0) }
+    var renderGeneration by remember { mutableIntStateOf(0) }
+    var crashCount by remember { mutableIntStateOf(0) }
+    var renderCrashed by remember { mutableStateOf(false) }
 
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -70,7 +82,11 @@ internal fun NodeJsDevToolsPane() {
                     .clip(RoundedCornerShape(9.dp))
                     .background(colors.bgModulePlatform)
                     .border(0.5.dp, colors.borderL2, RoundedCornerShape(9.dp))
-                    .clickable { reloadKey += 1 }
+                    .clickable {
+                        crashCount = 0
+                        renderCrashed = false
+                        reloadKey += 1
+                    }
                     .padding(horizontal = 12.dp, vertical = 6.dp),
             ) {
                 Text(stringResource(R.string.inspector_reload), color = colors.labelSecondary, fontSize = 12.sp)
@@ -83,46 +99,160 @@ internal fun NodeJsDevToolsPane() {
                 color = colors.labelTertiary,
                 fontSize = 12.5.sp,
             )
+            renderCrashed -> Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(420.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colors.bgModulePlatform)
+                    .border(0.5.dp, colors.borderL2, RoundedCornerShape(10.dp))
+                    .clickable {
+                        crashCount = 0
+                        renderCrashed = false
+                        renderGeneration += 1
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = stringResource(R.string.inspector_reload),
+                    color = colors.labelSecondary,
+                    fontSize = 13.sp,
+                )
+            }
             else -> {
                 val url = remember(port, reloadKey) {
                     "http://127.0.0.1:$port/inspector/devtools/devtools_app.html?disableLocaleInfoBar=true"
                 }
-                AndroidView(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(420.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .border(0.5.dp, colors.borderL2, RoundedCornerShape(10.dp)),
-                    factory = { viewContext ->
-                        WebView(viewContext).apply {
-                            settings.javaScriptEnabled = true
-                            settings.domStorageEnabled = true
-                            settings.allowFileAccess = false
-                            settings.allowContentAccess = false
-                            settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                            // В окне — cookie сессии Host: переходы только по его адресу, внешние ссылки не открываются.
-                            webViewClient = object : WebViewClient() {
-                                override fun shouldOverrideUrlLoading(view: WebView?, request: android.webkit.WebResourceRequest?): Boolean {
-                                    val target = request?.url ?: return true
-                                    return !(target.scheme == "http" && target.host == "127.0.0.1" && target.port == port)
+                key(port, reloadKey, renderGeneration) {
+                    AndroidView(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(420.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .border(0.5.dp, colors.borderL2, RoundedCornerShape(10.dp)),
+                        factory = { viewContext ->
+                            WebView(viewContext).apply {
+                                settings.javaScriptEnabled = true
+                                settings.domStorageEnabled = true
+                                settings.allowFileAccess = false
+                                settings.allowContentAccess = false
+                                @Suppress("DEPRECATION")
+                                settings.allowFileAccessFromFileURLs = false
+                                @Suppress("DEPRECATION")
+                                settings.allowUniversalAccessFromFileURLs = false
+                                settings.setGeolocationEnabled(false)
+                                settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                                if (Build.VERSION.SDK_INT >= 26) settings.safeBrowsingEnabled = true
+                                setDownloadListener { _, _, _, _, _ -> }
+                                // Разрешаем только целевой локальный origin (127.0.0.1:<port>) и не выставляем
+                                // глобальные cookie на 127.0.0.1 в CookieManager: GET-запросы к Host идут через
+                                // изолированный okHttpClient приложения с его CookieJar.
+                                webViewClient = object : WebViewClient() {
+                                    private fun isAllowedTarget(uri: android.net.Uri?): Boolean {
+                                        if (uri == null) return false
+                                        val effectivePort = if (uri.port != -1) uri.port else 80
+                                        return uri.scheme == "http" && uri.host == "127.0.0.1" && effectivePort == port
+                                    }
+
+                                    override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                                        return !isAllowedTarget(request?.url)
+                                    }
+
+                                    override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                                        val req = request ?: return forbiddenDevToolsResponse()
+                                        val reqUrl = req.url?.toString().orEmpty()
+                                        if (reqUrl == "about:blank") return null
+                                        val lower = reqUrl.lowercase()
+                                        if (!req.isForMainFrame && (lower.startsWith("data:") || lower.startsWith("blob:"))) {
+                                            return null
+                                        }
+                                        if (!isAllowedTarget(req.url)) {
+                                            return forbiddenDevToolsResponse()
+                                        }
+                                        val client = app?.okHttpClient ?: return null
+                                        if (!req.method.equals("GET", ignoreCase = true)) {
+                                            return null
+                                        }
+                                        val okReqBuilder = Request.Builder().url(reqUrl)
+                                        req.requestHeaders?.forEach { (k, v) ->
+                                            if (!k.equals("Cookie", ignoreCase = true) && !k.equals("Host", ignoreCase = true)) {
+                                                okReqBuilder.header(k, v)
+                                            }
+                                        }
+                                        val response = runCatching { client.newCall(okReqBuilder.build()).execute() }.getOrNull()
+                                            ?: return WebResourceResponse(
+                                                "text/plain",
+                                                "utf-8",
+                                                502,
+                                                "Bad Gateway",
+                                                mapOf("X-Content-Type-Options" to "nosniff"),
+                                                ByteArrayInputStream(ByteArray(0)),
+                                            )
+                                        val contentType = response.header("Content-Type") ?: "application/octet-stream"
+                                        val mimeType = contentType.substringBefore(';').trim().ifEmpty { "application/octet-stream" }
+                                        val charset = contentType.substringAfter("charset=", "").substringBefore(';').trim().ifEmpty { null }
+                                        val headers = linkedMapOf<String, String>()
+                                        for (i in 0 until response.headers.size) {
+                                            val name = response.headers.name(i)
+                                            // Не сохраняем Set-Cookie в глобальный CookieManager WebView.
+                                            if (!name.equals("Set-Cookie", ignoreCase = true)) {
+                                                headers[name] = response.headers.value(i)
+                                            }
+                                        }
+                                        val body = response.body
+                                        val stream: InputStream = if (body != null) {
+                                            object : FilterInputStream(body.byteStream()) {
+                                                override fun close() {
+                                                    try {
+                                                        super.close()
+                                                    } finally {
+                                                        response.close()
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            response.close()
+                                            ByteArrayInputStream(ByteArray(0))
+                                        }
+                                        val code = response.code.coerceIn(100, 599)
+                                        val reason = response.message.ifBlank { if (code in 200..299) "OK" else "Error" }
+                                        return WebResourceResponse(mimeType, charset, code, reason, headers, stream)
+                                    }
+
+                                    override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                                        runCatching { (view?.parent as? ViewGroup)?.removeView(view) }
+                                        runCatching { view?.destroy() }
+                                        crashCount += 1
+                                        if (crashCount <= 2) {
+                                            renderGeneration += 1
+                                        } else {
+                                            renderCrashed = true
+                                        }
+                                        return true
+                                    }
                                 }
+                                loadUrl(url)
                             }
-                            // Отладочные маршруты Host — по cookie сессии; переносим cookie приложения в WebView.
+                        },
+                        onRelease = { view ->
                             runCatching {
-                                @Suppress("UNUSED_VARIABLE")
-                                val ignored = token
-                                val cookies = app?.cookieJar?.loadForRequest(
-                                    "http://127.0.0.1:$port/".toHttpUrl(),
-                                ).orEmpty()
-                                // setCookie принимает одну cookie: строка «a=1; b=2» записала бы только первую.
-                                cookies.forEach { CookieManager.getInstance().setCookie("http://127.0.0.1:$port/", "${it.name}=${it.value}") }
-                                if (cookies.isNotEmpty()) CookieManager.getInstance().flush()
+                                view.stopLoading()
+                                view.loadUrl("about:blank")
+                                view.destroy()
                             }
-                            loadUrl(url)
-                        }
-                    },
-                )
+                        },
+                    )
+                }
             }
         }
     }
 }
+
+private fun forbiddenDevToolsResponse(): WebResourceResponse = WebResourceResponse(
+    "text/plain",
+    "utf-8",
+    403,
+    "Forbidden",
+    mapOf("X-Content-Type-Options" to "nosniff"),
+    ByteArrayInputStream(ByteArray(0)),
+)

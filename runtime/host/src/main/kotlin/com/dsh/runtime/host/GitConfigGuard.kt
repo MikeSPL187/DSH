@@ -30,7 +30,9 @@ object GitConfigGuard {
         "credential",
         "alias",
         "diff",
+        "difftool",
         "merge",
+        "mergetool",
         "gpg",
         "ssh",
         "fsmonitor",
@@ -40,6 +42,8 @@ object GitConfigGuard {
         "pager",
         "sequence",
         "sendemail",
+        "extensions",
+        "submodule",
     )
 
     /** Ключи в `[core]`, способные запустить внешнюю программу или подменить пути репозитория. */
@@ -53,7 +57,7 @@ object GitConfigGuard {
         "gitproxy",
         "attributesfile",
         "excludesfile",
-        "alternates",
+        "alternaterefscommand",
         "worktree",
     )
 
@@ -64,6 +68,8 @@ object GitConfigGuard {
         "uploadpack",
         "receivepack",
         "vcs",
+        "promisor",
+        "partialclonefilter",
     )
 
     private val SECTION_HEADER_RE = Regex("""\[\s*([A-Za-z0-9-]+)(?:\s+"(?:[^"\\]|\\.)*")?\s*]""")
@@ -127,24 +133,32 @@ object GitConfigGuard {
     }
 
     /**
-     * Проверить ближайший вверх по дереву git-репозиторий для [dir].
+     * Проверить ближайший вверх по дереву git-репозиторий для [dir] (не выше [workspaceRoot], если он задан).
      *
      * - Символическая ссылка `.git` отклоняется.
      * - Файл `.git` допускается ТОЛЬКО как валидный linked worktree (см. [isWorktreeSafe]).
-     * - Проверяются `.git/config`, `.git/config.worktree` и все `.git/modules/**/config`.
-     * - Если `.git` отсутствует вверх по дереву, возвращает `true` (папка вне репозитория).
+     * - Проверяются `.git/config`, `.git/config.worktree`, `.git/objects/info/alternates`,
+     *   все `.git/modules/**/config` и отсутствие симлинков внутри `.git/`.
+     * - Если `.git` отсутствует вверх по дереву (до [workspaceRoot]), возвращает `true`.
      */
-    fun isRepoSafe(dir: File): Boolean {
+    fun isRepoSafe(dir: File, workspaceRoot: File? = null): Boolean {
         if (WorkspacePathGuard.isSymlink(dir)) return false
+        val ceiling = workspaceRoot?.let { runCatching { it.canonicalFile }.getOrNull() }
+        if (ceiling != null && !WorkspacePathGuard.contains(ceiling, dir, allowRoot = true)) return false
         var current: File? = dir.absoluteFile
         while (current != null) {
+            if (WorkspacePathGuard.isSymlink(current)) return false
             val dotGit = File(current, ".git")
             val exists = Files.exists(dotGit.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)
             if (exists) {
                 if (WorkspacePathGuard.isSymlink(dotGit)) return false
-                if (dotGit.isFile) return isWorktreeSafe(current)
+                if (dotGit.isFile) return isWorktreeSafe(current, workspaceRoot = ceiling)
                 if (!dotGit.isDirectory) return false
                 return isDotGitDirSafe(dotGit)
+            }
+            if (ceiling != null) {
+                val curCanonical = runCatching { current.canonicalFile }.getOrNull()
+                if (curCanonical == ceiling) break
             }
             current = current.parentFile
         }
@@ -153,11 +167,16 @@ object GitConfigGuard {
 
     /**
      * Проверить linked git worktree: `.git` должен быть обычным файлом `gitdir: <path>`,
-     * указывающим строго внутрь `<main>/.git/worktrees/<id>` без симлинков и выхода из `<main>/.git`,
-     * а конфиги самого worktree и главного `.git` должны проходить проверку безопасности.
+     * указывающим строго внутрь `<main>/.git/worktrees/<id>` без симлинков и выхода из `<main>/.git`
+     * (и внутри [workspaceRoot], если он задан), а конфиги самого worktree и главного `.git`
+     * должны проходить проверку безопасности.
+     *
+     * Гостевые пути PRoot вида `/workspace/...` транслируются в хостовый [workspaceRoot].
      */
-    fun isWorktreeSafe(dir: File): Boolean {
+    fun isWorktreeSafe(dir: File, workspaceRoot: File? = null): Boolean {
         if (WorkspacePathGuard.isSymlink(dir) || !dir.isDirectory) return false
+        val ceiling = workspaceRoot?.let { runCatching { it.canonicalFile }.getOrNull() }
+        if (ceiling != null && !WorkspacePathGuard.contains(ceiling, dir, allowRoot = false)) return false
         val dotGitFile = File(dir, ".git")
         if (WorkspacePathGuard.isSymlink(dotGitFile) || !dotGitFile.isFile) return false
         if (dotGitFile.length() > 4096L) return false
@@ -167,9 +186,14 @@ object GitConfigGuard {
         val rawTarget = line.removePrefix("gitdir:").trim()
         if (rawTarget.isEmpty() || rawTarget.contains('\u0000') || rawTarget.contains('\n') || rawTarget.contains('\r')) return false
 
-        val rawFile = File(rawTarget)
         val rawResolved = runCatching {
-            (if (rawFile.isAbsolute) rawFile else File(dir, rawTarget)).toPath().normalize().toFile()
+            val mapped = if (rawTarget.startsWith("/workspace/") && ceiling != null) {
+                File(ceiling, rawTarget.removePrefix("/workspace/"))
+            } else {
+                val rawFile = File(rawTarget)
+                if (rawFile.isAbsolute) rawFile else File(dir, rawTarget)
+            }
+            mapped.toPath().normalize().toFile()
         }.getOrNull() ?: return false
 
         // Проверяем отсутствие симлинков ДО вызова canonicalFile (иначе canonicalFile разыменует симлинк).
@@ -182,6 +206,8 @@ object GitConfigGuard {
         val worktreeGitDir = runCatching { rawResolved.canonicalFile }.getOrNull() ?: return false
         val mainDotGit = runCatching { rawMainDotGit.canonicalFile }.getOrNull() ?: return false
         if (!WorkspacePathGuard.contains(mainDotGit, worktreeGitDir, allowRoot = false)) return false
+        if (ceiling != null && !WorkspacePathGuard.contains(ceiling, mainDotGit, allowRoot = false)) return false
+        if (ceiling != null && !WorkspacePathGuard.contains(ceiling, rawResolved, allowRoot = false)) return false
 
         // Если присутствует `commondir`, он должен быть небольшим относительным путём ровно до главного `.git`.
         val commonDirFile = File(worktreeGitDir, "commondir")
@@ -196,28 +222,75 @@ object GitConfigGuard {
             if (resolvedCommon != mainDotGit) return false
         }
 
+        if (!checkNoSymlinksInTree(worktreeGitDir, maxDepth = 4, maxEntries = 256)) return false
         if (!isConfigFileSafe(File(worktreeGitDir, "config"))) return false
         if (!isConfigFileSafe(File(worktreeGitDir, "config.worktree"))) return false
         return isDotGitDirSafe(mainDotGit)
     }
 
     /** Проверить непосредственно папку `.git` внутри [dir] (поддерживает обычный `.git/` и безопасный worktree). */
-    fun isDirectRepoSafe(dir: File): Boolean {
+    fun isDirectRepoSafe(dir: File, workspaceRoot: File? = null): Boolean {
         if (WorkspacePathGuard.isSymlink(dir)) return false
         val dotGit = File(dir, ".git")
         if (WorkspacePathGuard.isSymlink(dotGit)) return false
-        if (dotGit.isFile) return isWorktreeSafe(dir)
+        if (dotGit.isFile) return isWorktreeSafe(dir, workspaceRoot = workspaceRoot)
         if (!dotGit.isDirectory) return false
         return isDotGitDirSafe(dotGit)
     }
 
     private fun isDotGitDirSafe(dotGit: File): Boolean {
+        if (WorkspacePathGuard.isSymlink(dotGit)) return false
+        val alternates = File(dotGit, "objects/info/alternates")
+        if (Files.exists(alternates.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) return false
+        if (!checkDotGitSymlinks(dotGit)) return false
         if (!isConfigFileSafe(File(dotGit, "config"))) return false
         if (!isConfigFileSafe(File(dotGit, "config.worktree"))) return false
         val modulesDir = File(dotGit, "modules")
         if (Files.exists(modulesDir.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
             if (WorkspacePathGuard.isSymlink(modulesDir) || !modulesDir.isDirectory) return false
             if (!checkModulesConfigs(modulesDir)) return false
+        }
+        return true
+    }
+
+    /** Проверяет отсутствие любых симлинков внутри `.git/` (пропуская хэш-бакеты objects/00..ff для скорости). */
+    private fun checkDotGitSymlinks(dotGit: File): Boolean {
+        val topEntries = dotGit.listFiles() ?: return false
+        for (entry in topEntries) {
+            if (WorkspacePathGuard.isSymlink(entry)) return false
+            if (!entry.isDirectory) continue
+            when (entry.name) {
+                "objects" -> {
+                    val objKids = entry.listFiles() ?: continue
+                    for (kid in objKids) {
+                        if (WorkspacePathGuard.isSymlink(kid)) return false
+                        if (kid.name == "info" && kid.isDirectory) {
+                            if (!checkNoSymlinksInTree(kid, maxDepth = 3, maxEntries = 256)) return false
+                        }
+                    }
+                }
+                "modules" -> Unit // проверяется целиком в checkModulesConfigs
+                else -> {
+                    if (!checkNoSymlinksInTree(entry, maxDepth = MAX_MODULE_DEPTH, maxEntries = 2000)) return false
+                }
+            }
+        }
+        return true
+    }
+
+    private fun checkNoSymlinksInTree(root: File, maxDepth: Int, maxEntries: Int): Boolean {
+        if (WorkspacePathGuard.isSymlink(root)) return false
+        val stack = ArrayDeque<Pair<File, Int>>().apply { add(root to 0) }
+        var seen = 0
+        while (stack.isNotEmpty()) {
+            val (dir, depth) = stack.removeLast()
+            if (depth > maxDepth) return false
+            val kids = dir.listFiles() ?: continue
+            for (kid in kids) {
+                if (++seen > maxEntries) return false
+                if (WorkspacePathGuard.isSymlink(kid)) return false
+                if (kid.isDirectory) stack.add(kid to (depth + 1))
+            }
         }
         return true
     }

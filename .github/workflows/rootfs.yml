@@ -117,9 +117,12 @@ jobs:
           path: tars
           merge-multiple: true
       - name: Кандидат rootfs без публикации
+        id: candidate_meta
         run: |
           BRIDGE_VERSION=$(python3 -I -c 'import json; print(json.load(open("app/src/main/assets/bridge-plugin.json"))["version"])')
-          python3 -I infra/rootfs/package_rootfs.py "$DSH_VERSION" 2.0.4 "$BRIDGE_VERSION" \
+          ROOTFS_VERSION=$(python3 -I -c 'import json; tag = json.load(open("app/src/main/assets/rootfs-manifest.json"))["releaseTag"]; print(tag.removeprefix("rootfs-v"))')
+          echo "version=$ROOTFS_VERSION" >> "$GITHUB_OUTPUT"
+          python3 -I infra/rootfs/package_rootfs.py "$DSH_VERSION" "$ROOTFS_VERSION" "$BRIDGE_VERSION" \
             tars/rootfs-x86_64.tar tars/rootfs-arm64.tar "$GITHUB_REPOSITORY" dist
           for arch in x86_64 arm64; do
             tar -czf "dist/sbom-$arch.tar.gz" -C tars "sbom-$arch"
@@ -130,7 +133,7 @@ jobs:
           cat dist/rootfs-manifest.json dist/SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: rootfs-2.0.4-candidate
+          name: rootfs-candidate
           path: dist/
           retention-days: 14
 

@@ -218,21 +218,38 @@ private fun ApprovalDiff(toolName: String, args: String?) {
     val old = str("old_string").orEmpty()
     val new = str("new_string")?.ifBlank { null } ?: str("content").orEmpty()
     val command = str("command")?.ifBlank { null }
+        ?: str("cmd")?.ifBlank { null }
+        ?: str("script")?.ifBlank { null }
+    val patch = str("patch")?.ifBlank { null } ?: str("diff")?.ifBlank { null }
     var expanded by remember(args) { mutableStateOf(false) }
     val shape = RoundedCornerShape(12.dp)
     Column(Modifier.fillMaxWidth().clip(shape).border(1.dp, c.line, shape)) {
-        if (command != null) {
-            val cmdLines = remember(command) { command.lines() }
-            val canExpandCmd = cmdLines.size > 6
+        val rawBlock = when {
+            command != null -> command
+            patch != null -> patch
+            old.isEmpty() && new.isEmpty() && !args.isNullOrBlank() -> args.trim()
+            else -> null
+        }
+        if (rawBlock != null) {
+            val blockLines = remember(rawBlock) { rawBlock.lines() }
+            val canExpandBlock = blockLines.size > 6
+            if (path != null || command == null) {
+                Row(
+                    Modifier.fillMaxWidth().background(c.s2).padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(path ?: toolName, style = ckMono(12.sp, 20.4.sp), color = c.t2, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
             Text(
-                text = if (expanded) command else cmdLines.take(6).joinToString("\n"),
+                text = if (expanded) rawBlock else blockLines.take(6).joinToString("\n"),
                 style = ckMono(12.sp, 20.4.sp),
                 color = c.t1,
                 maxLines = if (expanded) 120 else 6,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.fillMaxWidth().background(c.codeBg).padding(horizontal = 10.dp, vertical = 7.dp),
             )
-            if (canExpandCmd) {
+            if (canExpandBlock) {
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -244,7 +261,7 @@ private fun ApprovalDiff(toolName: String, args: String?) {
                     horizontalArrangement = Arrangement.Center,
                 ) {
                     Text(
-                        text = if (expanded) "▲ ${cmdLines.size}" else "▼ +${cmdLines.size - 6}",
+                        text = if (expanded) "▲ ${blockLines.size}" else "▼ +${blockLines.size - 6}",
                         style = ckBody(12.5.sp, 16.sp, FontWeight.Medium),
                         color = c.accent,
                     )

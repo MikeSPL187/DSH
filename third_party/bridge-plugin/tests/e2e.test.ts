@@ -41,7 +41,6 @@ test('a phone client can negotiate and read the plugin catalog end to end', asyn
     renderBudget: { maxDepth: 16, maxNodes: 500, maxBytes: 64 * 1024 },
     maxIconSize: 256,
     iconViewBox: '0 0 24 24',
-    executeBundles: true,
   }))
   registry.add(createPackageInventoryProvider({
     pluginManager: () => fixture.pluginManager,
@@ -89,26 +88,39 @@ test('a phone client can negotiate and read the plugin catalog end to end', asyn
   assert.equal(graph.entries[0]!.id, 'sample-plugin')
   assert.equal(graph.release.version, '0.2.1-rc.2')
 
-  // 3. The plugin categories, with official labels and artwork.
+  // 3. The plugin categories, extracted statically without executing bundle JS.
   const list = await query('client-slots', 'list', { slot: 'plugins.item' }) as {
     registrations: { id: string; label: string; order: number; render: { componentId: string } }[]
   }
   assert.deepEqual(list.registrations.map(registration => registration.id), ['sample-two', 'sample-one'])
   assert.deepEqual(list.registrations.map(registration => registration.label), ['Sample Two', 'Sample One'])
-  const icon = await query('client-slots', 'icon-svg', {
+  // Official artwork resolves without VM execution; non-official returns null SVG.
+  const officialIcon = await query('client-slots', 'icon-svg', {
+    componentId: 'shell',
+    size: 40,
+  }) as { svg: string | null; size: number }
+  assert.equal(officialIcon.size, 40)
+  assert.match(officialIcon.svg!, /^<svg /)
+  const customIcon = await query('client-slots', 'icon-svg', {
     componentId: list.registrations[1]!.render.componentId,
     size: 40,
   }) as { svg: string | null; size: number }
-  assert.equal(icon.size, 40)
-  assert.match(icon.svg!, /^<svg /)
-  assert.match(icon.svg!, /<path /)
+  assert.equal(customIcon.size, 40)
+  assert.equal(customIcon.svg, null)
 
-  // 4. The element tree a renderer would turn into native widgets.
-  const tree = await query('client-slots', 'render-tree', {
-    componentId: 'sample-one',
-    props: { view: 'summary' },
-  }) as { tree: { type: string; children: { type: string }[] } }
-  assert.equal(tree.tree.type, 'component:SampleCard')
+  // 4. render-tree fails closed because untrusted VM execution is disabled.
+  const treeReply = await fetch(`${server.origin}${QUERY_PATH}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      provider: 'client-slots',
+      op: 'render-tree',
+      args: { componentId: 'sample-one', props: { view: 'summary' } },
+    }),
+  })
+  const treeBody = await treeReply.json() as { ok: boolean; error: { code: string } }
+  assert.equal(treeBody.ok, false)
+  assert.equal(treeBody.error.code, 'provider/unavailable')
 
   // 5. The Host's own bundle list, including third-party icons.
   const inventory = await query('package-inventory', 'bundles') as {

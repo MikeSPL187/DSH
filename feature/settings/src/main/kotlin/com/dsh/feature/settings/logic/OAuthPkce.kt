@@ -29,11 +29,20 @@ object OAuthPkce {
 
     fun generateCodeVerifier(length: Int = 64): String {
         require(length in MIN_VERIFIER_LEN..MAX_VERIFIER_LEN) { "PKCE verifier length must be 43..128" }
-        val bytes = ByteArray(length)
-        random.nextBytes(bytes)
+        val alphabetLen = UNRESERVED.length
+        val maxUnbiased = (256 / alphabetLen) * alphabetLen // rejection sampling против modulo bias
         val out = CharArray(length)
-        for (i in 0 until length) {
-            out[i] = UNRESERVED[(bytes[i].toInt() and 0xFF) % UNRESERVED.length]
+        val buf = ByteArray(length)
+        var filled = 0
+        while (filled < length) {
+            random.nextBytes(buf)
+            for (b in buf) {
+                val v = b.toInt() and 0xFF
+                if (v < maxUnbiased) {
+                    out[filled++] = UNRESERVED[v % alphabetLen]
+                    if (filled == length) break
+                }
+            }
         }
         return String(out)
     }
@@ -91,25 +100,43 @@ object OAuthPkce {
         val endpointUri = runCatching { URI(authorizationEndpoint.trim()) }.getOrNull()
             ?: throw IllegalArgumentException("Invalid authorization endpoint")
         val epScheme = endpointUri.scheme?.lowercase()
-        val epHost = endpointUri.host?.lowercase()
-        val epOk = (epScheme == "https" && !epHost.isNullOrBlank()) ||
-            (epScheme == "http" && epHost in setOf("127.0.0.1", "localhost", "[::1]", "::1"))
+        val epHost = endpointUri.host?.lowercase()?.removePrefix("[")?.removeSuffix("]")
+        val epOk = (epScheme == "https" && !epHost.isNullOrBlank() && epHost != "0.0.0.0" && epHost != "::") ||
+            (epScheme == "http" && epHost in setOf("127.0.0.1", "localhost", "::1"))
         require(epOk && endpointUri.rawUserInfo == null && endpointUri.rawFragment == null) {
             "Authorization endpoint must be HTTPS or loopback HTTP"
         }
-        require(clientId.isNotBlank()) { "clientId is required" }
+        // Запрещаем инъекцию/переопределение зарезервированных OAuth-параметров через query endpoint.
+        val existingQuery = endpointUri.rawQuery.orEmpty()
+        if (existingQuery.isNotEmpty()) {
+            val existingKeys = existingQuery.split('&')
+                .map { it.substringBefore('=').lowercase() }
+                .filter { it.isNotEmpty() }
+            require(existingKeys.none { it in RESERVED_OAUTH_PARAMS }) {
+                "Authorization endpoint must not pre-specify OAuth protocol parameters"
+            }
+        }
+        val cleanClientId = clientId.trim()
+        require(cleanClientId.isNotEmpty() && cleanClientId.none { it.isISOControl() }) { "clientId is required" }
         require(validateRedirectUri(redirectUri)) { "Invalid OAuth 2.1 redirect_uri" }
+        require(pair.codeChallenge.none { it.isISOControl() } && pair.state.none { it.isISOControl() }) {
+            "Invalid PKCE challenge or state"
+        }
 
         val params = linkedMapOf(
             "response_type" to "code",
-            "client_id" to clientId.trim(),
+            "client_id" to cleanClientId,
             "redirect_uri" to redirectUri.trim(),
             "code_challenge" to pair.codeChallenge,
             "code_challenge_method" to METHOD_S256,
             "state" to pair.state,
         )
         if (scopes.isNotEmpty()) {
-            params["scope"] = scopes.filter { it.isNotBlank() }.joinToString(" ")
+            val cleanScopes = scopes.map { it.trim() }.filter { it.isNotEmpty() }
+            require(cleanScopes.all { s -> s.none { it.isISOControl() || it.isWhitespace() } }) {
+                "Invalid OAuth scope"
+            }
+            if (cleanScopes.isNotEmpty()) params["scope"] = cleanScopes.joinToString(" ")
         }
         val query = params.entries.joinToString("&") { (k, v) ->
             "${enc(k)}=${enc(v)}"
@@ -117,6 +144,11 @@ object OAuthPkce {
         val sep = if (authorizationEndpoint.contains('?')) '&' else '?'
         return authorizationEndpoint.trim() + sep + query
     }
+
+    private val RESERVED_OAUTH_PARAMS = setOf(
+        "response_type", "client_id", "redirect_uri", "code_challenge",
+        "code_challenge_method", "state", "scope",
+    )
 
     private fun enc(v: String): String = URLEncoder.encode(v, "UTF-8").replace("+", "%20")
 }

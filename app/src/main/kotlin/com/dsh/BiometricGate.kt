@@ -42,30 +42,93 @@ import com.dsh.core.designsystem.kit.KBtn
 object BiometricLock {
     private const val GRACE_MS = 60_000L
 
-    /** Чем можно подтвердить вход: отпечаток (или лицо) либо код телефона. */
-    private const val AUTHENTICATORS =
-        android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_WEAK or
-            android.hardware.biometrics.BiometricManager.Authenticators.DEVICE_CREDENTIAL
-
     /**
-     * Есть ли на телефоне чем подтвердить вход. Без отпечатка и без кода телефона
+     * Есть ли на телефоне чем подтвердить вход (API 26+). Без отпечатка и без кода телефона
      * блокировка не включается и не закрывает DSH — иначе из приложения не выйти.
      */
-    fun available(context: android.content.Context): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
-        val manager = context.getSystemService(android.hardware.biometrics.BiometricManager::class.java) ?: return false
-        return runCatching { manager.canAuthenticate(AUTHENTICATORS) }.getOrNull() ==
-            android.hardware.biometrics.BiometricManager.BIOMETRIC_SUCCESS
+    fun available(context: android.content.Context): Boolean = when {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> availableApi30(context)
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> availableApi29(context)
+        else -> isDeviceSecure(context)
     }
 
     @androidx.annotation.RequiresApi(Build.VERSION_CODES.R)
-    internal fun prompt(context: android.content.Context, title: String, subtitle: String): android.hardware.biometrics.BiometricPrompt =
+    private fun availableApi30(context: android.content.Context): Boolean {
+        val authenticators =
+            android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_WEAK or
+                android.hardware.biometrics.BiometricManager.Authenticators.DEVICE_CREDENTIAL
+        val manager = context.getSystemService(android.hardware.biometrics.BiometricManager::class.java) ?: return false
+        return runCatching { manager.canAuthenticate(authenticators) }.getOrNull() ==
+            android.hardware.biometrics.BiometricManager.BIOMETRIC_SUCCESS
+    }
+
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.Q)
+    @Suppress("DEPRECATION")
+    private fun availableApi29(context: android.content.Context): Boolean {
+        if (isDeviceSecure(context)) return true
+        val manager = context.getSystemService(android.hardware.biometrics.BiometricManager::class.java) ?: return false
+        return runCatching { manager.canAuthenticate() }.getOrNull() ==
+            android.hardware.biometrics.BiometricManager.BIOMETRIC_SUCCESS
+    }
+
+    internal fun isDeviceSecure(context: android.content.Context): Boolean {
+        val keyguard = context.getSystemService(android.app.KeyguardManager::class.java) ?: return false
+        return runCatching { keyguard.isDeviceSecure }.getOrDefault(false)
+    }
+
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.R)
+    internal fun prompt(context: android.content.Context, title: String, subtitle: String): android.hardware.biometrics.BiometricPrompt {
+        val authenticators =
+            android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_WEAK or
+                android.hardware.biometrics.BiometricManager.Authenticators.DEVICE_CREDENTIAL
+        return android.hardware.biometrics.BiometricPrompt.Builder(context)
+            .setTitle(title)
+            .setSubtitle(subtitle)
+            .setAllowedAuthenticators(authenticators)
+            .build()
+    }
+
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.Q)
+    @Suppress("DEPRECATION")
+    internal fun promptApi29(context: android.content.Context, title: String, subtitle: String): android.hardware.biometrics.BiometricPrompt =
         android.hardware.biometrics.BiometricPrompt.Builder(context)
             .setTitle(title)
             .setSubtitle(subtitle)
-            .setAllowedAuthenticators(AUTHENTICATORS)
+            .setDeviceCredentialAllowed(true)
             .build()
-    var locked by mutableStateOf(true)
+
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.P)
+    internal fun promptApi28(
+        context: android.content.Context,
+        title: String,
+        subtitle: String,
+        negativeLabel: String,
+        onNegative: () -> Unit,
+    ): android.hardware.biometrics.BiometricPrompt =
+        android.hardware.biometrics.BiometricPrompt.Builder(context)
+            .setTitle(title)
+            .setSubtitle(subtitle)
+            .setNegativeButton(negativeLabel, context.mainExecutor) { _, _ -> onNegative() }
+            .build()
+
+    @Suppress("DEPRECATION")
+    internal fun confirmCredentialIntent(
+        context: android.content.Context,
+        title: String,
+        subtitle: String,
+    ): android.content.Intent? {
+        val keyguard = context.getSystemService(android.app.KeyguardManager::class.java) ?: return null
+        return runCatching { keyguard.createConfirmDeviceCredentialIntent(title, subtitle) }.getOrNull()
+    }
+
+    private var _locked by mutableStateOf(true)
+    var locked: Boolean
+        get() = _locked
+        set(value) {
+            _locked = value
+            pausedAt = 0L
+        }
+
     var isAvailable by mutableStateOf(false)
         private set
     private var pausedAt = 0L
@@ -76,18 +139,29 @@ object BiometricLock {
     fun refreshAvailability(context: android.content.Context): Boolean =
         available(context).also { isAvailable = it }
 
+    fun unlock() {
+        locked = false
+    }
+
+    fun clearPauseTimestamp() {
+        pausedAt = 0L
+    }
+
     fun onPause() { pausedAt = clockMs() }
 
     fun onResume() {
         val elapsed = clockMs() - pausedAt
-        if (pausedAt > 0 && (elapsed < 0 || elapsed > GRACE_MS)) locked = true
+        if (pausedAt > 0 && (elapsed < 0 || elapsed > GRACE_MS)) {
+            locked = true
+        }
     }
 
     internal fun resetForTest() {
-        locked = true
+        _locked = true
         isAvailable = false
         pausedAt = 0L
         clockMs = { android.os.SystemClock.elapsedRealtime() }
+        com.dsh.core.designsystem.ScreenLockState.locked = false
     }
 }
 
@@ -96,6 +170,10 @@ object BiometricLock {
 fun biometricGateActive(): Boolean {
     val context = LocalContext.current
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    val enabled = DshUserPrefs.biometric
+    LaunchedEffect(enabled) {
+        if (!enabled) BiometricLock.clearPauseTimestamp()
+    }
     androidx.compose.runtime.DisposableEffect(lifecycle, context) {
         BiometricLock.refreshAvailability(context)
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
@@ -106,25 +184,81 @@ fun biometricGateActive(): Boolean {
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
     }
-    return DshUserPrefs.biometric && BiometricLock.locked && BiometricLock.isAvailable
+    return enabled && BiometricLock.locked && BiometricLock.isAvailable
 }
 
 /**
  * Основной интерфейс под замком (G-07): у него нет семантики — TalkBack и службы специальных возможностей не читают
  * чат и не нажимают «Разрешить» в одобрении, — ввод с клавиатуры и «Назад» до него не доходят, фокус снят
- * (клавиатура закрывается). Состояние экранов при этом сохраняется: после входа всё как было.
+ * (клавиатура закрывается), а модальные окна `Dialog(...)` подавлены через [com.dsh.core.designsystem.LocalScreenLocked].
+ * Состояние экранов при этом сохраняется: после входа всё как было.
  */
 @Composable
 fun LockedContent(locked: Boolean, content: @Composable () -> Unit) {
     val focus = androidx.compose.ui.platform.LocalFocusManager.current
     LaunchedEffect(locked) { if (locked) focus.clearFocus(force = true) }
-    Box(
-        if (locked) {
-            Modifier.fillMaxSize()
-                .clearAndSetSemantics { }
-                .onPreviewKeyEvent { true }
-        } else Modifier.fillMaxSize(),
-    ) { content() }
+    androidx.compose.runtime.DisposableEffect(locked) {
+        com.dsh.core.designsystem.ScreenLockState.locked = locked
+        onDispose { com.dsh.core.designsystem.ScreenLockState.locked = false }
+    }
+    androidx.compose.runtime.CompositionLocalProvider(
+        com.dsh.core.designsystem.LocalScreenLocked provides locked,
+    ) {
+        Box(
+            if (locked) {
+                Modifier.fillMaxSize()
+                    .clearAndSetSemantics { }
+                    .onPreviewKeyEvent { true }
+            } else Modifier.fillMaxSize(),
+        ) { content() }
+    }
+}
+
+@androidx.annotation.RequiresApi(Build.VERSION_CODES.P)
+private fun authenticateWithBiometricPrompt(
+    context: android.content.Context,
+    title: String,
+    subtitle: String,
+    cancelLabel: String,
+    onSuccess: () -> Unit,
+    onFinished: () -> Unit,
+    onFallbackCredential: () -> Unit,
+) {
+    val prompt = when {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> BiometricLock.prompt(context, title, subtitle)
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> BiometricLock.promptApi29(context, title, subtitle)
+        else -> BiometricLock.promptApi28(
+            context = context,
+            title = title,
+            subtitle = subtitle,
+            negativeLabel = cancelLabel,
+            onNegative = {
+                onFinished()
+                onFallbackCredential()
+            },
+        )
+    }
+    prompt.authenticate(
+        android.os.CancellationSignal(),
+        context.mainExecutor,
+        object : android.hardware.biometrics.BiometricPrompt.AuthenticationCallback() {
+            override fun onAuthenticationSucceeded(result: android.hardware.biometrics.BiometricPrompt.AuthenticationResult?) {
+                onFinished()
+                onSuccess()
+            }
+
+            override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
+                onFinished()
+                if (Build.VERSION.SDK_INT == Build.VERSION_CODES.P &&
+                    (errorCode == android.hardware.biometrics.BiometricPrompt.BIOMETRIC_ERROR_NO_BIOMETRICS ||
+                        errorCode == android.hardware.biometrics.BiometricPrompt.BIOMETRIC_ERROR_HW_NOT_PRESENT ||
+                        errorCode == android.hardware.biometrics.BiometricPrompt.BIOMETRIC_ERROR_HW_UNAVAILABLE)
+                ) {
+                    onFallbackCredential()
+                }
+            }
+        },
+    )
 }
 
 @Composable
@@ -136,21 +270,42 @@ fun BiometricGate() {
     var asking by remember { mutableStateOf(false) }
     val title = stringResource(R.string.bio_title)
     val sub = stringResource(R.string.bio_sub)
-    fun ask() {
-        if (asking || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
-        val prompt = BiometricLock.prompt(context, title, sub)
+    val cancelLabel = stringResource(R.string.action_cancel)
+    val credentialLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        asking = false
+        if (result.resultCode == android.app.Activity.RESULT_OK) {
+            BiometricLock.unlock()
+        }
+    }
+    fun launchDeviceCredential() {
+        val intent = BiometricLock.confirmCredentialIntent(context, title, sub) ?: return
         asking = true
-        prompt.authenticate(
-            android.os.CancellationSignal(),
-            context.mainExecutor,
-            object : android.hardware.biometrics.BiometricPrompt.AuthenticationCallback() {
-                override fun onAuthenticationSucceeded(result: android.hardware.biometrics.BiometricPrompt.AuthenticationResult?) {
-                    asking = false
-                    BiometricLock.locked = false
-                }
-                override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) { asking = false }
-            },
-        )
+        runCatching { credentialLauncher.launch(intent) }.onFailure { asking = false }
+    }
+    fun ask() {
+        if (asking) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            asking = true
+            runCatching {
+                authenticateWithBiometricPrompt(
+                    context = context,
+                    title = title,
+                    subtitle = sub,
+                    cancelLabel = cancelLabel,
+                    onSuccess = { BiometricLock.unlock() },
+                    onFinished = { asking = false },
+                    onFallbackCredential = { launchDeviceCredential() },
+                )
+            }.onFailure {
+                asking = false
+                launchDeviceCredential()
+            }
+        } else {
+            // API 26–27: подтверждение через системный экран PIN / графического ключа / пароля.
+            launchDeviceCredential()
+        }
     }
     LaunchedEffect(Unit) { ask() }
     val c = Dsh.colors

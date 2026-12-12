@@ -139,6 +139,20 @@ test('unknown op fails with op/unknown and lists the real capabilities', async (
   })
 })
 
+test('prototype property names on provider.ops are refused with op/unknown', async () => {
+  const handler = createBridgeHandler({
+    registry: registryWith({ list: () => [] }),
+    pluginVersion: () => '1.1.0', dshVersion: () => null,
+    assemblyWarnings: [],
+  })
+  for (const op of ['toString', 'constructor', '__proto__', 'valueOf', 'hasOwnProperty']) {
+    const reply = await handler(request({ method: 'POST', path: QUERY_PATH, body: { provider: 'demo', op } }))
+    const body = reply.body as { ok: false; error: { code: string } }
+    assert.equal(body.ok, false)
+    assert.equal(body.error.code, 'op/unknown', `expected op/unknown for prototype op "${op}"`)
+  }
+})
+
 test('a non-JSON content type is refused before the body is read', async () => {
   const handler = createBridgeHandler({ registry: registryWith({}), pluginVersion: () => '1.1.0', dshVersion: () => null, assemblyWarnings: [] })
   const reply = await handler(request({

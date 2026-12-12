@@ -31,6 +31,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -97,6 +98,8 @@ fun BrowserScreen(
     var canForward by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf<String?>(null) }
     var refused by remember { mutableStateOf(false) }
+    var rendererCrashed by remember { mutableStateOf(false) }
+    var renderGeneration by remember { mutableIntStateOf(0) }
     var webView by remember { mutableStateOf<WebView?>(null) }
     val initialWorkspaceRoot = remember(target) {
         target.workspaceRoot?.takeIf { target.url.startsWith(BrowserUrls.WORKSPACE_ORIGIN) }
@@ -134,7 +137,14 @@ fun BrowserScreen(
         }
         refused = false; failed = null
         focus.clearFocus()
-        webView?.loadUrl(next)
+        if (rendererCrashed) {
+            url = next
+            field = shownAddress(next)
+            rendererCrashed = false
+            renderGeneration += 1
+        } else {
+            webView?.loadUrl(next)
+        }
     }
 
     val host = remember(url) { runCatching { java.net.URI(url).host }.getOrNull() }
@@ -178,7 +188,15 @@ fun BrowserScreen(
                 )
             }
             if (progress in 1..99) DshIconButton(DshGlyphs.X, stringResource(R.string.br_stop), tint = c.t2) { webView?.stopLoading() }
-            else DshIconButton(DshGlyphs.Redo, stringResource(R.string.br_reload), tint = c.t2) { failed = null; webView?.reload() }
+            else DshIconButton(DshGlyphs.Redo, stringResource(R.string.br_reload), tint = c.t2) {
+                failed = null
+                if (rendererCrashed) {
+                    rendererCrashed = false
+                    renderGeneration += 1
+                } else {
+                    webView?.reload()
+                }
+            }
         }
         }
         when {
@@ -192,140 +210,171 @@ fun BrowserScreen(
             if (progress in 1..99) Box(Modifier.fillMaxWidth(progress / 100f).height(2.dp).background(c.accent))
         }
         Box(Modifier.weight(1f).fillMaxWidth().background(if (canvasMode) c.bg else Color.White)) {
-            AndroidView(
-                factory = { context ->
-                    WebView(context).apply {
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = !canvasMode
-                        settings.allowFileAccess = false
-                        settings.allowContentAccess = false
-                        @Suppress("DEPRECATION")
-                        settings.allowFileAccessFromFileURLs = false
-                        @Suppress("DEPRECATION")
-                        settings.allowUniversalAccessFromFileURLs = false
-                        settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                        settings.setGeolocationEnabled(false)
-                        settings.mediaPlaybackRequiresUserGesture = true
-                        if (android.os.Build.VERSION.SDK_INT >= 26) settings.safeBrowsingEnabled = true
-                        val cookies = android.webkit.CookieManager.getInstance()
-                        cookies.setAcceptThirdPartyCookies(this, false)
-                        cookies.setAcceptCookie(!canvasMode)
-                        webViewClient = object : WebViewClient() {
-                            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                                val next = request.url.toString()
-                                val pinnedCanvasId = canvasIdRef.get()
-                                if (pinnedCanvasId != null) {
-                                    // Live Canvas изолирован: разрешён только сам артефакт, любые внешние и loopback-переходы блокируются.
-                                    return !(request.isForMainFrame && isCanvasUri(request.url) && BrowserUrls.parseCanvasId(request.url.encodedPath) == pinnedCanvasId)
+            if (!rendererCrashed) {
+                key(renderGeneration) {
+                    AndroidView(
+                        factory = { context ->
+                            WebView(context).apply {
+                                settings.javaScriptEnabled = true
+                                settings.domStorageEnabled = !canvasMode
+                                settings.allowFileAccess = false
+                                settings.allowContentAccess = false
+                                @Suppress("DEPRECATION")
+                                settings.allowFileAccessFromFileURLs = false
+                                @Suppress("DEPRECATION")
+                                settings.allowUniversalAccessFromFileURLs = false
+                                settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                                settings.setGeolocationEnabled(false)
+                                settings.mediaPlaybackRequiresUserGesture = true
+                                if (android.os.Build.VERSION.SDK_INT >= 26) settings.safeBrowsingEnabled = true
+                                val cookies = android.webkit.CookieManager.getInstance()
+                                cookies.setAcceptThirdPartyCookies(this, false)
+                                cookies.setAcceptCookie(!canvasMode)
+                                setDownloadListener { _, _, _, _, _ ->
+                                    // Загрузки в изолированном WebView заблокированы, чтобы страницы не сохраняли
+                                    // произвольные файлы и не уводили данные через внешние обработчики.
+                                    refused = true
                                 }
-                                if (isCanvasUri(request.url)) return true
-                                if (isWorkspaceUri(request.url)) {
-                                    return workspaceRootRef.get() == null
-                                }
-                                // Другие схемы (intent:, file:, javascript:, market:), открытый HTTP вне localhost
-                                // и внутренние порты DSH (Host/Bridge/Proxy) не открываются.
-                                if (!BrowserUrls.allowed(next, blockedPorts)) return true
-                                if (request.isForMainFrame) {
-                                    revokeWorkspaceAccess()
-                                }
-                                return false
-                            }
-
-                            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
-                                val reqUrl = request.url.toString()
-                                val pinnedCanvasId = canvasIdRef.get()
-                                if (pinnedCanvasId != null) {
-                                    if (request.isForMainFrame && isCanvasUri(request.url) && BrowserUrls.parseCanvasId(request.url.encodedPath) == pinnedCanvasId) {
-                                        val staged = CanvasStage.load(context.cacheDir, pinnedCanvasId)
-                                            ?: return notFoundResponse()
-                                        val html = CanvasHtmlBuilder.buildDocument(staged, forceDark = isDarkCanvas)
-                                        val bytes = html.toByteArray(Charsets.UTF_8)
-                                        return WebResourceResponse(
-                                            "text/html",
-                                            "utf-8",
-                                            200,
-                                            "OK",
-                                            mapOf(
-                                                "Content-Security-Policy" to CanvasStage.CANVAS_CSP,
-                                                "X-Content-Type-Options" to "nosniff",
-                                                "Cross-Origin-Resource-Policy" to "same-origin",
-                                                "Referrer-Policy" to "no-referrer",
-                                                "Cache-Control" to "no-store",
-                                            ),
-                                            ByteArrayInputStream(bytes),
-                                        )
+                                webViewClient = object : WebViewClient() {
+                                    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                                        val next = request.url.toString()
+                                        val pinnedCanvasId = canvasIdRef.get()
+                                        if (pinnedCanvasId != null) {
+                                            // Live Canvas изолирован: разрешён только сам артефакт, любые внешние и loopback-переходы блокируются.
+                                            return !(request.isForMainFrame && isCanvasUri(request.url) && BrowserUrls.parseCanvasId(request.url.encodedPath) == pinnedCanvasId)
+                                        }
+                                        if (isCanvasUri(request.url)) return true
+                                        if (isWorkspaceUri(request.url)) {
+                                            return workspaceRootRef.get() == null
+                                        }
+                                        // Другие схемы (intent:, file:, javascript:, market:), открытый HTTP вне localhost
+                                        // и внутренние порты DSH (Host/Bridge/Proxy) не открываются.
+                                        if (!BrowserUrls.allowed(next, blockedPorts)) return true
+                                        if (request.isForMainFrame) {
+                                            revokeWorkspaceAccess()
+                                        }
+                                        return false
                                     }
-                                    val lowerCanvas = reqUrl.lowercase()
-                                    if (!request.isForMainFrame && (lowerCanvas.startsWith("data:") || lowerCanvas.startsWith("blob:"))) {
+
+                                    override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                                        val reqUrl = request.url.toString()
+                                        val pinnedCanvasId = canvasIdRef.get()
+                                        if (pinnedCanvasId != null) {
+                                            if (request.isForMainFrame && isCanvasUri(request.url) && BrowserUrls.parseCanvasId(request.url.encodedPath) == pinnedCanvasId) {
+                                                val staged = CanvasStage.load(context.cacheDir, pinnedCanvasId)
+                                                    ?: return notFoundResponse()
+                                                val html = CanvasHtmlBuilder.buildDocument(staged, forceDark = isDarkCanvas)
+                                                val bytes = html.toByteArray(Charsets.UTF_8)
+                                                return WebResourceResponse(
+                                                    "text/html",
+                                                    "utf-8",
+                                                    200,
+                                                    "OK",
+                                                    mapOf(
+                                                        "Content-Security-Policy" to CanvasStage.cspFor(staged.kind),
+                                                        "X-Content-Type-Options" to "nosniff",
+                                                        "Cross-Origin-Resource-Policy" to "same-origin",
+                                                        "Referrer-Policy" to "no-referrer",
+                                                        "Cache-Control" to "no-store",
+                                                    ),
+                                                    ByteArrayInputStream(bytes),
+                                                )
+                                            }
+                                            val lowerCanvas = reqUrl.lowercase()
+                                            if (!request.isForMainFrame && (lowerCanvas.startsWith("data:") || lowerCanvas.startsWith("blob:"))) {
+                                                return null
+                                            }
+                                            return forbiddenResponse()
+                                        }
+                                        if (isCanvasUri(request.url)) {
+                                            return forbiddenResponse()
+                                        }
+                                        if (isWorkspaceUri(request.url)) {
+                                            val currentRoot = workspaceRootRef.get()
+                                                ?: return forbiddenResponse()
+                                            if (!request.isForMainFrame && !isWorkspaceOriginHeader(request)) {
+                                                return forbiddenResponse()
+                                            }
+                                            val file = BrowserUrls.resolveWorkspace(currentRoot, request.url.encodedPath.orEmpty())
+                                                ?: return notFoundResponse()
+                                            val stream = runCatching { file.inputStream() }.getOrNull()
+                                                ?: return notFoundResponse()
+                                            val mime = BrowserUrls.mime(file.name)
+                                            val encoding = if (mime.startsWith("text/") || mime.endsWith("json")) "utf-8" else null
+                                            return WebResourceResponse(
+                                                mime,
+                                                encoding,
+                                                200,
+                                                "OK",
+                                                mapOf(
+                                                    "Content-Security-Policy" to WORKSPACE_CSP,
+                                                    "Cross-Origin-Resource-Policy" to "same-origin",
+                                                    "X-Content-Type-Options" to "nosniff",
+                                                    "Referrer-Policy" to "no-referrer",
+                                                ),
+                                                stream,
+                                            )
+                                        }
+                                        val lower = reqUrl.lowercase()
+                                        if (!request.isForMainFrame && (lower.startsWith("data:") || lower.startsWith("blob:"))) {
+                                            return null
+                                        }
+                                        if (!request.isForMainFrame && workspaceRootRef.get() != null && isWorkspaceOriginHeader(request)) {
+                                            return forbiddenResponse()
+                                        }
+                                        if (!BrowserUrls.allowed(reqUrl, blockedPorts)) {
+                                            return forbiddenResponse()
+                                        }
                                         return null
                                     }
-                                    return forbiddenResponse()
-                                }
-                                if (isCanvasUri(request.url)) {
-                                    return forbiddenResponse()
-                                }
-                                if (isWorkspaceUri(request.url)) {
-                                    val currentRoot = workspaceRootRef.get()
-                                        ?: return forbiddenResponse()
-                                    if (!request.isForMainFrame && !isWorkspaceOriginHeader(request)) {
-                                        return forbiddenResponse()
+
+                                    override fun onPageStarted(view: WebView, pageUrl: String, favicon: Bitmap?) {
+                                        if (!pageUrl.startsWith(BrowserUrls.WORKSPACE_ORIGIN)) {
+                                            revokeWorkspaceAccess()
+                                        }
+                                        url = pageUrl; field = shownAddress(pageUrl); failed = null
                                     }
-                                    val file = BrowserUrls.resolveWorkspace(currentRoot, request.url.encodedPath.orEmpty())
-                                        ?: return notFoundResponse()
-                                    val stream = runCatching { file.inputStream() }.getOrNull()
-                                        ?: return notFoundResponse()
-                                    val mime = BrowserUrls.mime(file.name)
-                                    val encoding = if (mime.startsWith("text/") || mime.endsWith("json")) "utf-8" else null
-                                    return WebResourceResponse(
-                                        mime,
-                                        encoding,
-                                        200,
-                                        "OK",
-                                        mapOf("X-Content-Type-Options" to "nosniff"),
-                                        stream,
-                                    )
-                                }
-                                val lower = reqUrl.lowercase()
-                                if (!request.isForMainFrame && (lower.startsWith("data:") || lower.startsWith("blob:"))) {
-                                    return null
-                                }
-                                if (!BrowserUrls.allowed(reqUrl, blockedPorts)) {
-                                    return forbiddenResponse()
-                                }
-                                return null
-                            }
 
-                            override fun onPageStarted(view: WebView, pageUrl: String, favicon: Bitmap?) {
-                                if (!pageUrl.startsWith(BrowserUrls.WORKSPACE_ORIGIN)) {
-                                    revokeWorkspaceAccess()
+                                    override fun doUpdateVisitedHistory(view: WebView, pageUrl: String, isReload: Boolean) {
+                                        canBack = view.canGoBack(); canForward = view.canGoForward()
+                                    }
+
+                                    override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+                                        if (request.isForMainFrame) failed = error.description?.toString().orEmpty()
+                                    }
+
+                                    override fun onRenderProcessGone(
+                                        view: WebView?,
+                                        detail: android.webkit.RenderProcessGoneDetail?,
+                                    ): Boolean {
+                                        rendererCrashed = true
+                                        webView = null
+                                        progress = 0
+                                        failed = "WebView renderer crashed"
+                                        runCatching { (view?.parent as? android.view.ViewGroup)?.removeView(view) }
+                                        runCatching { view?.destroy() }
+                                        return true
+                                    }
                                 }
-                                url = pageUrl; field = shownAddress(pageUrl); failed = null
+                                webChromeClient = object : android.webkit.WebChromeClient() {
+                                    override fun onProgressChanged(view: WebView, newProgress: Int) { progress = newProgress }
+                                    override fun onReceivedTitle(view: WebView, t: String?) { title = t.orEmpty() }
+                                }
+                                webView = this
+                                loadUrl(url)
                             }
-
-                            override fun doUpdateVisitedHistory(view: WebView, pageUrl: String, isReload: Boolean) {
-                                canBack = view.canGoBack(); canForward = view.canGoForward()
+                        },
+                        onRelease = { view ->
+                            runCatching {
+                                view.stopLoading()
+                                view.loadUrl("about:blank")
+                                view.destroy()
                             }
-
-                            override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-                                if (request.isForMainFrame) failed = error.description?.toString().orEmpty()
-                            }
-                        }
-                        webChromeClient = object : android.webkit.WebChromeClient() {
-                            override fun onProgressChanged(view: WebView, newProgress: Int) { progress = newProgress }
-                            override fun onReceivedTitle(view: WebView, t: String?) { title = t.orEmpty() }
-                        }
-                        webView = this
-                        loadUrl(target.url)
-                    }
-                },
-                onRelease = { view ->
-                    runCatching {
-                        view.stopLoading()
-                        view.destroy()
-                    }
-                },
-                modifier = Modifier.fillMaxSize(),
-            )
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
             failed?.let { reason ->
                 Column(
                     Modifier.fillMaxSize().background(c.bg).padding(24.dp),
@@ -339,7 +388,15 @@ fun BrowserScreen(
                     )
                     if (reason.isNotBlank()) Text(reason, style = TextStyle(fontFamily = DshFonts.mono, fontSize = 12.sp), color = c.t3, textAlign = TextAlign.Center)
                     Box(
-                        Modifier.heightIn(min = 44.dp).clip(RoundedCornerShape(14.dp)).background(c.s2).clickable { failed = null; webView?.reload() }.padding(horizontal = 18.dp),
+                        Modifier.heightIn(min = 44.dp).clip(RoundedCornerShape(14.dp)).background(c.s2).clickable {
+                            failed = null
+                            if (rendererCrashed) {
+                                rendererCrashed = false
+                                renderGeneration += 1
+                            } else {
+                                webView?.reload()
+                            }
+                        }.padding(horizontal = 18.dp),
                         contentAlignment = Alignment.Center,
                     ) { Text(stringResource(R.string.br_retry), style = TextStyle(fontFamily = DshFonts.body, fontWeight = FontWeight.Medium, fontSize = 14.5.sp), color = c.accent) }
                 }
@@ -366,9 +423,15 @@ private fun Note(text: String, color: Color) {
     Text(text, style = TextStyle(fontFamily = DshFonts.body, fontSize = 12.sp, lineHeight = 16.sp), color = color, modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp))
 }
 
+private const val WORKSPACE_CSP =
+    "default-src 'self' data: blob: 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; object-src 'none'; form-action 'self'"
+
 /** Адрес для поля: без `http://` у localhost и с путём файла у рабочей папки. */
 internal fun shownAddress(url: String): String = when {
-    url.startsWith(BrowserUrls.WORKSPACE_ORIGIN) -> java.net.URLDecoder.decode(url.removePrefix(BrowserUrls.WORKSPACE_ORIGIN), "UTF-8")
+    url.startsWith(BrowserUrls.WORKSPACE_ORIGIN) -> {
+        val rel = url.removePrefix(BrowserUrls.WORKSPACE_ORIGIN)
+        runCatching { java.net.URLDecoder.decode(rel, "UTF-8") }.getOrDefault(rel)
+    }
     url.startsWith("http://") -> url.removePrefix("http://").removeSuffix("/")
     else -> url.removeSuffix("/")
 }

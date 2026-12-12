@@ -43,7 +43,7 @@ object AgentInstructions {
     fun total(files: List<InstructionFile>): Long = files.sumOf { it.bytes ?: 0L }
 
     /** Текст файла; null — файла нет. Симлинки и слишком большие файлы отклоняются. */
-    fun read(file: File, root: File? = null): Result<String?> = runCatching {
+    fun read(file: File, root: File): Result<String?> = runCatching {
         if (!WorkspacePathGuard.isSafeTarget(file, root)) error("unsafe instruction path")
         if (!file.isFile) return@runCatching null
         require(file.length() <= MAX_SOURCE) { "too large" }
@@ -51,12 +51,20 @@ object AgentInstructions {
         com.dsh.core.data.AgentMemory.withoutBlock(file.readText())
     }
 
+    /** Безопасно прочитать существующий блок памяти без OOM и без самоблокировки, если старый файл > MAX_SOURCE. */
+    private fun existingMemoryBlock(file: File): String {
+        if (!file.isFile || WorkspacePathGuard.isSymlink(file)) return ""
+        if (file.length() > MAX_SOURCE) return ""
+        val existing = runCatching { file.readText() }.getOrNull() ?: return ""
+        return com.dsh.core.data.AgentMemory.blockOf(existing)
+    }
+
     /** Записать целиком через временный файл рядом + fsync: агент не увидит половину файла; симлинки отклоняются. */
-    fun write(file: File, text: String, root: File? = null): Boolean = runCatching {
+    fun write(file: File, text: String, root: File): Boolean = runCatching {
         if (!WorkspacePathGuard.isSafeTarget(file, root)) return@runCatching false
         file.parentFile?.mkdirs()
-        // Блок памяти, если он был в файле, остаётся на месте.
-        val memory = com.dsh.core.data.AgentMemory.blockOf(file.takeIf { it.isFile }?.readText())
+        // Блок памяти, если он был в файле (в пределах MAX_SOURCE), остаётся на месте.
+        val memory = existingMemoryBlock(file)
         @Suppress("NAME_SHADOWING")
         val text = if (memory.isEmpty()) text else com.dsh.core.data.AgentMemory.merge(text, memory).orEmpty()
         val tmp = File(file.parentFile, ".${file.name}.dsh-tmp-${System.nanoTime()}")
@@ -73,9 +81,9 @@ object AgentInstructions {
     }.getOrDefault(false)
 
     /** Удалить файл; блок памяти проекта, если был, остаётся в файле один; симлинки отклоняются. */
-    fun delete(file: File, root: File? = null): Boolean {
+    fun delete(file: File, root: File): Boolean {
         if (!WorkspacePathGuard.isSafeTarget(file, root)) return false
-        val memory = com.dsh.core.data.AgentMemory.blockOf(file.takeIf { it.isFile }?.readText())
+        val memory = existingMemoryBlock(file)
         return if (memory.isNotEmpty()) write(file, "", root) else !file.exists() || file.delete()
     }
 }

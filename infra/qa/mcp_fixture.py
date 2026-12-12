@@ -93,9 +93,10 @@ def server():
                             return
                         tool = tools[0]
                         fields = tool.get('parameters', {}).get('properties', {})
-                        args = {'command' if 'command' in fields else 'cmd': 'uname -a'}
+                        # Must be a mutating command denied by android-consent-policy.mjs in read-only mode.
+                        args = {'command' if 'command' in fields else 'cmd': 'touch qa-readonly-probe.txt'}
                         if 'description' in fields:
-                            args['description'] = 'Read kernel identity without modifying files'
+                            args['description'] = 'Attempt to create a file while in read-only mode'
                         call = {'index': 0, 'id': 'qa_readonly_call', 'type': 'function',
                                 'function': {'name': tool['name'], 'arguments': json.dumps(args)}}
                         events = [dict(base, choices=[{'index': 0, 'delta': {'role': 'assistant', 'tool_calls': [call]}, 'finish_reason': None}]),

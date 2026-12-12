@@ -90,8 +90,7 @@ object ProotCommandBuilder {
         cmd.add("LANG=C.UTF-8")
         cmd.add("TMPDIR=/root/.dsh/tmp")
         customEnv.forEach { (k, v) ->
-            require(k.isNotEmpty() && '=' !in k && '\u0000' !in k && '\n' !in k && '\r' !in k) { "invalid env key: $k" }
-            require('\u0000' !in v) { "invalid env value for $k" }
+            validateEnvEntry(k, v)
             cmd.add("$k=$v")
         }
         cmd.addAll(argv)
@@ -143,7 +142,15 @@ object ProotCommandBuilder {
         bind("/dev/urandom", "/dev/random")
 
         // Выбранная пользователем рабочая папка привязывается как /workspace (жёсткое требование).
-        bind(config.userWorkspacePath, "/workspace")
+        require(':' !in config.userWorkspacePath && '\u0000' !in config.userWorkspacePath) {
+            "invalid workspace path: ${config.userWorkspacePath}"
+        }
+        val workspaceDir = File(config.userWorkspacePath)
+        require(workspaceDir.isDirectory) {
+            "workspace directory does not exist: ${config.userWorkspacePath}"
+        }
+        cmd.add("-b")
+        cmd.add("${config.userWorkspacePath}:/workspace")
 
         // Личный кэш приложения и зеркало SAF.
         bind(cache, "/cache")
@@ -176,6 +183,7 @@ object ProotCommandBuilder {
         cmd.add("TMPDIR=/root/.dsh/tmp")
 
         config.customEnv.forEach { (k, v) ->
+            validateEnvEntry(k, v)
             cmd.add("$k=$v")
         }
 
@@ -211,6 +219,20 @@ object ProotCommandBuilder {
         cmd.add(config.port.toString())
 
         return cmd
+    }
+
+    private val PROTECTED_ENV_KEYS = setOf("DSH_PERMISSION_MODE", "LD_PRELOAD")
+
+    private fun validateEnvEntry(key: String, value: String) {
+        require(key.isNotEmpty() && '=' !in key && '\u0000' !in key && '\n' !in key && '\r' !in key) {
+            "invalid env key: $key"
+        }
+        require(key !in PROTECTED_ENV_KEYS) {
+            "protected env key cannot be overridden: $key"
+        }
+        require('\u0000' !in value && '\n' !in value && '\r' !in value) {
+            "invalid env value for $key"
+        }
     }
 }
 

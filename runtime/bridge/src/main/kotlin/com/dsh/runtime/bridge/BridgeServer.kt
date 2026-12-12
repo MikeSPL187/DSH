@@ -58,7 +58,7 @@ class BridgeServer(
         val firstLineTimeoutMs: Int = 15_000,
         val idleTimeoutMs: Int = 60_000,
         val maxLineBytes: Int = 4 * 1024 * 1024,
-        val maxOutputChars: Int = 8 * 1024 * 1024,
+        val maxOutputChars: Int = 512 * 1024,
         val maxProcessTimeoutMs: Long = 30L * 60 * 1000,
     )
 
@@ -66,9 +66,7 @@ class BridgeServer(
     private val clientPermits = Semaphore(limits.maxClients)
     private val processPermits = Semaphore(limits.maxConcurrentProcesses)
     private val activeClients = ConcurrentHashMap.newKeySet<Socket>()
-    private val executor = ThreadPoolExecutor(
-        0, limits.maxClients, 30, TimeUnit.SECONDS, SynchronousQueue(),
-    ) { runnable -> Thread(runnable, "dsh-bridge-client").apply { isDaemon = true } }
+    private var executor: ThreadPoolExecutor? = null
     private val json = Json { ignoreUnknownKeys = true }
     @Volatile
     private var isRunning = false
@@ -94,6 +92,10 @@ class BridgeServer(
 
         // Явная привязка к 127.0.0.1: ServerSocket(port) по умолчанию слушает все интерфейсы, и одного комментария
         // «loopback» мало; возможности моста — команды уровня устройства, в локальную сеть их открывать нельзя.
+        val pool = ThreadPoolExecutor(
+            0, limits.maxClients, 30, TimeUnit.SECONDS, SynchronousQueue(),
+        ) { runnable -> Thread(runnable, "dsh-bridge-client").apply { isDaemon = true } }
+        executor = pool
         val ss = ServerSocket()
         ss.bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), port))
         serverSocket = ss
@@ -112,7 +114,7 @@ class BridgeServer(
                     continue
                 }
                 try {
-                    executor.execute {
+                    pool.execute {
                         try {
                             handleClient(client)
                         } finally {
@@ -136,7 +138,8 @@ class BridgeServer(
         } catch (_: Exception) {}
         serverSocket = null
         activeClients.forEach { runCatching { it.close() } }
-        executor.shutdownNow()
+        executor?.shutdownNow()
+        executor = null
     }
 
     private fun handleClient(socket: Socket) {
@@ -156,7 +159,10 @@ class BridgeServer(
                     // Монотонный дедлайн на чтение всей строки (защита от slow-loris по 1 байту).
                     val lineTimeout = if (authenticated) limits.idleTimeoutMs else limits.firstLineTimeoutMs
                     val line = readBoundedLine(s, input, limits.maxLineBytes, lineTimeout) ?: return
-                    if (line.isBlank()) continue
+                    if (line.isBlank()) {
+                        if (!authenticated) return
+                        continue
+                    }
                     // Глубокий `[[[[…` в params переполнил бы стек разбора (StackOverflowError роняет процесс) — отказ.
                     val request = if (com.dsh.core.model.jsonTooDeep(line)) null
                     else runCatching { json.decodeFromString<BridgeRequest>(line) }.getOrNull()
@@ -252,7 +258,7 @@ class BridgeServer(
                             error = BridgeError(code = UI_LOCKED_CODE, message = "Clipboard requires unlocked foreground UI"),
                         )
                     }
-                    val text = (request.params as? JsonObject)?.get("text")?.jsonPrimitive?.content ?: ""
+                    val text = (request.params as? JsonObject).safeString("text") ?: ""
                     if (text.length > MAX_CLIPBOARD_CHARS) {
                         return BridgeResponse(
                             id = request.id,
@@ -273,8 +279,9 @@ class BridgeServer(
                 }
 
                 BridgeMethod.SHOW_NOTIFICATION.methodName -> {
-                    val title = (request.params as? JsonObject)?.get("title")?.jsonPrimitive?.content ?: com.dsh.core.model.Tr.t("notice", "уведомление")
-                    val content = (request.params as? JsonObject)?.get("content")?.jsonPrimitive?.content ?: ""
+                    val params = request.params as? JsonObject
+                    val title = params.safeString("title") ?: com.dsh.core.model.Tr.t("notice", "уведомление")
+                    val content = params.safeString("content") ?: ""
                     showNotification(title, content)
                     val res = buildJsonObject { put("success", true) }
                     BridgeResponse(id = request.id, result = res)
@@ -287,7 +294,7 @@ class BridgeServer(
                             error = BridgeError(code = UI_LOCKED_CODE, message = "Share requires unlocked foreground UI"),
                         )
                     }
-                    val text = (request.params as? JsonObject)?.get("text")?.jsonPrimitive?.content ?: ""
+                    val text = (request.params as? JsonObject).safeString("text") ?: ""
                     if (text.length > MAX_CLIPBOARD_CHARS) {
                         return BridgeResponse(
                             id = request.id,
@@ -314,19 +321,19 @@ class BridgeServer(
                     if (argv.isEmpty()) {
                         return BridgeResponse(id = request.id, error = BridgeError(code = -32602, message = "argv must not be empty"))
                     }
-                    val rawCwd = params?.get("cwd")?.jsonPrimitive?.content ?: "/workspace"
+                    val rawCwd = params.safeString("cwd") ?: "/workspace"
                     val cwd = validateGuestCwd(rawCwd)
                         ?: return BridgeResponse(id = request.id, error = BridgeError(code = -32602, message = "invalid cwd"))
-                    val timeoutMs = params?.get("timeoutMs")?.jsonPrimitive?.content?.toLongOrNull() ?: 120_000L
+                    val timeoutMs = params.safeLong("timeoutMs") ?: 120_000L
                     BridgeResponse(id = request.id, result = execProot(argv, cwd, timeoutMs))
                 }
                 BridgeMethod.EXEC_SHELL.methodName -> {
                     val params = request.params as? JsonObject
-                    val command = params?.get("command")?.jsonPrimitive?.content ?: ""
-                    val rawCwd = params?.get("cwd")?.jsonPrimitive?.content.orEmpty().ifBlank { "/workspace" }
+                    val command = params.safeString("command") ?: ""
+                    val rawCwd = params.safeString("cwd").orEmpty().ifBlank { "/workspace" }
                     val cwd = validateGuestCwd(rawCwd)
                         ?: return BridgeResponse(id = request.id, error = BridgeError(code = -32602, message = "invalid cwd"))
-                    val timeoutMs = params?.get("timeoutMs")?.jsonPrimitive?.content?.toLongOrNull() ?: 120_000L
+                    val timeoutMs = params.safeLong("timeoutMs") ?: 120_000L
                     val result = execShell(command, cwd, timeoutMs)
                     BridgeResponse(id = request.id, result = result)
                 }
@@ -359,6 +366,7 @@ class BridgeServer(
         val safeCwd = requireNotNull(validateGuestCwd(cwd)) { "invalid cwd: $cwd" }
         val nativeLib = context.applicationInfo.nativeLibraryDir
         val rootfs = java.io.File(context.filesDir, "rootfs").absolutePath
+        val cache = java.io.File(context.filesDir, "cache").apply { mkdirs() }.absolutePath
         val visibleWorkspace = resolvedWorkspacePath()
         val passwd = java.io.File(context.filesDir, "runtime/etc/passwd").absolutePath
         val group = java.io.File(context.filesDir, "runtime/etc/group").absolutePath
@@ -369,8 +377,13 @@ class BridgeServer(
             "-r", rootfs,
             "-b", "/proc", "-b", "/dev", "-b", "/sys",
             "-b", "$visibleWorkspace:/workspace",
+            "-b", "$cache:/cache",
             "--link2symlink",
         )
+        if (java.io.File("/system").exists()) proot.addAll(listOf("-b", "/system"))
+        if (java.io.File("/apex").exists()) proot.addAll(listOf("-b", "/apex"))
+        if (java.io.File("/proc/self/fd").exists()) proot.addAll(listOf("-b", "/proc/self/fd:/dev/fd"))
+        if (java.io.File("/dev/urandom").exists()) proot.addAll(listOf("-b", "/dev/urandom:/dev/random"))
         if (java.io.File(passwd).isFile) {
             proot.addAll(listOf("-b", "$passwd:/etc/passwd"))
         }
@@ -386,14 +399,20 @@ class BridgeServer(
                 "-i",
                 "HOME=/root",
                 "DSH_HOME=/root/.dsh",
+                "DSH_ANDROID=1",
+                "DSH_ANDROID_CONSENT_ENFORCED=1",
                 "DSH_PERMISSION_MODE=workspace-write",
                 "PATH=/opt/dsh/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+                "NODE_ENV=production",
                 "LANG=C.UTF-8",
                 "TMPDIR=/root/.dsh/tmp",
             ),
         )
         proxyEnv().forEach { (k, v) ->
-            if (k.isNotEmpty() && '=' !in k && '\u0000' !in k && '\n' !in k && '\r' !in k && '\u0000' !in v) {
+            if (k.isNotEmpty() && '=' !in k && '\u0000' !in k && '\n' !in k && '\r' !in k &&
+                '\u0000' !in v && '\n' !in v && '\r' !in v &&
+                k != "DSH_PERMISSION_MODE" && k != "LD_PRELOAD"
+            ) {
                 proot.add("$k=$v")
             }
         }
@@ -514,6 +533,18 @@ class BridgeServer(
     }
 
     private val notificationSlot = java.util.concurrent.atomic.AtomicInteger()
+
+    private fun JsonObject?.safeString(key: String): String? {
+        val prim = this?.get(key) as? kotlinx.serialization.json.JsonPrimitive ?: return null
+        if (prim is kotlinx.serialization.json.JsonNull || !prim.isString) return null
+        return prim.content
+    }
+
+    private fun JsonObject?.safeLong(key: String): Long? {
+        val prim = this?.get(key) as? kotlinx.serialization.json.JsonPrimitive ?: return null
+        if (prim is kotlinx.serialization.json.JsonNull) return null
+        return prim.content.toLongOrNull()
+    }
 }
 
 

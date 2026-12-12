@@ -100,7 +100,7 @@ class CodeIntelTest {
         val editor = FileEditor()
         editor.reset("Demo.kt")
         editor.jumpToAfterLoad(line = 4, col = 5)
-        editor.load(f)
+        editor.load(f, tmp.root)
 
         val expectedOffset = offsetForLineCol(editor.value.text, 4, 5)
         assertEquals(expectedOffset, editor.value.selection.start)

@@ -8,6 +8,30 @@
  * guessing at fields.
  */
 import { BridgeFailure, requiredString } from "../protocol/provider.js";
+import { isProtectedSettingsNamespace } from "./bundle-policy.js";
+/** Property names that must never appear inside a settings patch object. */
+const FORBIDDEN_PATCH_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+/** Maximum recursion depth when validating a settings patch object. */
+const MAX_PATCH_DEPTH = 16;
+/** Reject prototype-polluting keys anywhere inside a settings patch. */
+function assertSafePatch(value, depth = 0) {
+    if (depth > MAX_PATCH_DEPTH) {
+        throw new BridgeFailure('args/invalid', 'patch exceeds maximum nesting depth');
+    }
+    if (value === null || typeof value !== 'object')
+        return;
+    if (Array.isArray(value)) {
+        for (const item of value)
+            assertSafePatch(item, depth + 1);
+        return;
+    }
+    for (const key of Object.keys(value)) {
+        if (FORBIDDEN_PATCH_KEYS.has(key)) {
+            throw new BridgeFailure('args/invalid', `patch contains forbidden key "${key}"`);
+        }
+        assertSafePatch(value[key], depth + 1);
+    }
+}
 /**
  * Build the `settings` provider.
  * @param options - service accessor.
@@ -45,18 +69,30 @@ export function createSettingsProvider(options) {
                     secrets: document.secrets ?? [],
                 };
             },
-            /** Merge edited fields into the document, rejecting a stale revision. */
+            /** Merge edited fields into the document, rejecting locked namespaces and stale revisions. */
             update: async (args) => {
                 const ns = requiredString(args, 'ns');
-                const patch = args.patch;
+                if (isProtectedSettingsNamespace(ns)) {
+                    throw new BridgeFailure('args/invalid', `settings namespace "${ns}" is locked or system-protected and cannot be modified`);
+                }
+                const patch = Object.hasOwn(args, 'patch') ? args.patch : undefined;
                 if (patch === undefined || patch === null || typeof patch !== 'object' || Array.isArray(patch)) {
                     throw new BridgeFailure('args/invalid', 'patch must be an object of edited fields');
                 }
-                const expected = args.expectedRevision;
-                if (expected !== undefined && typeof expected !== 'number') {
-                    throw new BridgeFailure('args/invalid', 'expectedRevision must be a number');
+                assertSafePatch(patch);
+                const expected = Object.hasOwn(args, 'expectedRevision') ? args.expectedRevision : undefined;
+                if (typeof expected !== 'number' || !Number.isInteger(expected) || expected < 0) {
+                    throw new BridgeFailure('args/invalid', 'expectedRevision is required and must be a non-negative integer');
                 }
-                await service().update(ns, patch, expected);
+                const face = service();
+                const document = face.describe({ redactSecrets: true }).find(row => row.ns === ns);
+                if (document === undefined) {
+                    throw new BridgeFailure('args/invalid', `no configurable settings document "${ns}"`);
+                }
+                if (document.revision !== expected) {
+                    throw new BridgeFailure('args/invalid', `settings revision mismatch for "${ns}": expected ${expected}, current ${document.revision}`, 200, { expectedRevision: expected, currentRevision: document.revision });
+                }
+                await face.update(ns, patch, expected);
                 return { ns, updated: true };
             },
         },

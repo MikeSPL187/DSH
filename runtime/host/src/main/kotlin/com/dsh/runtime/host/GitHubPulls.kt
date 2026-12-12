@@ -1,5 +1,7 @@
 package com.dsh.runtime.host
 
+import com.dsh.core.model.parseBoundedJson
+import com.dsh.core.model.runSuspendCatching
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -13,11 +15,13 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import java.net.URLEncoder
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 /**
@@ -25,7 +29,12 @@ import java.util.concurrent.TimeUnit
  * в Linux не попадает. Владелец и репозиторий берутся из проверенного адреса `origin` ([GitHubPush.Target]).
  */
 class GitHubPulls(
-    private val http: OkHttpClient = OkHttpClient.Builder().connectTimeout(20, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).build(),
+    private val http: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build(),
     private val api: String = "https://api.github.com",
 ) {
     /** Открытый запрос на слияние. */
@@ -49,15 +58,21 @@ class GitHubPulls(
 
     /** Ветка по умолчанию репозитория — база запроса. */
     suspend fun defaultBranch(token: String, owner: String, repo: String): Result<String> = call {
-        val (code, json) = request(token, "/repos/$owner/$repo")
+        val url = repoUrl(owner, repo).build()
+        val (code, json) = request(token, url)
         check(code, json)
         (json as JsonObject)["default_branch"]?.jsonPrimitive?.contentOrNull ?: error("no default_branch")
     }
 
     /** Открытый запрос из ветки [branch]; null — его нет. */
     suspend fun findOpen(token: String, owner: String, repo: String, branch: String): Result<Pull?> = call {
-        val head = URLEncoder.encode("$owner:$branch", "UTF-8")
-        val (code, json) = request(token, "/repos/$owner/$repo/pulls?state=open&per_page=1&head=$head")
+        val url = repoUrl(owner, repo)
+            .addPathSegment("pulls")
+            .addQueryParameter("state", "open")
+            .addQueryParameter("per_page", "1")
+            .addQueryParameter("head", "$owner:$branch")
+            .build()
+        val (code, json) = request(token, url)
         check(code, json)
         (json as? JsonArray)?.firstOrNull()?.let { parsePull(it.jsonObject) }
     }
@@ -71,22 +86,40 @@ class GitHubPulls(
             put("draft", draft)
             put("maintainer_can_modify", true)
         }
-        val (code, json) = request(token, "/repos/$owner/$repo/pulls", payload.toString())
+        val url = repoUrl(owner, repo).addPathSegment("pulls").build()
+        val (code, json) = request(token, url, payload.toString())
         check(code, json)
         parsePull(json.jsonObject) ?: error("no pull in answer")
     }
 
-    private suspend fun <T> call(block: () -> T): Result<T> = withContext(Dispatchers.IO) { runCatching(block) }
+    private fun repoUrl(owner: String, repo: String): HttpUrl.Builder =
+        api.toHttpUrl().newBuilder()
+            .addPathSegment("repos")
+            .addPathSegment(owner)
+            .addPathSegment(repo)
 
-    private fun request(token: String, path: String, body: String? = null): Pair<Int, JsonElement> {
-        val builder = Request.Builder().url(api + path)
+    private suspend fun <T> call(block: () -> T): Result<T> = withContext(Dispatchers.IO) { runSuspendCatching(block) }
+
+    private fun request(token: String, url: HttpUrl, body: String? = null): Pair<Int, JsonElement> {
+        val builder = Request.Builder().url(url)
             .header("Authorization", "Bearer $token")
             .header("Accept", "application/vnd.github+json")
             .header("X-GitHub-Api-Version", "2022-11-28")
         if (body != null) builder.post(body.toRequestBody("application/json".toMediaType()))
         return http.newCall(builder.build()).execute().use { r ->
-            r.code to Json.parseToJsonElement(r.body?.string().orEmpty().ifBlank { "{}" })
+            val raw = readBoundedBody(r.body)
+            r.code to Json.parseBoundedJson(raw.ifBlank { "{}" })
         }
+    }
+
+    private fun readBoundedBody(body: okhttp3.ResponseBody?): String {
+        if (body == null) return ""
+        val source = body.source()
+        source.request(MAX_RESPONSE_BYTES + 1L)
+        if (source.buffer.size > MAX_RESPONSE_BYTES) {
+            throw IOException("GitHub API response exceeds $MAX_RESPONSE_BYTES bytes")
+        }
+        return source.readUtf8()
     }
 
     private fun check(code: Int, json: JsonElement) {
@@ -95,6 +128,7 @@ class GitHubPulls(
     }
 
     companion object {
+        private const val MAX_RESPONSE_BYTES = 2L * 1024 * 1024
         fun parsePull(json: JsonObject): Pull? {
             val number = json["number"]?.jsonPrimitive?.intOrNull ?: return null
             val url = json["html_url"]?.jsonPrimitive?.contentOrNull?.takeIf { it.startsWith("https://github.com/") } ?: return null

@@ -145,5 +145,21 @@ class ApprovalRiskTest {
         assertEquals(null, safeCommandPrefix("bash", """{"command":"python3 -c 'print(1)'"}"""))
         assertEquals(true, matchesCommandPrefix("bash", """{"command":"./gradlew test :app:testDebugUnitTest"}""", "./gradlew test"))
         assertEquals(false, matchesCommandPrefix("bash", """{"command":"./gradlew test && rm -rf ."}""", "./gradlew test"))
+        // Wave 5.5: однословные curl/wget/npx/timeout/rg/find и вызовы с env/cwd не допускаются к ProjectPrefix.
+        assertEquals(null, safeCommandPrefix("bash", """{"command":"curl https://example.com"}"""))
+        assertEquals(null, safeCommandPrefix("bash", """{"command":"wget https://example.com"}"""))
+        assertEquals(null, safeCommandPrefix("bash", """{"command":"npx evil"}"""))
+        assertEquals(null, safeCommandPrefix("bash", """{"command":"timeout 5 ls"}"""))
+        assertEquals(null, safeCommandPrefix("bash", """{"command":"rg --pre sh foo"}"""))
+        assertEquals(null, safeCommandPrefix("bash", """{"command":"find . -name a"}"""))
+        assertEquals(null, safeCommandPrefix("bash", """{"command":"git status","env":{"GIT_EXTERNAL_DIFF":"evil"}}"""))
+        assertEquals(null, safeCommandPrefix("bash", """{"command":"git status","cwd":"/etc"}"""))
+        assertEquals(false, matchesCommandPrefix("bash", """{"command":"git status","env":{"A":"1"}}""", "git status"))
+        // Wave 5.5: git -P, -uf, -Df, -fB и mv — деструктивные.
+        assertEquals(ApprovalTier.DESTRUCTIVE, bash("git -P reset --hard HEAD~1"))
+        assertEquals(ApprovalTier.DESTRUCTIVE, bash("git push -uf origin main"))
+        assertEquals(ApprovalTier.DESTRUCTIVE, bash("git branch -Df old"))
+        assertEquals(ApprovalTier.DESTRUCTIVE, bash("git checkout -fB main"))
+        assertEquals(ApprovalTier.DESTRUCTIVE, bash("mv a.txt b.txt"))
     }
 }

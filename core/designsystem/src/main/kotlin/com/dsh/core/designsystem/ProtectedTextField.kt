@@ -17,6 +17,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
@@ -114,7 +115,14 @@ fun ProtectedTextField(
         cursorBrush = cursorBrush,
         // Always retain password input behavior (no copy/cut), even when the visual layer is revealed.
         visualTransformation = if (secret) PasswordVisualTransformation('•') else VisualTransformation.None,
-        keyboardOptions = keyboardOptions,
+        keyboardOptions = if (secret) {
+            keyboardOptions.copy(
+                keyboardType = KeyboardType.Password,
+                autoCorrectEnabled = false,
+            )
+        } else {
+            keyboardOptions
+        },
         keyboardActions = keyboardActions,
         decorationBox = { inner ->
             Box {
