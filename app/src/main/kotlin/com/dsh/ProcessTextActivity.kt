@@ -159,9 +159,6 @@ class ProcessTextActivity : ComponentActivity() {
                             )
                             startActivity(
                                 Intent(this, MainActivity::class.java).apply {
-                                    action = IncomingShare.ACTION_NEW_CHAT
-                                    putExtra(Intent.EXTRA_TEXT, combined.take(IncomingShare.MAX_INCOMING_TEXT_CHARS))
-                                    putExtra(IncomingShare.EXTRA_INTERNAL_TOKEN, IncomingShare.internalToken(this@ProcessTextActivity))
                                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                                 },
                             )

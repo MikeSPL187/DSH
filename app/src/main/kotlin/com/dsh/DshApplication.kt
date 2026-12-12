@@ -176,15 +176,26 @@ class DshApplication : Application() {
      * токен запуска на cookie; дальше все запросы интерфейса идут по этому адресу.
      * @return false — Host не принял вход (G-19): без сессии все вызовы падали бы по одному с 401/403.
      */
-    suspend fun bindLocalHost(port: Int, token: String?): Boolean {
+    suspend fun bindLocalHost(
+        port: Int,
+        token: String?,
+        hostId: String = com.dsh.core.model.HostDescriptor.Local().id,
+    ): Boolean {
         // Порт 1 — заглушка, Host ещё не готов: не привязываем, иначе все запросы и потоки
         // ушли бы на адрес, который заведомо отклонит соединение.
         if (port <= 1) return false
         val baseUrl = com.dsh.core.protocol.HostUrls.loopbackUrl(port).toString().trimEnd('/')
+        val prevUrl = defaultClient.currentBaseUrl()
+        val prevHttp = defaultClient.currentHttpClient()
+        val prevHostId = defaultClient.currentActiveHostId()
+        val prevRemoteKey = boundRemoteKey
+        val prevLocalPort = localHostPort
+        val prevLocalToken = localHostToken
+
         localHostPort = port
         localHostToken = token
         boundRemoteKey = null
-        defaultClient.rebind(baseUrl, okHttpClient, com.dsh.core.model.HostDescriptor.Local().id)
+        defaultClient.rebind(baseUrl, okHttpClient, hostId)
         // Мост и Remote API делят один адрес loopback и CookieJar сессии: сначала адрес,
         // потом обмен токена — так первый запрос моста уже идёт с сессией.
         dshRepository.plugins.bindBridge(com.dsh.core.bridge.BridgeRegistry(baseUrl, okHttpClient))
@@ -197,6 +208,14 @@ class DshApplication : Application() {
                 return true
             }
             if (attempt < 2) kotlinx.coroutines.delay(700L * (attempt + 1))
+        }
+        // Транзакционный откат при сбое локальной аутентификации (DSH-039).
+        localHostPort = prevLocalPort
+        localHostToken = prevLocalToken
+        boundRemoteKey = prevRemoteKey
+        if (prevUrl.isNotBlank()) {
+            defaultClient.rebind(prevUrl, prevHttp, prevHostId)
+            dshRepository.plugins.bindBridge(com.dsh.core.bridge.BridgeRegistry(prevUrl, prevHttp))
         }
         return false
     }
@@ -302,6 +321,23 @@ class DshApplication : Application() {
             val previousActiveId = remoteHostRegistry.state.value.activeHostId
             val previousRecord = remoteHostRegistry.find(previousActiveId)
             val previousSsh = previousRecord?.takeIf { it.transport == com.dsh.core.model.RemoteHostTransport.SSH }
+            val prevUrl = defaultClient.currentBaseUrl()
+            val prevHttp = defaultClient.currentHttpClient()
+            val prevHostId = defaultClient.currentActiveHostId()
+            val prevRemoteKey = boundRemoteKey
+
+            suspend fun restorePreviousClient() {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                    if (previousRecord != null && previousRecord.transport != com.dsh.core.model.RemoteHostTransport.SSH) {
+                        bindRemoteHost(previousRecord, force = true)
+                    } else if (prevUrl.isNotBlank()) {
+                        defaultClient.rebind(prevUrl, prevHttp, prevHostId)
+                        dshRepository.plugins.bindBridge(com.dsh.core.bridge.BridgeRegistry(prevUrl, prevHttp))
+                        boundRemoteKey = prevRemoteKey
+                    }
+                }
+            }
+
             if (hostId == localId) {
                 com.dsh.core.model.runSuspendCatching { sshPortForwarder.stopAll() }
                 val hadSsh = kotlinx.coroutines.withContext(Dispatchers.IO) {
@@ -314,27 +350,28 @@ class DshApplication : Application() {
                         com.dsh.core.model.runSuspendCatching { runtimeManager.stop() }
                         val started = runtimeManager.start(workspacePath).getOrThrow()
                         val port = started.port ?: localHostPort
-                        check(port <= 1 || bindLocalHost(port, started.token ?: localHostToken)) {
+                        check(port > 1 && bindLocalHost(port, started.token ?: localHostToken, localId)) {
                             "Local Host authentication failed"
                         }
                     } else if (localHostPort > 1) {
-                        check(bindLocalHost(localHostPort, localHostToken)) {
+                        check(bindLocalHost(localHostPort, localHostToken, localId)) {
                             "Local Host authentication failed"
                         }
                     } else {
                         val started = runtimeManager.start(workspacePath).getOrThrow()
                         val port = started.port ?: localHostPort
-                        check(port <= 1 || bindLocalHost(port, started.token ?: localHostToken)) {
+                        check(port > 1 && bindLocalHost(port, started.token ?: localHostToken, localId)) {
                             "Local Host authentication failed"
                         }
                     }
                 }
                 if (startRes.isFailure) {
                     if (hadSsh && previousSsh != null) {
-                        kotlinx.coroutines.withContext(Dispatchers.IO) {
-                            runCatching { sshWorkspaces.applyActiveSsh(previousSsh) }
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                            com.dsh.core.model.runSuspendCatching { sshWorkspaces.applyActiveSsh(previousSsh) }
                         }
                     }
+                    restorePreviousClient()
                     throw startRes.exceptionOrNull()!!
                 }
                 if (hadSsh) {
@@ -342,8 +379,16 @@ class DshApplication : Application() {
                         sshWorkspaces.markApplied(sshWorkspaces.applyActiveSsh(null))
                     }
                 }
-                boundRemoteKey = null
-                check(remoteHostRegistry.setActiveHost(localId)) { "Failed to persist active host" }
+                if (!remoteHostRegistry.setActiveHost(localId)) {
+                    if (hadSsh && previousSsh != null) {
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                            val rollbackFp = com.dsh.core.model.runSuspendCatching { sshWorkspaces.applyActiveSsh(previousSsh) }.getOrNull()
+                            if (rollbackFp != null) sshWorkspaces.markApplied(rollbackFp)
+                        }
+                    }
+                    restorePreviousClient()
+                    error("Failed to persist active host")
+                }
                 return@runSuspendCatching
             }
             val record = remoteHostRegistry.find(hostId)
@@ -355,26 +400,38 @@ class DshApplication : Application() {
                 }
                 val sshStart = com.dsh.core.model.runSuspendCatching {
                     com.dsh.core.model.runSuspendCatching { runtimeManager.stop() }
-                    runtimeManager.start(workspacePath).getOrThrow()
+                    val started = runtimeManager.start(workspacePath).getOrThrow()
+                    val port = started.port ?: localHostPort
+                    check(port > 1 && bindLocalHost(port, started.token ?: localHostToken, record.id)) {
+                        "SSH Host authentication failed"
+                    }
+                }
+                suspend fun rollbackSshRuntime() {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                        val rollbackFp = com.dsh.core.model.runSuspendCatching { sshWorkspaces.applyActiveSsh(previousSsh) }.getOrNull()
+                        if (rollbackFp != null) sshWorkspaces.markApplied(rollbackFp)
+                        if (previousActiveId == localId || previousSsh != null) {
+                            com.dsh.core.model.runSuspendCatching { runtimeManager.stop() }
+                            val restarted = com.dsh.core.model.runSuspendCatching { runtimeManager.start(workspacePath).getOrNull() }.getOrNull()
+                            val p = restarted?.port ?: localHostPort
+                            if (p > 1) bindLocalHost(p, restarted?.token ?: localHostToken, previousActiveId)
+                        }
+                    }
+                    restorePreviousClient()
                 }
                 if (sshStart.isFailure) {
-                    kotlinx.coroutines.withContext(Dispatchers.IO) {
-                        val rollbackFp = runCatching { sshWorkspaces.applyActiveSsh(previousSsh) }.getOrNull()
-                        if (rollbackFp != null) sshWorkspaces.markApplied(rollbackFp)
-                    }
+                    rollbackSshRuntime()
                     throw sshStart.exceptionOrNull()!!
                 }
-                boundRemoteKey = null
                 kotlinx.coroutines.withContext(Dispatchers.IO) { sshWorkspaces.markApplied(fp) }
-                check(remoteHostRegistry.setActiveHost(record.id)) { "Failed to persist active host" }
+                if (!remoteHostRegistry.setActiveHost(record.id)) {
+                    rollbackSshRuntime()
+                    error("Failed to persist active host")
+                }
             } else {
                 bindRemoteHost(record, force = true).getOrThrow()
                 if (!remoteHostRegistry.setActiveHost(record.id)) {
-                    if (previousActiveId == localId && localHostPort > 1) {
-                        bindLocalHost(localHostPort, localHostToken)
-                    } else if (previousRecord != null && previousRecord.transport != com.dsh.core.model.RemoteHostTransport.SSH) {
-                        bindRemoteHost(previousRecord, force = true)
-                    }
+                    restorePreviousClient()
                     error("Failed to persist active host")
                 }
                 kotlinx.coroutines.withContext(Dispatchers.IO) { sshKeyManager.wipeAllMaterializedKeys() }
@@ -481,7 +538,12 @@ class DshApplication : Application() {
         HostRuntimeHolder.onAfterHostStop = {
             com.dsh.core.model.runSuspendCatching { sshPortForwarder.stopAll() }
             sshKeyManager.wipeAllMaterializedKeys()
-            runCatching { chatRunJournal.markOrphanedActiveInterrupted(com.dsh.core.model.HostDescriptor.Local().id) }
+            runCatching {
+                chatRunJournal.markOrphanedActiveInterrupted(com.dsh.core.model.HostDescriptor.Local().id)
+                remoteHostRegistry.state.value.hosts
+                    .filter { it.transport == com.dsh.core.model.RemoteHostTransport.SSH }
+                    .forEach { chatRunJournal.markOrphanedActiveInterrupted(it.id) }
+            }
         }
         // Host прогревается при открытии интерфейса (MainAppHost, StartupGate), а не здесь (G-39): процесс поднимается
         // и ради JobScheduler в фоне, где foreground-служба запрещена (Android 12+), — proot и Node работали бы без

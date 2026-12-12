@@ -127,4 +127,49 @@ class RootfsWave65Test {
             root.deleteRecursively()
         }
     }
+
+    @Test
+    fun postCommitOrphanPreviousCleanedAndSymlinkedDeepseekScopeMigrated() = runBlocking {
+        val root = tempRoot()
+        try {
+            val layout = RuntimeLayout(baseDir = root, nativeLibraryDir = File(root, "lib"))
+            val installer = RootfsInstaller(layout)
+            val v1 = archive(
+                File(root, "v1-sym.tar.gz"),
+                "v1",
+                extraEntries = mapOf(
+                    "usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/core/index.js" to "core-v1",
+                    "usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/custom/index.js" to "custom-user",
+                ),
+            )
+            assertTrue(installer.installFromArchive(RootfsManifest(runtimeVersion = "2.1.0"), v1, null) {}.isSuccess)
+            // Создаём симлинк @deepseek-ai как делает ensureProfilePresetLink на реальном устройстве (DSH-005).
+            val profileDir = File(layout.dshHomeDir, "profiles/web").apply { mkdirs() }
+            ensureProfilePresetLink(profileDir)
+            assertTrue(Files.isSymbolicLink(File(profileDir, "node_modules/@deepseek-ai").toPath()))
+
+            val v2 = archive(
+                File(root, "v2-sym.tar.gz"),
+                "v2",
+                extraEntries = mapOf(
+                    "usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/core/index.js" to "core-v2",
+                ),
+            )
+            assertTrue(installer.installFromArchive(RootfsManifest(runtimeVersion = "2.1.1"), v2, null) {}.isSuccess)
+            val newScope = File(layout.rootfsDir, "usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai")
+            assertEquals("core-v2", File(newScope, "core/index.js").readText())
+            assertEquals("custom-user", File(newScope, "custom/index.js").readText())
+
+            // DSH-002: post-commit orphan rootfs.previous (без journal) с read-only директорией должен очиститься и не блокировать обновления.
+            val orphanPrev = File(root, "rootfs.previous")
+            val roDir = File(orphanPrev, "ro").apply { mkdirs() }
+            File(roDir, "f.txt").writeText("old")
+            roDir.setWritable(false, false)
+            assertTrue(installer.recoverInterruptedInstall())
+            assertFalse(orphanPrev.exists())
+        } finally {
+            root.walkBottomUp().forEach { runCatching { it.setWritable(true, false) } }
+            root.deleteRecursively()
+        }
+    }
 }

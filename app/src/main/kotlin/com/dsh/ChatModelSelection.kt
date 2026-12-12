@@ -8,6 +8,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import com.dsh.core.model.ModelCatalogInfo
@@ -80,24 +81,32 @@ internal class LastUsedModel(context: Context) {
         private set
     var modelId by mutableStateOf(prefs.getString(KEY_MODEL_ID, "").orEmpty())
         private set
+    var hostId by mutableStateOf(prefs.getString(KEY_HOST_ID, "").orEmpty())
+        private set
 
-    fun set(model: String, available: List<String>) {
-        if (model in available && model != name) {
+    fun set(model: String, available: List<String>, host: String = "") {
+        if (model in available && (model != name || (host.isNotBlank() && host != hostId))) {
             name = model
-            prefs.edit().putString(KEY, model).apply()
+            if (host.isNotBlank()) hostId = host
+            prefs.edit()
+                .putString(KEY, model)
+                .apply { if (host.isNotBlank()) putString(KEY_HOST_ID, host) }
+                .apply()
         }
     }
 
-    fun setSelection(provider: String, id: String, displayName: String) {
+    fun setSelection(provider: String, id: String, displayName: String, host: String = "") {
         val cleanName = displayName.ifBlank { id }
         if (cleanName.isBlank() && id.isBlank()) return
         providerId = provider
         modelId = id
         name = cleanName
+        if (host.isNotBlank()) hostId = host
         prefs.edit()
             .putString(KEY_PROVIDER, provider)
             .putString(KEY_MODEL_ID, id)
             .putString(KEY, cleanName)
+            .apply { if (host.isNotBlank()) putString(KEY_HOST_ID, host) }
             .apply()
     }
 
@@ -117,6 +126,7 @@ internal class LastUsedModel(context: Context) {
         const val KEY = "last_model_name"
         const val KEY_PROVIDER = "last_model_provider"
         const val KEY_MODEL_ID = "last_model_id"
+        const val KEY_HOST_ID = "last_model_host_id"
         const val KEY_DEFAULT_EFFORT = "default_reasoning_effort"
         fun effortKey(modelId: String): String = "effort_$modelId"
     }
@@ -136,6 +146,16 @@ internal fun resolveModelEntry(
     if (!preferredProviderId.isNullOrBlank() && !preferredModelId.isNullOrBlank()) {
         groups.firstOrNull { it.id == preferredProviderId }
             ?.let { g -> g.models.firstOrNull { it.id == preferredModelId }?.let { return g to it } }
+    }
+    // Поддержка квалифицированного токена `"providerId/modelId"` из Host или Room (DSH-167).
+    if (preferredProviderId.isNullOrBlank() && !preferredModelId.isNullOrBlank()) {
+        val slash = preferredModelId.indexOf('/')
+        if (slash > 0 && slash < preferredModelId.lastIndex) {
+            val prov = preferredModelId.substring(0, slash)
+            val mod = preferredModelId.substring(slash + 1)
+            groups.firstOrNull { it.id == prov }
+                ?.let { g -> g.models.firstOrNull { it.id == mod || it.name == mod }?.let { return g to it } }
+        }
     }
     if (!preferredModelId.isNullOrBlank()) {
         groups.firstNotNullOfOrNull { g -> g.models.firstOrNull { it.id == preferredModelId }?.let { g to it } }
@@ -174,19 +194,31 @@ internal fun rememberChatModelSelection(
     hostSessionModel: String?,
     defaultModel: String = "",
     hasActiveSession: Boolean = sessionModel != null || hostSessionModel != null,
+    hostId: String = "",
+    chatScopeKey: String = "",
+    extraGroups: List<ModelProviderGroup> = emptyList(),
 ): ChatModelSelection {
     val context = LocalContext.current
     val lastUsed = remember { LastUsedModel(context) }
-    var explicitChoice by remember { mutableStateOf<Triple<String, String, String>?>(null) }
+    val effectiveScopeKey = chatScopeKey.ifBlank { hostId }
+    // Привязываем явный выбор к (hostId, sessionId/pendingChatId) с сохранением при навигации/повороте (DSH-086, DSH-168).
+    var explicitRaw by rememberSaveable(effectiveScopeKey) { mutableStateOf<String?>(null) }
+    val explicitChoice: Triple<String, String, String>? = remember(explicitRaw) {
+        val raw = explicitRaw ?: return@remember null
+        val parts = raw.split('\u0000')
+        if (parts.size == 3) Triple(parts[0], parts[1], parts[2]) else null
+    }
 
-    val groups = catalog.groups.ifEmpty { cachedGroups }
+    val baseGroups = catalog.groups.ifEmpty { cachedGroups }
+    val groups = if (extraGroups.isNotEmpty()) (extraGroups + baseGroups).distinctBy { it.id } else baseGroups
     fun findInGroups(token: String?): Pair<ModelProviderGroup, ModelItem>? =
         resolveModelEntry(groups, preferredProviderId = null, preferredModelId = token, preferredName = token)
 
+    val sameHostLastUsed = hostId.isBlank() || lastUsed.hostId.isBlank() || lastUsed.hostId == hostId
     val hostEntry = findInGroups(hostSessionModel)
     val sessionEntry = findInGroups(sessionModel)
     val explicitEntry = explicitChoice?.let { (p, id, n) -> resolveModelEntry(groups, p, id, n) }
-    val lastUsedEntry = resolveModelEntry(groups, lastUsed.providerId, lastUsed.modelId, lastUsed.name)
+    val lastUsedEntry = if (sameHostLastUsed) resolveModelEntry(groups, lastUsed.providerId, lastUsed.modelId, lastUsed.name) else null
     val defaultEntry = findInGroups(defaultModel)
     val catalogDefaultEntry = findInGroups(catalog.defaultModel)
     val firstGroupEntry = groups.firstOrNull()?.let { g -> g.models.firstOrNull()?.let { g to it } }
@@ -199,23 +231,27 @@ internal fun rememberChatModelSelection(
     }
 
     val currentName = resolved?.second?.name ?: when {
-        available.isEmpty() -> explicitChoice?.third?.ifBlank { lastUsed.name } ?: lastUsed.name
+        available.isEmpty() -> when {
+            explicitChoice != null && explicitChoice.third.isNotBlank() -> explicitChoice.third
+            sameHostLastUsed -> lastUsed.name
+            else -> ""
+        }
         !hostSessionModel.isNullOrBlank() && hostSessionModel in available -> hostSessionModel
         !sessionModel.isNullOrBlank() && sessionModel in available -> sessionModel
-        explicitChoice != null && explicitChoice!!.third in available -> explicitChoice!!.third
+        explicitChoice != null && explicitChoice.third in available -> explicitChoice.third
         defaultModel in available -> defaultModel
-        lastUsed.name in available -> lastUsed.name
+        sameHostLastUsed && lastUsed.name in available -> lastUsed.name
         else -> available.first()
     }
     val group = resolved?.first
     val meta: ModelItem? = resolved?.second
     val modelId = meta?.id ?: explicitChoice?.second?.takeIf { it.isNotBlank() } ?: idByName[currentName] ?: currentName
 
-    LaunchedEffect(group?.id, modelId, currentName) {
+    LaunchedEffect(hostId, group?.id, modelId, currentName) {
         if (group != null && modelId.isNotBlank()) {
-            lastUsed.setSelection(group.id, modelId, currentName)
-        } else if (currentName.isNotBlank()) {
-            lastUsed.set(currentName, available)
+            lastUsed.setSelection(group.id, modelId, currentName, hostId)
+        } else if (currentName.isNotBlank() && currentName in available) {
+            lastUsed.set(currentName, available, hostId)
         }
     }
 
@@ -240,6 +276,6 @@ internal fun rememberChatModelSelection(
         reasoning = reasoning,
         lastUsed = lastUsed,
         available = available,
-        onExplicitChoice = { p, id, n -> explicitChoice = Triple(p, id, n) },
+        onExplicitChoice = { p, id, n -> explicitRaw = "$p\u0000$id\u0000$n" },
     )
 }

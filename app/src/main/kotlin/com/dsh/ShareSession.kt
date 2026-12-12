@@ -75,8 +75,8 @@ internal fun shareMarkdown(context: Context, title: String, text: String, name: 
     }
     // Запись большого `.md` файла под уникальным именем и очистка только устаревших файлов (DSH-054).
     val scope = (context.applicationContext as? DshApplication)?.applicationScope
-        ?: kotlinx.coroutines.CoroutineScope(Dispatchers.Main)
-    scope.launch {
+        ?: kotlinx.coroutines.CoroutineScope(Dispatchers.Main.immediate)
+    scope.launch(Dispatchers.Main.immediate) {
         val uri = withContext(Dispatchers.IO) {
             runCatching {
                 val dir = File(context.cacheDir, "shared").apply { mkdirs() }

@@ -52,14 +52,25 @@ internal fun SessionsClient.recordRawFrameImpl(hostId: String, sessionId: String
             val evicted = queue.pollFirst() ?: break
             totalRawFrameBytes.addAndGet(-(evicted.text.length.toLong() * 2L))
         }
-        // Глобальный байтовый бюджет диагностического кэша rawFrames (DSH-045).
+        // Глобальный байтовый бюджет диагностического кэша rawFrames: сначала вытесняем самые старые LRU-сессии (DSH-045).
         while (totalRawFrameBytes.get() > SessionsClient.MAX_TOTAL_RAW_FRAME_BYTES) {
-            val evicted = queue.pollFirst()
-            if (evicted != null) {
-                totalRawFrameBytes.addAndGet(-(evicted.text.length.toLong() * 2L))
+            var freedAny = false
+            for ((otherKey, otherQueue) in rawFrames.entriesSnapshot()) {
+                if (otherKey == key) continue
+                val evicted = otherQueue.pollFirst()
+                if (evicted != null) {
+                    totalRawFrameBytes.addAndGet(-(evicted.text.length.toLong() * 2L))
+                    if (otherQueue.isEmpty()) rawFrames.remove(otherKey)
+                    freedAny = true
+                    break
+                } else {
+                    rawFrames.remove(otherKey)
+                }
+            }
+            if (!freedAny) {
                 if (queue.size <= 1) break
-            } else {
-                break
+                val evicted = queue.pollFirst() ?: break
+                totalRawFrameBytes.addAndGet(-(evicted.text.length.toLong() * 2L))
             }
         }
         if (totalRawFrameBytes.get() < 0L) totalRawFrameBytes.set(0L)
@@ -72,6 +83,20 @@ internal fun SessionsClient.stopSessionFollowImpl(sessionId: String, hostId: Str
     followReconnectJobs.remove(key)?.cancel()
     followHandles.remove(key)?.cancel()
     followRetries.remove(key)
+    synchronized(rawFramesBudgetLock) {
+        rawFrames.remove(key)?.let { removedQueue ->
+            var freed = 0L
+            while (true) {
+                val f = removedQueue.pollFirst() ?: break
+                freed += f.text.length.toLong() * 2L
+            }
+            if (freed > 0L) {
+                val updated = totalRawFrameBytes.addAndGet(-freed)
+                if (updated < 0L) totalRawFrameBytes.set(0L)
+            }
+        }
+        rawFrameCounters.remove(key)
+    }
 }
 
 internal fun SessionsClient.startSessionFollowImpl(sessionId: String, hostId: String) {
@@ -164,8 +189,9 @@ internal fun SessionsClient.handleFollowValueImpl(sessionId: String, hostId: Str
                 emitCritical(RemoteEvent.HistoryBatch(sessionId, batch))
             }
             if (hasActiveAttempt) {
+                val attemptReqId = active?.optString("requestId") ?: active?.optString("clientRequestId")
                 eventBus.tryEmit(RemoteEvent.ReasoningDelta(sessionId, baselineReasoning.toString(), baseline = true))
-                eventBus.tryEmit(RemoteEvent.MessageDelta(sessionId, baselineText.toString(), baseline = true))
+                eventBus.tryEmit(RemoteEvent.MessageDelta(sessionId, baselineText.toString(), baseline = true, requestId = attemptReqId))
             }
             val sessionKey = SessionKey(hostId, sessionId)
             val hasMore = value.optBoolean("hasMore") ?: false
@@ -184,8 +210,9 @@ internal fun SessionsClient.handleFollowValueImpl(sessionId: String, hostId: Str
             val chunk = frame["chunk"] as? JsonObject ?: return
             val text = chunk.optString("text")
             if (text.isNullOrEmpty()) return
+            val streamReqId = frame.optString("requestId") ?: value.optString("requestId") ?: chunk.optString("requestId")
             when (chunk.optString("type")) {
-                "text-delta" -> eventBus.tryEmit(RemoteEvent.MessageDelta(sessionId, text))
+                "text-delta" -> eventBus.tryEmit(RemoteEvent.MessageDelta(sessionId, text, requestId = streamReqId))
                 "reasoning-delta" -> eventBus.tryEmit(RemoteEvent.ReasoningDelta(sessionId, text))
             }
         }
@@ -431,6 +458,7 @@ internal fun SessionsClient.handleDurableEventImpl(
                         sessionId,
                         RunState(status, seq, event.optLong("time") ?: 0L, code, message?.let { friendlyRunError(code, it) }),
                         reqId,
+                        fromSnapshot = batchSink != null,
                     ),
                 )
             }
@@ -503,6 +531,7 @@ internal fun SessionsClient.handleDurableEventImpl(
                             if (unavailableSandbox) Tr.t("This Host cannot safely run a read-only shell command.", "Этот Host не поддерживает безопасный запуск shell в режиме только чтения.")
                             else Tr.t("The command requires your approval. The run was stopped.", "Команда требует вашего подтверждения. Запуск остановлен."),
                         ),
+                        fromSnapshot = batchSink != null,
                     ),
                 )
             }

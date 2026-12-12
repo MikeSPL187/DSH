@@ -331,15 +331,22 @@ internal fun rememberWave6ChatPresentation(
         onSelectChatMode = ::switchToMode,
         onMarkupAttachment = {},
         onMarkupExported = { bytes, sourceAttachment, _ ->
+            val targetContext = listOf(ui.activeHostId, ui.selectedSessionId, ui.pendingChatId, ui.chatMode, runtimeUi.activeWorkspaceName)
+            val isIncognito = ui.chatMode == ChatMode.INCOGNITO
             scope.launch {
                 val exported = Wave6MediaExport.saveMarkupAttachment(
                     workspaceDir = workspaceDir,
                     pngBytes = bytes,
-                    incognito = ui.chatMode == ChatMode.INCOGNITO,
+                    incognito = isIncognito,
                     originalName = sourceAttachment?.displayName,
                 )
                 if (exported != null) {
-                    val enriched = if (ui.chatMode == ChatMode.INCOGNITO) exported.copy(inMemoryBytes = bytes) else exported
+                    val sameTarget = targetContext == listOf(ui.activeHostId, ui.selectedSessionId, ui.pendingChatId, ui.chatMode, runtimeUi.activeWorkspaceName)
+                    if (!sameTarget) {
+                        exported.localPath?.let { p -> kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { java.io.File(p).delete() } } }
+                        return@launch
+                    }
+                    val enriched = if (isIncognito) exported.copy(inMemoryBytes = bytes) else exported
                     if (sourceAttachment != null) attachments.remove(sourceAttachment)
                     attachments.add(enriched)
                 }

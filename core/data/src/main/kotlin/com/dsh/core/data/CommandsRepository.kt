@@ -64,13 +64,21 @@ class CommandsRepository internal constructor(private val calls: HostCalls) {
         val envelope = root["result"] as? JsonObject
             ?: return CommandExecuteOutcome.TransportError("Missing result in Host response")
         val ok = (envelope["ok"] as? JsonPrimitive)?.booleanOrNull
-        if (ok == false) {
+        if (ok != true) {
+            if (ok == null) {
+                return CommandExecuteOutcome.TransportError("Malformed ok flag in Host response")
+            }
             val errObj = envelope["error"] as? JsonObject
             val code = errObj?.str("code").orEmpty()
             val msg = errObj?.str("message").orEmpty()
-            val isUnknown = code.contains("not-found", ignoreCase = true) ||
-                code.contains("not_found", ignoreCase = true) ||
-                code.contains("unknown", ignoreCase = true)
+            val isNotCommandScope = code.startsWith("session/", ignoreCase = true) ||
+                code.startsWith("agent/", ignoreCase = true) ||
+                code.startsWith("workspace/", ignoreCase = true)
+            val isUnknown = !isNotCommandScope && (
+                code.contains("not-found", ignoreCase = true) ||
+                    code.contains("not_found", ignoreCase = true) ||
+                    code.contains("unknown", ignoreCase = true)
+                )
             return if (isUnknown) CommandExecuteOutcome.UnknownCommand
             else CommandExecuteOutcome.TransportError(msg.ifBlank { code.ifBlank { "Host rejected command" } })
         }

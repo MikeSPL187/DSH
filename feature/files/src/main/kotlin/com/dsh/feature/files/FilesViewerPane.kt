@@ -390,7 +390,7 @@ internal fun DiffView(
                                         withContext(Dispatchers.IO) {
                                             val doc = openForEdit(file, root).getOrNull() ?: return@withContext false
                                             val next = revertHunk(doc.text, hunk) ?: return@withContext false
-                                            saveEdit(file, next, doc.crlf, doc.stamp, root = root).getOrNull() is SaveResult.Saved
+                                            saveEdit(file, next, doc.crlf, doc.stamp, root = root, originalRaw = doc.originalRaw).getOrNull() is SaveResult.Saved
                                         }
                                     }.getOrDefault(false)
                                     if (ok) reverted = true

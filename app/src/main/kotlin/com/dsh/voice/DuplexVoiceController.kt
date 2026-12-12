@@ -26,6 +26,10 @@ class DuplexVoiceController(
     private val vad: VoiceVad = VoiceVad(),
 ) : DefaultLifecycleObserver {
 
+    /** Динамический лимит байтов одной фразы в байтах PCM16, обновляется из `SpeechCatalog` (DSH-136). */
+    @Volatile
+    var maxUtterancePcmBytes: Long = 16_000L * 2L * MAX_UTTERANCE_SECONDS
+
     private val running = AtomicBoolean(false)
     @Volatile
     private var recorder: AudioRecord? = null
@@ -76,8 +80,8 @@ class DuplexVoiceController(
         worker = Thread({
             val frame = ByteArray(vad.frameBytes)
             val utterancePcm = ByteArrayOutputStream()
-            val maxUtteranceBytes = vad.sampleRate * 2 * MAX_UTTERANCE_SECONDS
             while (running.get()) {
+                val maxUtteranceBytes = maxUtterancePcmBytes.coerceIn(vad.frameBytes.toLong() * 5L, Int.MAX_VALUE.toLong()).toInt()
                 val read = runCatching { audio.read(frame, 0, frame.size) }.getOrDefault(-1)
                 if (read < 0) {
                     running.set(false)

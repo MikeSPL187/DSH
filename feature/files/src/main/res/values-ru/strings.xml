@@ -47,6 +47,7 @@
     <string name="fs_changed_list">Изменено: %1$s</string>
     <string name="fs_revert">Отменить изменение</string>
     <string name="fs_reverted">Изменение отменено</string>
+    <string name="fs_revert_failed">Не удалось отменить изменение</string>
     <string name="fs_banner_mod">Изменён</string>
     <string name="fs_banner_new">Новый файл</string>
     <string name="fs_banner_open">Изменения</string>

@@ -117,11 +117,13 @@ internal fun FirstRunOnboarding(
                 restorePlan = null
                 restoring = true
                 val appScope = (context.applicationContext as? DshApplication)?.applicationScope ?: scope
-                appScope.launch {
+                appScope.launch(Dispatchers.Main.immediate) {
                     try {
                         val outcome = applyBackupRestoreSafely(runtimeManager, backup, activeWorkspace, plan)
                         val msg = when {
                             outcome.stopFailed -> context.getString(R.string.settings_restore_stop_failed)
+                            outcome.restoredFiles == null && outcome.restartFailed ->
+                                context.getString(R.string.settings_restore_apply_and_restart_failed)
                             outcome.restoredFiles == null -> context.getString(R.string.settings_restore_apply_failed)
                             outcome.restartFailed -> context.getString(R.string.settings_restore_restart_failed, outcome.restoredFiles)
                             else -> context.getString(R.string.ob_restore_done, outcome.restoredFiles)

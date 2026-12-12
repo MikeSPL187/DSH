@@ -6,7 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
 import java.net.URL
@@ -84,7 +84,7 @@ object UpdateCenter {
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
 
-    private val checkingFlag = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val checkMutex = kotlinx.coroutines.sync.Mutex()
     private const val MAX_RELEASES_RESPONSE_BYTES = 1024 * 1024
 
     @Volatile
@@ -100,71 +100,68 @@ object UpdateCenter {
     }
 
     suspend fun check(context: Context) {
-        if (!checkingFlag.compareAndSet(false, true)) {
-            _checking.first { !it }
-            return
-        }
-        _checking.value = true
-        _error.value = null
-        try {
-            val (info, foundAnyOrExhausted) = withContext(Dispatchers.IO) {
-                var bestEntry: ReleaseEntry? = null
-                var bestInfo: DshUpdateInfo? = null
-                var exhausted = false
-                for (page in 1..MAX_RELEASE_PAGES) {
-                    val connection = (URL(releasesPageUrl(page)).openConnection() as HttpURLConnection).apply {
-                        connectTimeout = 10_000
-                        readTimeout = 10_000
-                        instanceFollowRedirects = false
-                        setRequestProperty("Accept", "application/vnd.github+json")
-                        setRequestProperty("User-Agent", "dsh-android")
-                    }
-                    try {
-                        if (connection.responseCode !in 200..299) {
-                            error(com.dsh.core.model.Tr.t("GitHub returned HTTP ${connection.responseCode}", "GitHub вернул HTTP ${connection.responseCode}"))
+        // Сериализуем проверки через Mutex: нет гонки флагов, а при отмене первого вызова ожидающий выполнит проверку (DSH-093).
+        checkMutex.withLock {
+            _checking.value = true
+            _error.value = null
+            try {
+                val (info, foundAnyOrExhausted) = withContext(Dispatchers.IO) {
+                    var bestEntry: ReleaseEntry? = null
+                    var bestInfo: DshUpdateInfo? = null
+                    var exhausted = false
+                    for (page in 1..MAX_RELEASE_PAGES) {
+                        val connection = (URL(releasesPageUrl(page)).openConnection() as HttpURLConnection).apply {
+                            connectTimeout = 10_000
+                            readTimeout = 10_000
+                            instanceFollowRedirects = false
+                            setRequestProperty("Accept", "application/vnd.github+json")
+                            setRequestProperty("User-Agent", "dsh-android")
                         }
-                        val body = readBoundedUtf8(connection.inputStream, MAX_RELEASES_RESPONSE_BYTES)
-                        val root = org.json.JSONArray(body)
-                        // Источник обновлений — только выпущенные релизы самого приложения; rootfs-*, черновики
-                        // и предрелизы пропускаются, из остальных берётся самая новая версия, а не первая в списке.
-                        val items = (0 until root.length()).mapNotNull { root.optJSONObject(it) }
-                        val pageBest = pickLatestRelease(
-                            items.map { ReleaseEntry(it.optString("tag_name"), it.optBoolean("draft"), it.optBoolean("prerelease")) },
-                        )
-                        if (pageBest != null) {
-                            val currentBest = bestEntry
-                            if (currentBest == null || isNewerVersion(appReleaseVersion(pageBest.tag)!!, appReleaseVersion(currentBest.tag)!!)) {
-                                val release = items.first { it.optString("tag_name") == pageBest.tag }
-                                bestEntry = pageBest
-                                bestInfo = DshUpdateInfo(
-                                    tag = appReleaseVersion(pageBest.tag)!!,
-                                    name = release.optString("name").ifBlank { pageBest.tag },
-                                    body = release.optString("body"),
-                                    htmlUrl = safeReleaseUrl(release.optString("html_url")),
-                                )
+                        try {
+                            if (connection.responseCode !in 200..299) {
+                                error(com.dsh.core.model.Tr.t("GitHub returned HTTP ${connection.responseCode}", "GitHub вернул HTTP ${connection.responseCode}"))
                             }
+                            val body = readBoundedUtf8(connection.inputStream, MAX_RELEASES_RESPONSE_BYTES)
+                            val root = org.json.JSONArray(body)
+                            // Источник обновлений — только выпущенные релизы самого приложения; rootfs-*, черновики
+                            // и предрелизы пропускаются, из всех страниц выбирается старшая semver-версия (DSH-093).
+                            val items = (0 until root.length()).mapNotNull { root.optJSONObject(it) }
+                            val pageBest = pickLatestRelease(
+                                items.map { ReleaseEntry(it.optString("tag_name"), it.optBoolean("draft"), it.optBoolean("prerelease")) },
+                            )
+                            if (pageBest != null) {
+                                val currentBest = bestEntry
+                                if (currentBest == null || isNewerVersion(appReleaseVersion(pageBest.tag)!!, appReleaseVersion(currentBest.tag)!!)) {
+                                    val release = items.first { it.optString("tag_name") == pageBest.tag }
+                                    bestEntry = pageBest
+                                    bestInfo = DshUpdateInfo(
+                                        tag = appReleaseVersion(pageBest.tag)!!,
+                                        name = release.optString("name").ifBlank { pageBest.tag },
+                                        body = release.optString("body"),
+                                        htmlUrl = safeReleaseUrl(release.optString("html_url")),
+                                    )
+                                }
+                            }
+                            if (root.length() < RELEASES_PER_PAGE) {
+                                exhausted = true
+                                break
+                            }
+                        } finally {
+                            connection.disconnect()
                         }
-                        if (root.length() < RELEASES_PER_PAGE) {
-                            exhausted = true
-                            break
-                        }
-                        if (bestInfo != null) break
-                    } finally {
-                        connection.disconnect()
                     }
+                    bestInfo to (bestInfo != null || exhausted)
                 }
-                bestInfo to (bestInfo != null || exhausted)
+                if (foundAnyOrExhausted) checked = true
+                _update.value = info?.takeIf { isNewerVersion(it.tag, currentVersion(context)) }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                _update.value = null
+                _error.value = t.message ?: com.dsh.core.model.Tr.t("Update check failed", "Не удалось проверить обновления")
+            } finally {
+                _checking.value = false
             }
-            if (foundAnyOrExhausted) checked = true
-            _update.value = info?.takeIf { isNewerVersion(it.tag, currentVersion(context)) }
-        } catch (ce: kotlinx.coroutines.CancellationException) {
-            throw ce
-        } catch (t: Throwable) {
-            _update.value = null
-            _error.value = t.message ?: com.dsh.core.model.Tr.t("Update check failed", "Не удалось проверить обновления")
-        } finally {
-            checkingFlag.set(false)
-            _checking.value = false
         }
     }
 

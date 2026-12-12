@@ -117,13 +117,15 @@ export function createClientSlotsProvider(options) {
                     continue;
                 }
                 const canonicalBundle = await realpath(bundlePath);
+                const raw = await readFile(canonicalBundle);
+                const digest = createHash('sha256').update(raw).digest('hex').slice(0, 16);
                 // A composed bundle lives at <package>/lib/client.js; its package dir is one level above `lib`.
                 const packageDir = resolve(dirname(canonicalBundle), '..');
                 rows.push({
                     id: entry.id,
                     dir: packageDir,
                     path: canonicalBundle,
-                    rev: `${entry.rev}:${info.mtimeMs}:${info.size}`,
+                    rev: `${entry.rev}:${info.mtimeMs}:${info.size}:${digest}`,
                 });
             }
             catch {

@@ -38,7 +38,7 @@ suspend fun performSessionExport(
             }
         }
     } finally {
-        withContext(Dispatchers.IO) { runCatching { tempZip.delete() } }
+        withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) { runCatching { tempZip.delete() } }
     }
     withContext(Dispatchers.Main.immediate) {
         Toast.makeText(
@@ -117,23 +117,21 @@ fun shareArchive(context: Context, result: Result<File>, chooserTitle: String, f
         ?: kotlinx.coroutines.CoroutineScope(Dispatchers.IO)
     ioScope.launch(Dispatchers.IO) {
         pruneOldArchives(parent, keep = 3, exclude = file)
-        withContext(Dispatchers.Main) {
-            try {
-                val uri = androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file)
-                val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-                    type = "application/zip"
-                    putExtra(android.content.Intent.EXTRA_STREAM, uri)
-                    clipData = android.content.ClipData.newRawUri("backup", uri)
-                    addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-                context.startActivity(
-                    android.content.Intent.createChooser(send, chooserTitle)
-                        .apply { if (context !is android.app.Activity) addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK) },
-                )
-            } catch (_: Exception) {
-                Toast.makeText(context, failedMessage, Toast.LENGTH_LONG).show()
-            }
+    }
+    try {
+        val uri = androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file)
+        val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+            type = "application/zip"
+            putExtra(android.content.Intent.EXTRA_STREAM, uri)
+            clipData = android.content.ClipData.newRawUri("backup", uri)
+            addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
+        context.startActivity(
+            android.content.Intent.createChooser(send, chooserTitle)
+                .apply { if (context !is android.app.Activity) addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK) },
+        )
+    } catch (_: Exception) {
+        Toast.makeText(context, failedMessage, Toast.LENGTH_LONG).show()
     }
 }
 

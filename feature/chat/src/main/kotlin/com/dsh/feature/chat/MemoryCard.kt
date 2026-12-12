@@ -38,6 +38,7 @@ import com.dsh.core.designsystem.Dsh
 import com.dsh.core.designsystem.DshGlyphs
 import com.dsh.core.designsystem.kit.BtnKind
 import com.dsh.core.designsystem.kit.KBtn
+import kotlinx.coroutines.launch
 import com.dsh.core.designsystem.kit.Si
 import com.dsh.core.designsystem.kit.body
 import com.dsh.core.designsystem.kit.small
@@ -77,6 +78,7 @@ internal fun MemoryProposalCard(messageId: String, p: MemoryProposal, project: S
                     Text(p.text, style = body(15.sp, 21.sp), color = c.t1)
                 }
             }
+            val memScope = androidx.compose.runtime.rememberCoroutineScope()
             AnimatedContent(saved, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "mem") { done ->
                 if (done) {
                     Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -86,13 +88,28 @@ internal fun MemoryProposalCard(messageId: String, p: MemoryProposal, project: S
                             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(start = 2.dp),
                         )
                         LinkBtn(stringResource(R.string.mem_card_open), onOpenMemory)
-                        LinkBtn(stringResource(R.string.mem_card_undo)) { AgentMemory.forget(p.text, where); AgentMemory.markHandled(canonicalId) }
+                        LinkBtn(stringResource(R.string.mem_card_undo)) {
+                            memScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                AgentMemory.forget(p.text, where)
+                                AgentMemory.markHandled(canonicalId)
+                            }
+                        }
                     }
                 } else {
                     Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
-                        KBtn(stringResource(R.string.mem_card_no), { AgentMemory.markHandled(canonicalId) }, height = 40.dp, radius = 12.dp, fontSize = 14.5.sp, horizontal = 16.dp)
                         KBtn(
-                            stringResource(R.string.mem_card_yes), { AgentMemory.add(p.text, fromChat = true, project = where); AgentMemory.markHandled(canonicalId) },
+                            stringResource(R.string.mem_card_no),
+                            { memScope.launch(kotlinx.coroutines.Dispatchers.IO) { AgentMemory.markHandled(canonicalId) } },
+                            height = 40.dp, radius = 12.dp, fontSize = 14.5.sp, horizontal = 16.dp,
+                        )
+                        KBtn(
+                            stringResource(R.string.mem_card_yes),
+                            {
+                                memScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                    AgentMemory.add(p.text, fromChat = true, project = where)
+                                    AgentMemory.markHandled(canonicalId)
+                                }
+                            },
                             kind = BtnKind.Primary, height = 40.dp, radius = 12.dp, fontSize = 14.5.sp, horizontal = 16.dp,
                         )
                     }

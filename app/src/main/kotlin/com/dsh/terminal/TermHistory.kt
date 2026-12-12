@@ -120,7 +120,7 @@ object TermHistory {
             val restored = withContext(Dispatchers.IO) {
                 loadFromPrefs(appContext)
             }
-            var needResave: List<String>? = null
+            var needResave: Pair<List<String>, Long>? = null
             withContext(Dispatchers.Main.immediate) {
                 if (!loaded) {
                     loaded = true
@@ -129,22 +129,35 @@ object TermHistory {
                     val merged = (restored + existing.filter { it !in restored }).takeLast(MAX)
                     items.addAll(merged)
                     if (existing.isNotEmpty()) {
-                        needResave = merged
+                        needResave = merged to addVersion.get()
                     }
                 }
             }
-            needResave?.let { merged ->
+            needResave?.let { (merged, capturedVer) ->
                 withContext(Dispatchers.IO) {
                     synchronized(writeLock) {
-                        pendingSnapshot.set(merged)
-                        saveSnapshotLocked(appContext, merged)
+                        // Не затираем более свежую команду, добавленную через add() после loaded = true (C-32, DSH-154).
+                        if (addVersion.get() == capturedVer) {
+                            pendingSnapshot.set(merged)
+                            saveSnapshotLocked(appContext, merged)
+                        } else {
+                            pendingSnapshot.get()?.let { latest -> saveSnapshotLocked(appContext, latest) }
+                        }
                     }
                 }
             }
         } finally {
+            // Если корутина load() отменена до установки loaded = true, сбрасываем loadDeferred для повторной загрузки (C-32, DSH-154).
+            synchronized(writeLock) {
+                if (!loaded && loadDeferred === deferred.first) {
+                    loadDeferred = null
+                }
+            }
             deferred.first.complete(Unit)
         }
     }
+
+    private val addVersion = java.util.concurrent.atomic.AtomicLong(0L)
 
     fun add(
         context: Context,
@@ -158,6 +171,7 @@ object TermHistory {
         if (items.lastOrNull() != cmd) items.add(cmd)
         while (items.size > MAX) items.removeAt(0)
         val snapshot = items.toList()
+        addVersion.incrementAndGet()
         pendingSnapshot.set(snapshot)
         val appContext = context.applicationContext
         scope.launch(Dispatchers.IO) {

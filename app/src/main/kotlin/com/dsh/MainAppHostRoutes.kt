@@ -530,7 +530,7 @@ internal fun MainAppHostPageSwitch(
                         }
                         ok
                     } else {
-                        val ok = dshRepository.plugins.uninstallPlugin(ui.activeHostId, name)
+                        val ok = dshRepository.plugins.uninstallPlugin(ui.activeHostId, name).getOrDefault(false)
                         if (ok) appPluginInstaller.stripRowMountName(name)
                         ok
                     }

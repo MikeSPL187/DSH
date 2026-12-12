@@ -33,6 +33,8 @@ class AppChatServices(
     private val scope: CoroutineScope,
     /** Точки возврата файлов открытого проекта. */
     private val checkpoints: () -> com.dsh.runtime.host.FileCheckpoints? = { null },
+    /** Текущее имя открытого проекта (для изоляции привязки вариантов DSH-175). */
+    private val currentWorkspaceName: () -> String = { "" },
     /** Подставить текст в поле ввода. */
     private val onDraft: (String) -> Unit = {},
 ) : ChatServices {
@@ -66,11 +68,15 @@ class AppChatServices(
         ui.selectedSessionId?.let { repository.loadAttachmentImage(host, it, ref.attachmentId) }
 
     override val workflowRuns: Flow<List<WorkflowRunInfo>> =
-        repository.workflowRunsByKeyFlow.map { runs ->
-            ui.selectedSessionId?.let { sid -> runs[com.dsh.core.data.SessionKey(ui.activeHostId, sid)] }.orEmpty()
+        kotlinx.coroutines.flow.combine(
+            repository.workflowRunsByKeyFlow,
+            androidx.compose.runtime.snapshotFlow { ui.activeHostId to ui.selectedSessionId },
+        ) { runs, (activeHost, sid) ->
+            sid?.let { runs[com.dsh.core.data.SessionKey(activeHost, it)] }.orEmpty()
         }
 
-    override fun sessionFrames(): List<SessionRawFrame> = ui.selectedSessionId?.let(repository::rawSessionFrames).orEmpty()
+    override fun sessionFrames(): List<SessionRawFrame> =
+        ui.selectedSessionId?.let { repository.rawSessionFrames(host, it) }.orEmpty()
 
     override fun forkAt(seq: Int) = withSession { sid ->
         scope.launch {
@@ -97,6 +103,7 @@ class AppChatServices(
             text = message.content,
             sentAt = message.createdAt,
             messageId = message.messageId,
+            requestId = message.retryMessageId.orEmpty(),
             seq = message.seq,
         )
 
@@ -155,8 +162,16 @@ class AppChatServices(
     private var groups by androidx.compose.runtime.mutableStateOf<List<com.dsh.runtime.host.FileCheckpoints.Group>>(emptyList())
     private var groupsOf: com.dsh.runtime.host.FileCheckpoints? = null
 
+    /** Синхронизировать группы вариантов вне композиции (`LaunchedEffect`, C-07). */
+    fun syncCheckpoints() {
+        scope.launch {
+            val cp = withContext(Dispatchers.IO) { runCatching { checkpoints() }.getOrNull() }
+            reloadGroupsAsync(cp)
+        }
+    }
+
     /** Асинхронная загрузка `variants.json` на `Dispatchers.IO`, чтобы не делать дисковый I/O в композиции. */
-    private fun reloadGroupsAsync(cp: com.dsh.runtime.host.FileCheckpoints? = checkpoints()) {
+    private fun reloadGroupsAsync(cp: com.dsh.runtime.host.FileCheckpoints?) {
         groupsOf = cp
         if (cp == null) {
             groups = emptyList()
@@ -175,28 +190,60 @@ class AppChatServices(
     /** Все файлы, которые меняет [p]. */
     private fun filesOf(p: com.dsh.runtime.host.FileCheckpoints.Preview) = p.modified + p.restored + p.removed
 
-    /** Найти группу вариантов строго для ЭТОГО сообщения по `messageId` / `seq` / `point.id` (DSH-177). */
+    /**
+     * Найти группу вариантов строго для ЭТОГО сообщения: проверяются все группы сессии,
+     * включая дочерние форкнутые варианты, у которых `seq` сдвигается из-за `session/end-seed` (DSH-177).
+     */
     private fun matchingGroupFor(
         cp: com.dsh.runtime.host.FileCheckpoints,
         message: ChatMessage,
         msgPoint: com.dsh.runtime.host.FileCheckpoints.Point?,
     ): com.dsh.runtime.host.FileCheckpoints.Group? {
-        val group = cp.groupOf(message.sessionId) ?: return null
-        return when {
-            group.originMessageId.isNotBlank() && message.messageId.isNotBlank() ->
-                group.takeIf { it.originMessageId == message.messageId }
-            group.originSeq > 0L && message.seq > 0L ->
-                group.takeIf { it.originSeq == message.seq }
-            msgPoint != null ->
-                group.takeIf { it.origin == msgPoint.id }
-            else -> null
+        val candidates = cp.groupsOf(message.sessionId).asReversed()
+        if (candidates.isEmpty()) return null
+        val trimmed = message.content.trim()
+        val msgHash = trimmed.hashCode()
+        val msgSha = sha256Hex(trimmed)
+        for (group in candidates) {
+            val isRoot = group.variants.firstOrNull()?.session == message.sessionId
+            val variant = group.variants.firstOrNull { it.session == message.sessionId }
+            val textMatches = if (group.textSha256.isNotEmpty()) group.textSha256 == msgSha else group.textHash == msgHash
+            val matched = if (isRoot) {
+                when {
+                    group.originMessageId.isNotBlank() && message.messageId.isNotBlank() ->
+                        group.originMessageId == message.messageId
+                    group.originSeq > 0L && message.seq > 0L ->
+                        group.originSeq == message.seq
+                    msgPoint != null ->
+                        group.origin == msgPoint.id
+                    else -> false
+                }
+            } else {
+                when {
+                    variant != null && variant.promptMessageId.isNotBlank() && message.messageId.isNotBlank() ->
+                        variant.promptMessageId == message.messageId
+                    variant != null && variant.promptSeq > 0L && message.seq > 0L ->
+                        variant.promptSeq == message.seq
+                    msgPoint != null && group.origin == msgPoint.id ->
+                        true
+                    textMatches && group.originSeq <= 1L ->
+                        message.seq <= 2L
+                    textMatches && group.originSeq > 1L ->
+                        message.seq >= group.originSeq
+                    else -> false
+                }
+            }
+            if (matched) return group
         }
+        return null
     }
+
+    private fun sha256Hex(text: String): String =
+        java.security.MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
 
     override fun variantsInfo(): com.dsh.feature.chat.VariantsInfo? {
         if (!isAgentMode) return null
-        val cp = checkpoints()
-        if (groupsOf !== cp) reloadGroupsAsync(cp)
         val sid = ui.selectedSessionId ?: return null
         val g = groups.lastOrNull { g -> g.variants.any { it.session == sid } }?.takeIf { it.variants.size >= 2 } ?: return null
         return com.dsh.feature.chat.VariantsInfo(g.variants.indexOfFirst { it.session == sid }, g.variants.size)
@@ -242,22 +289,47 @@ class AppChatServices(
                 return@launch
             }
 
-            // 3. Снимаем результат текущего варианта, откатываем файлы и фиксируем группу (DSH-179).
+            // 3. Снимаем результат текущего варианта, сначала фиксируем группу (DSH-179), затем откатываем файлы.
+            val capturedWorkspace = currentWorkspaceName()
+            val trimmedContent = message.content.trim()
+            val textSha = sha256Hex(trimmedContent)
             val variantNumber = withContext(Dispatchers.IO) {
                 runCatching {
                     val result = cp.snapshot(sid, com.dsh.runtime.host.FileCheckpoints.VARIANT_TEXT) ?: return@runCatching null
-                    val restored = cp.restore(origin, sid)
-                    if (restored.isFailure) return@runCatching null
                     val base = existing ?: com.dsh.runtime.host.FileCheckpoints.Group(
                         origin = origin.id,
                         textHash = hash,
-                        variants = listOf(com.dsh.runtime.host.FileCheckpoints.Variant(sid)),
+                        variants = listOf(
+                            com.dsh.runtime.host.FileCheckpoints.Variant(
+                                session = sid,
+                                promptMessageId = message.messageId,
+                                promptSeq = message.seq,
+                            )
+                        ),
                         originMessageId = message.messageId,
                         originSeq = message.seq,
+                        textSha256 = textSha,
                     )
-                    val updatedVariants = base.variants.map { if (it.session == sid) it.copy(result = result.id) else it }
+                    val updatedVariants = base.variants.map {
+                        if (it.session == sid) {
+                            it.copy(
+                                result = result.id,
+                                promptMessageId = it.promptMessageId.ifBlank { message.messageId },
+                                promptSeq = if (it.promptSeq > 0L) it.promptSeq else message.seq,
+                            )
+                        } else it
+                    }
                     val finalVariants = if (forked != null) updatedVariants + com.dsh.runtime.host.FileCheckpoints.Variant(forked) else updatedVariants
-                    cp.putGroup(base.copy(variants = finalVariants))
+                    val updatedGroup = base.copy(variants = finalVariants, textSha256 = base.textSha256.ifBlank { textSha })
+                    // Сохраняем группу ДО изменения файлов на диске: при повреждённом variants.json диск останется нетронутым (DSH-179).
+                    cp.putGroup(updatedGroup)
+                    val restored = cp.restore(origin, sid)
+                    if (restored.isFailure) {
+                        runCatching {
+                            if (existing != null) cp.putGroup(existing) else cp.removeGroup(updatedGroup.origin)
+                        }
+                        return@runCatching null
+                    }
                     finalVariants.size.coerceAtLeast(2)
                 }.getOrNull()
             }
@@ -271,24 +343,29 @@ class AppChatServices(
                 ui.selectedSessionId = forked
                 runSuspendCatching { repository.watchSession(capturedHost, forked) }
             } else {
-                // Для первого хода привязываем регистрацию строго к уникальному `conversationId`, а не к глобальному selectedSessionId (DSH-175).
+                // Для первого хода: сначала сбрасываем selectedSessionId (чтобы setter не перезаписал pendingChatId, C-06/DSH-175).
                 val variantConvId = "variant-${java.util.UUID.randomUUID()}"
-                ui.pendingChatId = variantConvId
                 ui.selectedSessionId = null
+                ui.pendingChatId = variantConvId
                 val journal = (context.applicationContext as? DshApplication)?.chatRunJournal
                 if (journal != null) {
+                    val targetOriginId = origin.id
                     scope.launch {
                         val boundSid = kotlinx.coroutines.withTimeoutOrNull(120_000L) {
                             journal.records.map { list ->
                                 list.firstOrNull {
-                                    it.hostId == capturedHost && it.conversationId == variantConvId && !it.sessionId.isNullOrBlank()
-                                }?.sessionId
+                                    it.hostId == capturedHost &&
+                                        it.conversationId == variantConvId &&
+                                        !it.sessionId.isNullOrBlank() &&
+                                        (capturedWorkspace.isBlank() || it.workspaceName.isBlank() || it.workspaceName == capturedWorkspace)
+                                }?.sessionId ?: journal.sessionForConversation(capturedHost, variantConvId)
                             }.first { it != null }
                         }
                         if (boundSid != null && boundSid != sid) {
                             withContext(Dispatchers.IO) {
                                 runCatching {
-                                    cp.groupOf(sid)?.let { g ->
+                                    val targetGroup = cp.groups().lastOrNull { it.origin == targetOriginId } ?: cp.groupOf(sid)
+                                    targetGroup?.let { g ->
                                         if (g.variants.none { it.session == boundSid }) {
                                             cp.putGroup(g.copy(variants = g.variants + com.dsh.runtime.host.FileCheckpoints.Variant(boundSid)))
                                         }
@@ -334,8 +411,13 @@ class AppChatServices(
                     val point = candidate.result?.let(cp::pointById) ?: return@runCatching KeepOutcome.Failed
                     val result = cp.snapshot(sid, com.dsh.runtime.host.FileCheckpoints.VARIANT_TEXT)
                         ?: return@runCatching KeepOutcome.Failed
-                    if (cp.restore(point, sid).isFailure) return@runCatching KeepOutcome.Failed
-                    cp.putGroup(g.copy(variants = g.variants.map { if (it.session == sid) it.copy(result = result.id) else it }))
+                    val updatedGroup = g.copy(variants = g.variants.map { if (it.session == sid) it.copy(result = result.id) else it })
+                    // Фиксируем группу ДО перезаписи файлов на диске (DSH-179).
+                    cp.putGroup(updatedGroup)
+                    if (cp.restore(point, sid).isFailure) {
+                        runCatching { cp.putGroup(g) }
+                        return@runCatching KeepOutcome.Failed
+                    }
                     KeepOutcome.Switched(candidate.session)
                 }.getOrDefault(KeepOutcome.Failed)
             }

@@ -50,7 +50,12 @@ sealed interface RemoteEvent {
     data class Ready(val hostId: String, val generation: Long) : RemoteEvent
 
     @Serializable
-    data class MessageDelta(val sessionId: String, val delta: String, val baseline: Boolean = false) : RemoteEvent
+    data class MessageDelta(
+        val sessionId: String,
+        val delta: String,
+        val baseline: Boolean = false,
+        val requestId: String? = null,
+    ) : RemoteEvent
     data class ReasoningDelta(val sessionId: String, val delta: String, val baseline: Boolean = false) : RemoteEvent
     /** Изменение запуска workflow (каждое событие несёт полный снимок). */
     data class WorkflowRunUpdated(
@@ -84,7 +89,12 @@ sealed interface RemoteEvent {
     @Serializable
     data class SessionUpdated(val session: SessionInfo) : RemoteEvent
     data class SessionRunning(val sessionId: String, val running: Boolean, val seq: Long = 0, val at: Long = 0, val requestId: String? = null) : RemoteEvent
-    data class TurnCompleted(val sessionId: String, val state: com.dsh.core.model.RunState, val requestId: String? = null) : RemoteEvent
+    data class TurnCompleted(
+        val sessionId: String,
+        val state: com.dsh.core.model.RunState,
+        val requestId: String? = null,
+        val fromSnapshot: Boolean = false,
+    ) : RemoteEvent
     data class SessionCatalog(val running: Set<String>) : RemoteEvent
     data class SessionSnapshot(val sessionId: String) : RemoteEvent
     data class UsageReported(val sessionId: String, val seq: Long, val at: Long, val data: kotlinx.serialization.json.JsonObject) : RemoteEvent
@@ -466,6 +476,7 @@ interface SessionsApi {
      * Последние сырые кадры сессии (диагностика), до 500, по времени.
      * @param sessionId id сессии.
      */
+    fun rawSessionFrames(hostId: String, sessionId: String): List<SessionRawFrame> = rawSessionFrames(sessionId)
     fun rawSessionFrames(sessionId: String): List<SessionRawFrame>
 
     /** Эфемерный поток `session/btw`: 0 записей в Session log, переиспользует контекст сессии. */

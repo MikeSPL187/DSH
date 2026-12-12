@@ -121,23 +121,32 @@ internal fun DshPluginsRoute(d: PluginDeps) {
             marketLoadFailed = true
             return@LaunchedEffect
         }
-        val urls = indexesResult.getOrNull().orEmpty().filter { it.error == null }.map { it.url }
+        val allIndexes = indexesResult.getOrNull().orEmpty()
+        if (allIndexes.any { it.error != null }) {
+            marketLoadFailed = true
+        }
+        val urls = allIndexes.filter { it.error == null }.map { it.url }
         val collected = ArrayList<MarketEntry>()
         for (url in urls) {
             var offset: Int? = 0
             var pages = 0
-            while (offset != null && pages < 25) {
+            while (offset != null && pages < 50) {
                 pages++
                 val res = d.marketSearch(url, """{"sort":{"kind":"index"},"offset":$offset,"limit":40}""")
                 if (res.isFailure) {
                     marketLoadFailed = true
                     break
                 }
-                val listing = res.getOrNull() ?: break
+                val listing = res.getOrNull()
+                if (listing == null) {
+                    marketLoadFailed = true
+                    break
+                }
                 collected.addAll(listing.entries)
                 val next = listing.nextOffset
                 offset = if (next != null && next > offset) next else null
             }
+            if (offset != null) marketLoadFailed = true
         }
         market = collected.distinctBy { it.name }
     }

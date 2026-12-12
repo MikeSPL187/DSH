@@ -31,10 +31,11 @@ internal fun DshAutomationRoute(
         AutomationStore.items.filter { it.model.isBlank() }.forEach { legacy ->
             resolveAutomationModel(legacy, modelCatalog, default)?.let { resolved ->
                 AutomationStore.updateIfPresent(legacy.id) { current ->
-                    current.copy(
+                    if (current.model.isNotBlank()) current else current.copy(
                         model = resolved.model,
                         providerId = resolved.providerId,
                         modelId = resolved.modelId,
+                        reasoning = resolved.reasoning,
                         reasoningEffort = resolved.reasoningEffort,
                     )
                 }
@@ -81,6 +82,7 @@ internal fun DshAutomationRoute(
                     model = selected.model,
                     providerId = selected.providerId,
                     modelId = selected.modelId,
+                    reasoning = selected.reasoning,
                     reasoningEffort = selected.reasoningEffort,
                 )
             }

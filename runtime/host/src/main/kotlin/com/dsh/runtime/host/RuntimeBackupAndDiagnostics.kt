@@ -349,6 +349,7 @@ class RuntimeBackupAndDiagnostics(
         }
         if (result.isSuccess || rollbackComplete) {
             SafeFiles.deleteTree(plan.staging)
+            cleanupEmptyStagingParent(plan.staging)
             result
         } else {
             // Не удаляем staging/rollback, чтобы сохранить оригиналы для ручного/повторного восстановления (DSH-008).
@@ -385,6 +386,14 @@ class RuntimeBackupAndDiagnostics(
     /** Отказаться от восстановления: убрать временную папку. */
     fun discardRestore(plan: RestorePlan) {
         SafeFiles.deleteTree(plan.staging)
+        cleanupEmptyStagingParent(plan.staging)
+    }
+
+    private fun cleanupEmptyStagingParent(staging: File) {
+        val parent = staging.parentFile ?: return
+        if (parent.name == RESTORE_STAGING && parent.list()?.isEmpty() == true) {
+            runCatching { parent.delete() }
+        }
     }
 
     private fun ensureNoSymlinkParents(root: File, target: File) {

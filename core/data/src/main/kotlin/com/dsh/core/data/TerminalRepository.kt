@@ -47,9 +47,9 @@ class TerminalRepository internal constructor(
         )
     }
 
-    /** Терминалы сессии (`terminal/list`). */
-    suspend fun listTerminals(hostId: String, sessionId: String): List<TerminalInfo> =
-        (listTerminalsResult(hostId, sessionId) as? RemoteResult.Success)?.data.orEmpty()
+    /** Терминалы сессии (`terminal/list`) — возвращает типизированный RemoteResult (DSH-070). */
+    suspend fun listTerminals(hostId: String, sessionId: String): RemoteResult<List<TerminalInfo>> =
+        listTerminalsResult(hostId, sessionId)
 
     /** Доступные оболочки: путь и название (`terminal/shells`). */
     suspend fun listTerminalShells(hostId: String, sessionId: String): List<Pair<String, String>> {

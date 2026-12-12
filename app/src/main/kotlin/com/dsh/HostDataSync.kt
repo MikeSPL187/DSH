@@ -37,7 +37,7 @@ internal fun HostDataSync(
     val activeRecord = registryState.hosts.firstOrNull { it.id == hostId }
     val remote = (activeRecord != null && activeRecord.transport != com.dsh.core.model.RemoteHostTransport.SSH) ||
         ui.currentAppSettings.remoteHostUrl.isNotBlank()
-    val bound = runtimeUi.localHostBound || remote
+    val bound = !runtimeUi.hostAuthFailed && (runtimeUi.localHostBound || remote)
     val account by oauthManager.accountFlow.collectAsState()
     val connState by application.defaultClient.connectionState.collectAsState()
 
@@ -52,8 +52,11 @@ internal fun HostDataSync(
     // При переключении между локальным и удалённым хостом — привязываем нужный транспорт
     // (TLS-pinned для удалённого или локальный порт при возврате на телефон) и обновляем данные.
     LaunchedEffect(hostId, remote, activeRecord?.baseUrl, activeRecord?.tlsFingerprint) {
+        // Изолируем каталог расписаний по активному Host немедленно, даже если биндинг нового Host упадёт (DSH-127).
+        repository.tasks.setActiveHost(hostId)
         val rec = activeRecord
         if (rec != null && rec.transport != com.dsh.core.model.RemoteHostTransport.SSH) {
+            runtimeUi.localHostBound = false
             val boundOk = application.bindRemoteHost(rec).isSuccess
             runtimeUi.hostAuthFailed = !boundOk
             if (boundOk) {
@@ -64,12 +67,16 @@ internal fun HostDataSync(
         } else if (!remote) {
             val localPort = status.port
             if (localPort != null) {
-                val accepted = application.bindLocalHost(localPort, status.token)
+                val accepted = application.bindLocalHost(localPort, status.token, hostId)
                 runtimeUi.hostAuthFailed = !accepted
-                if (!accepted) return@LaunchedEffect
+                if (!accepted) {
+                    runtimeUi.localHostBound = false
+                    return@LaunchedEffect
+                }
                 runtimeUi.localHostBound = true
                 repository.subscribeRemoteEvents(hostId)
             } else {
+                runtimeUi.localHostBound = false
                 return@LaunchedEffect
             }
         }
@@ -88,9 +95,12 @@ internal fun HostDataSync(
         if (remote) return@LaunchedEffect
         val port = status.port ?: return@LaunchedEffect
         // Host не принял вход — сказать один раз и предложить перезапуск, а не сыпать отказами (G-19).
-        val accepted = application.bindLocalHost(port, status.token)
+        val accepted = application.bindLocalHost(port, status.token, hostId)
         runtimeUi.hostAuthFailed = !accepted
-        if (!accepted) return@LaunchedEffect
+        if (!accepted) {
+            runtimeUi.localHostBound = false
+            return@LaunchedEffect
+        }
         repository.refreshSessions(hostId)
         modelProviders.refresh(hostId)
         repository.hostSettings.refreshModelCatalog(hostId)
@@ -127,9 +137,10 @@ internal fun HostDataSync(
         }
     }
 
-    // Настройки Host нужны и без открытой сессии — как только Host доступен.
-    LaunchedEffect(hostId, bound) {
-        if (!bound) return@LaunchedEffect
+    // Настройки Host нужны и без открытой сессии — как только Host доступен и реально привязан к hostId (DSH-127).
+    LaunchedEffect(hostId, bound, runtimeUi.hostAuthFailed) {
+        if (!bound || runtimeUi.hostAuthFailed) return@LaunchedEffect
+        if (application.defaultClient.currentActiveHostId() != hostId) return@LaunchedEffect
         HostSchedules.wire(repository, hostId, scope)
         HostSessionLogUpload.wire(repository, hostId, scope)
         HostPermissionPreset.wire(repository, hostId, scope)

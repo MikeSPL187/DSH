@@ -239,8 +239,9 @@ class BridgePluginInstaller(
         if (installed != targetVersion) {
             var rollbackNote = ""
             if (backup != null) {
-                SafeFiles.deleteTree(target)
-                if (!restoreBackupOrPreserve(backup, target)) {
+                val cleared = SafeFiles.deleteTree(target) || !target.exists()
+                val restored = cleared && restoreBackupOrPreserve(backup, target)
+                if (!restored) {
                     val preserved = preserveUnrestoredBackup(backup)
                     rollbackNote = com.dsh.core.model.Tr.t(
                         "; rollback failed (backup preserved as ${preserved.name})",
@@ -321,7 +322,7 @@ class BridgePluginInstaller(
         if (!backup.exists()) return false
         if (backup.renameTo(target)) return true
         return runCatching {
-            backup.copyRecursively(target, overwrite = true)
+            SafeFiles.copyTree(backup, target, overwrite = true)
             SafeFiles.deleteTree(backup)
             true
         }.getOrDefault(false)
@@ -390,6 +391,7 @@ internal fun ensureProfilePresetLink(profileDir: File) {
             )
         }.isSuccess
         if (linked) {
+            mergeInstalledPackages(backup, installed)
             SafeFiles.deleteTree(backup)
             return
         }

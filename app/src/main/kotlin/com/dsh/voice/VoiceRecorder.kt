@@ -51,6 +51,17 @@ internal class VoiceRecorder {
     @SuppressLint("MissingPermission")
     fun start(): Boolean = synchronized(lock) {
         if (running.get()) return true
+        // Освобождаем остаточный AudioRecord/поток после сбоя read < 0 перед новым стартом (C-27, DSH-120).
+        val staleRecord = record
+        val staleWorker = worker
+        record = null
+        worker = null
+        pcm = null
+        if (staleRecord != null) {
+            runCatching { staleRecord.stop() }
+            runCatching { staleWorker?.join(150) }
+            runCatching { staleRecord.release() }
+        }
         val minBuffer = AudioRecord.getMinBufferSize(sampleRate, channelConfig, encoding)
         if (minBuffer <= 0) return false
         val bufferSize = minBuffer * 2
@@ -84,7 +95,18 @@ internal class VoiceRecorder {
             while (running.get()) {
                 val read = runCatching { recorder.read(buffer, 0, buffer.size) }.getOrDefault(-1)
                 if (read < 0) {
-                    if (running.getAndSet(false)) {
+                    val shouldNotify = running.getAndSet(false)
+                    // Немедленно освобождаем сломанный AudioRecord, чтобы исключить утечку аппаратного ресурса (DSH-120).
+                    synchronized(lock) {
+                        if (record === recorder) {
+                            record = null
+                            worker = null
+                            pcm = null
+                        }
+                    }
+                    runCatching { recorder.stop() }
+                    runCatching { recorder.release() }
+                    if (shouldNotify) {
                         onError?.invoke()
                     }
                     break

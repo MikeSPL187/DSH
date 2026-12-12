@@ -40,7 +40,10 @@ object UsageLedger {
     private const val KEY_CORRUPT_BACKUP = "entries_corrupt_backup"
     private const val FLUSH_COALESCE_MS = 250L
     private var cachedPrefs: SharedPreferences? = null
+    private var cachedRaw: String? = null
     private var cachedEntries: List<Entry>? = null
+    private var cachedCorruptTopLevel: Boolean = false
+    private var cachedUnparsedItems: List<kotlinx.serialization.json.JsonElement> = emptyList()
     private var pendingFlushPrefs: SharedPreferences? = null
     private var flushJob: kotlinx.coroutines.Job? = null
     private val flushScope = kotlinx.coroutines.CoroutineScope(
@@ -79,6 +82,8 @@ object UsageLedger {
     @Synchronized fun record(context: Context, entry: Entry): Boolean {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val old = loadCached(prefs)
+        // Не перезаписываем KEY_ENTRIES поверх полностью повреждённого JSON (DSH-123).
+        if (cachedCorruptTopLevel) return false
         // Replayed historical events retain the tariff snapshot captured on first receipt,
         // unless the earlier record was unpriced and a valid estimate is now available (DSH-121).
         val previous = old.firstOrNull { it.key == entry.key }
@@ -123,7 +128,10 @@ object UsageLedger {
         val prefs = pendingFlushPrefs ?: return
         val entries = cachedEntries ?: return
         pendingFlushPrefs = null
-        prefs.edit().putString(KEY_ENTRIES, encode(entries)).apply()
+        if (cachedCorruptTopLevel) return
+        val encoded = encodeWithPreserved(entries, cachedUnparsedItems)
+        cachedRaw = encoded
+        prefs.edit().putString(KEY_ENTRIES, encoded).apply()
     }
 
     @Synchronized fun peek(context: Context, now: Long = System.currentTimeMillis()): Summary {
@@ -136,27 +144,35 @@ object UsageLedger {
         flushJob = null
         flushPending()
         cachedPrefs = null
+        cachedRaw = null
         cachedEntries = null
+        cachedCorruptTopLevel = false
+        cachedUnparsedItems = emptyList()
     }
 
     private fun backupCorruptRaw(prefs: SharedPreferences, raw: String) {
-        if (prefs.getString(KEY_CORRUPT_BACKUP, null).isNullOrEmpty()) {
+        if (prefs.getString(KEY_CORRUPT_BACKUP, null) != raw) {
             prefs.edit().putString(KEY_CORRUPT_BACKUP, raw).apply()
         }
     }
 
     private fun loadCached(prefs: SharedPreferences): List<Entry> {
-        val hit = cachedEntries
-        if (cachedPrefs === prefs && hit != null) return hit
         val raw = prefs.getString(KEY_ENTRIES, "[]").orEmpty()
-        val (decoded, hadCorruption) = decodeInspect(raw)
-        // Защищаем битый JSON истории расхода резервной копией до любых последующих записей (DSH-123).
-        if (hadCorruption && raw.isNotBlank()) {
+        val hit = cachedEntries
+        if (cachedPrefs === prefs && hit != null && (pendingFlushPrefs === prefs || raw == cachedRaw)) {
+            return hit
+        }
+        val inspect = decodeInspect(raw)
+        // Защищаем любой битый JSON истории расхода резервной копией до любых записей (DSH-123).
+        if ((inspect.topLevelCorrupt || inspect.unparsedItems.isNotEmpty()) && raw.isNotBlank()) {
             backupCorruptRaw(prefs, raw)
         }
         cachedPrefs = prefs
-        cachedEntries = decoded
-        return decoded
+        cachedRaw = raw
+        cachedEntries = inspect.entries
+        cachedCorruptTopLevel = inspect.topLevelCorrupt
+        cachedUnparsedItems = inspect.unparsedItems
+        return inspect.entries
     }
 
     /**
@@ -211,23 +227,41 @@ object UsageLedger {
         return (mergedRollups + keptRecent).sortedBy { it.at }
     }
 
-    internal fun encode(entries: List<Entry>): String = JsonArray(entries.map { e -> buildJsonObject {
-        put("key", e.key); put("at", e.at); put("tokens", e.tokens)
-        e.provider?.let { put("provider", it) }; e.model?.let { put("model", it) }
-        e.input?.let { put("input", it) }; e.output?.let { put("output", it) }
-        e.cacheRead?.let { put("cacheRead", it) }; e.cacheWrite?.let { put("cacheWrite", it) }
-        e.estimate?.let { cost -> put("estimate", buildJsonObject {
-            put("currency", cost.currency); put("minimum", cost.minimum.toPlainString())
-            put("maximum", cost.maximum.toPlainString()); put("tariff", cost.tariff)
-        }) }
-    } }).toString()
+    internal fun encode(entries: List<Entry>): String = encodeWithPreserved(entries, emptyList())
 
-    internal fun decode(raw: String): List<Entry> = decodeInspect(raw).first
+    private fun encodeWithPreserved(
+        entries: List<Entry>,
+        preservedRawItems: List<kotlinx.serialization.json.JsonElement>,
+    ): String {
+        val encodedEntries = entries.map { e ->
+            buildJsonObject {
+                put("key", e.key); put("at", e.at); put("tokens", e.tokens)
+                e.provider?.let { put("provider", it) }; e.model?.let { put("model", it) }
+                e.input?.let { put("input", it) }; e.output?.let { put("output", it) }
+                e.cacheRead?.let { put("cacheRead", it) }; e.cacheWrite?.let { put("cacheWrite", it) }
+                e.estimate?.let { cost ->
+                    put("estimate", buildJsonObject {
+                        put("currency", cost.currency); put("minimum", cost.minimum.toPlainString())
+                        put("maximum", cost.maximum.toPlainString()); put("tariff", cost.tariff)
+                    })
+                }
+            }
+        }
+        return JsonArray(preservedRawItems + encodedEntries).toString()
+    }
 
-    private fun decodeInspect(raw: String): Pair<List<Entry>, Boolean> {
+    private data class DecodeInspection(
+        val entries: List<Entry>,
+        val topLevelCorrupt: Boolean,
+        val unparsedItems: List<kotlinx.serialization.json.JsonElement>,
+    )
+
+    internal fun decode(raw: String): List<Entry> = decodeInspect(raw).entries
+
+    private fun decodeInspect(raw: String): DecodeInspection {
         val array = runCatching { Json.parseBoundedJson(raw) as? JsonArray }.getOrNull()
-            ?: return emptyList<Entry>() to raw.isNotBlank()
-        var hadInvalidItem = false
+            ?: return DecodeInspection(emptyList(), topLevelCorrupt = raw.isNotBlank(), unparsedItems = emptyList())
+        val unparsed = ArrayList<kotlinx.serialization.json.JsonElement>()
         val out = ArrayList<Entry>(array.size)
         for (value in array) {
             val parsed = runCatching {
@@ -243,9 +277,9 @@ object UsageLedger {
                     e.string("provider"), e.string("model"), e.number("input"), e.number("output"),
                     e.number("cacheRead"), e.number("cacheWrite"), cost)
             }.getOrNull()
-            if (parsed != null) out += parsed else hadInvalidItem = true
+            if (parsed != null) out += parsed else unparsed += value
         }
-        return out to hadInvalidItem
+        return DecodeInspection(out, topLevelCorrupt = false, unparsedItems = unparsed)
     }
 
     fun summarize(entries: List<Entry>, now: Long, zone: ZoneId = ZoneId.systemDefault()): Summary {

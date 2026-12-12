@@ -21,12 +21,12 @@ internal class HostLifecycleLock {
 
     suspend fun <T> starting(block: suspend () -> T): T = mutex.withLock { block() }
 
-    suspend fun <T> stopping(block: suspend () -> T): T {
-        pendingStops.incrementAndGet()
+    suspend fun <T> stopping(interruptStarting: Boolean = true, block: suspend () -> T): T {
+        if (interruptStarting) pendingStops.incrementAndGet()
         try {
             return mutex.withLock { block() }
         } finally {
-            pendingStops.decrementAndGet()
+            if (interruptStarting) pendingStops.decrementAndGet()
         }
     }
 }

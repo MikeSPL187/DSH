@@ -113,6 +113,27 @@ internal class FilesStateHolder(
     var pullDraft by mutableStateOf<PullDraft?>(null)
 
     private var openLspDocPath: String? = null
+    private var outlineJob: kotlinx.coroutines.Job? = null
+    private var defJob: kotlinx.coroutines.Job? = null
+
+    fun cancelCodeIntelJobs() {
+        outlineJob?.cancel()
+        outlineJob = null
+        defJob?.cancel()
+        defJob = null
+        outlineBusy = false
+        defBusy = false
+    }
+
+    fun trackOutlineJob(job: kotlinx.coroutines.Job) {
+        outlineJob?.cancel()
+        outlineJob = job
+    }
+
+    fun trackDefJob(job: kotlinx.coroutines.Job) {
+        defJob?.cancel()
+        defJob = job
+    }
 
     fun file(path: String): File? =
         WorkspacePathGuard.resolveInside(root, path, allowRoot = path.isEmpty())
@@ -128,6 +149,7 @@ internal class FilesStateHolder(
     }
 
     fun closeActiveDocument(codeIntel: FilesCodeIntel?, detached: Boolean = false) {
+        cancelCodeIntelJobs()
         val leaving = (stack.lastOrNull() as? Entry.Edit)?.path ?: openLspDocPath ?: return
         openLspDocPath = null
         if (codeIntel == null) return
@@ -142,23 +164,32 @@ internal class FilesStateHolder(
             sheet = Sheet.EditDiscard
             return
         }
-        if (stack.lastOrNull() is Entry.Edit) {
+        val wasEdit = stack.lastOrNull() is Entry.Edit
+        if (wasEdit) {
             closeActiveDocument(codeIntel)
         }
-        if (stack.size <= 1) onClose() else {
+        if (stack.size <= 1) {
+            if (wasEdit) editor.close()
+            onClose()
+        } else {
             forward = false
             val nextStack = stack.dropLast(1)
             stack = nextStack
-            // При возврате по стеку на предыдущий Entry.Edit (например A -> B -> pop -> A) синхронизируем editor с A (DSH-021).
+            // При возврате по стеку на предыдущий Entry.Edit синхронизируем editor, иначе закрываем editor (DSH-021, DSH-102).
             val nextTop = nextStack.lastOrNull()
-            if (nextTop is Entry.Edit && editor.path != nextTop.path) {
-                editor.reset(nextTop.path)
+            if (nextTop is Entry.Edit) {
+                if (editor.path != nextTop.path) {
+                    editor.reset(nextTop.path)
+                }
                 openLspDocPath = nextTop.path
+            } else if (wasEdit) {
+                editor.close()
             }
         }
     }
 
     fun edit(path: String, codeIntel: FilesCodeIntel? = null) {
+        cancelCodeIntelJobs()
         if (openLspDocPath != null && openLspDocPath != path) {
             closeActiveDocument(codeIntel)
         }
@@ -168,6 +199,7 @@ internal class FilesStateHolder(
     }
 
     fun editAtHit(path: String, hit: TextHit, searchQuery: String, codeIntel: FilesCodeIntel? = null) {
+        cancelCodeIntelJobs()
         if (openLspDocPath != null && openLspDocPath != path) {
             closeActiveDocument(codeIntel)
         }
@@ -211,6 +243,7 @@ internal class FilesStateHolder(
         }
         if (stack.lastOrNull() is Entry.Edit) {
             closeActiveDocument(codeIntel)
+            editor.close()
         }
         tab = i
         forward = true
@@ -231,7 +264,7 @@ internal class FilesStateHolder(
                 saveEdit(target, text, doc.crlf, doc.stamp, root = root, force = force, originalRaw = doc.originalRaw)
             }
             // Запоздалый ответ от уже закрытого/переоткрытого документа не должен трогать текущий редактор (DSH-102).
-            if (editor.path != path || editor.docGeneration != gen) {
+            if (editor.path != path || editor.docGeneration != gen || (stack.lastOrNull() as? Entry.Edit)?.path != path) {
                 if (r.isSuccess) refresh()
                 return@launch
             }
@@ -239,8 +272,7 @@ internal class FilesStateHolder(
             r.onSuccess { res ->
                 when (res) {
                     is SaveResult.Saved -> {
-                        val savedRaw = formatLineEndingsForSave(text, doc.crlf, doc.originalRaw)
-                        editor.doc = doc.copy(text = text, stamp = res.stamp, originalRaw = savedRaw)
+                        editor.doc = doc.copy(text = text, stamp = res.stamp, originalRaw = res.savedRaw)
                         onToast(savedText)
                         refresh()
                         // Переходим/выходим только если текст документа не изменился за время записи (DSH-103).

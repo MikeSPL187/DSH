@@ -37,9 +37,15 @@ object AttachmentImporter {
                 skipped.add(displayName)
                 continue
             }
-            val target = uniqueFile(targetDir, displayName)
-            val copied = copyBounded(context, uri, target, MAX_FILE_BYTES)
-            if (copied.isSuccess) {
+            var reservedTarget: File? = null
+            val imported = runCatching {
+                val target = uniqueFile(targetDir, displayName)
+                reservedTarget = target
+                copyBounded(context, uri, target, MAX_FILE_BYTES).getOrThrow()
+                target
+            }
+            val target = imported.getOrNull()
+            if (target != null) {
                 added.add(
                     ChatAttachment(
                         displayName = target.name,
@@ -49,7 +55,7 @@ object AttachmentImporter {
                     ),
                 )
             } else {
-                runCatching { target.delete() }
+                reservedTarget?.let { runCatching { it.delete() } }
                 skipped.add(displayName)
             }
         }
@@ -75,9 +81,15 @@ object AttachmentImporter {
                 skipped.add(displayName)
                 continue
             }
-            val target = uniqueFile(targetDir, displayName)
-            val copied = copyBounded(context, uri, target, MAX_FILE_BYTES)
-            if (copied.isSuccess) {
+            var reservedTarget: File? = null
+            val imported = runCatching {
+                val target = uniqueFile(targetDir, displayName)
+                reservedTarget = target
+                copyBounded(context, uri, target, MAX_FILE_BYTES).getOrThrow()
+                target
+            }
+            val target = imported.getOrNull()
+            if (target != null) {
                 val relPath = runCatching {
                     val targetCanonical = target.canonicalFile
                     targetCanonical.relativeTo(baseCanonical).path.replace('\\', '/')
@@ -91,7 +103,7 @@ object AttachmentImporter {
                     ),
                 )
             } else {
-                runCatching { target.delete() }
+                reservedTarget?.let { runCatching { it.delete() } }
                 skipped.add(displayName)
             }
         }

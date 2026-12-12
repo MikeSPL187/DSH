@@ -233,18 +233,22 @@ class StdioLspClient(
         timeoutMs: Long = DEFAULT_DIAGNOSTICS_WAIT_MS,
         expectedVersion: Int? = null,
     ): List<LspDiagnostic> {
+        val targetVersion = expectedVersion ?: docVersionByUri[uri]
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline && !closed) {
             val epoch = diagnosticsEpochByUri[uri] ?: 0
             val diagVer = diagnosticsVersionByUri[uri]
-            val versionOk = expectedVersion == null || diagVer == null || diagVer >= expectedVersion
+            val versionOk = targetVersion == null || diagVer == null || diagVer >= targetVersion
             if (epoch > previousEpoch && versionOk) {
                 return diagnosticsByUri[uri].orEmpty()
             }
             delay(40L)
         }
+        val epoch = diagnosticsEpochByUri[uri] ?: 0
         val diagVer = diagnosticsVersionByUri[uri]
-        if (expectedVersion != null && diagVer != null && diagVer < expectedVersion) {
+        if ((targetVersion != null && diagVer != null && diagVer < targetVersion) ||
+            (epoch <= previousEpoch && targetVersion != null)
+        ) {
             return emptyList()
         }
         return diagnosticsByUri[uri].orEmpty()
@@ -402,8 +406,12 @@ class StdioLspClient(
                 val uri = params.str("uri") ?: return
                 val version = params.int("version")
                 val knownDocVersion = docVersionByUri[uri]
-                // Игнорируем диагностики для устаревшей версии документа (DSH-116).
-                if (version != null && knownDocVersion != null && version < knownDocVersion) {
+                val lastDiagVersion = diagnosticsVersionByUri[uri]
+                // Игнорируем диагностики для устаревшей или внеочередной версии документа (DSH-116).
+                if (version != null &&
+                    ((knownDocVersion != null && version < knownDocVersion) ||
+                        (lastDiagVersion != null && version < lastDiagVersion))
+                ) {
                     return
                 }
                 val parsed = parseDiagnostics(params["diagnostics"])

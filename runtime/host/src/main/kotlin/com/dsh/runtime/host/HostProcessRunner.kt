@@ -83,7 +83,7 @@ class HostProcessRunner(
             // (stopping=true, process ещё null). Тогда только что запущенный процесс надо убить
             // самим, иначе останется бесхозный proot при состоянии STOPPED.
             val aborted = synchronized(lock) {
-                if (stopping) {
+                if (stopping || _statusFlow.value.phase != RuntimePhase.STARTING) {
                     true
                 } else {
                     process = proc
@@ -242,20 +242,22 @@ class HostProcessRunner(
         }
     }
 
-    suspend fun terminate(reason: HostStopReason = HostStopReason.USER): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun terminate(reason: HostStopReason = HostStopReason.USER): Result<Unit> {
         val proc = synchronized(lock) {
             stopping = true
             process
         }
 
-        try {
-            // v4.0 §4.4: SIGTERM -> 5s -> SIGKILL
-            if (proc != null && proc.isAlive) {
-                proc.destroy()
-                var waitedMs = 0L
-                while (proc.isAlive && waitedMs < 5000L) {
-                    kotlinx.coroutines.delay(200L)
-                    waitedMs += 200L
+        return try {
+            withContext(Dispatchers.IO) {
+                // v4.0 §4.4: SIGTERM -> 5s -> SIGKILL
+                if (proc != null && proc.isAlive) {
+                    proc.destroy()
+                    var waitedMs = 0L
+                    while (proc.isAlive && waitedMs < 5000L) {
+                        kotlinx.coroutines.delay(200L)
+                        waitedMs += 200L
+                    }
                 }
             }
             Result.success(Unit)
@@ -264,7 +266,7 @@ class HostProcessRunner(
         } catch (e: Exception) {
             Result.failure(e)
         } finally {
-            // Гарантированное завершение процесса, сброс stopping/process и публикация STOPPED даже при отмене (DSH-067).
+            // Гарантированное завершение процесса, сброс stopping/process и публикация STOPPED даже при отмене на входе (DSH-067).
             withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
                 if (proc != null && proc.isAlive) {
                     runCatching { proc.destroyForcibly() }

@@ -114,6 +114,7 @@
     <string name="voice_service_unavailable">Speech recognition failed: service unavailable</string>
     <string name="voice_prepare_required">Speech recognition unavailable. Prepare the model in Voice settings first.</string>
     <string name="voice_failed">Speech recognition failed: %1$s</string>
+    <string name="voice_audio_too_large">Voice recording exceeds the provider size limit</string>
     <string name="plugin_native_description">Native UI plugin (%1$s)</string>
     <string name="plugin_status_installed">Installed</string>
     <string name="plugin_status_update_plugin">Update plugin</string>
@@ -262,5 +263,6 @@
     <string name="send_image_too_large">Image is too large to send. Reduce its size and retry.</string>
     <string name="send_image_invalid">Could not read the attached image. Choose another file.</string>
     <string name="subagent_images_as_path">Images were attached as workspace file references for the subagent</string>
+    <string name="subagent_images_remote_unsupported">Image attachments are not supported for remote Host subagents</string>
     <string name="host_switch_failed">Could not switch Host</string>
 </resources>

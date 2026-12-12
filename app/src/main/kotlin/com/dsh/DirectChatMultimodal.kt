@@ -294,20 +294,34 @@ internal suspend fun DirectChatCoordinator.encodeAttachmentsForDirect(
     attachments: List<ChatAttachment>,
     workspaceDir: File,
     isIncognito: Boolean,
-): List<PromptImagePart> = withContext(Dispatchers.IO) {
-    attachments.mapNotNull { att ->
+): Pair<List<PromptImagePart>, Boolean> = withContext(Dispatchers.IO) {
+    var hadTooLarge = false
+    val encoded = attachments.mapNotNull { att ->
         if (!att.isImageAttachment()) return@mapNotNull null
         val mime = mimeTypeForImage(att.displayName)
         val ram = att.inMemoryBytes ?: resolveIncognitoRamBytes(att.workspaceRelativePath)
         if (ram != null) {
-            PromptImageEncoder.encodeBytes(ram, mime, att.displayName)
+            if (ram.size.toLong() > PromptImageEncoder.MAX_SOURCE_BYTES) {
+                hadTooLarge = true
+                null
+            } else {
+                PromptImageEncoder.encodeBytes(ram, mime, att.displayName)
+            }
         } else if (!isIncognito) {
             val file = resolveAttachmentFile(att, workspaceDir) ?: return@mapNotNull null
-            PromptImageEncoder.encode(file, mime, att.displayName)
+            when (val res = PromptImageEncoder.encodeResult(file, mime, att.displayName)) {
+                is PromptImageEncoder.EncodeResult.Ok -> res.part
+                PromptImageEncoder.EncodeResult.TooLarge -> {
+                    hadTooLarge = true
+                    null
+                }
+                else -> null
+            }
         } else {
             null
         }
     }
+    encoded to hadTooLarge
 }
 
 internal suspend fun DirectChatCoordinator.buildNonImagePromptContext(

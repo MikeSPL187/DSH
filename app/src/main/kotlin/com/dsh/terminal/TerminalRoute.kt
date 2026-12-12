@@ -161,11 +161,9 @@ object TerminalHub {
                             session.state.update {
                                 it.copy(writable = writable, closed = exited, failed = false)
                             }
-                            // Загружаем начальный снимок экрана при подключении к уже работающему терминалу (DSH-195).
-                            if (screen.isNotBlank()) {
-                                session.model.applySnapshot(screen, idle = idle && !exited)
-                            }
-                            if (!session.model.setupSent && idle) {
+                            // Загружаем начальный снимок экрана, учитывая exited и пустой экран занятого терминала (DSH-195).
+                            session.model.applySnapshot(screen, idle = idle, exited = exited)
+                            if (!session.model.setupSent && idle && !exited) {
                                 conn.write(session.model.setupLine())
                                 scheduleSetupTimeout(appScope, session, serial)
                             }
@@ -570,7 +568,12 @@ fun DshTerminalRoute(
                 val made = runSuspendCatching {
                     repository.terminals.createTerminal(hostId, sid, id, bashPath(), size.first, size.second)
                 }.getOrNull()
-                tabs = runSuspendCatching { repository.terminals.listTerminals(hostId, sid) }.getOrDefault(tabs)
+                val listed = runSuspendCatching { repository.terminals.listTerminalsResult(hostId, sid) }.getOrNull()
+                if (listed is com.dsh.core.protocol.RemoteResult.Success) {
+                    tabs = listed.data
+                } else if (made != null && tabs.none { it.id == made.id }) {
+                    tabs = tabs + made
+                }
                 if (made != null) {
                     activeId = made.id; TerminalHub.setActive(hostId, sid, made.id)
                     toast.show(context.getString(R.string.tm_add_toast, made.shellName.ifBlank { "bash" }))

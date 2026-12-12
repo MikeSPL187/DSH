@@ -11,6 +11,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import com.dsh.core.data.AgentMemory
+import com.dsh.core.data.MemoryState
 import com.dsh.core.data.MemoryProposal
 import com.dsh.core.model.ChatMessage
 import com.dsh.core.model.MessageBlock
@@ -46,7 +47,7 @@ internal fun stripMemoryTagsFromMessages(messages: List<ChatMessage>): List<Chat
 internal fun AutoSaveMemoryProposalsEffect(
     messages: List<ChatMessage>,
     memProposals: Map<String, List<MemoryProposal>>,
-    memory: AgentMemory.State,
+    memory: MemoryState,
     memProject: String?,
 ) {
     LaunchedEffect(memProposals, memory.on, memory.auto) {

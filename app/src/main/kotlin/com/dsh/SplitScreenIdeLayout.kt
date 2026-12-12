@@ -403,22 +403,42 @@ private fun IdeEmbeddedDiffReviewPane(
     }
     var refreshTick by remember { mutableIntStateOf(0) }
     val version = runtimeUi.filesRevision + refreshTick
-    val gitInfo by produceState(GitInfo(branch = "", changes = emptyList()), filesGit, version) {
+    val statusResult by produceState<com.dsh.feature.files.GitStatusResult?>(null, filesGit, version) {
         value = withContext(Dispatchers.IO) {
-            filesGit.status() ?: GitInfo(branch = "", changes = emptyList())
+            filesGit.statusResult()
         }
     }
-    MultiFileDiffReviewScreen(
-        info = gitInfo,
-        root = projectDir,
-        git = filesGit,
-        version = version,
-        onRefresh = { refreshTick += 1; runtimeUi.filesRevision += 1 },
-        onSendComments = { prompt ->
-            ui.pendingAutoSend = prompt
-        },
-        onToast = { msg -> android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show() },
-    )
+    val gitInfo = when (val st = statusResult) {
+        is com.dsh.feature.files.GitStatusResult.Clean -> st.info
+        is com.dsh.feature.files.GitStatusResult.Dirty -> st.info
+        else -> null
+    }
+    if (gitInfo != null) {
+        MultiFileDiffReviewScreen(
+            info = gitInfo,
+            root = projectDir,
+            git = filesGit,
+            version = version,
+            onRefresh = { refreshTick += 1; runtimeUi.filesRevision += 1 },
+            onSendComments = { prompt ->
+                ui.pendingAutoSend = prompt
+            },
+            onToast = { msg -> android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show() },
+        )
+    } else {
+        val emptyMsg = when (statusResult) {
+            com.dsh.feature.files.GitStatusResult.UnsafeConfig -> stringResource(com.dsh.feature.files.R.string.fs_git_unsafe)
+            com.dsh.feature.files.GitStatusResult.NotARepo -> stringResource(com.dsh.feature.files.R.string.fs_git_not_repo)
+            com.dsh.feature.files.GitStatusResult.Unavailable -> stringResource(com.dsh.feature.files.R.string.fs_no_git)
+            null -> null
+            else -> stringResource(com.dsh.feature.files.R.string.fs_no_changes)
+        }
+        Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+            if (emptyMsg != null) {
+                Text(emptyMsg, color = Dsh.colors.t2, fontSize = 14.sp)
+            }
+        }
+    }
 }
 
 @Composable

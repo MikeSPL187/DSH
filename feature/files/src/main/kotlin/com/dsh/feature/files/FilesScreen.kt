@@ -149,6 +149,7 @@ fun FilesScreen(
     val pullExists = stringResource(R.string.fs_pr_exists)
     val pullAuth = stringResource(R.string.fs_pr_auth)
     val revertedText = stringResource(R.string.fs_reverted)
+    val revertFailedText = stringResource(R.string.fs_revert_failed)
     val hunkReverted = stringResource(R.string.fs_hunk_done)
     val hunkStale = stringResource(R.string.fs_hunk_stale)
 
@@ -224,7 +225,9 @@ fun FilesScreen(
                                 val gen = state.editor.docGeneration
                                 scope.launch {
                                     val applied = state.editor.loadAsync(target, root, expectedPath = p, expectedGeneration = gen)
-                                    if (applied) onToast(reloadedText)
+                                    val stillOpen = (state.stack.lastOrNull() as? Entry.Edit)?.path == p &&
+                                        state.editor.docGeneration == gen
+                                    if (applied && stillOpen) onToast(reloadedText)
                                 }
                             }
                         }
@@ -346,6 +349,7 @@ fun FilesScreen(
                                 root = root,
                                 editor = state.editor,
                                 relativePath = e.path,
+                                isActiveEntry = (s == state.stack),
                                 codeIntel = codeIntel,
                                 onOpenDiagnostics = { state.sheet = Sheet.EditDiagnostics },
                                 onOpenOutline = {
@@ -355,20 +359,22 @@ fun FilesScreen(
                                     state.outlineSymbols = emptyList()
                                     state.outlineBusy = true
                                     state.sheet = Sheet.EditOutline
-                                    scope.launch {
-                                        val resolved = runSuspendCatching {
-                                            withContext(Dispatchers.IO) { codeIntel?.outline(reqPath, textSnapshot).orEmpty() }
-                                        }.getOrElse { emptyList() }.ifEmpty {
-                                            withContext(Dispatchers.Default) { FallbackOutline.parse(reqPath, textSnapshot) }
+                                    state.trackOutlineJob(
+                                        scope.launch {
+                                            val resolved = runSuspendCatching {
+                                                withContext(Dispatchers.IO) { codeIntel?.outline(reqPath, textSnapshot).orEmpty() }
+                                            }.getOrElse { emptyList() }.ifEmpty {
+                                                withContext(Dispatchers.Default) { FallbackOutline.parse(reqPath, textSnapshot) }
+                                            }
+                                            // Отбрасываем запоздалый ответ outline от уже закрытого документа (DSH-150).
+                                            val stillSame = (state.stack.lastOrNull() as? Entry.Edit)?.path == reqPath &&
+                                                state.editor.docGeneration == reqGen
+                                            if (stillSame) {
+                                                state.outlineSymbols = resolved
+                                                state.outlineBusy = false
+                                            }
                                         }
-                                        // Отбрасываем запоздалый ответ outline от уже закрытого документа (DSH-150).
-                                        val stillSame = (state.stack.lastOrNull() as? Entry.Edit)?.path == reqPath &&
-                                            state.editor.docGeneration == reqGen
-                                        if (stillSame) {
-                                            state.outlineSymbols = resolved
-                                            state.outlineBusy = false
-                                        }
-                                    }
+                                    )
                                 },
                                 onGoToDefinition = { ln, cl ->
                                     if (codeIntel != null && !state.defBusy) {
@@ -376,20 +382,23 @@ fun FilesScreen(
                                         val reqGen = state.editor.docGeneration
                                         val textSnapshot = state.editor.value.text
                                         state.defBusy = true
-                                        scope.launch {
-                                            val targets = runSuspendCatching {
-                                                withContext(Dispatchers.IO) { codeIntel.definition(reqPath, textSnapshot, ln, cl) }
-                                            }.getOrElse { emptyList() }
-                                            val stillSame = (state.stack.lastOrNull() as? Entry.Edit)?.path == reqPath &&
-                                                state.editor.docGeneration == reqGen
-                                            state.defBusy = false
-                                            if (!stillSame) return@launch
-                                            when {
-                                                targets.isEmpty() -> onToast(defNotFoundMsg)
-                                                targets.size == 1 -> state.jumpToTarget(targets.first(), codeIntel)
-                                                else -> state.sheet = Sheet.EditDefinitions(targets)
+                                        state.trackDefJob(
+                                            scope.launch {
+                                                val targets = runSuspendCatching {
+                                                    withContext(Dispatchers.IO) { codeIntel.definition(reqPath, textSnapshot, ln, cl) }
+                                                }.getOrElse { emptyList() }
+                                                val stillSame = (state.stack.lastOrNull() as? Entry.Edit)?.path == reqPath &&
+                                                    state.editor.docGeneration == reqGen
+                                                if (!stillSame) return@launch
+                                                state.defBusy = false
+                                                if (state.sheet == Sheet.EditDiscard) return@launch
+                                                when {
+                                                    targets.isEmpty() -> onToast(defNotFoundMsg)
+                                                    targets.size == 1 -> state.jumpToTarget(targets.first(), codeIntel)
+                                                    else -> state.sheet = Sheet.EditDefinitions(targets)
+                                                }
                                             }
-                                        }
+                                        )
                                     }
                                 },
                                 definitionBusy = state.defBusy,
@@ -411,6 +420,7 @@ fun FilesScreen(
                             scope.launch {
                                 val ok = runSuspendCatching { git?.revert(ch) ?: false }.getOrDefault(false)
                                 if (ok) { onToast(revertedText); state.refresh(); state.pop(codeIntel) }
+                                else onToast(revertFailedText)
                             }
                         },
                     )
@@ -445,7 +455,13 @@ fun FilesScreen(
                             onSendComments = onAskText,
                             onToast = onToast,
                         )
-                    } ?: Empty(stringResource(R.string.fs_no_changes))
+                    } ?: when (gitStatusResult) {
+                        GitStatusResult.UnsafeConfig -> Empty(stringResource(R.string.fs_git_unsafe))
+                        GitStatusResult.NotARepo -> Empty(stringResource(R.string.fs_git_not_repo))
+                        GitStatusResult.Unavailable -> Empty(stringResource(R.string.fs_no_git))
+                        null -> Unit
+                        else -> Empty(stringResource(R.string.fs_no_changes))
+                    }
                     Entry.Log -> LogView(git, version, onOpen = { state.push(Entry.Commit(it)) })
                     is Entry.Commit -> {
                         val prompt = stringResource(R.string.fs_commit_ask_prompt, e.info.short, e.info.subject)

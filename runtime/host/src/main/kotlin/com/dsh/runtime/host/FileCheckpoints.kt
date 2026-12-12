@@ -165,6 +165,10 @@ class FileCheckpoints(private val project: File, storeRoot: File) {
         val hash = trimmed.hashCode()
         val sha = FileCheckpointsStore.sha256(trimmed)
         return all.filter { p ->
+            val idConflict = (requestId.isNotBlank() && p.requestId.isNotBlank() && p.requestId != requestId) ||
+                (messageId.isNotBlank() && p.messageId.isNotBlank() && p.messageId != messageId) ||
+                (seq > 0L && p.seq > 0L && p.seq != seq)
+            if (idConflict) return@filter false
             val textMatches = if (p.textSha256.isNotEmpty()) p.textSha256 == sha else p.textHash == hash
             textMatches && kotlin.math.abs(p.at - sentAt) < MATCH_WINDOW_MS
         }.minByOrNull { kotlin.math.abs(it.at - sentAt) }
@@ -180,7 +184,12 @@ class FileCheckpoints(private val project: File, storeRoot: File) {
     }
 
     @Serializable
-    data class Variant(val session: String, val result: String? = null)
+    data class Variant(
+        val session: String,
+        val result: String? = null,
+        val promptMessageId: String = "",
+        val promptSeq: Long = 0L,
+    )
 
     @Serializable
     data class Group(
@@ -189,11 +198,15 @@ class FileCheckpoints(private val project: File, storeRoot: File) {
         val variants: List<Variant>,
         val originMessageId: String = "",
         val originSeq: Long = 0L,
+        val textSha256: String = "",
     )
 
     fun groups(): List<Group> = storeLock.withLock {
         runCatching { FileCheckpointsStore.readListStrict<Group>(groupsFile, json) }.getOrDefault(emptyList())
     }
+
+    /** Все группы, в которых участвует сессия [session] (DSH-177). */
+    fun groupsOf(session: String): List<Group> = groups().filter { g -> g.variants.any { it.session == session } }
 
     /** Группа, в которой есть сессия [session]; null — сессия не вариант. */
     fun groupOf(session: String): Group? = groups().lastOrNull { g -> g.variants.any { it.session == session } }
@@ -202,6 +215,13 @@ class FileCheckpoints(private val project: File, storeRoot: File) {
     fun putGroup(group: Group) = storeLock.withLock {
         val existing = FileCheckpointsStore.readListStrict<Group>(groupsFile, json)
         val all = existing.filter { it.origin != group.origin } + group
+        FileCheckpointsStore.writeAtomically(groupsFile, json.encodeToString(all.takeLast(KEEP_GROUPS)))
+    }
+
+    /** Удалить группу по [origin] при откате незавершённого создания варианта (DSH-179). */
+    fun removeGroup(origin: String) = storeLock.withLock {
+        val existing = FileCheckpointsStore.readListStrict<Group>(groupsFile, json)
+        val all = existing.filter { it.origin != origin }
         FileCheckpointsStore.writeAtomically(groupsFile, json.encodeToString(all.takeLast(KEEP_GROUPS)))
     }
 
@@ -215,7 +235,8 @@ class FileCheckpoints(private val project: File, storeRoot: File) {
         runCatching {
             repo().use { r ->
                 val (current, _) = writeTree(r) ?: return null
-                filterProtectedChanges(diff(r, current, readCommit(r, ObjectId.fromString(point.id)).tree))
+                val target = readCommit(r, ObjectId.fromString(point.id)).tree
+                filterProtectedChanges(diff(r, current, target), r, target)
             }
         }.getOrNull()
     }
@@ -223,8 +244,7 @@ class FileCheckpoints(private val project: File, storeRoot: File) {
     /**
      * Вернуть файлы к [point] транзакционно.
      * - Защищает файлы, пропущенные при индексации (`> MAX_FILE_BYTES` и `.gitignore`) от перезаписи/удаления (DSH-014).
-     * - Проверяет конфликты `файл -> родительский каталог` до записи и откатывает частичные правки при сбое (DSH-015).
-     * - При переданном [expectedPreview] сверяет фактический diff и выбрасывает [PreviewChangedException], если файлы изменились (DSH-182).
+     * - Проверяет конфликты типов и `expectedPreview` ДО создания `UNDO_TEXT` и записи, откатывает частичные правки при сбое (DSH-015, DSH-182).
      */
     fun restore(
         point: Point,
@@ -232,12 +252,13 @@ class FileCheckpoints(private val project: File, storeRoot: File) {
         expectedPreview: Preview? = null,
     ): Result<Pair<Preview, Point>> = storeLock.withLock {
         runCatching {
-            val before = snapshot(session, UNDO_TEXT) ?: error("cannot snapshot current files")
+            if (!project.isDirectory) error("project directory missing")
+            val existingPoints = FileCheckpointsStore.readListStrict<Point>(indexFile, json)
             repo().use { r ->
-                val current = readCommit(r, ObjectId.fromString(before.id)).tree
+                val (currentTree, currentFiles) = writeTree(r) ?: error("cannot snapshot current files")
                 val target = readCommit(r, ObjectId.fromString(point.id)).tree
-                val rawChange = diff(r, current, target)
-                val change = filterProtectedChanges(rawChange)
+                val rawChange = diff(r, currentTree, target)
+                val change = filterProtectedChanges(rawChange, r, target)
                 if (expectedPreview != null && !samePreview(change, expectedPreview)) {
                     throw PreviewChangedException(change)
                 }
@@ -247,6 +268,16 @@ class FileCheckpoints(private val project: File, storeRoot: File) {
                 val removePaths = removeTargets.values.map { it.toPath().normalize() }.toSet()
 
                 FileCheckpointsStore.validateNoTypeConflicts(project, wantTargets, removePaths)
+
+                // Только после всех проверок фиксируем undo-точку и выполняем транзакционную запись (DSH-015).
+                val before = commitTreePoint(
+                    r = r,
+                    existingPoints = existingPoints,
+                    tree = currentTree,
+                    files = currentFiles,
+                    session = session,
+                    text = UNDO_TEXT,
+                )
                 FileCheckpointsStore.applyRestoreTransactionally(
                     project = project,
                     storeDir = dir,
@@ -260,25 +291,106 @@ class FileCheckpoints(private val project: File, storeRoot: File) {
         }
     }
 
+    private fun commitTreePoint(
+        r: FileRepository,
+        existingPoints: List<Point>,
+        tree: ObjectId,
+        files: Int,
+        session: String,
+        text: String,
+        now: Long = System.currentTimeMillis(),
+        requestId: String = "",
+        messageId: String = "",
+        seq: Long = 0L,
+    ): Point {
+        val pointKey = UUID.randomUUID().toString()
+        val commit = r.newObjectInserter().use { ins ->
+            val who = PersonIdent("DSH", "dsh@localhost", java.util.Date(now), java.util.TimeZone.getTimeZone("UTC"))
+            ins.insert(
+                CommitBuilder().apply {
+                    setTreeId(tree)
+                    author = who
+                    committer = who
+                    message = "checkpoint $session #$pointKey"
+                }
+            ).also { ins.flush() }
+        }
+        r.updateRef("refs/dsh/cp/$pointKey").apply { setNewObjectId(commit) }.forceUpdate()
+        val trimmed = text.trim()
+        val point = Point(
+            id = commit.name,
+            session = session,
+            at = now,
+            textHash = trimmed.hashCode(),
+            files = files,
+            key = pointKey,
+            textSha256 = FileCheckpointsStore.sha256(trimmed),
+            requestId = requestId,
+            messageId = messageId,
+            seq = seq,
+        )
+        save(prune(r, existingPoints + point))
+        return point
+    }
+
     /**
-     * Исключить из перезаписи и автоудаления файлы, пропущенные в текущем снимке (`> MAX_FILE_BYTES` или `.gitignore`),
-     * чтобы `restore -> undo` не уничтожил неотслеживаемые крупные файлы без undo-копии (DSH-014).
+     * Исключить из перезаписи и автоудаления файлы, пропущенные в текущем или целевом снимке (`> MAX_FILE_BYTES` или `.gitignore`),
+     * чтобы `restore -> undo` не уничтожил неотслеживаемые файлы без undo-копии (DSH-014).
      */
-    private fun filterProtectedChanges(change: Preview): Preview {
+    private fun filterProtectedChanges(change: Preview, repo: FileRepository, targetTree: ObjectId): Preview {
+        val targetIgnoreRules = loadTargetIgnoreRules(repo, targetTree)
         // Если файл числится в restored (его нет в снимке `before`), но на диске он уже есть — значит `writeTree` его пропустил.
         val safeRestored = change.restored.filter { rel ->
             val f = runCatching { safeFile(rel) }.getOrNull() ?: return@filter false
             val p = f.toPath()
             !(Files.exists(p, LinkOption.NOFOLLOW_LINKS) && Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS))
         }
-        // Не удалять файлы > MAX_FILE_BYTES, даже если они попали в removed.
+        // Не удалять файлы > MAX_FILE_BYTES и файлы, игнорируемые правилами `.gitignore` в целевом дереве (DSH-014).
         val safeRemoved = change.removed.filter { rel ->
+            if (isIgnoredByTargetRules(rel, targetIgnoreRules)) return@filter false
             val f = runCatching { safeFile(rel) }.getOrNull() ?: return@filter false
             val p = f.toPath()
             !Files.exists(p, LinkOption.NOFOLLOW_LINKS) ||
                 (Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS) && f.length() <= MAX_FILE_BYTES)
         }
         return Preview(modified = change.modified, restored = safeRestored, removed = safeRemoved)
+    }
+
+    private fun loadTargetIgnoreRules(repo: FileRepository, targetTree: ObjectId): Map<String, org.eclipse.jgit.ignore.IgnoreNode> {
+        val rules = HashMap<String, org.eclipse.jgit.ignore.IgnoreNode>()
+        runCatching {
+            TreeWalk(repo).use { tw ->
+                tw.addTree(targetTree)
+                tw.isRecursive = true
+                while (tw.next()) {
+                    if (tw.nameString != ".gitignore") continue
+                    val mode = tw.getFileMode(0)
+                    if (mode != FileMode.REGULAR_FILE && mode != FileMode.EXECUTABLE_FILE) continue
+                    val dirKey = tw.pathString.substringBeforeLast('/', "")
+                    val node = org.eclipse.jgit.ignore.IgnoreNode()
+                    repo.open(tw.getObjectId(0)).openStream().use { node.parse(it) }
+                    rules[dirKey] = node
+                }
+            }
+        }
+        return rules
+    }
+
+    private fun isIgnoredByTargetRules(rel: String, rules: Map<String, org.eclipse.jgit.ignore.IgnoreNode>): Boolean {
+        if (rules.isEmpty()) return false
+        val segments = rel.split('/')
+        // Проверяем от самой вложенной родительской папки до корня проекта (приоритет gitignore).
+        for (depth in (segments.size - 1) downTo 0) {
+            val dirKey = if (depth == 0) "" else segments.subList(0, depth).joinToString("/")
+            val node = rules[dirKey] ?: continue
+            val subPath = segments.subList(depth, segments.size).joinToString("/")
+            when (node.isIgnored(subPath, false)) {
+                org.eclipse.jgit.ignore.IgnoreNode.MatchResult.IGNORED -> return true
+                org.eclipse.jgit.ignore.IgnoreNode.MatchResult.NOT_IGNORED -> return false
+                else -> Unit
+            }
+        }
+        return false
     }
 
     private fun samePreview(a: Preview, b: Preview): Boolean =
@@ -326,6 +438,7 @@ class FileCheckpoints(private val project: File, storeRoot: File) {
 
     private fun writeTree(r: FileRepository, cancelCheck: () -> Boolean = { false }): Pair<ObjectId, Int>? {
         val indexMtimeMs = r.indexFile.takeIf { it.isFile }?.lastModified() ?: 0L
+        val indexCtimeNanos = r.indexFile.takeIf { it.isFile }?.let { FileCheckpointsStore.readFileTimes(it.toPath())?.second } ?: -1L
         val oldStats = FileCheckpointsStore.readStatCache(statFile, json)
         val newStats = HashMap<String, FileCheckpointsStore.StatEntry>(oldStats.size)
         val cache = DirCache.lock(r.indexFile, r.fs)
@@ -360,7 +473,7 @@ class FileCheckpoints(private val project: File, storeRoot: File) {
                         val prev = old[path]
                         val modified = wt.entryLastModifiedInstant
                         val currentTimes = FileCheckpointsStore.readFileTimes(filePath)
-                        val reuse = FileCheckpointsStore.canReuseBlob(prev, oldStats[path], len, modified, currentTimes, indexMtimeMs)
+                        val reuse = FileCheckpointsStore.canReuseBlob(prev, oldStats[path], len, modified, currentTimes, indexMtimeMs, indexCtimeNanos)
                         val id = if (reuse) prev!!.objectId
                         else wt.openEntryStream().use { s -> ins.insert(Constants.OBJ_BLOB, len, s) }
                         if (currentTimes != null) {
@@ -384,10 +497,17 @@ class FileCheckpoints(private val project: File, storeRoot: File) {
         }
     }
 
-    /** Оставить последние [KEEP] точек и точки вариантов; GC запускается по монотонному счётчику (DSH-017, DSH-018). */
+    /** Оставить последние [KEEP] точек и точки вариантов; при битом `variants.json` очистка и GC пропускаются (DSH-017, DSH-018, DSH-180). */
     private fun prune(r: FileRepository, all: List<Point>): List<Point> {
-        val pinned = runCatching { FileCheckpointsStore.readListStrict<Group>(groupsFile, json) }
-            .getOrDefault(emptyList())
+        val groups = try {
+            FileCheckpointsStore.readListStrict<Group>(groupsFile, json)
+        } catch (_: FileCheckpointsStore.CorruptIndexException) {
+            return all
+        } catch (_: Exception) {
+            if (groupsFile.exists()) return all
+            emptyList()
+        }
+        val pinned = groups
             .flatMap { g -> listOf(g.origin) + g.variants.mapNotNull { it.result } }
             .toSet()
         val recent = all.takeLast(KEEP).toSet()

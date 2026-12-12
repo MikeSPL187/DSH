@@ -103,6 +103,11 @@ class MainActivity : ComponentActivity() {
         )
         nativePackageReceiver = object : android.content.BroadcastReceiver() {
             override fun onReceive(context: android.content.Context?, intent: android.content.Intent?) {
+                if (intent?.action == android.content.Intent.ACTION_PACKAGE_REMOVED &&
+                    !intent.getBooleanExtra(android.content.Intent.EXTRA_REPLACING, false)
+                ) {
+                    intent.data?.schemeSpecificPart?.let(NativePackageEvents::notifyPackageRemoved)
+                }
                 nativePluginRescanFlow.value += 1
             }
         }

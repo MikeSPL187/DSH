@@ -67,48 +67,86 @@ internal class ModelProviders(
         if (com.dsh.feature.settings.logic.ProviderCatalog.blocked(provider.id)) return false
         val vaultRef = vaultRefOf(provider)
         val previousKey = if (key.isNotBlank()) ApiKeyVault.use(vaultRef) { it } else null
+        val values = if (provider.settingsNs.isNotBlank()) {
+            val path = provider.settingsPath
+            buildList<Pair<List<String>, JsonElement>> {
+                if (key.isNotBlank()) add(path + "apiKeyEnv" to JsonPrimitive(provider.keyRef))
+                // Маршрут не из адаптера обязан объявить протокол, иначе Host отклонит весь провайдер.
+                if (!provider.declared) add(path + "api" to JsonPrimitive(wireProtocolFor(provider.id)))
+                if (baseUrl.isNotBlank()) add(path + "baseURL" to JsonPrimitive(baseUrl))
+                if (models.isNotEmpty()) {
+                    add(path + "models" to JsonArray(models.map { buildJsonObject { put("id", it); put("name", it) } }))
+                }
+            }
+        } else emptyList()
+
+        // Для уже настроенного провайдера сначала проверяем setSettings ДО мутации ключа/allowlist (DSH-172).
+        if (provider.configured && values.isNotEmpty()) {
+            if (!repository.hostSettings.setSettings(hostId, provider.settingsNs, values, null)) {
+                refresh(hostId)
+                repository.hostSettings.refreshModelCatalog(hostId)
+                return false
+            }
+        }
+
         if (key.isNotBlank()) {
-            if (!repository.plugins.setCredential(hostId, provider.keyRef, key)) return false
-            if (!saveLocalKey(vaultRef, key)) {
-                // Roll back the remote replacement too when the previous key is available.
-                if (previousKey != null) {
-                    repository.plugins.setCredential(hostId, provider.keyRef, previousKey)
-                } else if (!provider.configured) {
-                    repository.plugins.unsetCredential(hostId, provider.keyRef)
+            val credOk = repository.plugins.setCredential(hostId, provider.keyRef, key)
+            val localOk = credOk && saveLocalKey(vaultRef, key)
+            if (!credOk || !localOk) {
+                if (credOk) {
+                    if (previousKey != null) {
+                        repository.plugins.setCredential(hostId, provider.keyRef, previousKey)
+                    } else if (!provider.configured) {
+                        repository.plugins.unsetCredential(hostId, provider.keyRef)
+                    }
+                }
+                if (provider.configured && values.isNotEmpty()) {
+                    rollbackProviderSettings(hostId, provider, baseUrl, models)
                 }
                 return false
             }
         }
         var saved = true
-        if (provider.settingsNs.isNotBlank()) {
-            val path = provider.settingsPath
-            val values = buildList<Pair<List<String>, JsonElement>> {
-                if (key.isNotBlank()) add(path + "apiKeyEnv" to JsonPrimitive(provider.keyRef))
-                // Маршрут не из адаптера обязан объявить протокол, иначе Host отклонит весь провайдер.
-                if (!provider.declared) add(path + "api" to JsonPrimitive(wireProtocolFor(provider.id)))
-                if (baseUrl.isNotBlank()) {
-                    add(path + "baseURL" to JsonPrimitive(baseUrl))
-                    // Свой адрес API — разрешён сети агента и после перезапуска, ещё до чтения настроек (G-50).
-                    hostOf(baseUrl)?.let { AgentNetworkPolicy.allowHost(it) }
-                }
-                if (models.isNotEmpty()) {
-                    add(path + "models" to JsonArray(models.map { buildJsonObject { put("id", it); put("name", it) } }))
-                }
-            }
-            if (values.isNotEmpty()) saved = repository.hostSettings.setSettings(hostId, provider.settingsNs, values, null)
+        if (!provider.configured && values.isNotEmpty()) {
+            saved = repository.hostSettings.setSettings(hostId, provider.settingsNs, values, null)
         }
-        // При отказе setSettings откатываем ключ и для нового, и для уже настроенного провайдера (DSH-172).
+        // При отказе setSettings откатываем ключ; saveLocalKey вызываем только после успешного отката в Host (DSH-172).
         if (!saved && key.isNotBlank()) {
             if (previousKey != null) {
-                repository.plugins.setCredential(hostId, provider.keyRef, previousKey)
-                saveLocalKey(vaultRef, previousKey)
+                if (repository.plugins.setCredential(hostId, provider.keyRef, previousKey)) {
+                    saveLocalKey(vaultRef, previousKey)
+                }
             } else if (!provider.configured) {
                 if (repository.plugins.unsetCredential(hostId, provider.keyRef)) ApiKeyVault.delete(vaultRef)
             }
         }
+        if (saved && baseUrl.isNotBlank()) {
+            // Свой адрес API — разрешён сети агента только после подтверждённого сохранения (G-50, DSH-172).
+            hostOf(baseUrl)?.let { AgentNetworkPolicy.allowHost(it) }
+        }
         refresh(hostId)
         repository.hostSettings.refreshModelCatalog(hostId)
         return saved
+    }
+
+    private suspend fun rollbackProviderSettings(
+        hostId: String,
+        provider: ModelProviderUi,
+        attemptedBaseUrl: String,
+        attemptedModels: List<String>,
+    ) {
+        val path = provider.settingsPath
+        val restore = buildList<Pair<List<String>, JsonElement>> {
+            if (attemptedBaseUrl.isNotBlank() && provider.baseUrl.isNotBlank()) {
+                add(path + "baseURL" to JsonPrimitive(provider.baseUrl))
+            }
+            if (attemptedModels.isNotEmpty() && provider.models.isNotEmpty()) {
+                add(path + "models" to JsonArray(provider.models.map { buildJsonObject { put("id", it); put("name", it) } }))
+            }
+        }
+        if (restore.isNotEmpty()) {
+            repository.hostSettings.setSettings(hostId, provider.settingsNs, restore, null)
+        }
     }
 
     /** Удалить провайдера целиком: СНАЧАЛА профиль настроек (unsetSettings), и только затем ключи из Host и Keystore (DSH-173). */

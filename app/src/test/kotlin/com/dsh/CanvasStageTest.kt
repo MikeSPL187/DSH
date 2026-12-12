@@ -131,15 +131,21 @@ class CanvasStageTest {
     }
 
     @Test
-    fun `enforces 1_5 MiB envelope limit on write and read and prunes after write`() {
+    fun `enforces payload and envelope limits on write and read and prunes after write`() {
         val cache = tmp.newFolder("cache-envelope")
         val stageDir = CanvasStage.stageDir(cache).apply { mkdirs() }
 
-        // JSON-конверт > 1.5 MiB на записи отклоняется (экранирование кавычек увеличивает размер в 2 раза).
-        val quotes = "\"".repeat(900 * 1024) // 900 KiB raw (< 1 MiB), но ~1.8 MiB в JSON-конверте (> 1.5 MiB)
-        assertNull(CanvasStage.stage(cache, "html", quotes))
+        // DSH-207: 900 KiB raw (< 1 MiB) с экранированием кавычек (~1.8 MiB JSON) теперь принимается.
+        val quotes = "\"".repeat(900 * 1024)
+        assertNotNull(CanvasStage.stage(cache, "html", quotes))
 
-        // JSON-конверт > 1.5 MiB на чтении отклоняется.
+        // Raw > 1 MiB даёт StageResult.TooLarge, а нерабочий каталог — StageResult.IoError.
+        val tooBig = "a".repeat(CanvasStage.MAX_PAYLOAD_BYTES + 1)
+        assertEquals(CanvasStage.StageResult.TooLarge, CanvasStage.stageResult(cache, "html", tooBig))
+        val blockerFile = File(tmp.root, "not-a-dir").apply { writeText("x") }
+        assertTrue(CanvasStage.stageResult(blockerFile, "html", "<p>ok</p>") is CanvasStage.StageResult.IoError)
+
+        // JSON-конверт > MAX_ENVELOPE_BYTES на чтении отклоняется.
         val oversizedId = "22222222-2222-2222-2222-222222222222"
         File(stageDir, "$oversizedId.json").writeBytes(ByteArray(CanvasStage.MAX_ENVELOPE_BYTES + 1) { ' '.code.toByte() })
         assertNull(CanvasStage.load(cache, oversizedId))

@@ -222,17 +222,17 @@ class RootfsInstaller(
     }
 
     private fun runExclusiveInstall(block: () -> Result<Unit>): Result<Unit> {
-        if (!INSTALL_LOCK.tryLock()) {
+        if (!INSTALL_IN_PROGRESS.compareAndSet(false, true)) {
             return Result.failure(
                 IllegalStateException(HostStrings.get(R.string.rt_busy, "Another rootfs installation is in progress"))
             )
         }
-        INSTALL_IN_PROGRESS.set(true)
         return try {
-            block()
+            INSTALL_LOCK.withLock {
+                block()
+            }
         } finally {
             INSTALL_IN_PROGRESS.set(false)
-            INSTALL_LOCK.unlock()
         }
     }
 
@@ -265,6 +265,32 @@ class RootfsInstaller(
         val journal = journalFile()
         if (!journal.isFile) {
             previousMarkerFile().delete()
+            val previous = previousRootfsDir()
+            if (previous.exists()) {
+                val committedRootfs = (File(layout.rootfsDir, "etc/os-release").isFile ||
+                    File(layout.rootfsDir, "usr/bin/env").isFile) &&
+                    (embeddedMarkerFile().isFile || markerFile().isFile)
+                if (!committedRootfs) {
+                    return Result.failure(
+                        IllegalStateException(
+                            com.dsh.core.model.Tr.t(
+                                "Unrecovered previous rootfs backup is present without a committed rootfs",
+                                "Обнаружена незавершённая резервная копия rootfs без подтверждённого образа",
+                            )
+                        )
+                    )
+                }
+                if (!deleteTreeWithWritableFallback(previous)) {
+                    return Result.failure(
+                        IllegalStateException(
+                            com.dsh.core.model.Tr.t(
+                                "Failed to clean up previous rootfs backup after completed install",
+                                "Не удалось удалить резервную копию прежнего rootfs после завершённой установки",
+                            )
+                        )
+                    )
+                }
+            }
             return Result.success(Unit)
         }
         val pendingVersion = runCatching { journal.readText().trim() }.getOrDefault("")
@@ -301,12 +327,13 @@ class RootfsInstaller(
         if (layout.rootfsDir.exists()) {
             if (layout.rootfsDir.renameTo(broken)) {
                 movedBroken = true
-            } else if (!SafeFiles.deleteTree(layout.rootfsDir)) {
+            } else {
+                // Не удаляем текущий rootfsDir до гарантированного возврата previous (DSH-002).
                 return Result.failure(
                     IllegalStateException(
                         com.dsh.core.model.Tr.t(
-                            "Cannot clear interrupted rootfs before restoring backup",
-                            "Не удалось освободить каталог rootfs перед откатом резервной копии",
+                            "Cannot move interrupted rootfs aside before restoring backup",
+                            "Не удалось переместить прерванный rootfs перед откатом резервной копии",
                         )
                     )
                 )
@@ -511,7 +538,7 @@ class RootfsInstaller(
             // Точка фиксации: метки записаны, журнал, резерв маркера и старый rootfs удаляются.
             journal.delete()
             prevMarker.delete()
-            SafeFiles.deleteTree(previous)
+            deleteTreeWithWritableFallback(previous)
             onProgress(InstallProgress(HostStrings.get(R.string.rt_done, "Runtime installed"), 1.0f))
             return Result.success(Unit)
         } catch (e: Throwable) {
@@ -537,6 +564,29 @@ class RootfsInstaller(
 
     internal fun isSafeSymlinkTarget(entryName: String, linkName: String): Boolean =
         RootfsArchiveSupport.isSafeSymlinkTarget(entryName, linkName)
+
+    /** Удалить дерево каталогов, предварительно сняв read-only права с не-симлинковых директорий при первой неудаче (DSH-002). */
+    private fun deleteTreeWithWritableFallback(target: File): Boolean {
+        if (!target.exists() && !Files.isSymbolicLink(target.toPath())) return true
+        if (SafeFiles.deleteTree(target)) return true
+        runCatching { makeDirsWritableNoFollow(target) }
+        return SafeFiles.deleteTree(target)
+    }
+
+    private fun makeDirsWritableNoFollow(root: File) {
+        val stack = ArrayDeque<File>()
+        stack.addLast(root)
+        while (stack.isNotEmpty()) {
+            val current = stack.removeLast()
+            val path = current.toPath()
+            if (Files.isSymbolicLink(path)) continue
+            if (Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) {
+                current.setWritable(true, false)
+                current.setExecutable(true, false)
+                current.listFiles()?.forEach { stack.addLast(it) }
+            }
+        }
+    }
 
     private fun verifyToolchainIntegrity(): Result<Unit> {
         val requiredDirs = listOf(

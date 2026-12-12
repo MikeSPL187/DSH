@@ -78,10 +78,11 @@ class BackupRestoreTest {
         assertEquals("current-a", File(phone.dshHomeDir, "a.json").readText())
 
         // Сбой на втором файле: первый уже перенесён — откат возвращает прежнее состояние.
-        File(phone.dshHomeDir.parentFile, ".dsh-restore/home/b.json").delete()
+        assertTrue(File(plan.staging, "home/b.json").delete())
         assertTrue(tool.applyRestore(plan).isFailure)
         assertEquals("current-a", File(phone.dshHomeDir, "a.json").readText())
         assertEquals("old-b", File(phone.dshHomeDir, "b.json").readText())
+        assertFalse(plan.staging.exists())
         assertFalse(File(phone.dshHomeDir.parentFile, ".dsh-restore").exists())
 
         val ok = tool.prepareRestore(backup.inputStream()).getOrThrow()

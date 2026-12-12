@@ -200,11 +200,15 @@ class PluginBundleInstaller(
                 if (!removedNew && target.exists()) rollbackOk = false
             }
             if (backup.exists()) {
-                val restored = backup.renameTo(target) || runCatching {
-                    copyTreeLimited(backup, target, budget = null)
-                    SafeFiles.deleteTree(backup)
-                    true
-                }.getOrDefault(false)
+                val restored = if (rollbackOk && !target.exists()) {
+                    backup.renameTo(target) || runCatching {
+                        SafeFiles.copyTree(backup, target, overwrite = true)
+                        SafeFiles.deleteTree(backup)
+                        true
+                    }.getOrDefault(false)
+                } else {
+                    false
+                }
                 if (!restored) {
                     rollbackOk = false
                     val recovery = File(nodeModules, ".dsh-recovery-$stamp")
@@ -258,14 +262,28 @@ class PluginBundleInstaller(
                 require(PluginInstallSpec.isValidPackageName(packageName)) { com.dsh.core.model.Tr.t("Invalid plugin package name: $packageName", "Недопустимое имя пакета плагина: $packageName") }
                 val target = safeChild(nodeModules, packageName)
                 val patchFile = webAppPatchFile()
-                val prevPatch = if (patchFile.isFile) patchFile.readText() else null
-                // Сначала убираем блок из cordis.patch.yml, затем удаляем файлы; при сбое откатываем патч (DSH-110).
-                if (patchFile.isFile) {
-                    WebAppPatchStore.removeBlock(patchFile, WebAppPatchStore.KIND_INSTALLED, packageName)
+                val backup = File(nodeModules, ".dsh-uninstall-${System.nanoTime()}")
+                val movedAside = if (target.exists()) {
+                    if (!target.renameTo(backup)) {
+                        error(com.dsh.core.model.Tr.t("Failed to move plugin directory aside: $packageName", "Не удалось отодвинуть папку плагина: $packageName"))
+                    }
+                    true
+                } else {
+                    false
                 }
-                if (target.exists() && !SafeFiles.deleteTree(target)) {
-                    if (prevPatch != null) runCatching { WebAppPatchStore.atomicWrite(patchFile, prevPatch) }
-                    error(com.dsh.core.model.Tr.t("Failed to delete plugin directory: $packageName", "Не удалось удалить папку плагина: $packageName"))
+                try {
+                    // Убираем блок через потокобезопасный WebAppPatchStore; при сбое возвращаем папку на место (DSH-110).
+                    if (patchFile.isFile) {
+                        WebAppPatchStore.removeBlock(patchFile, WebAppPatchStore.KIND_INSTALLED, packageName)
+                    }
+                } catch (error: Throwable) {
+                    if (movedAside && backup.exists()) {
+                        runCatching { backup.renameTo(target) }
+                    }
+                    throw error
+                }
+                if (movedAside && backup.exists()) {
+                    SafeFiles.deleteTree(backup)
                 }
                 Unit
             }

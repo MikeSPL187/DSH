@@ -188,8 +188,13 @@ class DefaultHostRuntimeManager(
     override suspend fun installRootfs(onProgress: (Float, String) -> Unit): Result<Unit> = withContext(Dispatchers.IO) {
         // Новый rootfs — новая попытка: прошлая ошибка запуска не должна блокировать прогрев.
         lastStartResult = null
-        layout.ensureDirectories()
         val installer = RootfsInstaller(layout)
+        if (installer.isInstallActive()) {
+            return@withContext Result.failure(
+                IllegalStateException(HostStrings.get(R.string.rt_busy, "Another rootfs installation is in progress"))
+            )
+        }
+        layout.cacheDir.mkdirs()
         // Манифест — только встроенный в APK: адреса и SHA-256 образа закреплены нашей сборкой (G-41).
         val manifest = try {
             manifestSource().resolve()
@@ -212,13 +217,18 @@ class DefaultHostRuntimeManager(
             val expectedSha = manifest.assetSha256[abi]
             if (!cacheArchive.isFile || cacheArchive.length() == 0L) {
                 onProgress(0.02f, HostStrings.get(R.string.rt_bundled_extract, "Extracting the bundled rootfs (%1\$s)…", abi))
+                val part = File(layout.cacheDir, "rootfs-$abi.${java.util.UUID.randomUUID()}.part")
                 try {
                     context.assets.open(assetPath).use { input ->
-                        cacheArchive.outputStream().use { output ->
+                        part.outputStream().use { output ->
                             input.copyTo(output, bufferSize = 1 shl 20)
                         }
                     }
+                    if (!part.renameTo(cacheArchive)) {
+                        java.nio.file.Files.move(part.toPath(), cacheArchive.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                    }
                 } catch (e: Exception) {
+                    part.delete()
                     return@withContext Result.failure(
                         IllegalStateException(HostStrings.get(R.string.rt_bundled_failed, "Could not extract the bundled rootfs: %1\$s", e.message))
                     )
@@ -352,7 +362,6 @@ class DefaultHostRuntimeManager(
         // NonCancellable: если область вызывающего отменят (смена страницы, перекомпоновка, «Назад»), runner
         // не должен застрять в STARTING. Запуск либо доходит до конца, либо — до явной ERROR; страхуют сторож и таймаут.
         val result = withContext(Dispatchers.IO + NonCancellable) {
-        layout.ensureDirectories()
         // Прогрев из Application идёт сюда напрямую: откатываем прерванную замену rootfs под единым замком (DSH-003).
         val installer = RootfsInstaller(layout)
         if (installer.isInstallActive()) {
@@ -361,7 +370,9 @@ class DefaultHostRuntimeManager(
             )
         }
         val recoveryOk = installer.withIdleLock(defaultWhileInstalling = false) {
-            installer.recoverInterruptedInstallLocked().isSuccess
+            val ok = installer.recoverInterruptedInstallLocked().isSuccess
+            if (ok) layout.ensureDirectories()
+            ok
         }
         if (!recoveryOk) {
             return@withContext fail(
@@ -658,7 +669,10 @@ class DefaultHostRuntimeManager(
 
     override suspend fun stop(): Result<Unit> = lifecycle.stopping { stopLocked() }
 
-    override suspend fun stop(reason: HostStopReason): Result<Unit> = lifecycle.stopping { stopLocked(reason) }
+    override suspend fun stop(reason: HostStopReason): Result<Unit> =
+        lifecycle.stopping(interruptStarting = reason !in setOf(HostStopReason.TASKS_FINISHED, HostStopReason.UI_CLOSED)) {
+            stopLocked(reason)
+        }
 
     private suspend fun stopLocked(reason: HostStopReason = HostStopReason.USER): Result<Unit> = withContext(Dispatchers.IO) {
         if (reason in setOf(HostStopReason.UI_CLOSED, HostStopReason.TASKS_FINISHED) &&

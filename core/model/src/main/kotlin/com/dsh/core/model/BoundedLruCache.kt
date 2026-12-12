@@ -5,6 +5,7 @@ package com.dsh.core.model
  */
 class BoundedLruCache<K : Any, V : Any>(
     private val maxSize: Int,
+    private val onEvict: ((K, V) -> Unit)? = null,
 ) {
     init {
         require(maxSize > 0) { "maxSize must be positive" }
@@ -12,8 +13,13 @@ class BoundedLruCache<K : Any, V : Any>(
 
     private val lock = Any()
     private val map = object : LinkedHashMap<K, V>(16, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, V>?): Boolean =
-            size > maxSize
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, V>?): Boolean {
+            if (size > maxSize && eldest != null) {
+                onEvict?.invoke(eldest.key, eldest.value)
+                return true
+            }
+            return false
+        }
     }
 
     fun get(key: K): V? = synchronized(lock) { map[key] }
@@ -36,4 +42,6 @@ class BoundedLruCache<K : Any, V : Any>(
     fun clear() = synchronized(lock) { map.clear() }
 
     fun size(): Int = synchronized(lock) { map.size }
+
+    fun entriesSnapshot(): List<Pair<K, V>> = synchronized(lock) { map.entries.map { it.key to it.value } }
 }

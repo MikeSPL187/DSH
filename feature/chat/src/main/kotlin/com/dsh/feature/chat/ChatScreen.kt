@@ -132,6 +132,7 @@ fun ModernChatScreen(
     onAnswerUserQuestion: (callId: String, questionId: String, selected: String) -> Unit = { _, _, _ -> },
     selectedModel: String = "",
     selectedModelId: String = "",
+    selectedProviderId: String = "",
     onNativeModelSelect: suspend (provider: String, model: String, reasoningEffort: String?) -> Result<Unit> =
         { _, _, _ -> Result.failure(IllegalStateException("Model switching is not supported")) },
     availableModels: List<String> = emptyList(),
@@ -363,6 +364,7 @@ fun ModernChatScreen(
         availableModels = availableModels,
         selectedModel = selectedModel,
         selectedModelId = selectedModelId,
+        selectedProviderId = selectedProviderId,
         defaultModelId = defaultModelId,
         reasoningOptions = reasoningOptions,
         selectedReasoningId = selectedReasoningId,

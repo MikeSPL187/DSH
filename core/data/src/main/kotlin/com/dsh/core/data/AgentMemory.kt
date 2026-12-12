@@ -184,41 +184,18 @@ object AgentMemory {
     fun contains(text: String, project: String? = null): Boolean =
         normalize(text).let { t -> _state.value.facts.any { it.project == project && it.text.equals(t, ignoreCase = true) } }
 
-    private fun update(change: (MemoryState) -> MemoryState): Boolean {
-        if (!isMainThread()) {
-            return synchronized(ioLock) {
-                val (before, next, files) = synchronized(lock) {
-                    val b = _state.value
-                    val n = change(b)
-                    Triple(b, n, stateFile to agentsMd)
-                }
-                if (next == before) return@synchronized true
-                val ok = persistChange(before, next, files.first, files.second)
-                if (ok) {
-                    synchronized(lock) { _state.value = next }
-                }
-                ok
-            }
+    private fun update(change: (MemoryState) -> MemoryState): Boolean = synchronized(ioLock) {
+        val (before, next, files) = synchronized(lock) {
+            val b = _state.value
+            val n = change(b)
+            Triple(b, n, stateFile to agentsMd)
         }
-        val pair = synchronized(lock) {
-            val before = _state.value
-            val next = change(before)
-            if (next == before) return true
-            _state.value = next
-            Triple(before, next, stateFile to agentsMd)
+        if (next == before) return@synchronized true
+        val ok = persistChange(before, next, files.first, files.second)
+        if (ok) {
+            synchronized(lock) { _state.value = next }
         }
-        val (before, next, files) = pair
-        ioScope.launch {
-            synchronized(ioLock) {
-                val ok = persistChange(before, next, files.first, files.second)
-                if (!ok) {
-                    synchronized(lock) {
-                        if (_state.value == next) _state.value = before
-                    }
-                }
-            }
-        }
-        return true
+        ok
     }
 
     private fun persistStateFile(file: File, state: MemoryState): Boolean = runCatching {
