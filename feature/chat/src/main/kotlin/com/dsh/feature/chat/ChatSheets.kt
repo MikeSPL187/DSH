@@ -221,12 +221,17 @@ fun ColumnScope.PresetSheetBody(
 ) {
     DshSheetTitle(stringResource(R.string.ck_preset_title))
     Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        val brokenIds = customPresets.filter { it.broken != null }.map { it.id }.toSet()
         val builtins = listOf(
             Triple("standard", R.string.preset_standard_title, R.string.preset_standard_desc),
             Triple("cordis", R.string.preset_creative_title, R.string.preset_creative_desc),
+            Triple("ptc", R.string.preset_ptc_title, R.string.preset_ptc_desc),
+            Triple("minimal", R.string.preset_minimal_title, R.string.preset_minimal_desc),
         )
-        builtins.forEach { (id, t, d) -> ModelRadio(stringResource(t), stringResource(d), id == currentId) { onSelect(id) } }
-        val builtinIds = setOf("standard", "cordis", "minimal", "ptc")
+        builtins.filter { (id, _, _) -> id !in brokenIds }.forEach { (id, t, d) ->
+            ModelRadio(stringResource(t), stringResource(d), id == currentId) { onSelect(id) }
+        }
+        val builtinIds = setOf("standard", "cordis", "ptc", "minimal")
         customPresets.filter { it.id !in builtinIds && it.broken == null }.forEach { preset ->
             ModelRadio(
                 title = preset.name.ifBlank { preset.id },

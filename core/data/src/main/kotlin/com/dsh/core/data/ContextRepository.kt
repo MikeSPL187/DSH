@@ -164,3 +164,148 @@ fun localFileCandidates(root: java.io.File, query: String, limit: Int = 50): Lis
             )
         }
 }
+
+/**
+ * Базовые кандидаты богатых `@`-источников контекста (все 7: `@diff`, `@commit`, `@terminal`,
+ * `@problems`, `@web`, `@docs`, `@clipboard`), отфильтрованные по [query].
+ * Важно: `@clipboard` здесь НИКОГДА не обращается к `ClipboardManager` (чтение буфера только по явному выбору/отправке).
+ */
+fun richContextBaseCandidates(
+    query: String,
+    diffDetail: String = "",
+    commitDetail: String = "",
+    terminalDetail: String = "",
+    problemsDetail: String = "",
+    docsDetail: String = "",
+): List<ReferenceCandidate> {
+    val q = query.trim().removePrefix("@")
+    val qLower = q.lowercase()
+    val out = mutableListOf<ReferenceCandidate>()
+
+    fun matches(token: String): Boolean = qLower.isEmpty() || token.startsWith(qLower)
+
+    if (matches("diff")) {
+        out += ReferenceCandidate(
+            kind = ReferenceCandidate.Kind.DIFF,
+            title = "@diff",
+            mention = "@diff",
+            detail = diffDetail,
+        )
+    }
+    if (matches("commit")) {
+        out += ReferenceCandidate(
+            kind = ReferenceCandidate.Kind.COMMIT,
+            title = "@commit",
+            mention = "@commit",
+            detail = commitDetail,
+        )
+    }
+    if (matches("terminal")) {
+        out += ReferenceCandidate(
+            kind = ReferenceCandidate.Kind.TERMINAL,
+            title = "@terminal",
+            mention = "@terminal",
+            detail = terminalDetail,
+        )
+    }
+    if (matches("problems")) {
+        out += ReferenceCandidate(
+            kind = ReferenceCandidate.Kind.PROBLEMS,
+            title = "@problems",
+            mention = "@problems",
+            detail = problemsDetail,
+        )
+    }
+    if (qLower.startsWith("web:")) {
+        val target = q.substringAfter("web:").trim()
+        if (target.isNotEmpty() && !target.any { it.isWhitespace() }) {
+            out += ReferenceCandidate(
+                kind = ReferenceCandidate.Kind.WEB,
+                title = "@web:$target",
+                mention = "@web:$target",
+                detail = target,
+                payload = target,
+            )
+        } else {
+            out += ReferenceCandidate(
+                kind = ReferenceCandidate.Kind.WEB,
+                title = "@web:<url>",
+                mention = "@web:",
+                payload = "drill",
+            )
+        }
+    } else if (matches("web")) {
+        out += ReferenceCandidate(
+            kind = ReferenceCandidate.Kind.WEB,
+            title = "@web:",
+            mention = "@web:",
+            payload = "drill",
+        )
+    }
+    if (matches("docs") || qLower.startsWith("docs:")) {
+        out += ReferenceCandidate(
+            kind = ReferenceCandidate.Kind.DOCS,
+            title = "@docs",
+            mention = "@docs",
+            detail = docsDetail,
+        )
+    }
+    if (matches("clipboard")) {
+        out += ReferenceCandidate(
+            kind = ReferenceCandidate.Kind.CLIPBOARD,
+            title = "@clipboard",
+            mention = "@clipboard",
+        )
+    }
+    return out
+}
+
+/**
+ * Кандидаты документации рабочей папки (`@docs:<path>`) для Markdown-файлов (`README*`, `AGENTS.md`, `CLAUDE.md`, `docs/**/*.md`)
+ * с проверкой симлинков и границ [root] через [com.dsh.core.model.WorkspacePathGuard] (до глубины 3).
+ */
+fun localDocCandidates(root: java.io.File, query: String, limit: Int = 12): List<ReferenceCandidate> {
+    val q = query.trim().removePrefix("@")
+    val filterPrefix = when {
+        q.startsWith("docs:", ignoreCase = true) -> q.substringAfter(':').trim()
+        q.isEmpty() || "docs".startsWith(q.lowercase()) -> ""
+        else -> return emptyList()
+    }
+    val base = runCatching { root.canonicalFile }.getOrNull() ?: return emptyList()
+    if (!base.isDirectory) return emptyList()
+    val found = mutableListOf<String>()
+
+    fun walk(dir: java.io.File, relPrefix: String, depth: Int) {
+        if (depth > 3 || found.size >= limit * 3) return
+        val children = dir.listFiles().orEmpty().sortedBy { it.name.lowercase() }
+        for (child in children) {
+            if (found.size >= limit * 3) break
+            val name = child.name
+            if (name.startsWith(".") || name == "node_modules" || name == "build") continue
+            if (com.dsh.core.model.WorkspacePathGuard.isSymlink(child)) continue
+            if (!com.dsh.core.model.WorkspacePathGuard.contains(base, child, allowRoot = false)) continue
+            val rel = if (relPrefix.isEmpty()) name else "$relPrefix/$name"
+            if (child.isDirectory) {
+                if (depth == 0 && (name.equals("docs", ignoreCase = true) || name.equals("doc", ignoreCase = true)) || depth > 0) {
+                    walk(child, rel, depth + 1)
+                }
+            } else if (child.isFile && (name.endsWith(".md", ignoreCase = true) || name.startsWith("README", ignoreCase = true))) {
+                if (filterPrefix.isEmpty() || rel.contains(filterPrefix, ignoreCase = true)) {
+                    found += rel
+                }
+            }
+        }
+    }
+
+    walk(base, "", 0)
+    return found.take(limit).map { rel ->
+        val safeRel = rel.replace("\\", "/")
+        ReferenceCandidate(
+            kind = ReferenceCandidate.Kind.DOCS,
+            title = "@docs:$safeRel",
+            mention = if (safeRel.any { it.isWhitespace() }) "@\"docs:$safeRel\"" else "@docs:$safeRel",
+            detail = safeRel,
+            payload = safeRel,
+        )
+    }
+}

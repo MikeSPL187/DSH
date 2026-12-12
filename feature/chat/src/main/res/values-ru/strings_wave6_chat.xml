@@ -85,4 +85,46 @@
     <string name="w6_edit_branch_hint">Создаст новую ветку и сгенерирует новый ответ</string>
     <string name="w6_edit_branch_submit">Отправить веткой</string>
     <string name="w6_arena_empty_prompt">Введите вопрос или отправьте сообщение, чтобы сравнить модели</string>
+
+    <string name="preset_ptc_desc">Программный вызов инструментов (PTC): связки инструментов для многошаговых задач и кода.</string>
+    <string name="preset_minimal_desc">Облегчённый режим с минимальным набором инструментов и экономией контекста.</string>
+
+    <string name="mention_sources_group">Контекст</string>
+    <string name="mention_src_diff">Незакоммиченные изменения git</string>
+    <string name="mention_src_commit">Недавний коммит git</string>
+    <string name="mention_src_terminal">Недавний вывод терминала</string>
+    <string name="mention_src_problems">Диагностики LSP в проекте</string>
+    <string name="mention_src_web">Загрузить URL или поисковый запрос</string>
+    <string name="mention_src_docs">Документация проекта</string>
+    <string name="mention_src_clipboard">Текст из буфера обмена</string>
+    <string name="mention_src_symbol">Символ в коде</string>
+
+    <string name="w6_live_voice">Живой голос</string>
+    <string name="w6_live_voice_listening">Слушаю…</string>
+    <string name="w6_live_voice_speaking">Говорю…</string>
+    <string name="w6_live_voice_transcribing">Распознаю…</string>
+    <string name="w6_live_voice_end">Завершить</string>
+
+    <string name="w6_open_diff_review">Ревью диффа</string>
+    <string name="w6_lsp_send_errors">Отправить ошибки (%1$d) агенту</string>
+
+    <string name="qp_customize">Быстрые промпты</string>
+    <string name="qp_enable_bar">Показывать панель быстрых промптов</string>
+    <string name="qp_add">Добавить чип</string>
+    <string name="qp_reset">Сбросить по умолчанию</string>
+    <string name="qp_label_hint">Название чипа</string>
+    <string name="qp_prompt_hint">Текст промпта для вставки</string>
+    <string name="qp_save">Сохранить</string>
+    <string name="qp_delete">Удалить чип</string>
+
+    <string name="qp_def_explain_label">Объясни</string>
+    <string name="qp_def_explain_prompt">Объясни пошагово, как это работает:</string>
+    <string name="qp_def_fix_label">Исправь баг</string>
+    <string name="qp_def_fix_prompt">Найди причину и исправь эту проблему:</string>
+    <string name="qp_def_diff_label">Ревью @diff</string>
+    <string name="qp_def_diff_prompt">Проверь @diff на баги, граничные случаи и регрессии.</string>
+    <string name="qp_def_tests_label">Тесты</string>
+    <string name="qp_def_tests_prompt">Напиши модульные тесты с покрытием граничных случаев для:</string>
+    <string name="qp_def_summary_label">Кратко</string>
+    <string name="qp_def_summary_prompt">Кратко выдели ключевые моменты:</string>
 </resources>

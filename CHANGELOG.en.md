@@ -2,7 +2,27 @@
 
 This file records changes to the DSH Mobile Android app. The bridge plugin and rootfs image have their own release lines; see [RELEASING.md](RELEASING.md) for the release order.
 
-## 1.1.4 — unreleased
+## Unreleased (Wave 6 + Waves 5.5 — 5.7)
+
+### Wave 6 — Everyday Super-Chat, Adaptive Split-Screen IDE & Expanded Agentic Capabilities
+- **0 ms Direct Chat SSE & Incognito**: instant chat without booting Linux (`DeepSeek`, `Anthropic`, `OpenAI`, `Gemini`, `OpenRouter`, local & opt-in LAN `Ollama` / `LM Studio :1234`, `Custom API`), offline catalog API key saving with warning banner, `< 1 / N >` conversation branching (edit & regenerate branches), parallel dual-model `Arena` compare (`HorizontalPager`), `Reply-to-Selection` quotes, RAM-only Incognito (byte-buffer zero-wipe on exit + `FLAG_SECURE`), and 1-tap escalation into the Linux Agent.
+- **Cited Web Search `[1]`, Deep Research, Multimodality & Local Data Analytics**: Perplexity-style source carousel & footnotes, multi-step `DeepResearchOrchestrator`, image generation & editing (`OpenAI gpt-image-1`, `Gemini Imagen`, `OpenRouter`), finger photo markup (`ImageMarkupSheet`), and private local CSV/XLSX/PDF inspection (`OOXmlQuickReader`, `PdfQuickInspector`, `LocalDataInterpreter`).
+- **Room v6 & Navigation**: offline `FTS4` search (`unicode61` + trigrams & cached background backfill), message bookmarks, chat folders, scroll-to-message with search query highlighting, conversation outline sheet, and adaptive Chameleon UX.
+- **Adaptive Split-Screen IDE (`>= 600 dp`) & Hardware Keyboard Shortcuts**: draggable two-pane IDE (`0.30..0.70` persisted in `DshUserPrefs`) pairing Chat with Files, Multi-File Diff Review, Terminal, and Live Canvas/Browser, plus `Ctrl+K` quick-switch palette and `Ctrl+Enter`, `Ctrl+K`, ``Ctrl+` ``, `Ctrl+F` shortcuts gated behind `BiometricLock`.
+- **Mobile `DevTools Mini` & Enhanced `Live Canvas`**: bounded 100-entry console/network error ring buffer, origin-pinned `WebMessageChannel` capture for `window.onerror`, `unhandledrejection`, and `fetch`/`XHR >= 400` (zero `addJavascriptInterface`), touch DOM element picker sending CSS selector, bounded `outerHTML`, dimensions, and errors to chat in one tap; Mermaid SVG zoom/pinch/pan (`+`/`-`/`100%`), offline `classDiagram` & `stateDiagram` renderers, and extended MathML/Unicode TeX (`\begin{pmatrix}`, `\sum`, `\int`, `\lim`).
+- **Rich Context, Duplex Voice, Runtime Hooks/LSP/MCP OAuth & SSH**: all 7 `@`-context providers (`@diff`, `@commit`, `@terminal`, `@problems`, `@web`, `@docs`, `@clipboard`), configurable quick prompt chips bar, full-duplex Live Voice (`DuplexVoiceController` + PCM16 even-byte alignment), dynamic `standard`/`cordis`/`ptc`/`minimal` + custom presets, `model` picker for custom subagents, direct `MultiFileDiffReviewScreen` action from changed-file cards, Lifecycle Hooks runtime mounting (`KIND_HOOKS` + `trustedSha256`), `@deepseek-ai/dsh-tool-lsp` + LSP error pill/auto-feed + safe `proot` server installer, end-to-end MCP `OAuth 2.1` PKCE (`app.dsh.mobile://oauth/mcp`), `QuickLlm` across all providers using the user's active model, `Ed25519` SSH keys encrypted in `ApiKeyVault` (`SshKeyManager`), and `ssh -N -L` local port forwarding (`SshPortForwarder`) with 1-tap open in Browser.
+- **Android Native Superpowers**: system-wide `ACTION_PROCESS_TEXT` popup ("Ask DSH"), Home Screen Widget, Quick Settings Tile, and rich Live Progress Notifications (chronometer, `todos` progress, active tool name, and lock-safe Approve/Stop actions).
+
+### Waves 5.5 — 5.7 — Security Hardening, Multi-Host Isolation, OOM Bounds & Decomposition
+- Isolated Browser & `Live Canvas` in `:browser` process with dedicated WebView storage, strict CSP/CORP, and Bound Service IPC for native APK plugins (removing `PathClassLoader`).
+- Hardened `android-consent-policy.mjs`, `ApprovalRisk`, `GitConfigGuard`, `WorkspacePathGuard`, `SafeFiles`/`SafeZip`, `AgentNetworkProxy`, `ApiKeyVault`/`SecretCipher` (AES-GCM AAD), `BiometricGate`, `third_party/bridge-plugin`, and `DSH-agent`.
+- Full `Local ⇄ Remote Host` isolation in `RemoteStreamMux`/`HostConnection`/`SessionsClient`, atomic JSON stores, streaming OOM caps across all network/file clients, zero Main-Thread I/O (`StrictMode` in debug), decomposition of all God-files `< 700` lines, R8 rule cleanup, `Predictive Back`, root MIT `LICENSE`, and release CI (`:app:lintRelease`, monotonic `versionCode`, SHA-256, CycloneDX SBOM).
+
+## 2.0.0 — Waves 0 — 5
+- Branch consolidation and extraction of agent fork to `MikeSPL187/DSH-agent`.
+- Unified `/api/remote.mux` protocol, 120 Hz streaming UI, Multi-Host TLS SHA-256 pinning & SSH workspaces, `ripgrep`/`ctags`/LSP code intelligence, `Live Canvas`, Subagents/Hooks/Skills/MCP, Multi-File Diff & Git Worktrees, `/btw` side-threads, and VAD duplex voice engine.
+
+## 1.1.4 — historical QA rounds
 
 - QA round 4: protect Replace key from IME overlap and stale validation, inherit the automation model, keep Host tasks through UI recreation, distinguish Host authorization from offline errors, preserve Debian accounts and cancel Android subprocess descendants by identity. New rootfs candidates include curl.
 - Restore dpkg status backups with PRoot hardlink emulation, while the Host Node preload publishes via COPYFILE_EXCL before emulation can relocate temporary sources. Cover sync/callback/promise file writes, ESM aliases and refusing existing targets.

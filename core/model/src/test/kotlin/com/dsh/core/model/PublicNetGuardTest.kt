@@ -117,4 +117,29 @@ class PublicNetGuardTest {
         )
         assertFalse(PublicNetGuard.isPrivateOrRestrictedAddress(publicV6))
     }
+
+    @Test
+    fun `validateLanOrRemoteHttpUrl allows opt-in RFC1918 LAN while keeping cloud metadata and link-local blocked`() {
+        assertNull(PublicNetGuard.validateLanOrRemoteHttpUrl("http://192.168.1.42:11434/v1", allowLoopback = true, allowLan = false))
+        assertNull(PublicNetGuard.validateLanOrRemoteHttpUrl("http://10.0.0.8:1234/v1", allowLoopback = true, allowLan = false))
+        assertNull(PublicNetGuard.validateLanOrRemoteHttpUrl("http://172.16.5.9:11434/v1", allowLoopback = true, allowLan = false))
+
+        assertNotNull(PublicNetGuard.validateLanOrRemoteHttpUrl("http://192.168.1.42:11434/v1", allowLoopback = true, allowLan = true))
+        assertNotNull(PublicNetGuard.validateLanOrRemoteHttpUrl("http://10.0.0.8:1234/v1", allowLoopback = true, allowLan = true))
+        assertNotNull(PublicNetGuard.validateLanOrRemoteHttpUrl("http://172.31.255.250:1234/v1", allowLoopback = true, allowLan = true))
+
+        // Cloud metadata, link-local, CGNAT, 172.32.*, obscured octal/hex, and WAN cleartext MUST stay blocked even when allowLan=true
+        assertNull(PublicNetGuard.validateLanOrRemoteHttpUrl("http://169.254.169.254/latest/meta-data", allowLoopback = true, allowLan = true))
+        assertNull(PublicNetGuard.validateLanOrRemoteHttpUrl("http://[fe80::1]:11434/v1", allowLoopback = true, allowLan = true))
+        assertNull(PublicNetGuard.validateLanOrRemoteHttpUrl("http://100.64.0.1:11434/v1", allowLoopback = true, allowLan = true))
+        assertNull(PublicNetGuard.validateLanOrRemoteHttpUrl("http://172.32.0.1:11434/v1", allowLoopback = true, allowLan = true))
+        assertNull(PublicNetGuard.validateLanOrRemoteHttpUrl("http://0xc0a80101:11434/v1", allowLoopback = true, allowLan = true))
+        assertNull(PublicNetGuard.validateLanOrRemoteHttpUrl("http://api.openai.com/v1", allowLoopback = true, allowLan = true))
+
+        // QuickPromptChip round-trip codec
+        val chips = listOf(QuickPromptChip("c1", "Review @diff", "Review @diff thoroughly", enabled = true))
+        val encoded = Wave6CardCodec.encodeQuickPrompts(chips)
+        assertNotNull(encoded)
+        assertTrue(Wave6CardCodec.decodeQuickPrompts(encoded) == chips)
+    }
 }

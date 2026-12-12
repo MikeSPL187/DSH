@@ -60,6 +60,7 @@ fun ChangedFilesCard(
     summary: ChangesSummaryInfo,
     onOpenDiff: (index: Int) -> Unit,
     modifier: Modifier = Modifier,
+    onOpenDiffReview: (() -> Unit)? = null,
 ) {
     if (summary.files.isEmpty()) return
     val c = Dsh.colors
@@ -69,11 +70,32 @@ fun ChangedFilesCard(
     val shape = RoundedCornerShape(18.dp)
     Column(modifier.padding(top = 4.dp, bottom = 16.dp).fillMaxWidth().clip(shape).background(c.s1).border(1.dp, c.line, shape)) {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = if (onOpenDiffReview != null) 8.dp else 12.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(stringResource(R.string.ck_changes), style = ckBody(14.5.sp, 18.sp, FontWeight.Medium), color = c.t1, modifier = Modifier.weight(1f))
             Stat(summary.added, summary.deleted)
+            if (onOpenDiffReview != null) {
+                Row(
+                    Modifier
+                        .heightIn(min = 40.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(c.accentSoft)
+                        .clickable(role = Role.Button, onClick = onOpenDiffReview)
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(DshGlyphs.Eye, contentDescription = null, tint = c.accent, modifier = Modifier.size(15.dp))
+                    Text(
+                        text = stringResource(R.string.w6_open_diff_review),
+                        style = ckBody(12.5.sp, 16.sp, FontWeight.Medium),
+                        color = c.accent,
+                        maxLines = 1,
+                    )
+                }
+            }
         }
         rows.forEachIndexed { i, file ->
             val index = summary.files.indexOf(file).takeIf { it >= 0 } ?: i

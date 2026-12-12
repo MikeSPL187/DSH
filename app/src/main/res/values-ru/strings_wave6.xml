@@ -49,4 +49,25 @@
     <string name="direct_search_no_key">Укажите ключ веб-поиска (DeepSeek, Perplexity, Exa, Tavily) или адрес SearXNG в Настройках</string>
     <string name="direct_image_no_key">Добавьте API-ключ OpenAI или Gemini для генерации изображений</string>
     <string name="direct_interpreter_needs_linux">Установите или запустите Linux (Python) для глубокого разбора PDF</string>
+
+    <string name="ide_tab_files">Файлы</string>
+    <string name="ide_tab_diff">Дифф</string>
+    <string name="ide_tab_terminal">Терминал</string>
+    <string name="ide_tab_canvas">Canvas</string>
+    <string name="ide_open_browser_window">Открыть в отдельном окне</string>
+    <string name="ide_canvas_empty_title">Live Canvas и предпросмотр</string>
+    <string name="ide_canvas_empty_sub">Открывайте артефакты HTML/SVG/Mermaid/TeX из чата или localhost dev-сервер</string>
+    <string name="ide_palette_title">Быстрый переход (Ctrl+K)</string>
+    <string name="ide_palette_hint">Поиск сессий, файлов, терминала, настроек…</string>
+    <string name="ide_divider_desc">Изменить ширину панелей</string>
+
+    <string name="dt_title">DevTools Mini</string>
+    <string name="dt_inspect">Выбрать элемент пальцем</string>
+    <string name="dt_inspect_hint">Нажмите на любой элемент страницы для инспекции</string>
+    <string name="dt_send_to_chat">Отправить в чат</string>
+    <string name="dt_clear">Очистить</string>
+    <string name="dt_empty">Ошибок консоли и сети не зафиксировано</string>
+    <string name="dt_selected_element">Выбранный элемент · %1$d×%2$d</string>
+
+    <string name="lsp_errors_prompt_intro">Исправь эти ошибки LSP (%1$d) в проекте:</string>
 </resources>

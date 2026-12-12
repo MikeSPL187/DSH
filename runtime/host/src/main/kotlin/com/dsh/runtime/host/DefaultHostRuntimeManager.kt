@@ -101,7 +101,7 @@ class DefaultHostRuntimeManager(
 
     override suspend fun availableRootfsVersion(): String? = withContext(Dispatchers.IO) {
         // Доступный образ — тот, что закреплён в этом APK (G-41).
-        runCatching { manifestSource().resolve()?.runtimeVersion }.getOrNull()
+        runSuspendCatching { manifestSource().resolve()?.runtimeVersion }.getOrNull()
     }
 
     override suspend fun isRootfsUpdateAvailable(): Boolean = withContext(Dispatchers.IO) {
@@ -111,7 +111,7 @@ class DefaultHostRuntimeManager(
     }
 
     override suspend fun rootfsUpdateKind(): RootfsUpdateKind = withContext(Dispatchers.IO) {
-        val available = runCatching { manifestSource().resolve() }.getOrNull()
+        val available = runSuspendCatching { manifestSource().resolve() }.getOrNull()
         decideRootfsUpdateKind(
             installed = installedRootfsVersion(),
             available = available?.runtimeVersion,
@@ -135,7 +135,7 @@ class DefaultHostRuntimeManager(
      * а для обновления важно «какая версия работает». Host не запущен, мост недоступен или плагин не загружен — null,
      * тогда вызывающий берёт версию с диска.
      */
-    private suspend fun runningBridgeVersion(): String? = runCatching {
+    private suspend fun runningBridgeVersion(): String? = runSuspendCatching {
         HostRuntimeHolder.runningBridgeVersionProvider?.invoke()
     }.getOrNull()?.takeIf { it.isNotBlank() }
 
@@ -144,9 +144,9 @@ class DefaultHostRuntimeManager(
         // Цель плагина — версия, закреплённая в APK, без запросов к чужому репозиторию (G-42).
         val manifest = runCatching { BridgePluginManifest.load(context) }.getOrNull()
         val latest = manifest?.version?.takeIf { it.isNotBlank() }
-        val installedRootfs = runCatching { installedRootfsVersion() }.getOrNull()
-        val availableManifest = runCatching { manifestSource().resolve() }.getOrNull()
-        val installedPlugin = runCatching {
+        val installedRootfs = runSuspendCatching { installedRootfsVersion() }.getOrNull()
+        val availableManifest = runSuspendCatching { manifestSource().resolve() }.getOrNull()
+        val installedPlugin = runSuspendCatching {
             runningBridgeVersion() ?: BridgePluginInstaller(context, layout).installedVersion()
         }.getOrNull()
         assessUpdate(
@@ -398,6 +398,9 @@ class DefaultHostRuntimeManager(
         } else {
             LspServers(layout).clearFromProfile()
         }
+        val hooksRuntime = HooksRuntime(layout)
+        val activeProj = HostRuntimeHolder.activeProjectDirProvider?.let { runCatching { it() }.getOrNull() } ?: File(workspacePath)
+        val hooksConfiguration = hooksRuntime.applyOrClear(activeProj)
         applyInstalledPluginRows()
         // Bridge-плагин — из rootfs или установкой с GitHub; кода в APK больше нет.
         runCatching {
@@ -569,7 +572,7 @@ class DefaultHostRuntimeManager(
             return@withContext Result.failure(launchResult.exceptionOrNull()!!)
         }
         backgroundScope.launch {
-            runCatching { ensureWorkspaceGitBaseline(workspacePath) }
+            runSuspendCatching { ensureWorkspaceGitBaseline(workspacePath) }
         }
 
         // Пока ждём порт, следим за процессом: сбой запуска DSH (плагин не импортируется) обычно
@@ -620,6 +623,7 @@ class DefaultHostRuntimeManager(
         // может сорвать сетевая политика, поэтому сразу переходим в RUNNING.
         McpServers(layout).markApplied(mcpConfiguration)
         LspServers(layout).markApplied(lspConfiguration)
+        hooksRuntime.markApplied(hooksConfiguration)
         runner.markReady()
         Result.success(runner.statusFlow.value)
         }

@@ -74,6 +74,13 @@ internal fun MainAppHostPreGateEffects(
     claudeCodeModsEnabled: Boolean,
     agentTeamEnabled: Boolean,
 ) {
+    LaunchedEffect(activeWorkspace, runtimeUi.activeWorkspaceName) {
+        val currentProj = File(activeWorkspace, runtimeUi.activeWorkspaceName)
+        com.dsh.runtime.host.HostRuntimeHolder.activeProjectDirProvider = {
+            currentProj.takeIf { it.isDirectory } ?: activeWorkspace
+        }
+    }
+
     LaunchedEffect(workspaceChoiceKey) {
         if (workspaceChoiceKey > 0) {
             ui.filesDir = activeWorkspace
@@ -332,6 +339,12 @@ internal fun MainAppHostPostGateEffects(
     LaunchedEffect(ui.browser) {
         val target = ui.browser ?: return@LaunchedEffect
         ui.browser = null
+        if (ui.ideSplitActive && ui.effectiveCodingMode) {
+            ui.ideBrowserTarget = target
+            ui.ideRightTab = IdeRightTab.BROWSER
+            ui.activePage = ActivePage.CHAT
+            return@LaunchedEffect
+        }
         val blockedPorts = setOf(
             application.localHostPort,
             status.port ?: 0,

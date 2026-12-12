@@ -131,4 +131,18 @@ class GfmAlertsAndTexTest {
         val withSpecial = ChatAttachment("a(1).txt", "docs/a(1)\"b.txt", 512)
         assertEquals("@\"docs/a(1)\\\"b.txt\"", withSpecial.asMessageReference())
     }
+
+    @Test
+    fun `TexUnicodeFallback renders matrices cases and limit sum integral constructs`() {
+        val pmatrix = TexUnicodeFallback.render("\\begin{pmatrix} a & b \\\\ c & d \\end{pmatrix}")
+        assertEquals("(a, b; c, d)", pmatrix)
+
+        val bmatrix = TexUnicodeFallback.render("\\begin{bmatrix} 1 & 0 \\\\ 0 & 1 \\end{bmatrix}")
+        assertEquals("[1, 0; 0, 1]", bmatrix)
+
+        val limExpr = TexUnicodeFallback.render("\\lim_{x \\to 0} \\frac{\\sin(x)}{x} = 1")
+        assertTrue(limExpr.contains("lim"))
+        assertTrue(limExpr.contains("sin"))
+        assertTrue(limExpr.contains("= 1"))
+    }
 }

@@ -469,6 +469,10 @@ internal fun ColumnScope.HostDetailSheet(
         }
     }
 
+    if (row.transport == RemoteHostTransport.SSH) {
+        RemoteHostSshSection(row = row, a = a, toast = toast)
+    }
+
     if (row.transport != RemoteHostTransport.SSH && editingToken) {
         val tokenValid = isValidRemoteToken(newToken)
         Column(Modifier.padding(bottom = 12.dp).imePadding(), verticalArrangement = Arrangement.spacedBy(10.dp)) {

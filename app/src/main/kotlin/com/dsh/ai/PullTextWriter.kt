@@ -12,10 +12,23 @@ import kotlinx.coroutines.withContext
 object PullTextWriter {
     private const val MAX_CHARS = 8_000
 
-    suspend fun write(context: Context, commits: List<String>): Result<String> = withContext(Dispatchers.IO) {
+    suspend fun write(
+        context: Context,
+        commits: List<String>,
+        preferredProviderId: String? = null,
+        preferredModelId: String? = null,
+    ): Result<String> = withContext(Dispatchers.IO) {
         if (commits.isEmpty()) return@withContext Result.failure(IllegalStateException(context.getString(R.string.commit_empty)))
         val text = commits.joinToString("\n\n---\n\n").take(MAX_CHARS)
-        when (val r = DeepSeekQuick.ask(context.getString(R.string.pr_prompt), text, maxTokens = 400)) {
+        when (
+            val r = DeepSeekQuick.ask(
+                system = context.getString(R.string.pr_prompt),
+                user = text,
+                maxTokens = 400,
+                preferredProviderId = preferredProviderId,
+                preferredModelId = preferredModelId,
+            )
+        ) {
             is DeepSeekQuick.Outcome.Ok -> CommitMessageWriter.clean(r.text)?.let { Result.success(it) }
                 ?: Result.failure(IllegalStateException(context.getString(R.string.commit_empty)))
             DeepSeekQuick.Outcome.NoKey -> Result.failure(IllegalStateException(context.getString(R.string.tm_explain_nokey)))

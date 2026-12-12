@@ -31,4 +31,74 @@
     <string name="w6_st_pv_key_unset">Не задан</string>
     <string name="w6_st_pv_search_lead">Хранится в Android Keystore только на устройстве и используется в 0ms веб-поиске и Deep Research.</string>
     <string name="w6_st_pv_ollama_hint">Для локальной Ollama ключ не обязателен</string>
+    <string name="w6_st_pv_lmstudio">LM Studio (127.0.0.1:1234)</string>
+    <string name="w6_st_pv_lmstudio_sub">Локальный или LAN-сервер моделей (OpenAI-совместимый)</string>
+    <string name="w6_st_pv_allow_lan">Разрешить модели в локальной сети (LAN)</string>
+    <string name="w6_st_pv_allow_lan_sub">Разрешает http:// к 192.168.x.x, 10.x.x.x и 172.16–31.x.x для Ollama и LM Studio</string>
+    <string name="w6_st_pv_offline_warn">Нет сети: сейчас ключ не удалось проверить у %1$s, но его можно сохранить в Keystore без онлайн-проверки.</string>
+
+    <string name="w6_st_hooks_project_title">Хуки проекта (.dsh/hooks.json)</string>
+    <string name="w6_st_hooks_project_trusted">Доверен (%1$d command-хуков)</string>
+    <string name="w6_st_hooks_project_untrusted">Требуется подтверждение (%1$d command-хуков)</string>
+    <string name="w6_st_hooks_trust_btn">Доверять SHA-256</string>
+    <string name="w6_st_hooks_revoke_btn">Отозвать доверие</string>
+    <string name="w6_st_hooks_trusted_toast">Хуки проекта подтверждены</string>
+    <string name="w6_st_hooks_revoked_toast">Доверие к хукам проекта отозвано</string>
+
+    <string name="w6_st_lsp_agent_group">Интеграция с агентом</string>
+    <string name="w6_st_lsp_autofeed">Автопередача ошибок LSP агенту</string>
+    <string name="w6_st_lsp_autofeed_sub">Прикладывает новые ошибки типов и синтаксиса из открытых файлов к запросам агента</string>
+    <string name="w6_st_lsp_install">Установить</string>
+    <string name="w6_st_lsp_installing">Установка…</string>
+    <string name="w6_st_lsp_installed_toast">%1$s установлен</string>
+    <string name="w6_st_lsp_install_failed">Ошибка установки: %1$s</string>
+    <string name="w6_st_lsp_need_rootfs">Сначала установите Linux-окружение на странице Host</string>
+
+    <string name="w6_st_mcp_oauth_btn">OAuth 2.1 (PKCE)</string>
+    <string name="w6_st_mcp_oauth_signin">Войти через OAuth 2.1 (PKCE)</string>
+    <string name="w6_st_mcp_oauth_title">MCP OAuth 2.1 (PKCE)</string>
+    <string name="w6_st_mcp_oauth_discover">Автообнаружение</string>
+    <string name="w6_st_mcp_oauth_discovering">Поиск метаданных…</string>
+    <string name="w6_st_mcp_oauth_discovered">Адреса OAuth обнаружены</string>
+    <string name="w6_st_mcp_oauth_discover_failed">Не удалось обнаружить: %1$s</string>
+    <string name="w6_st_mcp_oauth_auth_url">Адрес авторизации (Auth URL)</string>
+    <string name="w6_st_mcp_oauth_token_url">Адрес обмена токена (Token URL)</string>
+    <string name="w6_st_mcp_oauth_client_id">Client ID</string>
+    <string name="w6_st_mcp_oauth_scopes">Области доступа (Scopes, необязательно)</string>
+    <string name="w6_st_mcp_oauth_redirect_note">URI возврата: %1$s (S256 PKCE, токен сохраняется в Android Keystore)</string>
+    <string name="w6_st_mcp_oauth_status_wait">Ожидание подтверждения в браузере…</string>
+    <string name="w6_st_mcp_oauth_status_exchange">Обмен кода авторизации на токен…</string>
+    <string name="w6_st_mcp_oauth_done">Токен OAuth сохранён для %1$s</string>
+    <string name="w6_st_mcp_oauth_launch_failed">Не удалось открыть браузер для входа OAuth</string>
+
+    <string name="w6_st_ssh_key_title">SSH-ключ (Ed25519 · Keystore)</string>
+    <string name="w6_st_ssh_key_none">SSH-ключ для этого хоста ещё не задан</string>
+    <string name="w6_st_ssh_key_generate">Создать Ed25519</string>
+    <string name="w6_st_ssh_key_import">Импорт ключа</string>
+    <string name="w6_st_ssh_key_import_label">Закрытый ключ OpenSSH Ed25519 (без пароля)</string>
+    <string name="w6_st_ssh_key_import_save">Сохранить в Keystore</string>
+    <string name="w6_st_ssh_key_copy_pub">Копировать публичный ключ</string>
+    <string name="w6_st_ssh_key_delete">Удалить ключ</string>
+    <string name="w6_st_ssh_key_delete_confirm">Подтвердить</string>
+    <string name="w6_st_ssh_key_generated_toast">SSH-ключ Ed25519 создан</string>
+    <string name="w6_st_ssh_key_imported_toast">SSH-ключ сохранён в Keystore</string>
+    <string name="w6_st_ssh_key_deleted_toast">SSH-ключ удалён</string>
+    <string name="w6_st_ssh_pub_copied">Публичный ключ скопирован</string>
+    <string name="w6_st_ssh_known_hosts_label">Добавить ключ сервера в known_hosts</string>
+    <string name="w6_st_ssh_known_hosts_add">Добавить в known_hosts</string>
+    <string name="w6_st_ssh_known_hosts_saved">Запись добавлена в known_hosts</string>
+    <string name="w6_st_ssh_known_hosts_bad">Неверный формат known_hosts (ожидается: host ssh-ed25519 AAAA…)</string>
+    <string name="w6_st_ssh_fwd_title">Проброс портов (-L 127.0.0.1)</string>
+    <string name="w6_st_ssh_fwd_local">Порт телефона</string>
+    <string name="w6_st_ssh_fwd_remote">Удалённый порт</string>
+    <string name="w6_st_ssh_fwd_start">Пробросить порт</string>
+    <string name="w6_st_ssh_fwd_open_browser">Открыть в браузере</string>
+    <string name="w6_st_ssh_fwd_stop">Стоп</string>
+    <string name="w6_st_ssh_fwd_started">Проброшен 127.0.0.1:%1$d → :%2$d</string>
+    <string name="w6_st_ssh_fwd_stopped">Проброс порта остановлен</string>
+    <string name="w6_st_ssh_fwd_port_hint">Порты должны быть в диапазоне 1024–65535</string>
+
+    <string name="w6_st_subagents_model">Модель</string>
+    <string name="w6_st_subagents_model_default">Модель сессии</string>
+    <string name="w6_st_subagents_model_custom">ID модели (пусто — наследовать модель сессии)</string>
 </resources>

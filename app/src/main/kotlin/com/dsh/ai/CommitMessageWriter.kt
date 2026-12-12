@@ -18,9 +18,23 @@ object CommitMessageWriter {
     private const val MAX_LINES_PER_FILE = 80
     private const val MAX_CHARS = 12_000
 
-    suspend fun write(context: Context, git: FilesGit, info: GitInfo): Result<String> = withContext(Dispatchers.IO) {
+    suspend fun write(
+        context: Context,
+        git: FilesGit,
+        info: GitInfo,
+        preferredProviderId: String? = null,
+        preferredModelId: String? = null,
+    ): Result<String> = withContext(Dispatchers.IO) {
         val diff = buildDiff(git, info)
-        when (val r = DeepSeekQuick.ask(context.getString(R.string.commit_prompt), diff, maxTokens = 200)) {
+        when (
+            val r = DeepSeekQuick.ask(
+                system = context.getString(R.string.commit_prompt),
+                user = diff,
+                maxTokens = 200,
+                preferredProviderId = preferredProviderId,
+                preferredModelId = preferredModelId,
+            )
+        ) {
             is DeepSeekQuick.Outcome.Ok -> clean(r.text)?.let { Result.success(it) }
                 ?: Result.failure(IllegalStateException(context.getString(R.string.commit_empty)))
             DeepSeekQuick.Outcome.NoKey -> Result.failure(IllegalStateException(context.getString(R.string.tm_explain_nokey)))

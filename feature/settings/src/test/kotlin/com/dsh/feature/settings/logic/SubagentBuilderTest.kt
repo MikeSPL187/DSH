@@ -126,16 +126,17 @@ class SubagentBuilderTest {
         val loaded = listedAgents.single()
         assertEquals("code-reviewer", loaded.id)
         assertEquals("CodeReviewer.md", loaded.fileName)
-        assertTrue(loaded.extraFrontmatter.any { it.contains("model: deepseek-reasoner") })
+        assertEquals("deepseek-reasoner", loaded.model)
+        assertFalse(loaded.extraFrontmatter.any { it.trimStart().startsWith("model:") })
         assertTrue(SubagentsStore.hasConflict(dshHome, project, "code-reviewer", ConfigScope.PROJECT))
 
-        // Saving updated spec preserves filename case and extra frontmatter even if caller omits extraFrontmatter.
+        // Saving updated spec preserves filename case, model and extra frontmatter even if caller omits extraFrontmatter.
         val edited = loaded.copy(description = "Updated desc", extraFrontmatter = emptyList())
         assertTrue(SubagentsStore.save(dshHome, project, edited))
         assertTrue(agentFile.isFile)
         assertFalse(File(project, ".dsh/agents/code-reviewer.md").exists())
         val savedAgentText = agentFile.readText()
-        assertTrue(savedAgentText.contains("model: deepseek-reasoner"))
+        assertTrue(savedAgentText.contains("model: \"deepseek-reasoner\""))
         assertTrue(savedAgentText.contains("maxTurns: 25"))
         assertTrue(savedAgentText.contains("owner: qa"))
 
@@ -176,5 +177,36 @@ class SubagentBuilderTest {
         assertTrue(skillFile.readText().contains("allowed-tools:"))
         assertTrue(SkillsStore.delete(dshHome, project, "releasecheck", ConfigScope.PROJECT))
         assertFalse(skillFile.exists())
+    }
+
+    @Test
+    fun `SubagentsStore normalizes inherit model and deduplicates legacy extraFrontmatter model lines`() {
+        val parsedInherit = SubagentsStore.parseMarkdown(
+            """
+            ---
+            id: helper
+            name: Helper
+            model: "inherit"
+            ---
+
+            Help out.
+            """.trimIndent(),
+            fallbackId = "helper",
+            scope = ConfigScope.PROJECT,
+        )
+        assertEquals("", parsedInherit.model)
+        assertFalse(SubagentsStore.renderMarkdown(parsedInherit).contains("model:"))
+
+        val withLegacyExtra = SubagentSpec(
+            id = "planner",
+            scope = ConfigScope.GLOBAL,
+            name = "Planner",
+            extraFrontmatter = listOf("model: old-model", "maxTurns: 12"),
+            model = "claude-sonnet-4-5",
+        )
+        val rendered = SubagentsStore.renderMarkdown(withLegacyExtra)
+        assertEquals(1, rendered.lines().count { it.trimStart().startsWith("model:") })
+        assertTrue(rendered.contains("model: \"claude-sonnet-4-5\""))
+        assertTrue(rendered.contains("maxTurns: 12"))
     }
 }

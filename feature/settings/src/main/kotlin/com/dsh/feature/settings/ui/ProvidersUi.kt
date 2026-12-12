@@ -51,11 +51,13 @@ import com.dsh.core.designsystem.kit.SheetTitle
 import com.dsh.core.designsystem.kit.Si
 import com.dsh.core.designsystem.kit.Spinner
 import com.dsh.core.designsystem.kit.StRow
+import com.dsh.core.designsystem.kit.StToggle
 import com.dsh.core.designsystem.kit.ToastState
 import com.dsh.core.designsystem.kit.body
 import com.dsh.core.designsystem.kit.small
 import com.dsh.feature.settings.R
 import com.dsh.feature.settings.logic.ApiKeyVault
+import com.dsh.feature.settings.logic.DshUserPrefs
 import com.dsh.feature.settings.logic.ProviderCatalog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -137,13 +139,15 @@ internal val Wave6SearchKeyPresets = listOf(
     SearchKeyPreset("tavily", "Tavily", "TAVILY_API_KEY", "app.tavily.com/home", "tvly-…", Si.c4, R.string.w6_st_pv_tavily_sub),
 )
 
-/** «Добавить провайдера» (`provadd`): модели по API-ключу, локальная Ollama, ключи веб-поиска и свой адрес. */
+/** «Добавить провайдера» (`provadd`): модели по API-ключу, локальные Ollama / LM Studio, LAN-режим, ключи поиска и свой адрес. */
 @Composable
 internal fun ProviderAddPage(
     ui: SettingsUi,
     onPick: (String) -> Unit,
     onCustom: () -> Unit,
     onOllama: () -> Unit = {},
+    onLmStudio: () -> Unit = {},
+    onToggleAllowLan: (Boolean) -> Unit = {},
 ) {
     val c = Dsh.colors
     var searchKeyDialog by remember { mutableStateOf<SearchKeyPreset?>(null) }
@@ -184,6 +188,30 @@ internal fun ProviderAddPage(
                     sub = stringResource(R.string.w6_st_pv_ollama_sub),
                     chevron = true,
                     onClick = onOllama,
+                )
+            }
+            row {
+                StRow(
+                    stringResource(R.string.w6_st_pv_lmstudio),
+                    icon = DshGlyphs.Server,
+                    tile = Si.c2,
+                    sub = stringResource(R.string.w6_st_pv_lmstudio_sub),
+                    chevron = true,
+                    onClick = onLmStudio,
+                )
+            }
+            row {
+                val lanEnabled = ui.allowLanLocalModels || DshUserPrefs.allowLanLocalModels
+                StToggle(
+                    title = stringResource(R.string.w6_st_pv_allow_lan),
+                    checked = lanEnabled,
+                    onChange = { on ->
+                        DshUserPrefs.allowLanLocalModels = on
+                        onToggleAllowLan(on)
+                    },
+                    icon = DshGlyphs.Globe,
+                    tile = Si.c7,
+                    sub = stringResource(R.string.w6_st_pv_allow_lan_sub),
                 )
             }
             row { StRow(stringResource(R.string.st_custom), icon = DshGlyphs.Server, tile = Si.c6, sub = stringResource(R.string.st_pv_custom_sub), chevron = true, onClick = onCustom) }
@@ -373,6 +401,27 @@ internal fun ProviderKeyPage(id: String, a: SettingsActions, toast: ToastState, 
             }
             Text(msg, style = small(13.sp, 18.85.sp), color = color)
         }
+        val allowOfflineSave = state == KeyState.Offline && issue == null && trimmedKey.isNotEmpty()
+        if (allowOfflineSave) {
+            Row(
+                Modifier
+                    .padding(top = 12.dp)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(c.warnSoft)
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .semantics { liveRegion = LiveRegionMode.Polite },
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.Top,
+            ) {
+                Icon(DshGlyphs.Alert, null, tint = c.warn, modifier = Modifier.padding(top = 2.dp).size(16.dp))
+                Text(
+                    stringResource(R.string.w6_st_pv_offline_warn, spec.name),
+                    style = small(12.5.sp, 18.sp),
+                    color = c.warn,
+                )
+            }
+        }
         Gl(Modifier.padding(top = 16.dp)) {
             row { StRow(stringResource(R.string.st_pv_where), icon = DshGlyphs.Link, tile = Si.c6, sub = spec.site, chevron = true, onClick = { a.openProviderSite(id) }) }
         }
@@ -391,7 +440,7 @@ internal fun ProviderKeyPage(id: String, a: SettingsActions, toast: ToastState, 
                 }
             },
             Modifier.padding(top = 16.dp).fillMaxWidth(), kind = BtnKind.Primary, height = 52.dp, radius = 16.dp, fontSize = 16.sp,
-            enabled = issue == null && state == KeyState.Ok && !busy && !saving, busy = saving,
+            enabled = issue == null && trimmedKey.isNotEmpty() && (state == KeyState.Ok || state == KeyState.Offline) && !busy && !saving, busy = saving,
         )
     }
 }

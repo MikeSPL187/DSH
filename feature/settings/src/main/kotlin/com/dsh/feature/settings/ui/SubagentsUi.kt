@@ -70,14 +70,27 @@ data class SubagentRow(
     val prompt: String = "",
     val fileName: String = "$id.md",
     val extraFrontmatter: List<String> = emptyList(),
+    val model: String = "",
 ) {
-    fun toSpec(): SubagentSpec = SubagentSpec(id, scope, name, description, tools, disallowedTools, prompt, fileName, extraFrontmatter)
+    fun toSpec(): SubagentSpec = SubagentSpec(
+        id = id,
+        scope = scope,
+        name = name,
+        description = description,
+        tools = tools,
+        disallowedTools = disallowedTools,
+        prompt = prompt,
+        fileName = fileName,
+        extraFrontmatter = extraFrontmatter,
+        model = model,
+    )
 }
 
 @Immutable
 data class SubagentsUi(
     val projectName: String = "",
     val items: List<SubagentRow> = emptyList(),
+    val availableModels: List<String> = emptyList(),
 )
 
 @Composable
@@ -106,7 +119,7 @@ internal fun SubagentsPage(
                             icon = DshGlyphs.Spark,
                             tile = Si.c2,
                             sub = item.description.ifBlank { ".dsh/agents/${item.id}.md" },
-                            value = item.id,
+                            value = if (item.model.isNotBlank()) "${item.id} · ${item.model}" else item.id,
                             chevron = true,
                             onClick = { onEdit(item) },
                         )
@@ -126,7 +139,7 @@ internal fun SubagentsPage(
                             icon = DshGlyphs.Cpu,
                             tile = Si.c6,
                             sub = item.description.ifBlank { "\$DSH_HOME/agents/${item.id}.md" },
-                            value = item.id,
+                            value = if (item.model.isNotBlank()) "${item.id} · ${item.model}" else item.id,
                             chevron = true,
                             onClick = { onEdit(item) },
                         )
@@ -156,6 +169,7 @@ internal fun ColumnScope.SubagentEditorSheet(
     a: SettingsActions,
     toast: ToastState,
     existingItems: List<SubagentRow> = emptyList(),
+    availableModels: List<String> = emptyList(),
     close: () -> Unit,
 ) {
     val c = Dsh.colors
@@ -164,6 +178,7 @@ internal fun ColumnScope.SubagentEditorSheet(
     var targetScope by remember(editing) { mutableStateOf(editing?.scope ?: ConfigScope.PROJECT) }
     var name by remember(editing) { mutableStateOf(editing?.name.orEmpty()) }
     var description by remember(editing) { mutableStateOf(editing?.description.orEmpty()) }
+    var selectedModel by remember(editing) { mutableStateOf(SubagentsStore.normalizeModel(editing?.model.orEmpty())) }
     var allowedTools by remember(editing) { mutableStateOf(editing?.tools?.toSet() ?: setOf("fs", "search")) }
     var disallowedTools by remember(editing) { mutableStateOf(editing?.disallowedTools?.toSet().orEmpty()) }
     var prompt by remember(editing) { mutableStateOf(editing?.prompt.orEmpty()) }
@@ -215,6 +230,61 @@ internal fun ColumnScope.SubagentEditorSheet(
         }
         ObField(stringResource(R.string.st_subagents_name), name, { name = it.take(64) }, "Code Reviewer")
         ObField(stringResource(R.string.st_subagents_desc), description, { description = it.take(200) }, "Audits diffs for security and regressions")
+
+        Text(stringResource(R.string.w6_st_subagents_model), style = small(12.5.sp, 17.sp), color = c.t2)
+        val modelChoices = remember(availableModels) {
+            availableModels.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(12)
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            val inheritSelected = SubagentsStore.normalizeModel(selectedModel).isEmpty()
+            Box(
+                Modifier
+                    .heightIn(min = 40.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(if (inheritSelected) c.accentSoft else c.s2)
+                    .border(1.dp, if (inheritSelected) c.accent.copy(alpha = 0.4f) else c.line, RoundedCornerShape(12.dp))
+                    .clickable(role = Role.RadioButton) { selectedModel = "" }
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    stringResource(R.string.w6_st_subagents_model_default),
+                    style = body(12.5.sp, 16.sp, if (inheritSelected) FontWeight.SemiBold else FontWeight.Normal),
+                    color = if (inheritSelected) c.accent else c.t2,
+                )
+            }
+            modelChoices.forEach { m ->
+                val isSelected = selectedModel.trim() == m
+                Box(
+                    Modifier
+                        .heightIn(min = 40.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (isSelected) c.accentSoft else c.s2)
+                        .border(1.dp, if (isSelected) c.accent.copy(alpha = 0.4f) else c.line, RoundedCornerShape(12.dp))
+                        .clickable(role = Role.RadioButton) { selectedModel = m }
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        m,
+                        style = TextStyle(
+                            fontFamily = DshFonts.mono,
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (isSelected) c.accent else c.t2,
+                        ),
+                    )
+                }
+            }
+        }
+        ObField(
+            stringResource(R.string.w6_st_subagents_model_custom),
+            selectedModel,
+            { selectedModel = it.take(96) },
+            "deepseek-reasoner",
+            mono = true,
+        )
 
         Text(stringResource(R.string.st_subagents_tools), style = small(12.5.sp, 17.sp), color = c.t2)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -327,6 +397,7 @@ internal fun ColumnScope.SubagentEditorSheet(
                                 prompt = prompt.trim(),
                                 fileName = editing?.fileName ?: "$cleanId.md",
                                 extraFrontmatter = editing?.extraFrontmatter.orEmpty(),
+                                model = SubagentsStore.normalizeModel(selectedModel),
                             )
                             a.saveSubagent(spec)
                         } finally {

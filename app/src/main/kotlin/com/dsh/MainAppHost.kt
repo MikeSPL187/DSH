@@ -39,13 +39,11 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.core.content.FileProvider
 import com.dsh.core.data.getDirectSessions
-import com.dsh.core.data.renameDirectSession
 import com.dsh.core.designsystem.Dsh
 import com.dsh.core.designsystem.DshSheetScaffold
 import com.dsh.core.designsystem.dshHideBehindOverlay
 import com.dsh.core.model.ChatMode
 import com.dsh.core.model.HostDescriptor
-import com.dsh.core.model.RemoteHostTransport
 import com.dsh.core.model.runSuspendCatching
 import com.dsh.core.protocol.DirectChatClient
 import com.dsh.feature.chat.CanvasArtifact
@@ -56,7 +54,6 @@ import com.dsh.feature.chat.LocalOpenInCanvas
 import com.dsh.feature.chat.LocalOpenWebUrl
 import com.dsh.feature.chat.LocalRunInTerminal
 import com.dsh.feature.files.WorkspaceManager
-import com.dsh.feature.sessions.DrawerHostItem
 import com.dsh.feature.sessions.DshPushDrawer
 import com.dsh.feature.settings.UpdateCenter
 import com.dsh.feature.settings.ui.StPage
@@ -150,28 +147,7 @@ fun MainAppHost(
         }
     }
     val drawerHosts = remember(hostRegistryState, status.phase, ui.activeHostId, runtimeUi.hostAuthFailed) {
-        val localId = HostDescriptor.Local().id
-        val localItem = DrawerHostItem(
-            id = localId,
-            name = context.getString(com.dsh.feature.sessions.R.string.dw_host_phone),
-            transport = null,
-            subtitle = context.getString(com.dsh.feature.sessions.R.string.dw_host_phone_sub),
-            online = status.phase == RuntimePhase.RUNNING,
-            authRequired = ui.activeHostId == localId && runtimeUi.hostAuthFailed,
-        )
-        val remoteItems = hostRegistryState.hosts.map { rec ->
-            val active = rec.id == ui.activeHostId
-            DrawerHostItem(
-                id = rec.id, name = rec.name, transport = rec.transport,
-                subtitle = when (rec.transport) {
-                    RemoteHostTransport.SSH -> "SSH · ${rec.sshHost}"
-                    else -> rec.baseUrl.removePrefix("https://")
-                },
-                online = active && !runtimeUi.hostAuthFailed,
-                authRequired = active && runtimeUi.hostAuthFailed,
-            )
-        }
-        listOf(localItem) + remoteItems
+        buildDrawerHosts(context, hostRegistryState.hosts, status.phase, ui.activeHostId, runtimeUi.hostAuthFailed)
     }
 
     val slotPluginRpc: suspend (String, JsonObject) -> Result<String> = remember(ui.activeHostId) {
@@ -406,33 +382,7 @@ fun MainAppHost(
     PluginPollingEffect(ui, dshRepository, runner, bundleSelection)
 
     val workspaceOps = remember(activeWorkspace, ui.activeHostId) {
-        WorkspaceOps(
-            root = activeWorkspace,
-            host = object : WorkspaceHost {
-                override suspend fun create(path: String) = dshRepository.createWorkspace(ui.activeHostId, path)
-                override suspend fun rename(workspaceId: String, title: String) = dshRepository.workspaceRename(ui.activeHostId, workspaceId, title).isSuccess
-                override suspend fun delete(workspaceId: String) = dshRepository.deleteWorkspace(ui.activeHostId, workspaceId)
-                override suspend fun renameSession(sessionId: String, title: String): Boolean =
-                    if (sessionId.startsWith("direct-")) {
-                        dshRepository.renameDirectSession(sessionId, title)
-                        true
-                    } else {
-                        dshRepository.renameSession(ui.activeHostId, sessionId, title)
-                    }
-            },
-            created = object : CreatedProjectsLog {
-                override fun add(name: String) = com.dsh.runtime.host.CreatedProjects.add(layout, name)
-                override fun rename(from: String, to: String) {
-                    com.dsh.runtime.host.CreatedProjects.rename(layout, from, to)
-                    com.dsh.runtime.host.ClonedProjects.rename(layout, from, to)
-                }
-            },
-            hostIdOf = { path -> dshRepository.hostWorkspacesFlow.value.forFolder(path, activeWorkspace)?.id },
-            onRenamed = { oldName, newName, oldPath, newPath ->
-                runSuspendCatching { dshRepository.renameWorkspacePaths(ui.activeHostId, oldName, newName, oldPath, newPath) }
-                runSuspendCatching { dshRepository.refreshSessions(ui.activeHostId) }
-            },
-        )
+        buildWorkspaceOps(activeWorkspace, ui, dshRepository, layout)
     }
     WorkspaceDialogs(ui, runtimeUi, workspaceOps, scope, runningSessionIds)
 
@@ -506,7 +456,10 @@ fun MainAppHost(
             onDraft = { text -> runtimeUi.voiceTranscript = text },
         )
     }
-    val runInTerminal: ((String) -> Unit)? = if (terminalSupported) ({ code -> terminalPrefill = code; ui.activePage = ActivePage.TERMINAL }) else null
+    val runInTerminal: ((String) -> Unit)? = if (terminalSupported) ({ code ->
+        terminalPrefill = code
+        if (ui.ideSplitActive && ui.effectiveCodingMode) ui.ideRightTab = IdeRightTab.TERMINAL else ui.activePage = ActivePage.TERMINAL
+    }) else null
     val isDarkTheme = Dsh.colors.isDark
     val openInCanvas: (CanvasArtifact) -> Unit = remember(context, ui, scope, isDarkTheme) {
         { artifact ->
@@ -536,7 +489,25 @@ fun MainAppHost(
             planReviewOf(wf.eventId, qs)?.takeIf { ui.hiddenPlanReview != it.eventId } != null
         } == true
 
-        Box(modifier = Modifier.fillMaxSize()) {
+        var ideRightPaneFocused by remember { mutableStateOf(false) }
+        val ideBlockedPorts = remember(application.localHostPort, status.port, runtimeManager.bridgePort, runtimeManager.proxyPort) {
+            setOf(application.localHostPort, status.port ?: 0, runtimeManager.bridgePort, runtimeManager.proxyPort)
+                .filter { it in 1..65535 }.toSet()
+        }
+        if (ui.commandPaletteOpen) {
+            IdeCommandPaletteDialog(
+                ui = ui,
+                sessions = sessions,
+                directSessions = directSessions,
+                terminalSupported = terminalSupported,
+                onDismiss = { ui.commandPaletteOpen = false },
+            )
+        }
+        IdeHardwareShortcutsBox(
+            ui = ui,
+            rightPaneFocused = ideRightPaneFocused,
+            terminalSupported = terminalSupported,
+        ) {
             DshSheetScaffold(
                 sheet = drawerUi.sheet,
                 onDismiss = { drawerUi.sheet = null },
@@ -637,7 +608,7 @@ fun MainAppHost(
                                 }
                                 Box(modifier = Modifier.weight(1f)) {
                                     pageState.SaveableStateProvider(ui.activePage.name) {
-                                        MainAppHostPageSwitch(
+                                            MainAppHostPageSwitch(
                                             context = context, ui = ui, runtimeUi = runtimeUi, dshRepository = dshRepository,
                                             settingsRepository = settingsRepository, runtimeManager = runtimeManager,
                                             layout = layout, backupAndDiag = backupAndDiag, oauthManager = oauthManager,
@@ -668,6 +639,8 @@ fun MainAppHost(
                                             openAllFilesSettings = openAllFilesSettings,
                                             onWorkspaceChanged = { workspaceChoiceKey++ },
                                             onOpenDrawer = { scope.launch { drawerState.open() } }, scope = scope,
+                                            ideBlockedPorts = ideBlockedPorts,
+                                            onIdeRightPaneFocusChanged = { ideRightPaneFocused = it },
                                         )
                                     }
                                 }

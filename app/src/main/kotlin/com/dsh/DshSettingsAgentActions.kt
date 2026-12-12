@@ -51,6 +51,8 @@ internal class SettingsAgentActions(
     private val onHooksTick: () -> Unit,
     private val onSkillsTick: () -> Unit,
 ) {
+    private val hooksProjectTrust = com.dsh.runtime.host.HooksProjectTrust(d.layout)
+    private val hooksRuntime = com.dsh.runtime.host.HooksRuntime(d.layout, hooksProjectTrust)
     suspend fun checkKey(baseUrl: String?, key: String): KeyState = when (
         checkApiKey(if (baseUrl == null) OnboardingProvider.DEEPSEEK else OnboardingProvider.CUSTOM, baseUrl.orEmpty(), key)
     ) {
@@ -85,14 +87,36 @@ internal class SettingsAgentActions(
     suspend fun addProvider(name: String, baseUrl: String, key: String): Boolean {
         val cleanUrl = baseUrl.trim().trimEnd('/')
         val cleanKey = key.trim()
-        val isOllama = com.dsh.core.model.PublicNetGuard.validateRemoteHttpUrl(cleanUrl, allowLoopback = true)
-            ?.let { com.dsh.feature.runtime.isLocalOllamaBaseUrl(it) } == true
-        if (isOllama) {
+        val allowLan = com.dsh.feature.settings.logic.DshUserPrefs.allowLanLocalModels
+        val isLocalOrLan = com.dsh.core.model.PublicNetGuard.validateLanOrRemoteHttpUrl(
+            url = cleanUrl,
+            allowLoopback = true,
+            allowLan = allowLan,
+        )?.let { com.dsh.feature.runtime.isLocalOrLanModelBaseUrl(it, allowLan = allowLan) } == true
+        if (isLocalOrLan) {
             val normalizedUrl = if (cleanUrl.endsWith("/v1")) cleanUrl else "$cleanUrl/v1"
-            com.dsh.feature.settings.logic.DshUserPrefs.ollamaBaseUrl = normalizedUrl
-            com.dsh.feature.settings.logic.DshUserPrefs.ollamaEnabled = true
-            com.dsh.feature.settings.logic.ApiKeyVault.save("OLLAMA_API_KEY", cleanKey.ifBlank { "ollama" })
-            com.dsh.runtime.host.AgentNetworkPolicy.allowHost("127.0.0.1")
+            val discoveredModels = (checkApiKey(OnboardingProvider.CUSTOM, normalizedUrl, cleanKey) as? KeyCheck.Ok)
+                ?.models.orEmpty()
+            val isLmStudio = name.contains("lm studio", ignoreCase = true) ||
+                name.contains("lmstudio", ignoreCase = true) ||
+                cleanUrl.contains(":1234")
+            if (isLmStudio) {
+                com.dsh.feature.settings.logic.DshUserPrefs.lmStudioBaseUrl = normalizedUrl
+                com.dsh.feature.settings.logic.DshUserPrefs.lmStudioEnabled = true
+                if (discoveredModels.isNotEmpty()) {
+                    com.dsh.feature.settings.logic.DshUserPrefs.lmStudioModels = discoveredModels.joinToString(",")
+                }
+                com.dsh.feature.settings.logic.ApiKeyVault.save("LMSTUDIO_API_KEY", cleanKey.ifBlank { "lm-studio" })
+            } else {
+                com.dsh.feature.settings.logic.DshUserPrefs.ollamaBaseUrl = normalizedUrl
+                com.dsh.feature.settings.logic.DshUserPrefs.ollamaEnabled = true
+                if (discoveredModels.isNotEmpty()) {
+                    com.dsh.feature.settings.logic.DshUserPrefs.ollamaModels = discoveredModels.joinToString(",")
+                }
+                com.dsh.feature.settings.logic.ApiKeyVault.save("OLLAMA_API_KEY", cleanKey.ifBlank { "ollama" })
+            }
+            val parsedHost = runCatching { java.net.URI(normalizedUrl).host }.getOrNull()?.takeIf { it.isNotBlank() } ?: "127.0.0.1"
+            com.dsh.runtime.host.AgentNetworkPolicy.allowHost(parsedHost)
             onKeyTick()
             return true
         }
@@ -145,11 +169,13 @@ internal class SettingsAgentActions(
             find() ?: run { d.modelProviders.refresh(hostId); find() }
         } else null
         if (provider != null) {
-            if (!d.modelProviders.save(hostId, provider, key.trim())) return false
-            onKeyTick()
-            return true
+            if (d.modelProviders.save(hostId, provider, key.trim())) {
+                com.dsh.feature.settings.logic.ApiKeyVault.save(catalogVaultRefFor(id), key.trim())
+                onKeyTick()
+                return true
+            }
         }
-        if (hostReady) return false
+        if (hostId != com.dsh.core.model.HostDescriptor.Local().id) return false
         val saved = com.dsh.feature.settings.logic.ApiKeyVault.save(catalogVaultRefFor(id), key.trim())
         if (saved) onKeyTick()
         return saved
@@ -158,7 +184,15 @@ internal class SettingsAgentActions(
     suspend fun removeProvider(id: String): Boolean {
         if (id == "ollama-local") {
             com.dsh.feature.settings.logic.DshUserPrefs.ollamaEnabled = false
+            com.dsh.feature.settings.logic.DshUserPrefs.ollamaModels = ""
             com.dsh.feature.settings.logic.ApiKeyVault.delete("OLLAMA_API_KEY")
+            onKeyTick()
+            return true
+        }
+        if (id == "lmstudio-local") {
+            com.dsh.feature.settings.logic.DshUserPrefs.lmStudioEnabled = false
+            com.dsh.feature.settings.logic.DshUserPrefs.lmStudioModels = ""
+            com.dsh.feature.settings.logic.ApiKeyVault.delete("LMSTUDIO_API_KEY")
             onKeyTick()
             return true
         }
@@ -297,13 +331,24 @@ internal class SettingsAgentActions(
 
     suspend fun saveHook(editIndex: Int?, rule: HookRule): Boolean {
         val ok = withContext(Dispatchers.IO) {
+            val priorTrust = if (rule.scope == ConfigScope.PROJECT) hooksProjectTrust.inspectProject(d.activeProjectDir) else null
+            val wasCleanOrTrusted = priorTrust == null || priorTrust.trusted
             val existing = HooksStore.readScope(d.layout.dshHomeDir, d.activeProjectDir, rule.scope).toMutableList()
             if (editIndex != null && editIndex in existing.indices) {
                 existing[editIndex] = rule
             } else {
                 existing += rule
             }
-            HooksStore.saveScope(d.layout.dshHomeDir, d.activeProjectDir, rule.scope, existing)
+            val saved = HooksStore.saveScope(d.layout.dshHomeDir, d.activeProjectDir, rule.scope, existing)
+            if (saved) {
+                if (rule.scope == ConfigScope.PROJECT && wasCleanOrTrusted) {
+                    hooksProjectTrust.inspectProject(d.activeProjectDir)?.let { info ->
+                        runCatching { hooksProjectTrust.trustProject(d.activeProjectDir, info.sha256) }
+                    }
+                }
+                runCatching { hooksRuntime.applyOrClear(d.activeProjectDir) }
+            }
+            saved
         }
         onHooksTick()
         return ok
@@ -311,10 +356,44 @@ internal class SettingsAgentActions(
 
     suspend fun deleteHook(index: Int, scope: ConfigScope): Boolean {
         val ok = withContext(Dispatchers.IO) {
+            val priorTrust = if (scope == ConfigScope.PROJECT) hooksProjectTrust.inspectProject(d.activeProjectDir) else null
+            val wasCleanOrTrusted = priorTrust == null || priorTrust.trusted
             val existing = HooksStore.readScope(d.layout.dshHomeDir, d.activeProjectDir, scope).toMutableList()
             if (index !in existing.indices) return@withContext false
             existing.removeAt(index)
-            HooksStore.saveScope(d.layout.dshHomeDir, d.activeProjectDir, scope, existing)
+            val saved = HooksStore.saveScope(d.layout.dshHomeDir, d.activeProjectDir, scope, existing)
+            if (saved) {
+                if (scope == ConfigScope.PROJECT && wasCleanOrTrusted) {
+                    val after = hooksProjectTrust.inspectProject(d.activeProjectDir)
+                    if (after != null && after.commandCount > 0) {
+                        runCatching { hooksProjectTrust.trustProject(d.activeProjectDir, after.sha256) }
+                    } else {
+                        runCatching { hooksProjectTrust.revokeProject(d.activeProjectDir) }
+                    }
+                }
+                runCatching { hooksRuntime.applyOrClear(d.activeProjectDir) }
+            }
+            saved
+        }
+        onHooksTick()
+        return ok
+    }
+
+    suspend fun hooksTrustProject(sha256: String): Boolean {
+        val ok = withContext(Dispatchers.IO) {
+            val saved = runCatching { hooksProjectTrust.trustProject(d.activeProjectDir, sha256) }.isSuccess
+            if (saved) runCatching { hooksRuntime.applyOrClear(d.activeProjectDir) }
+            saved
+        }
+        onHooksTick()
+        return ok
+    }
+
+    suspend fun hooksRevokeProject(): Boolean {
+        val ok = withContext(Dispatchers.IO) {
+            val revoked = runCatching { hooksProjectTrust.revokeProject(d.activeProjectDir) }.isSuccess
+            if (revoked) runCatching { hooksRuntime.applyOrClear(d.activeProjectDir) }
+            revoked
         }
         onHooksTick()
         return ok

@@ -31,4 +31,74 @@
     <string name="w6_st_pv_key_unset">Not set</string>
     <string name="w6_st_pv_search_lead">Stored encrypted in Android Keystore for 0ms web search and Deep Research.</string>
     <string name="w6_st_pv_ollama_hint">API key optional for local Ollama</string>
+    <string name="w6_st_pv_lmstudio">LM Studio (127.0.0.1:1234)</string>
+    <string name="w6_st_pv_lmstudio_sub">OpenAI-compatible local or LAN model server</string>
+    <string name="w6_st_pv_allow_lan">Allow LAN local models (RFC1918)</string>
+    <string name="w6_st_pv_allow_lan_sub">Permits http:// to 192.168.x.x, 10.x.x.x and 172.16–31.x.x for Ollama and LM Studio</string>
+    <string name="w6_st_pv_offline_warn">Offline: this key could not be verified with %1$s right now. You can still save it encrypted in Keystore.</string>
+
+    <string name="w6_st_hooks_project_title">Project hooks (.dsh/hooks.json)</string>
+    <string name="w6_st_hooks_project_trusted">Trusted (%1$d command hooks)</string>
+    <string name="w6_st_hooks_project_untrusted">Approval required (%1$d command hooks)</string>
+    <string name="w6_st_hooks_trust_btn">Approve SHA-256</string>
+    <string name="w6_st_hooks_revoke_btn">Revoke trust</string>
+    <string name="w6_st_hooks_trusted_toast">Project hooks approved</string>
+    <string name="w6_st_hooks_revoked_toast">Project hooks trust revoked</string>
+
+    <string name="w6_st_lsp_agent_group">Agent integration</string>
+    <string name="w6_st_lsp_autofeed">Auto-feed LSP errors to agent</string>
+    <string name="w6_st_lsp_autofeed_sub">Attaches new syntax and type errors from open workspace files to agent turns</string>
+    <string name="w6_st_lsp_install">Install</string>
+    <string name="w6_st_lsp_installing">Installing…</string>
+    <string name="w6_st_lsp_installed_toast">%1$s installed</string>
+    <string name="w6_st_lsp_install_failed">Install failed: %1$s</string>
+    <string name="w6_st_lsp_need_rootfs">Install the Linux environment on the Host page first</string>
+
+    <string name="w6_st_mcp_oauth_btn">OAuth 2.1 (PKCE)</string>
+    <string name="w6_st_mcp_oauth_signin">Sign in with OAuth 2.1 (PKCE)</string>
+    <string name="w6_st_mcp_oauth_title">MCP OAuth 2.1 (PKCE)</string>
+    <string name="w6_st_mcp_oauth_discover">Auto-discover</string>
+    <string name="w6_st_mcp_oauth_discovering">Discovering…</string>
+    <string name="w6_st_mcp_oauth_discovered">OAuth endpoints discovered</string>
+    <string name="w6_st_mcp_oauth_discover_failed">Discovery failed: %1$s</string>
+    <string name="w6_st_mcp_oauth_auth_url">Authorization URL</string>
+    <string name="w6_st_mcp_oauth_token_url">Token URL</string>
+    <string name="w6_st_mcp_oauth_client_id">Client ID</string>
+    <string name="w6_st_mcp_oauth_scopes">Scopes (optional)</string>
+    <string name="w6_st_mcp_oauth_redirect_note">Callback URI: %1$s (S256 PKCE, token saved in Android Keystore)</string>
+    <string name="w6_st_mcp_oauth_status_wait">Waiting for browser callback…</string>
+    <string name="w6_st_mcp_oauth_status_exchange">Exchanging authorization code…</string>
+    <string name="w6_st_mcp_oauth_done">OAuth token saved for %1$s</string>
+    <string name="w6_st_mcp_oauth_launch_failed">Could not open browser for OAuth sign-in</string>
+
+    <string name="w6_st_ssh_key_title">SSH key (Ed25519 · Keystore)</string>
+    <string name="w6_st_ssh_key_none">No SSH key saved for this host</string>
+    <string name="w6_st_ssh_key_generate">Generate Ed25519</string>
+    <string name="w6_st_ssh_key_import">Import key</string>
+    <string name="w6_st_ssh_key_import_label">OpenSSH Ed25519 private key (unencrypted)</string>
+    <string name="w6_st_ssh_key_import_save">Save to Keystore</string>
+    <string name="w6_st_ssh_key_copy_pub">Copy public key</string>
+    <string name="w6_st_ssh_key_delete">Delete key</string>
+    <string name="w6_st_ssh_key_delete_confirm">Tap to delete</string>
+    <string name="w6_st_ssh_key_generated_toast">Ed25519 SSH key generated</string>
+    <string name="w6_st_ssh_key_imported_toast">SSH key saved to Keystore</string>
+    <string name="w6_st_ssh_key_deleted_toast">SSH key deleted</string>
+    <string name="w6_st_ssh_pub_copied">Public key copied</string>
+    <string name="w6_st_ssh_known_hosts_label">Pin server key in known_hosts</string>
+    <string name="w6_st_ssh_known_hosts_add">Add to known_hosts</string>
+    <string name="w6_st_ssh_known_hosts_saved">Added to known_hosts</string>
+    <string name="w6_st_ssh_known_hosts_bad">Invalid known_hosts line (expected: host ssh-ed25519 AAAA…)</string>
+    <string name="w6_st_ssh_fwd_title">Local port forwarding (-L 127.0.0.1)</string>
+    <string name="w6_st_ssh_fwd_local">Phone port</string>
+    <string name="w6_st_ssh_fwd_remote">Remote port</string>
+    <string name="w6_st_ssh_fwd_start">Forward port</string>
+    <string name="w6_st_ssh_fwd_open_browser">Open in Browser</string>
+    <string name="w6_st_ssh_fwd_stop">Stop</string>
+    <string name="w6_st_ssh_fwd_started">Forwarding 127.0.0.1:%1$d → :%2$d</string>
+    <string name="w6_st_ssh_fwd_stopped">Port forward stopped</string>
+    <string name="w6_st_ssh_fwd_port_hint">Ports must be between 1024 and 65535</string>
+
+    <string name="w6_st_subagents_model">Model</string>
+    <string name="w6_st_subagents_model_default">Session default</string>
+    <string name="w6_st_subagents_model_custom">Model ID (leave empty to inherit session model)</string>
 </resources>

@@ -104,6 +104,14 @@ class AppUiState(
     var showIncognitoEscalateConfirm by mutableStateOf(false)
     var pendingScrollToMessageId by mutableStateOf<String?>(null)
 
+    /** Состояние адаптивного Split-Screen IDE (`>= 600.dp && effectiveCodingMode`) и палитры `Ctrl+K`. */
+    var ideSplitActive by mutableStateOf(false)
+    var ideRightTab by mutableStateOf(IdeRightTab.FILES)
+    var ideBrowserTarget by mutableStateOf<BrowserTarget?>(null)
+    var commandPaletteOpen by mutableStateOf(false)
+    var filesOpenDiffReviewTick by mutableIntStateOf(0)
+    var filesOpenSearchTick by mutableIntStateOf(0)
+
     val effectiveChatHostId: String
         get() = when (chatMode) {
             ChatMode.DIRECT -> DIRECT_HOST_ID

@@ -198,6 +198,11 @@ internal fun AppWave6PreGateEffects(
                 IncomingShare.pending.value = null
                 ui.activePage = ActivePage.FILES
             }
+            Incoming.Target.DEVTOOLS_CONTEXT -> {
+                IncomingShare.pending.value = null
+                ui.activePage = ActivePage.CHAT
+                if (!inc.text.isNullOrBlank()) ui.pendingComposerText = inc.text
+            }
             Incoming.Target.NEW_CHAT -> {
                 ui.selectedSessionId = null
                 ui.chatMode = ChatMode.DIRECT

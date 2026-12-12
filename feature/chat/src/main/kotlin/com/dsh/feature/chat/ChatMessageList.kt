@@ -194,7 +194,7 @@ internal fun ChatMessageList(
 
                             MessageRole.ASSISTANT -> {
                                 if (wave6State.isCodingMode && m.messageId == finalAnswerId) changes?.let { ch ->
-                                    ChangedFilesCard(summary = ch, onOpenDiff = onOpenChangeDiff)
+                                    ChangedFilesCard(summary = ch, onOpenDiff = onOpenChangeDiff, onOpenDiffReview = wave6Actions.onOpenDiffReview)
                                 }
                                 val answer = m.visibleText()
                                 val cards = remember(m.blocks, m.content, m.role) {
@@ -394,7 +394,7 @@ internal fun ChatMessageList(
             }
             if (changes != null && changes.files.isNotEmpty() && finalAnswerId == null) {
                 item(key = "changed_files") {
-                    ChangedFilesCard(summary = changes, onOpenDiff = onOpenChangeDiff)
+                    ChangedFilesCard(summary = changes, onOpenDiff = onOpenChangeDiff, onOpenDiffReview = wave6Actions.onOpenDiffReview)
                 }
             }
         }

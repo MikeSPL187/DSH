@@ -59,11 +59,23 @@ class MainActivity : ComponentActivity() {
         nativePluginRescanFlow.value += 1
     }
 
-    /** Ярлык или «Поделиться», когда DSH уже открыт: экран тот же, намерение — сюда. */
+    /** Ярлык, «Поделиться» или OAuth callback `app.dsh.mobile://oauth/mcp`, когда DSH уже открыт. */
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
+        if (consumeMcpOAuthCallback(intent)) {
+            setIntent(android.content.Intent(this, MainActivity::class.java))
+            return
+        }
         setIntent(intent)
         IncomingShare.fromShortcut(intent, applicationContext)
+    }
+
+    private fun consumeMcpOAuthCallback(intent: android.content.Intent?): Boolean {
+        if (intent?.action != android.content.Intent.ACTION_VIEW) return false
+        val rawUri = intent.dataString ?: return false
+        if (!com.dsh.feature.settings.logic.McpOAuthClient.isMatchingRedirectCallback(rawUri)) return false
+        intent.data = null
+        return com.dsh.feature.settings.logic.McpOAuthClient.deliverCallbackUri(rawUri)
     }
 
     override fun attachBaseContext(newBase: android.content.Context) {
@@ -76,8 +88,12 @@ class MainActivity : ComponentActivity() {
         // не сжимает. Иначе некоторые прошивки (например, MIUI) и сжимают, и сообщают отступ IME —
         // поле ввода чата поднималось дважды. На старых системах enableEdgeToEdge совместим.
         androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
-        // Ярлык на иконке («Новая сессия», «Терминал», «Файлы») и сами ярлыки.
-        if (savedInstanceState == null) IncomingShare.fromShortcut(intent, applicationContext)
+        // Ярлык на иконке («Новая сессия», «Терминал», «Файлы»), OAuth callback MCP и сами ярлыки.
+        if (consumeMcpOAuthCallback(intent)) {
+            setIntent(android.content.Intent(this, MainActivity::class.java))
+        } else if (savedInstanceState == null) {
+            IncomingShare.fromShortcut(intent, applicationContext)
+        }
         IncomingShare.publishShortcuts(applicationContext)
 
         workspaceManager = WorkspaceManager(

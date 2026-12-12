@@ -9,7 +9,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -24,8 +23,8 @@ import com.dsh.TerminalScreen
 import com.dsh.core.data.DshRepository
 import com.dsh.core.designsystem.LocalCodeFontSize
 import com.dsh.core.designsystem.kit.rememberToast
+import com.dsh.core.model.SecretScrubber
 import com.dsh.core.model.TerminalInfo
-import com.dsh.core.model.parseBoundedJson
 import com.dsh.core.model.runSuspendCatching
 import com.dsh.core.protocol.TerminalConnection
 import com.dsh.core.protocol.optString
@@ -41,10 +40,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.builtins.ListSerializer
-import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -354,13 +350,59 @@ object TerminalHub {
         }
         fun TermBlock.isShareableFailed(): Boolean {
             if (state != BlockState.Err) return false
-            if (hadMaskedInput) return false
-            if (TermHistory.containsSensitiveSecret(cmd)) return false
-            if (TermHistory.containsSensitiveSecret(out.plain())) return false
-            return true
+            return isShareableBlock()
         }
         activeModel?.blocks?.filter { it.isShareableFailed() }?.maxByOrNull { it.startedAt }?.let { return it }
         return otherModels.flatMap { it.blocks }.filter { it.isShareableFailed() }.maxByOrNull { it.startedAt }
+    }
+
+    fun stripAnsi(text: String): String =
+        text.replace(ANSI_CSI, "").replace(ANSI_OSC, "").replace("\r", "")
+
+    private fun TermBlock.isShareableBlock(): Boolean {
+        if (cmd.isBlank() || hadMaskedInput) return false
+        if (TermHistory.containsSensitiveSecret(cmd)) return false
+        if (TermHistory.containsSensitiveSecret(stripAnsi(out.plain()))) return false
+        return true
+    }
+
+    /**
+     * Последние безопасные для отправки блоки терминала сессии `(host, sid)` — для `@terminal`.
+     * Исключает блоки со скрытым вводом (`hadMaskedInput`) и секретами, очищая ANSI-последовательности.
+     */
+    fun recentShareableBlocks(host: String, sid: String, limit: Int = 5): List<TermBlock> {
+        if (limit <= 0) return emptyList()
+        val prefix = "$host/$sid/"
+        val models: List<TermModel> = synchronized(lock) {
+            val activeTabId = lastActive["$host/$sid"]
+            val activeModel = activeTabId?.let { sessions[keyFor(host, sid, it)]?.model }
+            val others = sessions.entries
+                .filter { it.key.startsWith(prefix) && it.value.model !== activeModel }
+                .map { it.value.model }
+            listOfNotNull(activeModel) + others
+        }
+        return models
+            .flatMap { it.blocks.toList() }
+            .filter { it.isShareableBlock() }
+            .sortedBy { it.startedAt }
+            .takeLast(limit)
+    }
+
+    /** Сформировать очищенный от ANSI и секретов текст последних блоков `@terminal`. */
+    fun formatShareableContext(host: String, sid: String, limit: Int = 5, maxChars: Int = 6_000): String {
+        val blocks = recentShareableBlocks(host, sid, limit)
+        if (blocks.isEmpty()) return ""
+        val sb = StringBuilder()
+        for (b in blocks) {
+            val cleanCmd = SecretScrubber.scrub(stripAnsi(b.cmd).trim())
+            val cleanOut = SecretScrubber.scrub(stripAnsi(b.out.plain()).trim())
+            val exitTag = b.code?.let { " (exit $it)" }.orEmpty()
+            sb.append("$ ").append(cleanCmd).append(exitTag).append('\n')
+            if (cleanOut.isNotEmpty()) sb.append(cleanOut).append('\n')
+            sb.append('\n')
+        }
+        val rendered = sb.toString().trim()
+        return if (rendered.length <= maxChars) rendered else rendered.takeLast(maxChars)
     }
 
     fun setActive(host: String, sid: String, id: String) = synchronized(lock) {
@@ -370,146 +412,6 @@ object TerminalHub {
     /** Идёт ли сейчас команда в любой вкладке (`npm run dev`, `./gradlew build`) — авто-сон её не обрывает (G-13). */
     fun anyLive(): Boolean = synchronized(lock) {
         sessions.values.any { s -> s.model.live != null }
-    }
-}
-
-/** История команд для ↑ / ↓, Tab и подсказок `.tsug` — JSON в SharedPreferences на Dispatchers.IO, последние 100. */
-object TermHistory {
-    private const val PREFS = "dsh_terminal"
-    private const val KEY_HISTORY_JSON = "history_json"
-    private const val KEY_HISTORY_LEGACY = "history"
-    private const val MAX = 100
-    private val jsonCodec = Json { ignoreUnknownKeys = true }
-    private val listSerializer = ListSerializer(String.serializer())
-    private val writeLock = Any()
-    private val pendingSnapshot = java.util.concurrent.atomic.AtomicReference<List<String>?>(null)
-
-    val items = mutableStateListOf<String>()
-    @Volatile
-    private var loaded = false
-
-    private val TOKEN_REGEX = Regex(
-        """(?<![A-Za-z0-9_-])(?:sk-[A-Za-z0-9_-]{4,}|(?:ghp|gho|ghu|ghs|ghr|github_pat|glpat)_[A-Za-z0-9_-]{6,}|AIza[0-9A-Za-z_-]{10,}|AKIA[0-9A-Z]{8,})|(?i)\bBearer\s+\S{4,}|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----""",
-    )
-    private val ASSIGN_SECRET_REGEX = Regex(
-        """(?i)(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|client[_-]?secret)\s*[:=]\s*\S+""",
-    )
-    private val URL_CREDS_REGEX = Regex("""https?://[^:\s/@]+:[^@\s]+@""")
-    private val CLI_FLAG_REGEX = Regex(
-        """(?i)(?:^|\s)(?:--password|--passwd|--token|--secret|--api-key)(?:=|\s+)\S+""",
-    )
-    private val TOOL_P_FLAG_REGEX = Regex(
-        """(?i)(?:^|[\s;|&])(?:mysql|mariadb|mysqldump|unzip|7z|7za|sqlite3|psql)\b[^\n]*\s-p(?:=|\s*)\S+""",
-    )
-    private val SUDO_STDIN_REGEX = Regex("""(?i)\bsudo\b[^\n]*\s-S(?:\s|$)""")
-
-    internal fun containsSensitiveSecret(cmd: String): Boolean =
-        TOKEN_REGEX.containsMatchIn(cmd) ||
-            ASSIGN_SECRET_REGEX.containsMatchIn(cmd) ||
-            URL_CREDS_REGEX.containsMatchIn(cmd) ||
-            CLI_FLAG_REGEX.containsMatchIn(cmd) ||
-            TOOL_P_FLAG_REGEX.containsMatchIn(cmd) ||
-            SUDO_STDIN_REGEX.containsMatchIn(cmd)
-
-    internal fun shouldRecord(
-        cmd: String,
-        isStdin: Boolean = false,
-        echoEnabled: Boolean = true,
-    ): Boolean {
-        if (isStdin || !echoEnabled) return false
-        if (cmd.isBlank()) return false
-        if (cmd.first().isWhitespace()) return false
-        if (containsSensitiveSecret(cmd)) return false
-        return true
-    }
-
-    internal fun encodeJson(history: List<String>): String =
-        jsonCodec.encodeToString(listSerializer, history)
-
-    internal fun decodeJson(raw: String): List<String> {
-        val arr = runCatching { jsonCodec.parseBoundedJson(raw) as? JsonArray }.getOrNull() ?: return emptyList()
-        return arr.mapNotNull { el ->
-            (el as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
-        }
-    }
-
-    internal fun loadFromPrefs(context: Context): List<String> = synchronized(writeLock) {
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val rawJson = prefs.getString(KEY_HISTORY_JSON, null)
-        if (rawJson != null) {
-            return@synchronized decodeJson(rawJson).filter { shouldRecord(it) }.takeLast(MAX)
-        }
-        val legacy = prefs.getString(KEY_HISTORY_LEGACY, null)
-        if (legacy == null) return@synchronized emptyList()
-        val migrated = legacy.split('\n')
-            .filter { shouldRecord(it) }
-            .takeLast(MAX)
-        prefs.edit()
-            .putString(KEY_HISTORY_JSON, encodeJson(migrated))
-            .remove(KEY_HISTORY_LEGACY)
-            .commit()
-        migrated
-    }
-
-    internal fun saveSnapshot(context: Context, snapshot: List<String>) = synchronized(writeLock) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit()
-            .putString(KEY_HISTORY_JSON, encodeJson(snapshot))
-            .remove(KEY_HISTORY_LEGACY)
-            .commit()
-    }
-
-    suspend fun load(context: Context) {
-        if (loaded) return
-        val appContext = context.applicationContext
-        val restored = withContext(Dispatchers.IO) {
-            loadFromPrefs(appContext)
-        }
-        withContext(Dispatchers.Main.immediate) {
-            if (!loaded) {
-                loaded = true
-                val existing = items.toList()
-                items.clear()
-                val merged = (restored + existing.filter { it !in restored }).takeLast(MAX)
-                items.addAll(merged)
-            }
-        }
-    }
-
-    fun add(
-        context: Context,
-        rawCmd: String,
-        scope: CoroutineScope,
-        isStdin: Boolean = false,
-        echoEnabled: Boolean = true,
-    ) {
-        if (!shouldRecord(rawCmd, isStdin = isStdin, echoEnabled = echoEnabled)) return
-        val cmd = rawCmd.trim()
-        if (items.lastOrNull() != cmd) items.add(cmd)
-        while (items.size > MAX) items.removeAt(0)
-        val snapshot = items.toList()
-        pendingSnapshot.set(snapshot)
-        val appContext = context.applicationContext
-        scope.launch(Dispatchers.IO) {
-            synchronized(writeLock) {
-                val latest = pendingSnapshot.get() ?: return@synchronized
-                saveSnapshotLocked(appContext, latest)
-            }
-        }
-    }
-
-    private fun saveSnapshotLocked(context: Context, snapshot: List<String>) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit()
-            .putString(KEY_HISTORY_JSON, encodeJson(snapshot))
-            .remove(KEY_HISTORY_LEGACY)
-            .commit()
-    }
-
-    internal fun resetForTest() {
-        loaded = false
-        pendingSnapshot.set(null)
-        items.clear()
     }
 }
 
@@ -729,28 +631,18 @@ fun DshTerminalRoute(
 
 /** Оболочка ждёт команду (а не занята программой и не пустой экран) — можно тихо настроить метки. */
 internal fun looksIdle(screen: String): Boolean {
-    // Без escape-последовательностей: bash печатает `ESC[?2004h` (bracketed paste) вокруг приглашения,
-    // и строка «…# ESC[?2004h» не считалась ожиданием — настройка меток не уходила, у блоков не было кода.
-    val plain = screen.replace(ANSI_CSI, "").replace(ANSI_OSC, "").replace("\r", "")
-    val last = plain.lines().lastOrNull { it.isNotBlank() }?.trimEnd() ?: return false
+    val last = TerminalHub.stripAnsi(screen).lines().lastOrNull { it.isNotBlank() }?.trimEnd() ?: return false
     if (last.endsWith("%")) {
-        // Прогресс-бары вроде «Downloading 45%» — не приглашение zsh.
         val prev = last.getOrNull(last.length - 2)
-        if (prev != null && prev.isDigit()) return false
-        return true
+        return prev == null || !prev.isDigit()
     }
-    if (last.endsWith(">")) {
-        // HTML/XML-теги (`</div>`) — не приглашение оболочки.
-        if (last.contains("</")) return false
-        return true
-    }
+    if (last.endsWith(">")) return !last.contains("</")
     return last.endsWith("$") || last.endsWith("#")
 }
 
 /** Вывод кончается приглашением bash/sh: «…$ » или «…# » (с пробелом после знака). */
 internal fun looksLikeShellPrompt(output: String): Boolean {
-    val plain = output.replace(ANSI_CSI, "").replace(ANSI_OSC, "").replace("\r", "")
-    val last = plain.substringAfterLast('\n')
+    val last = TerminalHub.stripAnsi(output).substringAfterLast('\n')
     return last.endsWith("$ ") || last.endsWith("# ")
 }
 

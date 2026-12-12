@@ -15,7 +15,7 @@ data class Incoming(
     val files: List<File> = emptyList(),
     val skipped: List<String> = emptyList(),
 ) {
-    enum class Target { NEW_CHAT, TERMINAL, FILES, VOICE, CAMERA, INCOGNITO, CODE }
+    enum class Target { NEW_CHAT, TERMINAL, FILES, VOICE, CAMERA, INCOGNITO, CODE, DEVTOOLS_CONTEXT }
 }
 
 object IncomingShare {
@@ -29,6 +29,7 @@ object IncomingShare {
     const val ACTION_CAMERA = "app.dsh.action.CAMERA"
     const val ACTION_INCOGNITO = "app.dsh.action.INCOGNITO"
     const val ACTION_CODE = "app.dsh.action.CODE"
+    const val ACTION_DEVTOOLS_CONTEXT = "app.dsh.action.DEVTOOLS_CONTEXT"
     const val EXTRA_INTERNAL_TOKEN = "app.dsh.extra.INTERNAL_TOKEN"
     const val MAX_INCOMING_TEXT_CHARS = 32_000
 
@@ -38,14 +39,15 @@ object IncomingShare {
     private const val IPC_PREFS = "dsh_internal_ipc"
     private const val KEY_IPC_TOKEN = "shortcut_token"
 
-    /** Криптостойкий токен приложения для защиты внутренних Intent-действий (голос/инкогнито/код) от подмены. */
+    /** Криптостойкий токен приложения для защиты внутренних Intent-действий (голос/инкогнито/код/DevTools) от подмены. */
+    @Synchronized
     fun internalToken(context: Context): String {
         val prefs = context.applicationContext.getSharedPreferences(IPC_PREFS, Context.MODE_PRIVATE)
         val existing = prefs.getString(KEY_IPC_TOKEN, null)?.takeIf { it.isNotBlank() }
         if (existing != null) return existing
         val bytes = ByteArray(24).also { java.security.SecureRandom().nextBytes(it) }
         val generated = bytes.joinToString("") { "%02x".format(it) }
-        prefs.edit().putString(KEY_IPC_TOKEN, generated).apply()
+        prefs.edit().putString(KEY_IPC_TOKEN, generated).commit()
         return generated
     }
 
@@ -71,7 +73,11 @@ object IncomingShare {
             }
             return false
         }
-        val privileged = action == ACTION_VOICE || action == ACTION_CAMERA || action == ACTION_INCOGNITO || action == ACTION_CODE
+        val privileged = action == ACTION_VOICE ||
+            action == ACTION_CAMERA ||
+            action == ACTION_INCOGNITO ||
+            action == ACTION_CODE ||
+            action == ACTION_DEVTOOLS_CONTEXT
         if (privileged && !hasTrustedInternalToken(context, intent)) {
             return false
         }
@@ -83,6 +89,7 @@ object IncomingShare {
             ACTION_CAMERA -> Incoming.Target.CAMERA
             ACTION_INCOGNITO -> Incoming.Target.INCOGNITO
             ACTION_CODE -> Incoming.Target.CODE
+            ACTION_DEVTOOLS_CONTEXT -> Incoming.Target.DEVTOOLS_CONTEXT
             else -> return false
         }
         val extraText = intent?.getStringExtra(Intent.EXTRA_TEXT)

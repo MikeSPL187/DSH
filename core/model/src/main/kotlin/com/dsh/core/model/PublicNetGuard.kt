@@ -45,6 +45,97 @@ object PublicNetGuard {
         return trimmed
     }
 
+    /**
+     * Проверить и нормализовать URL с опциональным разрешением явных LAN IPv4-адресов (RFC1918:
+     * `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`) для локальных серверов Ollama / LM Studio в домашней сети.
+     *
+     * Даже при `allowLan = true` жёстко блокируются:
+     * - link-local / cloud metadata (`169.254.0.0/16`, `fe80::/10`),
+     * - CGNAT (`100.64.0.0/10`), `0.0.0.0/8`, multicast (`224.0.0.0/4`, `ff00::/8`),
+     * - IPv6 ULA (`fc00::/7`), IPv4-mapped IPv6 (`::ffff:*`), NAT64, Teredo, zone-id (`%`),
+     * - обфусцированные IPv4 (octal/hex/integer/abbreviated/leading-zero),
+     * - `userInfo` (`@`) и открытый `http://` на публичные WAN-домены/IP.
+     */
+    fun validateLanOrRemoteHttpUrl(
+        url: String,
+        allowLoopback: Boolean = false,
+        allowLan: Boolean = false,
+    ): String? {
+        if (!allowLan) return validateRemoteHttpUrl(url, allowLoopback = allowLoopback)
+
+        val trimmed = url.trim()
+        if (trimmed.isEmpty() || trimmed.length > MAX_URL_CHARS) return null
+        if (trimmed.any { it.isISOControl() || it.isWhitespace() }) return null
+
+        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return null
+        val scheme = uri.scheme?.lowercase() ?: return null
+        if (scheme != "https" && scheme != "http") return null
+
+        val rawAuthority = uri.rawAuthority?.takeIf { it.isNotBlank() } ?: return null
+        if ('@' in rawAuthority || uri.rawUserInfo != null) return null
+
+        val host = uri.host?.takeIf { it.isNotBlank() } ?: return null
+        if ('%' in host) return null
+        val port = uri.port
+        if (port != -1 && port !in 1..65535) return null
+
+        val isLoopbackHost = isExplicitLoopbackHost(host)
+        val isLanHost = isExplicitLanIpv4Host(host)
+        val allowedLocalOrLan = (allowLoopback && isLoopbackHost) || isLanHost
+
+        if (scheme == "http" && !allowedLocalOrLan) return null
+        if (isBlockedLiteralHost(host) && !allowedLocalOrLan) return null
+
+        return trimmed
+    }
+
+    /** Принадлежат ли 4 байта IPv4 диапазонам RFC1918 (`10/8`, `172.16/12`, `192.168/16`). */
+    fun isRfc1918Ipv4Bytes(bytes: ByteArray): Boolean {
+        if (bytes.size != 4) return false
+        val b0 = bytes[0].toInt() and 0xFF
+        val b1 = bytes[1].toInt() and 0xFF
+        return b0 == 10 ||
+            (b0 == 172 && b1 in 16..31) ||
+            (b0 == 192 && b1 == 168)
+    }
+
+    /**
+     * Явный канонический 4-октетный десятичный LAN IPv4-хост (RFC1918).
+     * Отклоняет octal (`012.0.0.1`), hex (`0xc0a80101`), integer (`3232235777`),
+     * сокращённые (`192.168.1`), ведущие нули (`192.168.01.1`), скобки, точки на конце и IPv6.
+     */
+    fun isExplicitLanIpv4Host(host: String): Boolean {
+        val bytes = parseCanonicalDecimalIpv4(host) ?: return false
+        return isRfc1918Ipv4Bytes(bytes)
+    }
+
+    /** Является ли резолвленный [InetAddress] чистым IPv4-адресом RFC1918 (не `::ffff:*`, не link-local/multicast). */
+    fun isRfc1918Address(address: InetAddress): Boolean =
+        address is Inet4Address &&
+            !address.isAnyLocalAddress &&
+            !address.isLoopbackAddress &&
+            !address.isLinkLocalAddress &&
+            !address.isMulticastAddress &&
+            isRfc1918Ipv4Bytes(address.address)
+
+    private fun parseCanonicalDecimalIpv4(host: String): ByteArray? {
+        val trimmed = host.trim()
+        if (trimmed.isEmpty() || '[' in trimmed || ']' in trimmed || '%' in trimmed || ':' in trimmed) return null
+        val parts = trimmed.split('.')
+        if (parts.size != 4) return null
+        val out = ByteArray(4)
+        for (i in 0 until 4) {
+            val p = parts[i]
+            if (p.isEmpty() || p.length > 3 || (p.length > 1 && p[0] == '0') || p.any { it !in '0'..'9' }) {
+                return null
+            }
+            val v = p.toIntOrNull() ?: return null
+            if (v !in 0..255) return null
+            out[i] = v.toByte()
+        }
+        return out
+    }
+
     /** Явный loopback-хост (`127.0.0.1`, `localhost`, `::1`). */
     fun isExplicitLoopbackHost(host: String): Boolean {
         val clean = normalizeHost(host) ?: return false

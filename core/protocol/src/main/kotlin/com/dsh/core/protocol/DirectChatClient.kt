@@ -48,7 +48,9 @@ class DirectChatClient internal constructor(
         maxTokens: Int? = null,
     ): Flow<DirectStreamEvent> = callbackFlow {
         val activeCall = AtomicReference<Call?>(null)
+        val activeRelay = AtomicReference<LanCleartextBridge.RelaySession?>(null)
         val allowLoopback = profile.isLocalOllama || allowLoopbackOverride
+        val allowLan = profile.allowLan
 
         val job = launch(Dispatchers.IO) {
             val resolved = DirectChatDefaults.resolveDirectUrl(
@@ -57,103 +59,121 @@ class DirectChatClient internal constructor(
                 modelId = profile.modelId,
                 stream = true,
             )
-            val safeUrl = resolved?.let { PublicNetGuard.validateRemoteHttpUrl(it, allowLoopback = allowLoopback) }
+            val safeUrl = resolved?.let {
+                PublicNetGuard.validateLanOrRemoteHttpUrl(
+                    url = it,
+                    allowLoopback = allowLoopback,
+                    allowLan = allowLan,
+                )
+            }
             if (safeUrl == null) {
                 trySend(DirectStreamEvent.Failed(0, "Blocked or invalid provider URL"))
                 close()
                 return@launch
             }
-
-            val client = baseClient.newBuilder()
-                .followRedirects(false)
-                .followSslRedirects(false)
-                .dns(SafePublicDns(allowLoopback = allowLoopback, delegate = baseClient.dns))
-                .connectTimeout(15, TimeUnit.SECONDS)
-                .readTimeout(90, TimeUnit.SECONDS)
-                .writeTimeout(30, TimeUnit.SECONDS)
-                .build()
-
-            val payload = buildRequestPayload(profile, messages, systemPrompt, temperature, maxTokens)
-            val reqBuilder = Request.Builder()
-                .url(safeUrl)
-                .header("Accept", "text/event-stream")
-                .header("Content-Type", "application/json")
-                .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
-
-            when (profile.protocol) {
-                DirectLlmProtocol.OPENAI_COMPAT -> {
-                    if (apiKey.isNotBlank()) {
-                        reqBuilder.header("Authorization", "Bearer $apiKey")
-                    }
-                }
-                DirectLlmProtocol.ANTHROPIC -> {
-                    reqBuilder.header("x-api-key", apiKey)
-                    reqBuilder.header("anthropic-version", "2023-06-01")
-                }
-                DirectLlmProtocol.GEMINI -> {
-                    if (apiKey.isNotBlank()) {
-                        reqBuilder.header("x-goog-api-key", apiKey)
-                    }
-                }
-            }
-
-            val call = client.newCall(reqBuilder.build())
-            activeCall.set(call)
+            val isHttp = safeUrl.startsWith("http://", ignoreCase = true)
 
             try {
-                call.execute().use { response ->
-                    if (response.code in 300..399) {
-                        trySend(DirectStreamEvent.Failed(response.code, "Redirects are not allowed"))
-                        return@use
-                    }
-                    val body = response.body
-                    if (!response.isSuccessful) {
-                        val rawErr = body?.let { readBoundedString(it, MAX_ERROR_BYTES) }.orEmpty()
-                        val msg = extractErrorMessage(rawErr) ?: "HTTP ${response.code}"
-                        trySend(DirectStreamEvent.Failed(response.code, SecretScrubber.scrub(msg)))
-                        return@use
-                    }
-                    if (body == null) {
-                        trySend(DirectStreamEvent.Failed(response.code, "Empty response body"))
-                        return@use
-                    }
+                val relay = LanCleartextBridge.openIfNeeded(
+                    url = safeUrl,
+                    allowLan = allowLan,
+                    dns = baseClient.dns,
+                )
+                activeRelay.set(relay)
+                relay.use { session ->
+                    val client = LanCleartextBridge.configureClientBuilder(
+                        baseClient = baseClient,
+                        relay = session,
+                        allowLoopback = allowLoopback,
+                        allowLan = allowLan,
+                        isHttp = isHttp,
+                    )
+                        .connectTimeout(15, TimeUnit.SECONDS)
+                        .readTimeout(90, TimeUnit.SECONDS)
+                        .writeTimeout(30, TimeUnit.SECONDS)
+                        .build()
 
-                    val contentType = response.header("Content-Type").orEmpty().lowercase()
-                    if ("application/json" in contentType && "text/event-stream" !in contentType) {
-                        val rawJson = readBoundedString(body, BoundedSseReader.DEFAULT_MAX_TOTAL_CHARS)
-                        handleSingleJsonResponse(profile.protocol, response.code, rawJson) { event ->
-                            trySend(event)
+                    val payload = buildRequestPayload(profile, messages, systemPrompt, temperature, maxTokens)
+                    val reqBuilder = Request.Builder()
+                        .also { session.applyTo(it) }
+                        .header("Accept", "text/event-stream")
+                        .header("Content-Type", "application/json")
+                        .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+
+                    when (profile.protocol) {
+                        DirectLlmProtocol.OPENAI_COMPAT -> {
+                            if (apiKey.isNotBlank()) {
+                                reqBuilder.header("Authorization", "Bearer $apiKey")
+                            }
                         }
-                        return@use
+                        DirectLlmProtocol.ANTHROPIC -> {
+                            reqBuilder.header("x-api-key", apiKey)
+                            reqBuilder.header("anthropic-version", "2023-06-01")
+                        }
+                        DirectLlmProtocol.GEMINI -> {
+                            if (apiKey.isNotBlank()) {
+                                reqBuilder.header("x-goog-api-key", apiKey)
+                            }
+                        }
                     }
 
-                    var lastFinishReason: String? = null
-                    var terminalEmitted = false
-                    BoundedSseReader.read(body) { sse ->
-                        if (terminalEmitted) return@read
-                        val data = sse.data.trim()
-                        if (data.isEmpty()) return@read
-                        if (data == "[DONE]") {
-                            terminalEmitted = true
+                    val call = client.newCall(reqBuilder.build())
+                    activeCall.set(call)
+
+                    call.execute().use { response ->
+                        if (response.code in 300..399) {
+                            trySend(DirectStreamEvent.Failed(response.code, "Redirects are not allowed"))
+                            return@use
+                        }
+                        val body = response.body
+                        if (!response.isSuccessful) {
+                            val rawErr = body?.let { readBoundedString(it, MAX_ERROR_BYTES) }.orEmpty()
+                            val msg = extractErrorMessage(rawErr) ?: "HTTP ${response.code}"
+                            trySend(DirectStreamEvent.Failed(response.code, SecretScrubber.scrub(msg)))
+                            return@use
+                        }
+                        if (body == null) {
+                            trySend(DirectStreamEvent.Failed(response.code, "Empty response body"))
+                            return@use
+                        }
+
+                        val contentType = response.header("Content-Type").orEmpty().lowercase()
+                        if ("application/json" in contentType && "text/event-stream" !in contentType) {
+                            val rawJson = readBoundedString(body, BoundedSseReader.DEFAULT_MAX_TOTAL_CHARS)
+                            handleSingleJsonResponse(profile.protocol, response.code, rawJson) { event ->
+                                trySend(event)
+                            }
+                            return@use
+                        }
+
+                        var lastFinishReason: String? = null
+                        var terminalEmitted = false
+                        BoundedSseReader.read(body) { sse ->
+                            if (terminalEmitted) return@read
+                            val data = sse.data.trim()
+                            if (data.isEmpty()) return@read
+                            if (data == "[DONE]") {
+                                terminalEmitted = true
+                                trySend(DirectStreamEvent.Completed(lastFinishReason))
+                                return@read
+                            }
+                            parseSsePayload(
+                                protocol = profile.protocol,
+                                eventName = sse.event,
+                                data = data,
+                                httpCode = response.code,
+                                onFinishReason = { lastFinishReason = it },
+                                onEmit = { ev ->
+                                    if (ev is DirectStreamEvent.Completed || ev is DirectStreamEvent.Failed) {
+                                        terminalEmitted = true
+                                    }
+                                    trySend(ev)
+                                },
+                            )
+                        }
+                        if (!terminalEmitted) {
                             trySend(DirectStreamEvent.Completed(lastFinishReason))
-                            return@read
                         }
-                        parseSsePayload(
-                            protocol = profile.protocol,
-                            eventName = sse.event,
-                            data = data,
-                            httpCode = response.code,
-                            onFinishReason = { lastFinishReason = it },
-                            onEmit = { ev ->
-                                if (ev is DirectStreamEvent.Completed || ev is DirectStreamEvent.Failed) {
-                                    terminalEmitted = true
-                                }
-                                trySend(ev)
-                            },
-                        )
-                    }
-                    if (!terminalEmitted) {
-                        trySend(DirectStreamEvent.Completed(lastFinishReason))
                     }
                 }
             } catch (e: CancellationException) {
@@ -163,12 +183,14 @@ class DirectChatClient internal constructor(
                 trySend(DirectStreamEvent.Failed(0, safeMsg))
             } finally {
                 activeCall.set(null)
+                activeRelay.getAndSet(null)?.close()
                 close()
             }
         }
 
         awaitClose {
             activeCall.getAndSet(null)?.cancel()
+            activeRelay.getAndSet(null)?.close()
             job.cancel()
         }
     }

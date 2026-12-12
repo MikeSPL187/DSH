@@ -24,6 +24,15 @@ object DeepSeekQuick {
         system: String,
         user: String,
         maxTokens: Int,
+        preferredProviderId: String? = null,
+        preferredModelId: String? = null,
         onText: (String) -> Unit = {},
-    ): Outcome = QuickLlm.ask(system = system, user = user, maxTokens = maxTokens, onText = onText)
+    ): Outcome = QuickLlm.ask(
+        system = system,
+        user = user,
+        maxTokens = maxTokens,
+        preferredProviderId = preferredProviderId,
+        preferredModelId = preferredModelId,
+        onText = onText,
+    )
 }

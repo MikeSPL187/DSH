@@ -123,7 +123,7 @@ data class LinuxInstall(
 /** Языки интерфейса в переключателе сверху: тег и самоназвание. */
 private val Languages = listOf("ru" to "Русский", "en" to "English")
 
-/** Локальный адрес Ollama на loopback (`http://127.0.0.1...` / `http://localhost...`). */
+/** Локальный адрес Ollama / LM Studio на loopback (`http://127.0.0.1...` / `http://localhost...`). */
 fun isLocalOllamaBaseUrl(raw: String): Boolean {
     val clean = raw.trim()
     val valid = com.dsh.core.model.PublicNetGuard.validateRemoteHttpUrl(clean, allowLoopback = true) ?: return false
@@ -132,6 +132,26 @@ fun isLocalOllamaBaseUrl(raw: String): Boolean {
     return uri.scheme.equals("http", ignoreCase = true) &&
         uri.userInfo == null &&
         com.dsh.core.model.PublicNetGuard.isExplicitLoopbackHost(host)
+}
+
+/**
+ * Локальный адрес модели на loopback или (при `allowLan == true`) в частной сети RFC 1918
+ * (`192.168.*`, `10.*`, `172.16-31.*`), строго блокирующий `169.254.0.0/16`, `fe80::/10` и cloud metadata.
+ */
+fun isLocalOrLanModelBaseUrl(raw: String, allowLan: Boolean): Boolean {
+    if (isLocalOllamaBaseUrl(raw)) return true
+    if (!allowLan) return false
+    val clean = raw.trim()
+    val valid = com.dsh.core.model.PublicNetGuard.validateLanOrRemoteHttpUrl(
+        url = clean,
+        allowLoopback = true,
+        allowLan = true,
+    ) ?: return false
+    val uri = runCatching { java.net.URI(valid) }.getOrNull() ?: return false
+    val host = uri.host.orEmpty()
+    return uri.scheme.equals("http", ignoreCase = true) &&
+        uri.userInfo == null &&
+        com.dsh.core.model.PublicNetGuard.isExplicitLanIpv4Host(host)
 }
 
 /** Автокоммит адреса «Свой API» без нажатия Done: валидный HTTPS URL с доменом или локальная Ollama. */

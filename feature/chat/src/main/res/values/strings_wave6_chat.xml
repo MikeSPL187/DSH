@@ -85,4 +85,46 @@
     <string name="w6_edit_branch_hint">Creates a new branch and generates a fresh reply</string>
     <string name="w6_edit_branch_submit">Send branch</string>
     <string name="w6_arena_empty_prompt">Type a prompt or send a message first to compare models</string>
+
+    <string name="preset_ptc_desc">Programmatic Tool Calling: chain tool pipelines for multi-step coding and data tasks.</string>
+    <string name="preset_minimal_desc">Lightweight conversation with minimal tool overhead and lower token usage.</string>
+
+    <string name="mention_sources_group">Context</string>
+    <string name="mention_src_diff">Uncommitted git changes</string>
+    <string name="mention_src_commit">Recent git commit</string>
+    <string name="mention_src_terminal">Recent terminal output</string>
+    <string name="mention_src_problems">Workspace LSP diagnostics</string>
+    <string name="mention_src_web">Fetch URL or search query</string>
+    <string name="mention_src_docs">Project documentation</string>
+    <string name="mention_src_clipboard">Current clipboard text</string>
+    <string name="mention_src_symbol">Code symbol</string>
+
+    <string name="w6_live_voice">Live Voice</string>
+    <string name="w6_live_voice_listening">Listening…</string>
+    <string name="w6_live_voice_speaking">Speaking…</string>
+    <string name="w6_live_voice_transcribing">Transcribing…</string>
+    <string name="w6_live_voice_end">End</string>
+
+    <string name="w6_open_diff_review">Review diff</string>
+    <string name="w6_lsp_send_errors">Send errors (%1$d) to agent</string>
+
+    <string name="qp_customize">Quick prompts</string>
+    <string name="qp_enable_bar">Show quick prompts bar</string>
+    <string name="qp_add">Add chip</string>
+    <string name="qp_reset">Reset defaults</string>
+    <string name="qp_label_hint">Chip label</string>
+    <string name="qp_prompt_hint">Prompt text to insert</string>
+    <string name="qp_save">Save</string>
+    <string name="qp_delete">Delete chip</string>
+
+    <string name="qp_def_explain_label">Explain</string>
+    <string name="qp_def_explain_prompt">Explain how this works step by step:</string>
+    <string name="qp_def_fix_label">Fix bug</string>
+    <string name="qp_def_fix_prompt">Find the root cause and fix this issue:</string>
+    <string name="qp_def_diff_label">Review @diff</string>
+    <string name="qp_def_diff_prompt">Review @diff for bugs, edge cases, and regressions.</string>
+    <string name="qp_def_tests_label">Write tests</string>
+    <string name="qp_def_tests_prompt">Write unit tests covering edge cases for:</string>
+    <string name="qp_def_summary_label">Summarize</string>
+    <string name="qp_def_summary_prompt">Summarize the key points concisely:</string>
 </resources>

@@ -49,12 +49,16 @@ object ProotCommandBuilder {
         argv: List<String>,
         workspacePath: String? = null,
         customEnv: Map<String, String> = emptyMap(),
+        fakeRoot: Boolean = false,
     ): ExecCommand {
         require(argv.isNotEmpty()) { "buildExec argv must not be empty" }
         val cmd = mutableListOf<String>()
         cmd.add(layout.prootBinary.absolutePath)
         cmd.add("-L")
         cmd.add("--kill-on-exit")
+        if (fakeRoot) {
+            cmd.add("-0")
+        }
         cmd.add("-r")
         cmd.add(layout.rootfsDir.absolutePath)
         cmd.add("-b")
@@ -63,6 +67,16 @@ object ProotCommandBuilder {
         cmd.add("/dev")
         cmd.add("-b")
         cmd.add("/sys")
+        if (fakeRoot) {
+            if (File("/proc/self/fd").exists()) {
+                cmd.add("-b")
+                cmd.add("/proc/self/fd:/dev/fd")
+            }
+            if (File("/dev/urandom").exists()) {
+                cmd.add("-b")
+                cmd.add("/dev/urandom:/dev/random")
+            }
+        }
         cmd.add("--link2symlink")
         cmd.add("-w")
         cmd.add("/")

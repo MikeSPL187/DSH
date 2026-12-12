@@ -77,7 +77,31 @@ class DshApplication : Application() {
             com.dsh.feature.settings.logic.ApiKeyVault,
         )
     }
-    val sshWorkspaces by lazy { com.dsh.runtime.host.SshWorkspaces(runtimeLayout) }
+    val sshKeyManager by lazy {
+        com.dsh.runtime.host.SshKeyManager(
+            layout = runtimeLayout,
+            tokenStore = com.dsh.feature.settings.logic.ApiKeyVault,
+        )
+    }
+    val sshWorkspaces by lazy { com.dsh.runtime.host.SshWorkspaces(runtimeLayout, sshKeyManager) }
+    val sshPortForwarder by lazy {
+        com.dsh.runtime.host.SshPortForwarder(
+            layout = runtimeLayout,
+            keyManager = sshKeyManager,
+            activeHostIdProvider = { remoteHostRegistry.state.value.activeHostId },
+            blockedPortsProvider = {
+                setOf(
+                    localHostPort,
+                    hostRunner.statusFlow.value.port ?: 0,
+                    runtimeManager.bridgePort,
+                    runtimeManager.proxyPort,
+                ).filter { it in 1..65535 }.toSet()
+            },
+        )
+    }
+    val lspServerInstaller by lazy { com.dsh.runtime.host.LspServerInstaller(runtimeLayout, okHttpClient) }
+    private val _mcpOAuthSavedTick = kotlinx.coroutines.flow.MutableStateFlow(0)
+    val mcpOAuthSavedTick: kotlinx.coroutines.flow.StateFlow<Int> = _mcpOAuthSavedTick
 
     lateinit var runtimeLayout: RuntimeLayout
         private set
@@ -216,6 +240,7 @@ class DshApplication : Application() {
             val localId = com.dsh.core.model.HostDescriptor.Local().id
             if (hostId == localId) {
                 boundRemoteKey = null
+                com.dsh.core.model.runSuspendCatching { sshPortForwarder.stopAll() }
                 val hadSsh = kotlinx.coroutines.withContext(Dispatchers.IO) {
                     val need = sshWorkspaces.restartNeeded(null)
                     val fp = sshWorkspaces.applyActiveSsh(null)
@@ -235,6 +260,7 @@ class DshApplication : Application() {
             }
             val record = remoteHostRegistry.find(hostId)
                 ?: error("Host not found: $hostId")
+            com.dsh.core.model.runSuspendCatching { sshPortForwarder.stopAll() }
             if (record.transport == com.dsh.core.model.RemoteHostTransport.SSH) {
                 boundRemoteKey = null
                 val fp = kotlinx.coroutines.withContext(Dispatchers.IO) {
@@ -245,6 +271,7 @@ class DshApplication : Application() {
                 kotlinx.coroutines.withContext(Dispatchers.IO) { sshWorkspaces.markApplied(fp) }
                 remoteHostRegistry.setActiveHost(record.id)
             } else {
+                kotlinx.coroutines.withContext(Dispatchers.IO) { sshKeyManager.wipeAllMaterializedKeys() }
                 bindRemoteHost(record, force = true).getOrThrow()
                 remoteHostRegistry.setActiveHost(record.id)
             }
@@ -397,6 +424,47 @@ class DshApplication : Application() {
         // Память агента: факты — в личных файлах, для агента — блок в ~/.agents/AGENTS.md (если Linux уже установлен).
         applicationScope.launch(Dispatchers.IO) {
             com.dsh.core.data.AgentMemory.init(java.io.File(filesDir, "agent-memory.json"), java.io.File(runtimeLayout.agentsHomeDir, "AGENTS.md"))
+        }
+        applicationScope.launch(Dispatchers.IO) {
+            val loaded = remoteHostRegistry.load()
+            val active = loaded.hosts.firstOrNull { it.id == loaded.activeHostId }
+            if (active?.transport != com.dsh.core.model.RemoteHostTransport.SSH) {
+                sshKeyManager.wipeAllMaterializedKeys()
+            }
+        }
+        // Страхующий фоновый приёмник MCP OAuth 2.1 PKCE: если пользователь вернулся из браузера, когда лист
+        // McpOAuthSheet уже закрыт, завершаем обмен кода на токен и сохраняем секрет в ApiKeyVault + McpSecretSyncQueue.
+        applicationScope.launch(Dispatchers.IO) {
+            com.dsh.feature.settings.logic.McpOAuthClient.incomingCallbacks.collect { rawUri ->
+                kotlinx.coroutines.delay(350L)
+                if (!com.dsh.feature.settings.logic.McpOAuthClient.hasPendingAuth()) return@collect
+                val outcome = com.dsh.feature.settings.logic.McpOAuthClient.handleCallbackAndExchange(rawUri, okHttpClient).getOrNull()
+                    ?: return@collect
+                try {
+                    val servers = com.dsh.runtime.host.McpServers(runtimeLayout)
+                    val syncQueue = com.dsh.runtime.host.McpSecretSyncQueue(runtimeLayout)
+                    val server = com.dsh.runtime.host.McpServers.Server(
+                        name = outcome.serverName,
+                        kind = com.dsh.runtime.host.McpServers.HTTP,
+                        url = outcome.serverUrl,
+                        hasToken = true,
+                    )
+                    val savedCfg = com.dsh.core.model.runSuspendCatching { servers.put(server) }.isSuccess
+                    if (savedCfg && com.dsh.feature.settings.logic.ApiKeyVault.save(syncQueue.vaultKeyFor(server.tokenRef), outcome.accessToken)) {
+                        val localId = com.dsh.core.model.HostDescriptor.Local().id
+                        val synced = if (remoteHostRegistry.state.value.activeHostId == localId && localHostPort > 1) {
+                            com.dsh.core.model.runSuspendCatching {
+                                dshRepository.plugins.setCredential(localId, server.tokenRef, outcome.accessToken)
+                            }.getOrDefault(false)
+                        } else false
+                        if (synced) syncQueue.markSynced(server.tokenRef)
+                        else syncQueue.enqueue(server.tokenRef, com.dsh.runtime.host.McpSecretSyncQueue.Action.SET)
+                        _mcpOAuthSavedTick.value += 1
+                    }
+                } finally {
+                    com.dsh.feature.settings.logic.McpOAuthClient.acknowledgeCompleted()
+                }
+            }
         }
     }
 

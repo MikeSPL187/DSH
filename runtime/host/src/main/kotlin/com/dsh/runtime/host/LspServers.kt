@@ -74,7 +74,8 @@ class LspServers(
     /** Отпечаток активной монтируемой конфигурации LSP (для отслеживания необходимости перезапуска Host). */
     fun fingerprint(): String {
         val mountable = activeMountableServers()
-        val payload = json.encodeToString(mountable)
+        if (mountable.isEmpty()) return EMPTY_FINGERPRINT
+        val payload = json.encodeToString(mountable) + "|toolLsp=" + hasToolLspPackage()
         return MessageDigest.getInstance("SHA-256")
             .digest(payload.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
@@ -85,6 +86,12 @@ class LspServers(
         val modules = File(layout.rootfsDir, "usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai")
         return File(modules, "dsh-lsp/package.json").isFile &&
             File(modules, "dsh-lsp-stdio/package.json").isFile
+    }
+
+    /** Есть ли в текущем rootfs модельный инструмент `@deepseek-ai/dsh-tool-lsp`. */
+    fun hasToolLspPackage(): Boolean {
+        val modules = File(layout.rootfsDir, "usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai")
+        return File(modules, "dsh-tool-lsp/package.json").isFile
     }
 
     fun restartNeeded(): Boolean {
@@ -114,7 +121,7 @@ class LspServers(
         val entries = if (mountable.isEmpty()) {
             emptyList()
         } else {
-            listOf("active" to renderBody(mountable))
+            listOf("active" to renderBody(mountable, includeToolLsp = hasToolLspPackage()))
         }
         WebAppPatchStore.replaceKind(patch, WebAppPatchStore.KIND_LSP, entries)
         return fingerprint()
@@ -429,7 +436,7 @@ class LspServers(
 
         private fun q(s: String): String = JsonPrimitive(s).toString()
 
-        internal fun renderBody(servers: List<Server>): String {
+        internal fun renderBody(servers: List<Server>, includeToolLsp: Boolean = true): String {
             require(servers.isNotEmpty()) { "lsp-stdio requires at least one server" }
             return buildString {
                 appendLine("- insert:")
@@ -447,6 +454,10 @@ class LspServers(
                     for ((ext, lang) in server.extensionToLanguage) {
                         append("              ").append(q(ext)).append(": ").append(q(lang)).append('\n')
                     }
+                }
+                if (includeToolLsp) {
+                    appendLine("    - id: tool-lsp")
+                    appendLine("      name: '@deepseek-ai/dsh-tool-lsp'")
                 }
             }.trimEnd()
         }

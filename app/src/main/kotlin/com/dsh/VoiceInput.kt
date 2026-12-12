@@ -66,6 +66,12 @@ class VoiceInput internal constructor(
         },
     )
 
+    init {
+        speechReader.onSpeakingChanged = { speaking ->
+            postMain { runtimeUi.voiceDuplexSpeaking = speaking }
+        }
+    }
+
     private fun postMain(block: () -> Unit) {
         val handler = mainHandler
         if (handler != null && Looper.myLooper() != Looper.getMainLooper()) {
@@ -90,6 +96,7 @@ class VoiceInput internal constructor(
         pendingDuplexStart = false
         duplexController.teardown()
         runtimeUi.voiceDuplexActive = false
+        runtimeUi.voiceDuplexSpeaking = false
         runtimeUi.voiceRecording = false
         runtimeUi.voiceLevel = 0f
     }
@@ -131,6 +138,7 @@ class VoiceInput internal constructor(
         if (duplexController.isActive) {
             duplexController.teardown()
             runtimeUi.voiceDuplexActive = false
+            runtimeUi.voiceDuplexSpeaking = false
         }
         directRecognizer.abort()
         speechReader.stop()
@@ -250,12 +258,18 @@ class VoiceInput internal constructor(
         if (sessionGen.get() != gen) return
         val provider = catalog?.selected
         if (catalog == null || provider == null) {
+            if (runtimeUi.voiceDuplexActive || duplexController.isActive) {
+                stopDuplex()
+            }
             runtimeUi.voiceError = context.getString(R.string.voice_service_unavailable)
             return
         }
         // Распознаватель не готов — говорим об этом прямо, а не общим «не удалось распознать».
         val phase = provider.preparation?.phase
         if (phase != "ready" && phase != "standby") {
+            if (runtimeUi.voiceDuplexActive || duplexController.isActive) {
+                stopDuplex()
+            }
             runtimeUi.voiceError = context.getString(R.string.voice_prepare_required)
             return
         }
@@ -291,6 +305,7 @@ class VoiceInput internal constructor(
         speechReader.stop()
         runtimeUi.voiceRecording = false
         runtimeUi.voiceDuplexActive = false
+        runtimeUi.voiceDuplexSpeaking = false
         runtimeUi.voiceBusy = false
         runtimeUi.voiceLevel = 0f
     }
@@ -298,6 +313,7 @@ class VoiceInput internal constructor(
     internal fun dispose() {
         cancel()
         recorder.onLevel = null
+        speechReader.onSpeakingChanged = null
         speechReader.shutdown()
     }
 }

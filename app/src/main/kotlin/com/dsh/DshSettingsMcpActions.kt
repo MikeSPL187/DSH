@@ -27,6 +27,7 @@ internal class SettingsMcpActions(
     private val mcpSyncQueue: McpSecretSyncQueue,
     private val mcpProjectTrust: McpProjectTrust,
     private val lspServers: LspServers,
+    private val lspInstaller: com.dsh.runtime.host.LspServerInstaller,
     private val currentMcpList: () -> List<McpServers.Server>,
     private val onMcpChanged: () -> Unit,
     private val onLspChanged: () -> Unit,
@@ -201,6 +202,12 @@ internal class SettingsMcpActions(
         val ok = withContext(Dispatchers.IO) { runSuspendCatching { lspServers.remove(id) }.getOrDefault(false) }
         onLspChanged()
         return ok
+    }
+
+    suspend fun lspInstall(id: String): Result<Unit> {
+        val res = lspInstaller.install(id)
+        onLspChanged()
+        return res
     }
 }
 

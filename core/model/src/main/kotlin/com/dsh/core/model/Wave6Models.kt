@@ -208,4 +208,23 @@ object Wave6CardCodec {
             json.decodeFromJsonElement<QuotedReply>(element)
         }.getOrNull()
     }
+
+    fun encodeQuickPrompts(chips: List<QuickPromptChip>): String = json.encodeToString(chips)
+
+    fun decodeQuickPrompts(raw: String?): List<QuickPromptChip>? {
+        if (raw.isNullOrBlank()) return null
+        return runCatching {
+            val element = json.parseBoundedJson(raw)
+            json.decodeFromJsonElement<List<QuickPromptChip>>(element)
+        }.getOrNull()
+    }
 }
+
+/** Настраиваемый быстрый чип-промпт над полем ввода чата. */
+@Serializable
+data class QuickPromptChip(
+    val id: String,
+    val label: String,
+    val prompt: String,
+    val enabled: Boolean = true,
+)

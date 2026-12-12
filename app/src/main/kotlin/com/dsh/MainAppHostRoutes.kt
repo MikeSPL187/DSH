@@ -21,6 +21,7 @@ import com.dsh.core.bridge.BridgePluginCatalog
 import com.dsh.core.bridge.BridgePluginCatalogSource
 import com.dsh.core.data.DefaultSettingsRepository
 import com.dsh.core.data.DshRepository
+import com.dsh.core.data.renameDirectSession
 import com.dsh.core.model.ChatMessage
 import com.dsh.core.model.HostDescriptor
 import com.dsh.core.model.AgentTeamSummary
@@ -37,7 +38,10 @@ import com.dsh.feature.chat.ChatContextChip
 import com.dsh.feature.chat.MarkdownMessageText
 import com.dsh.feature.files.FilesGitHub
 import com.dsh.feature.files.FilesScreen
+import com.dsh.feature.sessions.DrawerHostItem
 import com.dsh.feature.sessions.WorkspaceFolder
+import com.dsh.core.model.RemoteHostRecord
+import com.dsh.core.model.RemoteHostTransport
 import com.dsh.feature.settings.logic.AutomationStore
 import com.dsh.feature.settings.ui.AutoProject
 import com.dsh.feature.settings.ui.StPage
@@ -58,6 +62,72 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+
+internal fun buildDrawerHosts(
+    context: Context,
+    hosts: List<RemoteHostRecord>,
+    phase: RuntimePhase,
+    activeHostId: String,
+    hostAuthFailed: Boolean,
+): List<DrawerHostItem> {
+    val localId = HostDescriptor.Local().id
+    val localItem = DrawerHostItem(
+        id = localId,
+        name = context.getString(com.dsh.feature.sessions.R.string.dw_host_phone),
+        transport = null,
+        subtitle = context.getString(com.dsh.feature.sessions.R.string.dw_host_phone_sub),
+        online = phase == RuntimePhase.RUNNING,
+        authRequired = activeHostId == localId && hostAuthFailed,
+    )
+    val remoteItems = hosts.map { rec ->
+        val active = rec.id == activeHostId
+        DrawerHostItem(
+            id = rec.id,
+            name = rec.name,
+            transport = rec.transport,
+            subtitle = when (rec.transport) {
+                RemoteHostTransport.SSH -> "SSH · ${rec.sshHost}"
+                else -> rec.baseUrl.removePrefix("https://")
+            },
+            online = active && !hostAuthFailed,
+            authRequired = active && hostAuthFailed,
+        )
+    }
+    return listOf(localItem) + remoteItems
+}
+
+internal fun buildWorkspaceOps(
+    activeWorkspace: File,
+    ui: AppUiState,
+    dshRepository: DshRepository,
+    layout: RuntimeLayout,
+): WorkspaceOps = WorkspaceOps(
+    root = activeWorkspace,
+    host = object : WorkspaceHost {
+        override suspend fun create(path: String) = dshRepository.createWorkspace(ui.activeHostId, path)
+        override suspend fun rename(workspaceId: String, title: String) = dshRepository.workspaceRename(ui.activeHostId, workspaceId, title).isSuccess
+        override suspend fun delete(workspaceId: String) = dshRepository.deleteWorkspace(ui.activeHostId, workspaceId)
+        override suspend fun renameSession(sessionId: String, title: String): Boolean =
+            if (sessionId.startsWith("direct-")) {
+                dshRepository.renameDirectSession(sessionId, title)
+                true
+            } else {
+                dshRepository.renameSession(ui.activeHostId, sessionId, title)
+            }
+    },
+    created = object : CreatedProjectsLog {
+        override fun add(name: String) = com.dsh.runtime.host.CreatedProjects.add(layout, name)
+        override fun rename(from: String, to: String) {
+            com.dsh.runtime.host.CreatedProjects.rename(layout, from, to)
+            com.dsh.runtime.host.ClonedProjects.rename(layout, from, to)
+        }
+    },
+    hostIdOf = { path -> dshRepository.hostWorkspacesFlow.value.forFolder(path, activeWorkspace)?.id },
+    onRenamed = { oldName, newName, oldPath, newPath ->
+        runSuspendCatching { dshRepository.renameWorkspacePaths(ui.activeHostId, oldName, newName, oldPath, newPath) }
+        runSuspendCatching { dshRepository.refreshSessions(ui.activeHostId) }
+    },
+)
 
 /** Верхняя шапка чата с `ModernTopAppBar`, поиском/оглавлением Wave 6 и политикой «Хамелеон». */
 @Composable
@@ -183,7 +253,10 @@ internal fun MainAppHostFilesContent(
     chatAttachments: SnapshotStateList<ChatAttachment>,
     scope: CoroutineScope,
 ) {
-    WatchDirectory(activeWorkspaceFolderPath, enabled = ui.activePage == ActivePage.FILES) { runtimeUi.filesRevision += 1 }
+    WatchDirectory(
+        activeWorkspaceFolderPath,
+        enabled = ui.activePage == ActivePage.FILES || (ui.ideSplitActive && ui.ideRightTab == IdeRightTab.FILES),
+    ) { runtimeUi.filesRevision += 1 }
     val filesImportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments(),
     ) { uris ->
@@ -251,9 +324,24 @@ internal fun MainAppHostFilesContent(
             ui.pendingAutoSend = text
             ui.activePage = ActivePage.CHAT
         },
-        commitMessage = { info -> com.dsh.ai.CommitMessageWriter.write(context, filesGit, info) },
+        commitMessage = { info ->
+            com.dsh.ai.CommitMessageWriter.write(
+                context = context,
+                git = filesGit,
+                info = info,
+                preferredProviderId = DirectProfileResolver.currentActiveProviderId,
+                preferredModelId = DirectProfileResolver.currentActiveModelId,
+            )
+        },
         gitHub = filesGitHub,
-        pullText = { commits -> com.dsh.ai.PullTextWriter.write(context, commits) },
+        pullText = { commits ->
+            com.dsh.ai.PullTextWriter.write(
+                context = context,
+                commits = commits,
+                preferredProviderId = DirectProfileResolver.currentActiveProviderId,
+                preferredModelId = DirectProfileResolver.currentActiveModelId,
+            )
+        },
         onAskText = { text ->
             runtimeUi.voiceTranscript = text
             ui.activePage = ActivePage.CHAT
@@ -273,6 +361,8 @@ internal fun MainAppHostFilesContent(
         onOpenInBrowser = { f ->
             BrowserUrls.workspaceUrl(projectDir, f)?.let { url -> ui.browser = BrowserTarget(url, projectDir) }
         },
+        openDiffReviewTick = ui.filesOpenDiffReviewTick,
+        openSearchTick = ui.filesOpenSearchTick,
     )
 }
 
@@ -330,38 +420,61 @@ internal fun MainAppHostPageSwitch(
     onWorkspaceChanged: () -> Unit,
     onOpenDrawer: () -> Unit,
     scope: CoroutineScope,
+    ideBlockedPorts: Set<Int> = emptySet(),
+    onIdeRightPaneFocusChanged: (Boolean) -> Unit = {},
 ) {
     when (ui.activePage) {
-        ActivePage.CHAT -> PageContentSlot {
-            ChatRoute(
-                ChatDeps(
-                    ui = ui, runtimeUi = runtimeUi, repository = dshRepository, settingsRepository = settingsRepository,
-                    topBar = chatTopBar, userName = userName, hasApiKey = hasApiKey, sessions = sessions,
-                    activeSession = activeSession, runningSessionIds = runningSessionIds, messages = messages,
-                    approval = chatApproval, catalog = catalogInfo, cachedModelGroups = cachedModelGroups,
-                    availableModels = availableModelNames, modelIdByName = effectiveModelIdByName,
-                    workspace = activeWorkspace, workspaceLabel = workspaceLabelOf(runtimeUi.activeWorkspaceName),
-                    workspaceNames = workspaceFolders.map { workspaceLabelOf(it.name) },
-                    sender = chatSender,
-                    directCoordinator = directCoordinator,
-                    arenaCoordinator = arenaCoordinator,
-                    runtimeManager = runtimeManager, voice = voice, voiceEnabled = voiceEnabled,
-                    translateReasoning = cotTranslationEnabled, attachments = chatAttachments,
-                    onPickAttachments = onPickAttachments, onPickPhotos = onPickPhotos, onTakePhoto = onTakePhoto,
-                    onOpenTerminal = if (terminalSupported && ui.effectiveCodingMode) ({ ui.activePage = ActivePage.TERMINAL }) else null,
-                    onOpenDrawer = onOpenDrawer,
-                ),
-            )
-        }
-
-        ActivePage.FILES -> PageContentSlot {
-            MainAppHostFilesContent(
-                context = context, ui = ui, runtimeUi = runtimeUi, layout = layout,
-                activeWorkspace = activeWorkspace, activeWorkspaceFolderPath = activeWorkspaceFolderPath,
-                workspaceLabel = workspaceLabelOf(runtimeUi.activeWorkspaceName),
-                chatAttachments = chatAttachments, scope = scope,
-            )
-        }
+        ActivePage.CHAT, ActivePage.FILES, ActivePage.TERMINAL -> AdaptiveIdeWorkspaceHost(
+            ui = ui,
+            runtimeUi = runtimeUi,
+            layout = layout,
+            activeWorkspace = activeWorkspace,
+            activeWorkspaceFolderPath = activeWorkspaceFolderPath,
+            blockedPorts = ideBlockedPorts,
+            terminalSupported = terminalSupported,
+            onRightPaneFocusChanged = onIdeRightPaneFocusChanged,
+            chatContent = {
+                PageContentSlot {
+                    ChatRoute(
+                        ChatDeps(
+                            ui = ui, runtimeUi = runtimeUi, repository = dshRepository, settingsRepository = settingsRepository,
+                            topBar = chatTopBar, userName = userName, hasApiKey = hasApiKey, sessions = sessions,
+                            activeSession = activeSession, runningSessionIds = runningSessionIds, messages = messages,
+                            approval = chatApproval, catalog = catalogInfo, cachedModelGroups = cachedModelGroups,
+                            availableModels = availableModelNames, modelIdByName = effectiveModelIdByName,
+                            workspace = activeWorkspace, workspaceLabel = workspaceLabelOf(runtimeUi.activeWorkspaceName),
+                            workspaceNames = workspaceFolders.map { workspaceLabelOf(it.name) },
+                            sender = chatSender,
+                            directCoordinator = directCoordinator,
+                            arenaCoordinator = arenaCoordinator,
+                            runtimeManager = runtimeManager, voice = voice, voiceEnabled = voiceEnabled,
+                            translateReasoning = cotTranslationEnabled, attachments = chatAttachments,
+                            onPickAttachments = onPickAttachments, onPickPhotos = onPickPhotos, onTakePhoto = onTakePhoto,
+                            onOpenTerminal = if (terminalSupported && ui.effectiveCodingMode) ({
+                                if (ui.ideSplitActive) ui.ideRightTab = IdeRightTab.TERMINAL else ui.activePage = ActivePage.TERMINAL
+                            }) else null,
+                            onOpenDrawer = onOpenDrawer,
+                        ),
+                    )
+                }
+            },
+            filesContent = {
+                PageContentSlot {
+                    MainAppHostFilesContent(
+                        context = context, ui = ui, runtimeUi = runtimeUi, layout = layout,
+                        activeWorkspace = activeWorkspace, activeWorkspaceFolderPath = activeWorkspaceFolderPath,
+                        workspaceLabel = workspaceLabelOf(runtimeUi.activeWorkspaceName),
+                        chatAttachments = chatAttachments, scope = scope,
+                    )
+                }
+            },
+            terminalContent = {
+                if (terminalSupported) terminalRoute(!ui.ideSplitActive) else TerminalUnavailableScreen(
+                    onBack = { ui.activePage = ActivePage.SETTINGS; ui.settingsInitialSection = StPage.Host },
+                    onEnable = { bundleToggle.toggle("@deepseek-ai/dsh-experimental-terminal-bundle", true) },
+                )
+            },
+        )
 
         ActivePage.PLUGINS -> DshPluginsRoute(
             PluginDeps(
@@ -432,11 +545,6 @@ internal fun MainAppHostPageSwitch(
             hostTasks = HostSchedules.flow?.collectAsState()?.value.orEmpty(),
             onOpenSession = { sid -> ui.selectedSessionId = sid; ui.activePage = ActivePage.CHAT },
             onClose = { ui.activePage = ActivePage.CHAT },
-        )
-
-        ActivePage.TERMINAL -> if (terminalSupported) terminalRoute(true) else TerminalUnavailableScreen(
-            onBack = { ui.activePage = ActivePage.SETTINGS; ui.settingsInitialSection = StPage.Host },
-            onEnable = { bundleToggle.toggle("@deepseek-ai/dsh-experimental-terminal-bundle", true) },
         )
 
         ActivePage.SETTINGS -> DshSettingsRoute(

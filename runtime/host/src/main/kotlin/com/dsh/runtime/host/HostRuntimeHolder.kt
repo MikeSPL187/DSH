@@ -41,4 +41,8 @@ object HostRuntimeHolder {
     /** Сигнал изменения активности задач (стриминг/джобы/автоматизации) для ленивого WakeLock в [HostService]. */
     @Volatile
     var onTaskActivityChanged: (() -> Unit)? = null
+
+    /** Активная папка проекта пользователя (для монтирования `trustedSha256` проектных `.dsh/hooks.json`). */
+    @Volatile
+    var activeProjectDirProvider: (() -> java.io.File?)? = null
 }

@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -84,6 +85,10 @@ fun FilesScreen(
     search: FilesSearch? = null,
     /** Code intelligence (LSP диагностики, Outline, Go-to-Definition); null — только локальный regex Outline. */
     codeIntel: FilesCodeIntel? = null,
+    /** Монотонный счётчик открытия экранного ревью диффа по всем файлам. */
+    openDiffReviewTick: Int = 0,
+    /** Монотонный счётчик открытия поиска по проекту. */
+    openSearchTick: Int = 0,
 ) {
     val c = Dsh.colors
     val scope = rememberCoroutineScope()
@@ -91,6 +96,27 @@ fun FilesScreen(
     val uri = LocalUriHandler.current
     val state = remember(root) { FilesStateHolder(initialTab, scope, root, onClose, onToast, res) }
     val version = refreshKey + state.tick
+
+    LaunchedEffect(openDiffReviewTick) {
+        if (openDiffReviewTick > 0) {
+            state.sheet = null
+            if (state.stack.lastOrNull() != Entry.DiffReview) {
+                state.setTab(1, codeIntel)
+                if (state.tab == 1 && state.stack.lastOrNull() != Entry.DiffReview) {
+                    state.push(Entry.DiffReview)
+                }
+            }
+        }
+    }
+    LaunchedEffect(openSearchTick) {
+        if (openSearchTick > 0) {
+            state.sheet = null
+            if (state.stack.lastOrNull() != Entry.Search) {
+                state.query = ""
+                state.push(Entry.Search)
+            }
+        }
+    }
 
     DisposableEffect(codeIntel, state) {
         onDispose { state.closeActiveDocument(codeIntel, detached = true) }

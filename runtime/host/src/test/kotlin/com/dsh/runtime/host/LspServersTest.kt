@@ -170,4 +170,23 @@ class LspServersTest {
         assertTrue(LspServers.validCommand("~/.cargo/bin/rust-analyzer"))
         assertFalse(LspServers.validCommand("~/../etc/passwd"))
     }
+
+    @Test
+    fun `applyToProfile mounts dsh-tool-lsp when package is present in rootfs`() {
+        val layout = RuntimeLayout(tmp.root, File(tmp.root, "lib"))
+        val modules = File(layout.rootfsDir, "usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai")
+        File(modules, "dsh-lsp/package.json").apply { parentFile?.mkdirs(); writeText("{}") }
+        File(modules, "dsh-lsp-stdio/package.json").apply { parentFile?.mkdirs(); writeText("{}") }
+        File(modules, "dsh-tool-lsp/package.json").apply { parentFile?.mkdirs(); writeText("{}") }
+        File(layout.rootfsDir, "usr/bin/clangd").apply { parentFile?.mkdirs(); writeText("#!/bin/sh\n") }
+        val patch = webAppPatchFile(layout).apply { parentFile?.mkdirs(); writeText("# base\n") }
+
+        val servers = LspServers(layout)
+        assertTrue(servers.hasToolLspPackage())
+        servers.applyToProfile()
+        val rendered = patch.readText()
+        assertTrue(rendered.contains("@deepseek-ai/dsh-lsp"))
+        assertTrue(rendered.contains("@deepseek-ai/dsh-lsp-stdio"))
+        assertTrue(rendered.contains("@deepseek-ai/dsh-tool-lsp"))
+    }
 }

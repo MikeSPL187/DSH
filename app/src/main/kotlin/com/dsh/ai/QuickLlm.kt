@@ -1,6 +1,7 @@
 package com.dsh.ai
 
 import com.dsh.DEEPSEEK_VAULT_REF
+import com.dsh.DirectProfileResolver
 import com.dsh.core.model.SecretScrubber
 import com.dsh.core.model.parseBoundedJson
 import com.dsh.core.model.runSuspendCatching
@@ -54,6 +55,7 @@ object QuickLlm {
         Endpoint(Protocol.OPENAI_COMPAT, "https://api.openai.com/v1/chat/completions", "gpt-4.1-mini", "OPENAI_API_KEY"),
         Endpoint(Protocol.GEMINI, "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse", "gemini-2.5-flash", "GOOGLE_API_KEY"),
         Endpoint(Protocol.GEMINI, "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse", "gemini-2.5-flash", "GEMINI_API_KEY"),
+        Endpoint(Protocol.OPENAI_COMPAT, "https://openrouter.ai/api/v1/chat/completions", "deepseek/deepseek-chat", "OPENROUTER_API_KEY"),
     )
 
     /**
@@ -66,40 +68,29 @@ object QuickLlm {
     }
 
     /**
-     * Выполнить быстрый потоковый запрос через активный провайдер (или указанный [endpoint]).
-     * Совместим по возвращаемому типу с [DeepSeekQuick.Outcome].
+     * Выполнить быстрый потоковый запрос через активный провайдер пользователя (`DirectProfileResolver`:
+     * DeepSeek, Anthropic, OpenAI, Gemini, OpenRouter, Ollama, LM Studio, Custom API) или указанный [endpoint].
      */
     suspend fun ask(
         system: String,
         user: String,
         maxTokens: Int,
         endpoint: Endpoint? = null,
+        preferredProviderId: String? = null,
+        preferredModelId: String? = null,
         onText: (String) -> Unit = {},
     ): DeepSeekQuick.Outcome = withContext(Dispatchers.IO) {
-        val target = resolveEndpoint(endpoint) ?: return@withContext DeepSeekQuick.Outcome.NoKey
-        val profile = DirectLlmProfile(
-            id = target.model,
-            providerId = target.vaultRef.lowercase(),
-            displayName = target.model,
-            protocol = when (target.protocol) {
-                Protocol.OPENAI_COMPAT -> DirectLlmProtocol.OPENAI_COMPAT
-                Protocol.ANTHROPIC -> DirectLlmProtocol.ANTHROPIC
-                Protocol.GEMINI -> DirectLlmProtocol.GEMINI
-            },
-            baseUrl = target.url,
-            modelId = target.model,
-            vaultRef = target.vaultRef,
-        )
         val scrubbedSystem = SecretScrubber.scrub(system)
         val scrubbedUser = SecretScrubber.scrub(user)
-        val outcome = ApiKeyVault.use(target.vaultRef) { key ->
+
+        suspend fun runStream(profile: DirectLlmProfile, apiKey: String): DeepSeekQuick.Outcome {
             val acc = StringBuilder()
             var failureCode: Int? = null
             var hasFailure = false
             runSuspendCatching {
                 directClient.streamChat(
                     profile = profile,
-                    apiKey = key,
+                    apiKey = apiKey,
                     messages = listOf(DirectTurnMessage(role = "user", text = scrubbedUser)),
                     systemPrompt = scrubbedSystem,
                     temperature = 0.2,
@@ -122,14 +113,43 @@ object QuickLlm {
                 hasFailure = true
                 failureCode = -1
             }
-            when {
+            return when {
                 !hasFailure -> DeepSeekQuick.Outcome.Ok(acc.toString())
                 failureCode == 401 || failureCode == 403 -> DeepSeekQuick.Outcome.BadKey
                 failureCode == 402 -> DeepSeekQuick.Outcome.NoBalance
                 else -> DeepSeekQuick.Outcome.Offline
             }
         }
-        outcome ?: DeepSeekQuick.Outcome.NoKey
+
+        if (endpoint != null) {
+            val target = resolveEndpoint(endpoint) ?: return@withContext DeepSeekQuick.Outcome.NoKey
+            val profile = DirectLlmProfile(
+                id = target.model,
+                providerId = target.vaultRef.lowercase(),
+                displayName = target.model,
+                protocol = when (target.protocol) {
+                    Protocol.OPENAI_COMPAT -> DirectLlmProtocol.OPENAI_COMPAT
+                    Protocol.ANTHROPIC -> DirectLlmProtocol.ANTHROPIC
+                    Protocol.GEMINI -> DirectLlmProtocol.GEMINI
+                },
+                baseUrl = target.url,
+                modelId = target.model,
+                vaultRef = target.vaultRef,
+            )
+            return@withContext ApiKeyVault.use(target.vaultRef) { key -> runStream(profile, key) }
+                ?: DeepSeekQuick.Outcome.NoKey
+        }
+
+        val resolved = DirectProfileResolver.resolveProfile(
+            preferredProviderId = preferredProviderId ?: DirectProfileResolver.currentActiveProviderId,
+            preferredModelId = preferredModelId ?: DirectProfileResolver.currentActiveModelId,
+        ) ?: return@withContext DeepSeekQuick.Outcome.NoKey
+
+        val (profile, vaultRefs) = resolved
+        val withVault = DirectProfileResolver.withFirstKey(vaultRefs) { key -> runStream(profile, key) }
+        if (withVault != null) return@withContext withVault
+        if (profile.isLocalOllama) return@withContext runStream(profile, apiKey = "")
+        DeepSeekQuick.Outcome.NoKey
     }
 
     /** Извлечь текстовую дельту из одного `data:` JSON-события SSE по протоколу [protocol]. */

@@ -2,13 +2,19 @@ package com.dsh.feature.chat
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -18,6 +24,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -48,6 +55,7 @@ fun ChatWave6ComposerStrip(
     onOpenArenaPicker: () -> Unit,
     onOpenImageGen: () -> Unit,
     modifier: Modifier = Modifier,
+    voiceEnabled: Boolean = false,
 ) {
     val c = Dsh.colors
     Column(
@@ -56,6 +64,28 @@ fun ChatWave6ComposerStrip(
             .padding(horizontal = 4.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
+        if (state.isCodingMode && state.lspErrorCount > 0) {
+            val pillShape = RoundedCornerShape(14.dp)
+            Row(
+                modifier = Modifier
+                    .heightIn(min = 40.dp)
+                    .clip(pillShape)
+                    .background(c.dangerSoft)
+                    .border(1.dp, c.danger.copy(alpha = 0.35f), pillShape)
+                    .clickable(role = Role.Button, onClick = actions.onSendLspErrors)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(DshGlyphs.Alert, contentDescription = null, tint = c.danger, modifier = Modifier.size(16.dp))
+                Text(
+                    text = stringResource(R.string.w6_lsp_send_errors, state.lspErrorCount),
+                    style = ckBody(13.sp, 17.sp, FontWeight.SemiBold),
+                    color = c.danger,
+                    maxLines = 1,
+                )
+            }
+        }
         if (state.isIncognito) {
             Row(
                 modifier = Modifier
@@ -158,6 +188,89 @@ fun ChatWave6ComposerStrip(
                     icon = DshGlyphs.Image,
                 )
             }
+            if (voiceEnabled) {
+                DshFilterChip(
+                    label = stringResource(R.string.w6_live_voice),
+                    selected = state.voiceDuplexActive,
+                    onClick = actions.onToggleVoiceDuplex,
+                    icon = DshGlyphs.Speaker,
+                )
+            }
+        }
+    }
+}
+
+/** Полоса живого дуплексного голосового режима над композером: 8 полос уровня, статус и кнопка «Завершить» (40 dp). */
+@Composable
+fun DuplexVoiceBar(
+    state: ChatWave6State,
+    fallbackLevel: Float = 0f,
+    onStop: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val c = Dsh.colors
+    val activeLevel = (if (state.voiceLevel > 0f) state.voiceLevel else fallbackLevel).coerceIn(0f, 1f)
+    val statusRes = when {
+        state.voiceDuplexSpeaking -> R.string.w6_live_voice_speaking
+        state.voiceTranscribing -> R.string.w6_live_voice_transcribing
+        else -> R.string.w6_live_voice_listening
+    }
+    val shape = RoundedCornerShape(22.dp)
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(start = 10.dp, end = 10.dp, bottom = 8.dp)
+            .floatShadow(shape, c.isDark)
+            .clip(shape)
+            .background(c.glass.compositeOn(c.bg))
+            .border(1.dp, c.glassLine, shape)
+            .padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            repeat(8) { index ->
+                val on = activeLevel >= (index + 1) / 8f
+                val barColor = when {
+                    !on -> c.s3
+                    state.voiceDuplexSpeaking -> c.ok
+                    else -> c.accent
+                }
+                Box(
+                    Modifier
+                        .width(3.dp)
+                        .height(if (on) 16.dp else 8.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(barColor),
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = stringResource(statusRes),
+                style = ckBody(13.sp, 17.sp, FontWeight.Medium),
+                color = if (state.voiceDuplexSpeaking) c.ok else c.t1,
+                maxLines = 1,
+            )
+        }
+        Box(
+            modifier = Modifier
+                .heightIn(min = 40.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(c.dangerFill)
+                .clickable(role = Role.Button, onClick = onStop)
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = stringResource(R.string.w6_live_voice_end),
+                style = ckBody(13.5.sp, 17.sp, FontWeight.SemiBold),
+                color = androidx.compose.ui.graphics.Color.White,
+                maxLines = 1,
+            )
         }
     }
 }

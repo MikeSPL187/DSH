@@ -383,57 +383,80 @@ internal suspend fun checkApiKey(provider: OnboardingProvider, baseUrl: String, 
     withContext(Dispatchers.IO) {
         val cleanKey = key.trim()
         val trimmedBase = baseUrl.trim().trimEnd('/')
-        val isOllama = provider == OnboardingProvider.CUSTOM && com.dsh.feature.runtime.isLocalOllamaBaseUrl(trimmedBase)
+        val allowLan = com.dsh.feature.settings.logic.DshUserPrefs.allowLanLocalModels
+        val isLocalOrLan = provider == OnboardingProvider.CUSTOM &&
+            com.dsh.feature.runtime.isLocalOrLanModelBaseUrl(trimmedBase, allowLan = allowLan)
         val parsedHost = runCatching { java.net.URI(trimmedBase).host?.lowercase().orEmpty() }.getOrDefault("")
         val isAnthropic = provider == OnboardingProvider.CUSTOM && (parsedHost == "api.anthropic.com" || parsedHost.endsWith(".anthropic.com"))
         val isGemini = provider == OnboardingProvider.CUSTOM && parsedHost == "generativelanguage.googleapis.com"
-        if (cleanKey.isEmpty() && !isOllama) return@withContext KeyCheck.Bad
+        if (cleanKey.isEmpty() && !isLocalOrLan) return@withContext KeyCheck.Bad
         if (cleanKey.isNotEmpty() && com.dsh.feature.settings.logic.ProviderCatalog.isSubscriptionToken(cleanKey)) {
             return@withContext KeyCheck.Subscription
         }
         val url = when (provider) {
             OnboardingProvider.DEEPSEEK -> "https://api.deepseek.com/user/balance"
             OnboardingProvider.CUSTOM -> when {
-                isOllama && !trimmedBase.endsWith("/v1") && !trimmedBase.endsWith("/models") -> "$trimmedBase/v1/models"
+                isLocalOrLan && !trimmedBase.endsWith("/v1") && !trimmedBase.endsWith("/models") -> "$trimmedBase/v1/models"
                 isAnthropic && !trimmedBase.endsWith("/v1") && !trimmedBase.endsWith("/models") -> "$trimmedBase/v1/models"
                 isGemini && !trimmedBase.contains("/v1beta") && !trimmedBase.endsWith("/models") -> "$trimmedBase/v1beta/models"
                 trimmedBase.endsWith("/models") -> trimmedBase
                 else -> "$trimmedBase/models"
             }
         }
-        val validatedUrl = if (isOllama) {
-            com.dsh.core.model.PublicNetGuard.validateRemoteHttpUrl(url, allowLoopback = true)
-                ?.takeIf { com.dsh.feature.runtime.isLocalOllamaBaseUrl(it) }
+        val validatedUrl = if (isLocalOrLan) {
+            com.dsh.core.model.PublicNetGuard.validateLanOrRemoteHttpUrl(
+                url = url,
+                allowLoopback = true,
+                allowLan = allowLan,
+            )?.takeIf { com.dsh.feature.runtime.isLocalOrLanModelBaseUrl(it, allowLan = allowLan) }
                 ?: return@withContext KeyCheck.Bad
         } else {
             com.dsh.core.model.PublicNetGuard.validateRemoteHttpUrl(url, allowLoopback = false)
                 ?: return@withContext KeyCheck.Bad
         }
-        val reqBuilder = Request.Builder().url(validatedUrl).get()
-        if (cleanKey.isNotEmpty() && !(isOllama && cleanKey == "ollama")) {
-            when {
-                isAnthropic -> {
-                    reqBuilder.header("x-api-key", cleanKey)
-                    reqBuilder.header("anthropic-version", "2023-06-01")
-                }
-                isGemini -> reqBuilder.header("x-goog-api-key", cleanKey)
-                else -> reqBuilder.header("Authorization", "Bearer $cleanKey")
-            }
-        }
-        val request = runCatching { reqBuilder.build() }.getOrNull() ?: return@withContext KeyCheck.Bad
-        val client = if (isOllama) ollamaKeyClient else keyClient
+        val isHttp = validatedUrl.startsWith("http://", ignoreCase = true)
         try {
-            client.newCall(request).execute().use { response ->
-                when {
-                    response.code == 401 || response.code == 403 -> KeyCheck.Bad
-                    response.code == 404 && isOllama -> checkOllamaTagsFallback(trimmedBase)
-                    !response.isSuccessful -> if (response.code >= 500) KeyCheck.Offline else KeyCheck.Bad
-                    else -> {
-                        val body = readBoundedResponseText(response.body, MAX_KEY_CHECK_BODY_BYTES)
-                            ?: return@withContext KeyCheck.Bad
-                        when (provider) {
-                            OnboardingProvider.DEEPSEEK -> KeyCheck.Ok(balance = parseBalance(body))
-                            OnboardingProvider.CUSTOM -> KeyCheck.Ok(models = parseModels(body))
+            com.dsh.core.protocol.LanCleartextBridge.withLanHttpRelayIfNeeded(
+                url = validatedUrl,
+                allowLan = isLocalOrLan && allowLan,
+                dns = keyClient.dns,
+            ) { relay ->
+                val reqBuilder = Request.Builder().get()
+                relay.applyTo(reqBuilder)
+                if (cleanKey.isNotEmpty() && !(isLocalOrLan && (cleanKey == "ollama" || cleanKey == "lm-studio"))) {
+                    when {
+                        isAnthropic -> {
+                            reqBuilder.header("x-api-key", cleanKey)
+                            reqBuilder.header("anthropic-version", "2023-06-01")
+                        }
+                        isGemini -> reqBuilder.header("x-goog-api-key", cleanKey)
+                        else -> reqBuilder.header("Authorization", "Bearer $cleanKey")
+                    }
+                }
+                val request = runCatching { reqBuilder.build() }.getOrNull() ?: return@withContext KeyCheck.Bad
+                val client = if (isLocalOrLan) {
+                    com.dsh.core.protocol.LanCleartextBridge.configureClientBuilder(
+                        baseClient = keyClient,
+                        relay = relay,
+                        allowLoopback = true,
+                        allowLan = allowLan,
+                        isHttp = isHttp,
+                    ).build()
+                } else {
+                    keyClient
+                }
+                client.newCall(request).execute().use { response ->
+                    when {
+                        response.code == 401 || response.code == 403 -> KeyCheck.Bad
+                        response.code == 404 && isLocalOrLan -> checkOllamaTagsFallback(trimmedBase, allowLan = allowLan)
+                        !response.isSuccessful -> if (response.code >= 500) KeyCheck.Offline else KeyCheck.Bad
+                        else -> {
+                            val body = readBoundedResponseText(response.body, MAX_KEY_CHECK_BODY_BYTES)
+                                ?: return@withContext KeyCheck.Bad
+                            when (provider) {
+                                OnboardingProvider.DEEPSEEK -> KeyCheck.Ok(balance = parseBalance(body))
+                                OnboardingProvider.CUSTOM -> KeyCheck.Ok(models = parseModels(body))
+                            }
                         }
                     }
                 }
@@ -443,22 +466,39 @@ internal suspend fun checkApiKey(provider: OnboardingProvider, baseUrl: String, 
         }
     }
 
-private fun checkOllamaTagsFallback(baseUrl: String): KeyCheck {
+private fun checkOllamaTagsFallback(baseUrl: String, allowLan: Boolean = false): KeyCheck {
     val root = baseUrl.removeSuffix("/v1").trimEnd('/')
-    val safeRoot = com.dsh.core.model.PublicNetGuard.validateRemoteHttpUrl("$root/api/tags", allowLoopback = true)
-        ?.takeIf { com.dsh.feature.runtime.isLocalOllamaBaseUrl(it) }
+    val safeRoot = com.dsh.core.model.PublicNetGuard.validateLanOrRemoteHttpUrl(
+        url = "$root/api/tags",
+        allowLoopback = true,
+        allowLan = allowLan,
+    )?.takeIf { com.dsh.feature.runtime.isLocalOrLanModelBaseUrl(it, allowLan = allowLan) }
         ?: return KeyCheck.Bad
-    val request = runCatching { Request.Builder().url(safeRoot).get().build() }.getOrNull()
-        ?: return KeyCheck.Offline
     return try {
-        ollamaKeyClient.newCall(request).execute().use { resp ->
-            if (!resp.isSuccessful) return KeyCheck.Offline
-            val body = readBoundedResponseText(resp.body, MAX_KEY_CHECK_BODY_BYTES) ?: return KeyCheck.Ok()
-            val obj = runCatching { onboardingModelsJson.parseHostJson(body) as? kotlinx.serialization.json.JsonObject }.getOrNull()
-            val models = (obj?.get("models") as? kotlinx.serialization.json.JsonArray)?.mapNotNull { el ->
-                (el as? kotlinx.serialization.json.JsonObject)?.optString("name")?.takeIf { it.isNotBlank() }
-            }.orEmpty()
-            KeyCheck.Ok(models = models)
+        com.dsh.core.protocol.LanCleartextBridge.withLanHttpRelayIfNeeded(
+            url = safeRoot,
+            allowLan = allowLan,
+            dns = keyClient.dns,
+        ) { relay ->
+            val reqBuilder = Request.Builder().get()
+            relay.applyTo(reqBuilder)
+            val request = runCatching { reqBuilder.build() }.getOrNull() ?: return KeyCheck.Offline
+            val client = com.dsh.core.protocol.LanCleartextBridge.configureClientBuilder(
+                baseClient = keyClient,
+                relay = relay,
+                allowLoopback = true,
+                allowLan = allowLan,
+                isHttp = safeRoot.startsWith("http://", ignoreCase = true),
+            ).build()
+            client.newCall(request).execute().use { resp ->
+                if (!resp.isSuccessful) return KeyCheck.Offline
+                val body = readBoundedResponseText(resp.body, MAX_KEY_CHECK_BODY_BYTES) ?: return KeyCheck.Ok()
+                val obj = runCatching { onboardingModelsJson.parseHostJson(body) as? kotlinx.serialization.json.JsonObject }.getOrNull()
+                val models = (obj?.get("models") as? kotlinx.serialization.json.JsonArray)?.mapNotNull { el ->
+                    (el as? kotlinx.serialization.json.JsonObject)?.optString("name")?.takeIf { it.isNotBlank() }
+                }.orEmpty()
+                KeyCheck.Ok(models = models)
+            }
         }
     } catch (_: java.io.IOException) {
         KeyCheck.Offline

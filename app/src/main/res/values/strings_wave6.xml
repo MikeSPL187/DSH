@@ -49,4 +49,25 @@
     <string name="direct_search_no_key">Configure a web search key (DeepSeek, Perplexity, Exa, Tavily) or SearXNG URL in Settings</string>
     <string name="direct_image_no_key">Configure an OpenAI or Gemini API key to generate images</string>
     <string name="direct_interpreter_needs_linux">Install or start Linux (Python) for deep PDF analytics</string>
+
+    <string name="ide_tab_files">Files</string>
+    <string name="ide_tab_diff">Diff</string>
+    <string name="ide_tab_terminal">Terminal</string>
+    <string name="ide_tab_canvas">Canvas</string>
+    <string name="ide_open_browser_window">Open in isolated window</string>
+    <string name="ide_canvas_empty_title">Live Canvas &amp; Dev Preview</string>
+    <string name="ide_canvas_empty_sub">Render HTML/SVG/Mermaid/TeX artifacts from chat or open a localhost dev server</string>
+    <string name="ide_palette_title">Quick Switch (Ctrl+K)</string>
+    <string name="ide_palette_hint">Search sessions, files, terminal, settings…</string>
+    <string name="ide_divider_desc">Resize IDE panes</string>
+
+    <string name="dt_title">DevTools Mini</string>
+    <string name="dt_inspect">Inspect element</string>
+    <string name="dt_inspect_hint">Tap any element on the page to inspect</string>
+    <string name="dt_send_to_chat">Send to Chat</string>
+    <string name="dt_clear">Clear</string>
+    <string name="dt_empty">No console or network errors captured</string>
+    <string name="dt_selected_element">Selected element · %1$d×%2$d</string>
+
+    <string name="lsp_errors_prompt_intro">Fix these %1$d LSP error(s) in the workspace:</string>
 </resources>
