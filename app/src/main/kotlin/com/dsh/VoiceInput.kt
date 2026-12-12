@@ -62,7 +62,7 @@ class VoiceInput internal constructor(
         onLevel = { level -> postMain { runtimeUi.voiceLevel = level } },
         onUtteranceReady = { wav ->
             val gen = sessionGen.get()
-            postMain { submitWavForTranscription(wav, gen) }
+            postMain { submitWavForTranscription(wav, gen, fromDuplex = true) }
         },
     )
 
@@ -97,6 +97,7 @@ class VoiceInput internal constructor(
         duplexController.teardown()
         runtimeUi.voiceDuplexActive = false
         runtimeUi.voiceDuplexSpeaking = false
+        runtimeUi.duplexVoiceUtterance = null
         runtimeUi.voiceRecording = false
         runtimeUi.voiceLevel = 0f
     }
@@ -186,6 +187,7 @@ class VoiceInput internal constructor(
         recorder.cancel()
         runtimeUi.voiceBusy = false
         runtimeUi.voiceError = null
+        runtimeUi.duplexVoiceUtterance = null
         runtimeUi.voiceSeconds = 0
         val started = duplexController.start()
         runtimeUi.voiceDuplexActive = started
@@ -235,13 +237,13 @@ class VoiceInput internal constructor(
         }
     }
 
-    private fun submitWavForTranscription(wav: ByteArray, gen: Long) {
+    private fun submitWavForTranscription(wav: ByteArray, gen: Long, fromDuplex: Boolean = false) {
         if (sessionGen.get() != gen) return
         transcribeJob?.cancel()
         runtimeUi.voiceBusy = true
         transcribeJob = scope.launch {
             try {
-                transcribe(wav, gen)
+                transcribe(wav, gen, fromDuplex = fromDuplex)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } finally {
@@ -252,7 +254,7 @@ class VoiceInput internal constructor(
         }
     }
 
-    private suspend fun transcribe(wav: ByteArray, gen: Long) {
+    private suspend fun transcribe(wav: ByteArray, gen: Long, fromDuplex: Boolean = false) {
         val host = hostId()
         val catalog = repository.speech.speechCatalog(host).getOrNull()
         if (sessionGen.get() != gen) return
@@ -283,7 +285,11 @@ class VoiceInput internal constructor(
                 if (text.isBlank()) {
                     runtimeUi.voiceError = context.getString(R.string.voice_no_speech)
                 } else {
-                    runtimeUi.voiceTranscript = text
+                    if (fromDuplex && runtimeUi.voiceDuplexActive) {
+                        runtimeUi.duplexVoiceUtterance = text
+                    } else {
+                        runtimeUi.voiceTranscript = text
+                    }
                     runtimeUi.voiceError = null
                 }
             },
@@ -306,6 +312,7 @@ class VoiceInput internal constructor(
         runtimeUi.voiceRecording = false
         runtimeUi.voiceDuplexActive = false
         runtimeUi.voiceDuplexSpeaking = false
+        runtimeUi.duplexVoiceUtterance = null
         runtimeUi.voiceBusy = false
         runtimeUi.voiceLevel = 0f
     }

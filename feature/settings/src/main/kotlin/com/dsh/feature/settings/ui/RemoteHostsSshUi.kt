@@ -87,6 +87,7 @@ internal fun ColumnScope.RemoteHostSshSection(
     val knownHostSavedToast = stringResource(R.string.w6_st_ssh_known_hosts_saved)
     val knownHostBadToast = stringResource(R.string.w6_st_ssh_known_hosts_bad)
     val fwdStoppedToast = stringResource(R.string.w6_st_ssh_fwd_stopped)
+    val needRootfsToast = stringResource(R.string.w6_st_lsp_need_rootfs)
 
     // 1. Ed25519 SSH Key Card (закрытый ключ НИКОГДА не показывается и не копируется наружу)
     Column(
@@ -187,7 +188,13 @@ internal fun ColumnScope.RemoteHostSshSection(
                                     toast.show(generatedToast)
                                 },
                                 onFailure = { err ->
-                                    toast.show(err.message ?: "SSH key generation failed")
+                                    val msg = err.message.orEmpty()
+                                    val display = if (msg.contains("requires Linux rootfs", ignoreCase = true)) {
+                                        needRootfsToast
+                                    } else {
+                                        msg.ifBlank { "SSH key generation failed" }
+                                    }
+                                    toast.show(display)
                                 },
                             )
                         }

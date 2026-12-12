@@ -92,11 +92,11 @@ internal fun ChatRouteDuplexVoiceEffect(
         }
     }
 
-    LaunchedEffect(runtimeUi.voiceDuplexActive, runtimeUi.voiceTranscript) {
+    LaunchedEffect(runtimeUi.voiceDuplexActive, runtimeUi.duplexVoiceUtterance) {
         if (!runtimeUi.voiceDuplexActive) return@LaunchedEffect
-        val utterance = runtimeUi.voiceTranscript?.trim()
+        val utterance = runtimeUi.duplexVoiceUtterance?.trim()
         if (!utterance.isNullOrEmpty()) {
-            runtimeUi.voiceTranscript = null
+            runtimeUi.duplexVoiceUtterance = null
             latestSend(utterance)
         }
     }

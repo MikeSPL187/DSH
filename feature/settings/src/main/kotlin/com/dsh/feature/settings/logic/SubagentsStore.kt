@@ -193,6 +193,23 @@ object SubagentsStore {
         ConfigScope.PROJECT -> projectDir?.let { it to ".dsh/agents" }
     }
 
+    /** Найти настроенный `model` пользовательского субагента по `presetId` (как bare `<id>`, так и `ws-<hash>/<id>`). */
+    fun resolvePresetModel(dshHome: File, projectDir: File?, presetId: String): String? {
+        val raw = presetId.trim()
+        if (raw.isEmpty()) return null
+        val isWorkspaceScoped = raw.startsWith("ws-") && '/' in raw
+        val localId = if (isWorkspaceScoped) raw.substringAfter('/').trim() else raw
+        if (localId.isEmpty()) return null
+        val specs = list(dshHome, projectDir)
+        val match = if (isWorkspaceScoped) {
+            specs.firstOrNull { it.scope == ConfigScope.PROJECT && it.id.equals(localId, ignoreCase = true) }
+        } else {
+            specs.firstOrNull { it.scope == ConfigScope.PROJECT && it.id.equals(localId, ignoreCase = true) }
+                ?: specs.firstOrNull { it.scope == ConfigScope.GLOBAL && it.id.equals(localId, ignoreCase = true) }
+        }
+        return match?.model?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
     /** Разобрать `.dsh/agents/<id>.md` с YAML frontmatter (`name`, `description`, `tools`, `disallowedTools`). */
     fun parseMarkdown(raw: String, fallbackId: String, scope: ConfigScope): SubagentSpec =
         parseMarkdown(raw, fallbackId, scope, "$fallbackId.md")

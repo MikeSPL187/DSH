@@ -47,6 +47,8 @@ class AppRuntimeUiState(
     var voiceBusy by mutableStateOf(false)
     var voiceError by mutableStateOf<String?>(null)
     var voiceTranscript by mutableStateOf<String?>(null)
+    /** Распознанная реплика из дуплексного VAD-режима (отделена от [voiceTranscript], чтобы внешний Share / DevTools не отправлялись без подтверждения). */
+    var duplexVoiceUtterance by mutableStateOf<String?>(null)
 
     // Сессия и отправка
     var isSending by mutableStateOf(false)

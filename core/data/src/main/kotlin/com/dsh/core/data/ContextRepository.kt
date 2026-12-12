@@ -102,7 +102,7 @@ class ContextRepository internal constructor(private val calls: HostCalls) {
 }
 
 /** Строка ссылки на путь: с пробелами или кавычками — в кавычках с экранированием, как в грамматике `@path` Host. */
-internal fun fileMention(path: String): String =
+fun fileMention(path: String): String =
     if (path.any { it.isWhitespace() || it == '"' || it == '\'' || it == '\\' }) {
         val escaped = path.replace("\\", "\\\\").replace("\"", "\\\"")
         "@\"$escaped\""

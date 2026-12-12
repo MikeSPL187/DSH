@@ -143,6 +143,15 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
     val effectiveAvailableModels = remember(d.availableModels, directModelNames) {
         if (d.availableModels.isNotEmpty()) d.availableModels else directModelNames
     }
+    val modelCatalog by d.repository.modelCatalogFlow.collectAsState()
+    val subagentModelIds = remember(modelCatalog, providers, tick) {
+        (modelCatalog.groups.flatMap { grp -> grp.models.map { it.id } } +
+            providers.flatMap { it.models } +
+            DirectProfileResolver.availableDirectModels().map { it.modelId })
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+    }
     val custom = providers.filter { it.configured && !isDeepSeek(it) }
     val vaultFallbackProviders = remember(tick, custom) {
         buildDirectOnlyProviderRows(context, custom)
@@ -193,10 +202,10 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
     }
     var subagentsTick by remember { mutableIntStateOf(0) }
     val subagentsUi by androidx.compose.runtime.produceState(
-        com.dsh.feature.settings.ui.SubagentsUi(projectName = d.activeProjectDir.name, availableModels = effectiveAvailableModels),
+        com.dsh.feature.settings.ui.SubagentsUi(projectName = d.activeProjectDir.name, availableModels = subagentModelIds),
         subagentsTick,
         d.activeProjectDir,
-        effectiveAvailableModels,
+        subagentModelIds,
     ) {
         value = withContext(Dispatchers.IO) {
             val rows = com.dsh.feature.settings.logic.SubagentsStore.list(d.layout.dshHomeDir, d.activeProjectDir).map {
@@ -216,7 +225,7 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
             com.dsh.feature.settings.ui.SubagentsUi(
                 projectName = d.activeProjectDir.name,
                 items = rows,
-                availableModels = effectiveAvailableModels,
+                availableModels = subagentModelIds,
             )
         }
     }

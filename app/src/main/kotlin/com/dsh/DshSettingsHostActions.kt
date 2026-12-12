@@ -162,6 +162,14 @@ internal class SettingsHostActions(
         val res = app.sshKeyManager.generateEd25519(hostId, comment).map {
             SshKeyUi(it.publicKey, it.fingerprintSha256, it.comment, it.createdAt)
         }
+        if (res.isSuccess && d.ui.activeHostId == hostId) {
+            withContext(Dispatchers.IO) {
+                val active = app.remoteHostRegistry.find(hostId)
+                if (active?.transport == com.dsh.core.model.RemoteHostTransport.SSH) {
+                    runSuspendCatching { app.sshWorkspaces.prepareIdentityIfPresent(active) }
+                }
+            }
+        }
         onSshChanged()
         return res
     }
@@ -170,6 +178,14 @@ internal class SettingsHostActions(
         val res = withContext(Dispatchers.IO) { app.sshKeyManager.importPrivateKey(hostId, pem) }.map {
             SshKeyUi(it.publicKey, it.fingerprintSha256, it.comment, it.createdAt)
         }
+        if (res.isSuccess && d.ui.activeHostId == hostId) {
+            withContext(Dispatchers.IO) {
+                val active = app.remoteHostRegistry.find(hostId)
+                if (active?.transport == com.dsh.core.model.RemoteHostTransport.SSH) {
+                    runSuspendCatching { app.sshWorkspaces.prepareIdentityIfPresent(active) }
+                }
+            }
+        }
         onSshChanged()
         return res
     }
@@ -177,6 +193,14 @@ internal class SettingsHostActions(
     suspend fun sshDeleteKey(hostId: String): Boolean {
         runSuspendCatching { app.sshPortForwarder.stopForHost(hostId) }
         val ok = withContext(Dispatchers.IO) { app.sshKeyManager.deleteKey(hostId) }
+        if (ok && d.ui.activeHostId == hostId) {
+            withContext(Dispatchers.IO) {
+                val active = app.remoteHostRegistry.find(hostId)
+                if (active?.transport == com.dsh.core.model.RemoteHostTransport.SSH) {
+                    runSuspendCatching { app.sshWorkspaces.prepareIdentityIfPresent(active) }
+                }
+            }
+        }
         onSshChanged()
         return ok
     }
@@ -201,7 +225,12 @@ internal class SettingsHostActions(
     }
 
     fun openLocalPortInBrowser(localPort: Int) {
-        if (localPort in 1024..65535) {
+        val blocked = setOf(
+            app.localHostPort,
+            d.runtimeManager.bridgePort,
+            d.runtimeManager.proxyPort,
+        ).filter { it > 0 }.toSet()
+        if (localPort in 1024..65535 && localPort !in blocked) {
             d.ui.browser = BrowserTarget("http://127.0.0.1:$localPort/")
         }
     }

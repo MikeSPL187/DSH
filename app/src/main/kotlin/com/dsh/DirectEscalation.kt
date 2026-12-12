@@ -91,7 +91,7 @@ object DirectEscalation {
         var localRuntimeReady = true
         if (targetHostId == HostDescriptor.Local().id) {
             val installed = withContext(Dispatchers.IO) {
-                runCatching { runtimeManager.isRootfsInstalled() }.getOrDefault(false)
+                runSuspendCatching { runtimeManager.isRootfsInstalled() }.getOrDefault(false)
             }
             if (!installed) {
                 ui.activeHostId = targetHostId

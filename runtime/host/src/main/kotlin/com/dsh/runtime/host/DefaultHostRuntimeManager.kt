@@ -57,10 +57,11 @@ class DefaultHostRuntimeManager(
         runCatching { context.startService(serviceIntent) }
     }
 
-    private fun cleanupStartFailure(bridge: BridgeServer?) {
+    private suspend fun cleanupStartFailure(bridge: BridgeServer?) {
         runCatching { bridge?.stop() }
         if (bridgeServer === bridge) bridgeServer = null
         stopNetworkProxy()
+        HostRuntimeHolder.onAfterHostStop?.let { runSuspendCatching { it() } }
         stopHostService()
     }
     private val lifecycle = HostLifecycleLock()
@@ -401,6 +402,7 @@ class DefaultHostRuntimeManager(
         val hooksRuntime = HooksRuntime(layout)
         val activeProj = HostRuntimeHolder.activeProjectDirProvider?.let { runCatching { it() }.getOrNull() } ?: File(workspacePath)
         val hooksConfiguration = hooksRuntime.applyOrClear(activeProj)
+        HostRuntimeHolder.onBeforeHostStart?.let { runSuspendCatching { it() } }
         applyInstalledPluginRows()
         // Bridge-плагин — из rootfs или установкой с GitHub; кода в APK больше нет.
         runCatching {
@@ -640,6 +642,7 @@ class DefaultHostRuntimeManager(
         bridgeServer?.stop()
         bridgeServer = null
         stopNetworkProxy()
+        HostRuntimeHolder.onAfterHostStop?.let { runSuspendCatching { it() } }
 
         val result = runner.terminate(reason)
         stopHostService()

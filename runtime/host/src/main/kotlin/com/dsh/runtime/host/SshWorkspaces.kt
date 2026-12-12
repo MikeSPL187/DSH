@@ -62,19 +62,19 @@ class SshWorkspaces(
     /** Подготовить или затереть временный `0600` SSH-ключ сессии при переключении транспорта. */
     suspend fun prepareIdentityIfPresent(record: RemoteHostRecord?) {
         val mgr = keyManager ?: return
+        // Сначала всегда затираем временные ключи и блоки .ssh/config любых других SSH-хостов,
+        // чтобы при переключении SSH A -> SSH B на диске оставался ключ только активного хоста.
+        mgr.wipeAllMaterializedKeys()
         if (record == null || record.transport != RemoteHostTransport.SSH) {
-            mgr.wipeAllMaterializedKeys()
             return
         }
         if (mgr.hasKey(record.id)) {
             mgr.materializeForSession(record.id, record.sshHost.trim()).getOrThrow()
-        } else {
-            mgr.wipeMaterializedKey(record.id)
         }
     }
 
     /** Применить (или снять при `record == null`) блок `KIND_SSH` в `cordis.patch.yml`. */
-    fun applyActiveSsh(record: RemoteHostRecord?): String {
+    suspend fun applyActiveSsh(record: RemoteHostRecord?): String {
         val patch = webAppPatchFile(layout)
         val fp = fingerprint(record)
         if (record == null || record.transport != RemoteHostTransport.SSH) {
@@ -88,9 +88,7 @@ class SshWorkspaces(
         require(error == null) { error ?: "invalid SSH workspace config" }
         require(patch.isFile) { "dsh-web-app patch layer is missing" }
         if (keyManager != null) {
-            kotlinx.coroutines.runBlocking {
-                prepareIdentityIfPresent(record)
-            }
+            prepareIdentityIfPresent(record)
         }
         WebAppPatchStore.replaceKind(
             patch,

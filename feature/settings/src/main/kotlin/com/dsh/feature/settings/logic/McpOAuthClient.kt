@@ -67,6 +67,7 @@ object McpOAuthClient {
         val codeVerifier: String,
         val state: String,
         val createdAtMs: Long,
+        val allowLoopback: Boolean = false,
     )
 
     data class ExchangeOutcome(
@@ -149,13 +150,14 @@ object McpOAuthClient {
         runSuspendCatching {
             val safeServerUrl = PublicNetGuard.validateRemoteHttpUrl(mcpServerUrl.trim(), allowLoopback = true)
                 ?: throw IllegalArgumentException("Blocked or invalid MCP server URL")
+            val allowLoopback = isExplicitLoopbackServerUrl(safeServerUrl)
             val candidates = buildWellKnownUrls(safeServerUrl)
             require(candidates.isNotEmpty()) { "Could not derive OAuth discovery URL" }
 
             var lastError: Throwable? = null
             for (candidate in candidates) {
-                val safeCandidate = PublicNetGuard.validateRemoteHttpUrl(candidate, allowLoopback = true) ?: continue
-                val attempt = runCatching { fetchMetadataFromUrl(safeCandidate, baseClient) }
+                val safeCandidate = PublicNetGuard.validateRemoteHttpUrl(candidate, allowLoopback = allowLoopback) ?: continue
+                val attempt = runCatching { fetchMetadataFromUrl(safeCandidate, baseClient, allowLoopback = allowLoopback) }
                 if (attempt.isSuccess) {
                     return@runSuspendCatching attempt.getOrThrow()
                 }
@@ -184,9 +186,10 @@ object McpOAuthClient {
         require(McpServers.validName(cleanName)) { "Invalid MCP server name" }
         val cleanServerUrl = PublicNetGuard.validateRemoteHttpUrl(serverUrl.trim(), allowLoopback = true)
             ?: throw IllegalArgumentException("Invalid MCP server URL")
-        val cleanAuthUrl = PublicNetGuard.validateRemoteHttpUrl(authorizationEndpoint.trim(), allowLoopback = true)
+        val allowLoopback = isExplicitLoopbackServerUrl(cleanServerUrl)
+        val cleanAuthUrl = PublicNetGuard.validateRemoteHttpUrl(authorizationEndpoint.trim(), allowLoopback = allowLoopback)
             ?: throw IllegalArgumentException("Blocked or invalid OAuth authorization URL")
-        val cleanTokenUrl = PublicNetGuard.validateRemoteHttpUrl(tokenEndpoint.trim(), allowLoopback = true)
+        val cleanTokenUrl = PublicNetGuard.validateRemoteHttpUrl(tokenEndpoint.trim(), allowLoopback = allowLoopback)
             ?: throw IllegalArgumentException("Blocked or invalid OAuth token URL")
         val cleanClientId = clientId.trim()
         require(cleanClientId.isNotEmpty() && cleanClientId.none { it.isISOControl() }) { "Client ID is required" }
@@ -216,6 +219,7 @@ object McpOAuthClient {
                 codeVerifier = pair.codeVerifier,
                 state = pair.state,
                 createdAtMs = nowMs,
+                allowLoopback = allowLoopback,
             ),
         )
         _state.value = AuthFlowState.Authorizing(
@@ -280,11 +284,13 @@ object McpOAuthClient {
                     "Missing or invalid OAuth authorization code"
                 }
 
-                val safeTokenUrl = PublicNetGuard.validateRemoteHttpUrl(pending.tokenEndpoint, allowLoopback = true)
-                    ?: error("Blocked OAuth token endpoint")
+                val safeTokenUrl = PublicNetGuard.validateRemoteHttpUrl(
+                    pending.tokenEndpoint,
+                    allowLoopback = pending.allowLoopback,
+                ) ?: error("Blocked OAuth token endpoint")
                 _state.value = AuthFlowState.Exchanging(pending.serverName, pending.serverUrl)
 
-                val client = buildHardenedOAuthHttpClient(baseClient, safeTokenUrl)
+                val client = buildHardenedOAuthHttpClient(baseClient, safeTokenUrl, allowLoopback = pending.allowLoopback)
                 val form = FormBody.Builder()
                     .add("grant_type", "authorization_code")
                     .add("code", code)
@@ -369,8 +375,12 @@ object McpOAuthClient {
         _state.value = AuthFlowState.Idle
     }
 
-    private fun fetchMetadataFromUrl(safeUrl: String, baseClient: OkHttpClient): ServerMetadata {
-        val client = buildHardenedOAuthHttpClient(baseClient, safeUrl)
+    private fun fetchMetadataFromUrl(
+        safeUrl: String,
+        baseClient: OkHttpClient,
+        allowLoopback: Boolean,
+    ): ServerMetadata {
+        val client = buildHardenedOAuthHttpClient(baseClient, safeUrl, allowLoopback = allowLoopback)
         val req = Request.Builder()
             .url(safeUrl)
             .header("Accept", "application/json")
@@ -391,19 +401,19 @@ object McpOAuthClient {
                 ?.takeIf { it.isString }
                 ?.contentOrNull
                 ?.trim()
-                ?.let { PublicNetGuard.validateRemoteHttpUrl(it, allowLoopback = true) }
+                ?.let { PublicNetGuard.validateRemoteHttpUrl(it, allowLoopback = allowLoopback) }
                 ?: error("Missing or invalid authorization_endpoint")
             val tokenEp = (obj["token_endpoint"] as? JsonPrimitive)
                 ?.takeIf { it.isString }
                 ?.contentOrNull
                 ?.trim()
-                ?.let { PublicNetGuard.validateRemoteHttpUrl(it, allowLoopback = true) }
+                ?.let { PublicNetGuard.validateRemoteHttpUrl(it, allowLoopback = allowLoopback) }
                 ?: error("Missing or invalid token_endpoint")
             val regEp = (obj["registration_endpoint"] as? JsonPrimitive)
                 ?.takeIf { it.isString }
                 ?.contentOrNull
                 ?.trim()
-                ?.let { PublicNetGuard.validateRemoteHttpUrl(it, allowLoopback = true) }
+                ?.let { PublicNetGuard.validateRemoteHttpUrl(it, allowLoopback = allowLoopback) }
             val issuer = (obj["issuer"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull?.trim().orEmpty()
             val scopes = (obj["scopes_supported"] as? JsonArray)
                 ?.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.contentOrNull?.trim() }
@@ -443,10 +453,17 @@ object McpOAuthClient {
         return listOf(pathAwareUrl, rootUrl).distinct()
     }
 
-    private fun buildHardenedOAuthHttpClient(baseClient: OkHttpClient, validatedUrl: String): OkHttpClient {
+    private fun isExplicitLoopbackServerUrl(validatedServerUrl: String): Boolean =
+        validatedServerUrl.toHttpUrlOrNull()?.host?.let(PublicNetGuard::isExplicitLoopbackHost) == true
+
+    private fun buildHardenedOAuthHttpClient(
+        baseClient: OkHttpClient,
+        validatedUrl: String,
+        allowLoopback: Boolean,
+    ): OkHttpClient {
         val parsed = validatedUrl.toHttpUrlOrNull() ?: error("Invalid OAuth URL")
         val isHttp = parsed.scheme == "http"
-        val isLoopback = PublicNetGuard.isExplicitLoopbackHost(parsed.host)
+        val isLoopback = allowLoopback && PublicNetGuard.isExplicitLoopbackHost(parsed.host)
         return baseClient.newBuilder()
             .followRedirects(false)
             .followSslRedirects(false)

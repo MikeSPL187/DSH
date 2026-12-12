@@ -298,7 +298,7 @@ class LspServerInstaller(
 
         fun isInstallable(serverId: String): Boolean = serverId.trim() in INSTALLABLE_IDS
 
-        internal fun buildNpmInstallArgv(layout: RuntimeLayout, packages: List<String>): List<String> {
+        fun buildNpmInstallArgv(layout: RuntimeLayout, packages: List<String>): List<String> {
             require(packages.isNotEmpty() && packages.all { it.matches(SAFE_PKG_REGEX) }) { "Invalid npm package name" }
             val nodeFile = File(layout.rootfsDir, "usr/local/bin/node")
             val npmCli = File(layout.rootfsDir, "usr/local/lib/node_modules/npm/bin/npm-cli.js")

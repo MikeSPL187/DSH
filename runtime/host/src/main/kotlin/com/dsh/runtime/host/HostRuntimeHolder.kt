@@ -45,4 +45,12 @@ object HostRuntimeHolder {
     /** Активная папка проекта пользователя (для монтирования `trustedSha256` проектных `.dsh/hooks.json`). */
     @Volatile
     var activeProjectDirProvider: (() -> java.io.File?)? = null
+
+    /** Подготовка временных ресурсов сессии (например, материализация `0600` SSH-ключа активного хоста) перед стартом `proot`. */
+    @Volatile
+    var onBeforeHostStart: (suspend () -> Unit)? = null
+
+    /** Очистка дочерних процессов и секретов на диске (SSH-туннелей и `0600` ключей) при остановке или сбое старта Host. */
+    @Volatile
+    var onAfterHostStop: (suspend () -> Unit)? = null
 }

@@ -2,6 +2,7 @@ package com.dsh.runtime.host
 
 import com.dsh.core.model.RemoteHostRecord
 import com.dsh.core.model.RemoteHostTransport
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -49,7 +50,7 @@ class SshWorkspacesTest {
     }
 
     @Test
-    fun `writes and removes KIND_SSH block in cordis patch without touching other blocks`() {
+    fun `writes and removes KIND_SSH block in cordis patch without touching other blocks`() = runBlocking {
         val layout = RuntimeLayout(tmp.root, File(tmp.root, "lib"))
         val patch = webAppPatchFile(layout).apply {
             parentFile?.mkdirs()

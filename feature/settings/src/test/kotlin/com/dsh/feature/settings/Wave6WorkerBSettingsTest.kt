@@ -298,6 +298,16 @@ class Wave6WorkerBSettingsTest {
             nowMs = 5_500L,
         )
         assertTrue(redirRes.isFailure)
+
+        // 5. Remote https:// MCP server MUST reject loopback http://127.0.0.1 OAuth endpoints (loopback SSRF guard)
+        val loopbackFromRemote = McpOAuthClient.beginAuthorization(
+            serverName = "remote-mcp",
+            serverUrl = "https://mcp.remote.example/v1/mcp",
+            authorizationEndpoint = "http://127.0.0.1:18080/authorize",
+            tokenEndpoint = "http://127.0.0.1:18080/token",
+            clientId = "dsh-mobile",
+        )
+        assertTrue(loopbackFromRemote.isFailure)
     }
 
     @Test
@@ -339,11 +349,37 @@ class Wave6WorkerBSettingsTest {
         assertTrue(sshConfig.readText().contains("Host devbox.example.com"))
         assertTrue(sshConfig.readText().contains("IdentityFile /root/.dsh/tmp/ssh-id/dev-box.key"))
 
+        // Switching SSH Host A -> SSH Host B wipes Host A's materialized key & config block first
+        val recordB = record.copy(id = "dev-box-copy", sshHost = "bob@second.example.com")
+        sshWorkspaces.applyActiveSsh(recordB)
+        val idFileB = File(layout.rootfsDir, "root/.dsh/tmp/ssh-id/dev-box-copy.key")
+        assertFalse(idFile.exists())
+        assertTrue(idFileB.isFile)
+        assertFalse(sshConfig.readText().contains("dev-box.key"))
+        assertTrue(sshConfig.readText().contains("IdentityFile /root/.dsh/tmp/ssh-id/dev-box-copy.key"))
+
         // Switching away from SSH zero-wipes and deletes the materialized key
         sshWorkspaces.applyActiveSsh(null)
-        assertFalse(idFile.exists())
-        assertFalse(sshConfig.readText().contains("dev-box.key"))
+        assertFalse(idFileB.exists())
+        assertFalse(sshConfig.readText().contains("dev-box-copy.key"))
         assertFalse(patchFile.readText().contains("@deepseek-ai/dsh-ssh"))
+
+        // SubagentsStore.resolvePresetModel resolves both workspace-scoped ws-* and bare preset IDs
+        val dshHome = File(base, "dsh-home").apply { mkdirs() }
+        val projDir = File(base, "proj").apply { mkdirs() }
+        SubagentsStore.save(
+            dshHome,
+            projDir,
+            SubagentsStore.SubagentSpec(
+                id = "architect",
+                scope = ConfigScope.PROJECT,
+                name = "Architect",
+                prompt = "Plan systems.",
+                model = "deepseek-reasoner",
+            ),
+        )
+        assertEquals("deepseek-reasoner", SubagentsStore.resolvePresetModel(dshHome, projDir, "ws-123456abcdef/architect"))
+        assertEquals("deepseek-reasoner", SubagentsStore.resolvePresetModel(dshHome, projDir, "architect"))
 
         // known_hosts validation
         assertTrue(keyMgr.addKnownHostEntry("devbox.example.com ${generated.publicKey.substringBeforeLast(' ')}"))

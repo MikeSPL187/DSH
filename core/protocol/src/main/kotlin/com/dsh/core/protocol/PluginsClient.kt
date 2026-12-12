@@ -115,6 +115,7 @@ internal class PluginsClient(private val conn: HostConnection) : PluginsApi {
                         id = id,
                         name = name,
                         description = localizedJsonText(obj["description"]),
+                        model = obj.optString("model"),
                         isDefault = obj.optBoolean("isDefault") ?: false,
                         broken = obj.optString("broken"),
                         rows = rows,

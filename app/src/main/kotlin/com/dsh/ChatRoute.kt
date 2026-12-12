@@ -514,9 +514,25 @@ internal fun ChatRoute(d: ChatDeps) {
         },
         onBtwPrompt = { question -> launchBtw(question) },
         onAgentPresetSelected = { preset ->
-            // Новый пресет — для новых сессий; текущая остаётся как есть.
+            // Новый пресет — для новых сессий; если у пользовательского субагента задан `model`, применяем его тоже.
             ui.pendingAgentPreset = preset
-            scope.launch { d.settingsRepository.updateSettings { it.copy(transcriptView = preset) } }
+            scope.launch {
+                applyPresetConfiguredModel(
+                    presetId = preset,
+                    dynamicPresets = dynamicPresets,
+                    dshHomeDir = app.runtimeLayout.dshHomeDir,
+                    projectDir = workspaceDir,
+                    effectiveModelGroups = effectiveModelGroups,
+                    modelIdByName = d.modelIdByName,
+                    defaultProvider = defaultProvider,
+                    modelSelection = model,
+                    settingsRepository = d.settingsRepository,
+                    repository = repository,
+                    hostId = hostId,
+                    chatMode = ui.chatMode,
+                    sessionId = ui.selectedSessionId,
+                )
+            }
         },
         modelGroups = effectiveModelGroups,
         onModelSelected = { provider, modelId, name ->

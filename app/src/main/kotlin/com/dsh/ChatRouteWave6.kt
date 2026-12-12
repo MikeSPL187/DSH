@@ -611,3 +611,57 @@ private val ACTIVE_DEEP_RESEARCH_PHASES = setOf(
     DeepResearchPhase.READING,
     DeepResearchPhase.SYNTHESIZING,
 )
+
+/**
+ * При выборе пользовательского пресета/субагента с заданным `model` в `.md` frontmatter
+ * автоматически применяет его модель к будущей/текущей сессии.
+ */
+internal suspend fun applyPresetConfiguredModel(
+    presetId: String,
+    dynamicPresets: List<com.dsh.core.model.AgentPresetGroupInfo>,
+    dshHomeDir: File,
+    projectDir: File,
+    effectiveModelGroups: List<com.dsh.core.model.ModelProviderGroup>,
+    modelIdByName: Map<String, String>,
+    defaultProvider: String,
+    modelSelection: ChatModelSelection,
+    settingsRepository: com.dsh.core.data.DefaultSettingsRepository,
+    repository: DshRepository,
+    hostId: String,
+    chatMode: ChatMode,
+    sessionId: String?,
+) {
+    val presetModel = dynamicPresets.firstOrNull { it.id == presetId }?.model?.trim()?.takeIf { it.isNotEmpty() }
+        ?: kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            com.dsh.feature.settings.logic.SubagentsStore.resolvePresetModel(dshHomeDir, projectDir, presetId)
+        }
+    if (presetModel == null) {
+        settingsRepository.updateSettings { it.copy(transcriptView = presetId) }
+        return
+    }
+    var matchedGroup: com.dsh.core.model.ModelProviderGroup? = null
+    var matchedItem: com.dsh.core.model.ModelItem? = null
+    for (grp in effectiveModelGroups) {
+        val found = grp.models.firstOrNull {
+            it.id.equals(presetModel, ignoreCase = true) || it.name.equals(presetModel, ignoreCase = true)
+        }
+        if (found != null) {
+            matchedGroup = grp
+            matchedItem = found
+            break
+        }
+    }
+    val resolvedModelId = matchedItem?.id ?: modelIdByName[presetModel] ?: presetModel
+    val resolvedName = matchedItem?.name
+        ?: modelIdByName.entries.firstOrNull { it.value.equals(resolvedModelId, ignoreCase = true) }?.key
+        ?: resolvedModelId
+    val resolvedProvider = matchedGroup?.id ?: defaultProvider
+    modelSelection.rememberChoice(resolvedName)
+    DirectProfileResolver.setActiveSelection(resolvedProvider, resolvedModelId)
+    settingsRepository.updateSettings {
+        it.copy(transcriptView = presetId, defaultModel = resolvedModelId)
+    }
+    if (chatMode == ChatMode.AGENT && sessionId != null) {
+        repository.selectModel(hostId, sessionId, resolvedModelId, resolvedProvider, displayName = resolvedName)
+    }
+}

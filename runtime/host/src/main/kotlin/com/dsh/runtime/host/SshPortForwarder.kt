@@ -229,7 +229,7 @@ class SshPortForwarder(
         private const val MAX_STDERR_BYTES = 8 * 1024
         private val HOST_USER_HOST_REGEX = Regex("^(?:[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}@)?[A-Za-z0-9][A-Za-z0-9._-]{0,253}$")
 
-        internal fun buildForwardArgv(
+        fun buildForwardArgv(
             hostId: String,
             sshHost: String,
             localPort: Int,
