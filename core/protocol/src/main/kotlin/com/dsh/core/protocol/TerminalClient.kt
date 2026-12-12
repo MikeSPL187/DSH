@@ -80,18 +80,19 @@ internal class TerminalClient(private val conn: HostConnection) : TerminalApi {
         val sequence = AtomicInteger(1)
         val closed = AtomicBoolean(false)
         val streamClosed = AtomicBoolean(false)
+        val terminalError = java.util.concurrent.atomic.AtomicReference<String?>(null)
         val opened = CompletableDeferred<Unit>()
         lateinit var streamHandle: MuxStreamHandle
 
         fun finishStream(errorMessage: String? = null) {
             if (!streamClosed.compareAndSet(false, true)) return
             if (errorMessage != null) {
-                channel.trySend(
-                    buildJsonObject {
-                        put("type", "error")
-                        put("message", errorMessage)
-                    }.toString(),
-                )
+                val errorFrame = buildJsonObject {
+                    put("type", "error")
+                    put("message", errorMessage)
+                }.toString()
+                terminalError.set(errorFrame)
+                channel.trySend(errorFrame)
             }
             channel.trySend("{\"type\":\"closed\"}")
             channel.close()
@@ -136,9 +137,15 @@ internal class TerminalClient(private val conn: HostConnection) : TerminalApi {
 
         val framesFlow: Flow<String> = flow {
             var sawClosed = false
+            var sawTerminalError = false
             for (frame in channel) {
                 if (frame == "{\"type\":\"closed\"}") sawClosed = true
+                if (frame == terminalError.get()) sawTerminalError = true
                 emit(frame)
+            }
+            val missedError = terminalError.get()
+            if (!sawTerminalError && missedError != null) {
+                emit(missedError)
             }
             if (!sawClosed && streamClosed.get()) {
                 emit("{\"type\":\"closed\"}")
@@ -180,8 +187,13 @@ internal class TerminalClient(private val conn: HostConnection) : TerminalApi {
             }
         }
 
-        val openResult = runSuspendCatching {
-            withTimeoutOrNull(TERMINAL_OPEN_TIMEOUT_MS) { opened.await() }
+        val openResult = try {
+            runSuspendCatching {
+                withTimeoutOrNull(TERMINAL_OPEN_TIMEOUT_MS) { opened.await() }
+            }
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            handle.close()
+            throw ce
         }
         val openedOk = openResult.isSuccess && openResult.getOrNull() != null
         if (!openedOk) {

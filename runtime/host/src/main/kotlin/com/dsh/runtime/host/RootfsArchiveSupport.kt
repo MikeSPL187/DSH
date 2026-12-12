@@ -17,7 +17,7 @@ import java.util.UUID
 /**
  * Вспомогательные операции установки rootfs: загрузка архива с уникальным `.part`-файлом,
  * потоковая распаковка tar.gz с проверкой лимитов и симлинков, вычисление SHA-256 и
- * безопасная миграция пользовательских данных (`root/.dsh`, `root/.agents`, scoped `@scope/*` в `node_modules`).
+ * безопасная миграция пользовательских данных (`root/.dsh`, `root/.agents`, scoped `@scope/<pkg>` в `node_modules`).
  */
 internal object RootfsArchiveSupport {
 

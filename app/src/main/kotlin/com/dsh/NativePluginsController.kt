@@ -135,7 +135,6 @@ class NativePluginsController internal constructor(
     fun trust(candidate: InstalledNativePlugin) {
         val jsPackage = NativePluginPairing.resolveJsPackage(candidate, storeLookup = null)
         trustStore.trust(candidate)
-        com.dsh.feature.settings.logic.NativePluginPrefs.markTrusted(context, candidate.pluginId)
         pendingApprovals.remove(candidate)
         scope.launch(Dispatchers.IO) {
             var installError: String? = null
@@ -174,6 +173,7 @@ class NativePluginsController internal constructor(
                     rescan()
                 }
             } else {
+                com.dsh.feature.settings.logic.NativePluginPrefs.markTrusted(context, candidate.pluginId)
                 withContext(Dispatchers.Main) { rescan() }
             }
         }

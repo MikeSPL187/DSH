@@ -47,6 +47,7 @@ class MainActivity : ComponentActivity() {
     override fun onPause() {
         UserActivity.isForeground = false
         BiometricLock.onPause()
+        com.dsh.feature.settings.logic.UsageLedger.flushPending()
         super.onPause()
     }
 

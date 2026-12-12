@@ -154,7 +154,7 @@ fun PluginWebIsland(
             },
             onRelease = { frame ->
                 (frame.getChildAt(0) as? WebIslandContainer)?.let { web ->
-                    runCatching { web.destroy() }
+                    runCatching { web.release() }
                 }
             },
         )

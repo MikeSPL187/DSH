@@ -405,7 +405,7 @@ private fun IdeEmbeddedDiffReviewPane(
     val version = runtimeUi.filesRevision + refreshTick
     val gitInfo by produceState(GitInfo(branch = "", changes = emptyList()), filesGit, version) {
         value = withContext(Dispatchers.IO) {
-            filesGit.info() ?: GitInfo(branch = "", changes = emptyList())
+            filesGit.status() ?: GitInfo(branch = "", changes = emptyList())
         }
     }
     MultiFileDiffReviewScreen(

@@ -134,7 +134,7 @@ object UsageLedger {
     @Synchronized internal fun clearCache() {
         flushJob?.cancel()
         flushJob = null
-        pendingFlushPrefs = null
+        flushPending()
         cachedPrefs = null
         cachedEntries = null
     }

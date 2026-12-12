@@ -6,6 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
 import java.net.URL
@@ -99,7 +100,10 @@ object UpdateCenter {
     }
 
     suspend fun check(context: Context) {
-        if (!checkingFlag.compareAndSet(false, true)) return
+        if (!checkingFlag.compareAndSet(false, true)) {
+            _checking.first { !it }
+            return
+        }
         _checking.value = true
         _error.value = null
         try {
