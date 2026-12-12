@@ -122,8 +122,12 @@ class ChatSender(
                     journal.put(request)
                     if (replacing != null) journal.remove(replacing)
                 }
-                submission.previous?.await()
-                val error = deliver(request, request.id)
+                kotlinx.coroutines.withTimeoutOrNull(DELIVER_QUEUE_WAIT_MS) {
+                    submission.previous?.await()
+                }
+                val error = kotlinx.coroutines.withTimeoutOrNull(DELIVER_TIMEOUT_MS) {
+                    deliver(request, request.id)
+                } ?: com.dsh.core.model.Tr.t("Request timed out. Retry.", "Истекло время отправки. Повторите.")
                 if (error != null) {
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                         journal.update(request.id) { it.copy(status = com.dsh.core.model.RunStatus.FAILED, error = error) }
@@ -182,12 +186,16 @@ class ChatSender(
                 sid = createOnce()
             }
             if (sid == null) return context.getString(R.string.session_create_failed)
-            // mkdir Host под proot может вернуть ENOENT — папку сессии создаёт приложение.
-            // Не-ASCII символы имени рабочей папки Host заменяет на ~XXXX.
-            File(
-                context.filesDir,
-                "$HOST_SESSIONS_DIR/${workspaceSessionDirName(outgoing.workspaceName)}/$sid",
-            ).mkdirs()
+            // Валидируем sid против path traversal и создаём папку сессии на Dispatchers.IO.
+            val safeSid = sid
+            if (!com.dsh.core.model.WorkspacePathGuard.isSafeSegment(safeSid)) {
+                return context.getString(R.string.session_create_failed)
+            }
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val baseDir = File(context.filesDir, "$HOST_SESSIONS_DIR/${workspaceSessionDirName(outgoing.workspaceName)}")
+                baseDir.mkdirs()
+                com.dsh.core.model.WorkspacePathGuard.resolveInside(baseDir, safeSid, allowRoot = false)?.mkdirs()
+            }
             if (ui.pendingChatId == outgoing.conversationId) ui.selectedSessionId = sid
             createdSession = true
             val created = sid
@@ -263,6 +271,8 @@ class ChatSender(
 
 private const val SNAPSHOT_WAIT_MS = 2_000L
 private const val HOST_RESTART_WAIT_MS = 10_000L
+private const val DELIVER_QUEUE_WAIT_MS = 60_000L
+private const val DELIVER_TIMEOUT_MS = 90_000L
 
 /** Доступность транспорта: обычный интернет либо локальная LAN/VPN сеть (без жёсткого NET_CAPABILITY_INTERNET). */
 internal fun hasUsableTransport(

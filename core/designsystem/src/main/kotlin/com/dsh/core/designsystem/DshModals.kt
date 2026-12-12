@@ -32,13 +32,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -73,13 +76,28 @@ import kotlinx.coroutines.launch
 private val LocalSheetFooter = staticCompositionLocalOf<RowScope?> { null }
 
 /**
+ * Признак активной блокировки экрана (биометрия / PIN).
+ *
+ * Пока экран заблокирован, модальные окна `Dialog(...)` не монтируются, чтобы отдельные окна Android
+ * не перекрывали экран блокировки поверх основного окна приложения.
+ */
+val LocalScreenLocked = compositionLocalOf { false }
+
+/** Реактивное состояние блокировки экрана в пределах `core:designsystem` для подавления `Dialog(...)`. */
+object ScreenLockState {
+    var locked by mutableStateOf(false)
+}
+
+/**
  * Лист поверх всего окна: затемнение, карточка снизу (радиус 34, s1, «ручка»), въезд пружиной.
  * Закрывают затемнение, смахивание вниз и «Назад» — с анимацией ухода.
  */
 @Composable
 private fun DshModalSheet(onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    if (LocalScreenLocked.current || ScreenLockState.locked) return
     val c = Dsh.colors
     val scope = rememberCoroutineScope()
+    val currentOnDismiss by rememberUpdatedState(onDismiss)
     val progress = remember { Animatable(0f) }
     val drag = remember { Animatable(0f) }
     val scrollState = rememberScrollState()
@@ -89,7 +107,19 @@ private fun DshModalSheet(onDismiss: () -> Unit, content: @Composable ColumnScop
     fun close() {
         if (leaving) return
         leaving = true
-        scope.launch { progress.animateTo(0f, DshMotion.snappy()); onDismiss() }
+        scope.launch {
+            try {
+                progress.animateTo(0f, DshMotion.snappy())
+                currentOnDismiss()
+                // Даём композиции кадр на снятие листа; если onDismiss отказал в закрытии и лист
+                // остался на экране, возвращаем видимость и сбрасываем leaving = false.
+                withFrameNanos { }
+                leaving = false
+                progress.animateTo(1f, DshMotion.smooth())
+            } finally {
+                leaving = false
+            }
+        }
     }
     val nested = rememberSheetDismissNestedScroll(scrollState, drag, { height }, ::close, scope)
     Dialog(

@@ -273,7 +273,7 @@ fun FilesScreen(
         forward = true
         stack = listOf(if (i == 0) Entry.Dir("") else Entry.Changes)
     }
-    fun file(path: String) = if (path.isEmpty()) root else File(root, path)
+    fun file(path: String): File? = com.dsh.core.model.WorkspacePathGuard.resolveInside(root, path, allowRoot = path.isEmpty())
     fun refresh() { tick++ }
     val savedText = stringResource(R.string.fe_saved)
     val saveFailed = stringResource(R.string.fe_save_failed, "%s")
@@ -282,11 +282,12 @@ fun FilesScreen(
     fun saveEditor(force: Boolean = false, then: () -> Unit = {}) {
         val path = editor.path ?: return
         val doc = editor.doc ?: return
+        val target = file(path) ?: return
         if (editor.saving) return
         editor.saving = true
         val text = editor.value.text
         scope.launch {
-            val r = withContext(Dispatchers.IO) { saveEdit(file(path), text, doc.crlf, doc.stamp, force, root = root) }
+            val r = withContext(Dispatchers.IO) { saveEdit(target, text, doc.crlf, doc.stamp, root = root, force = force) }
             editor.saving = false
             r.onSuccess { res ->
                 when (res) {
@@ -361,7 +362,7 @@ fun FilesScreen(
                     else pop(force = true)
                 }
             },
-            onEditReload = { sheet = null; editor.path?.let { p -> editor.reset(p); scope.launch { withContext(Dispatchers.IO) { editor.load(file(p)) }; onToast(reloadedText) } } },
+            onEditReload = { sheet = null; editor.path?.let { p -> file(p)?.let { target -> editor.reset(p); scope.launch { editor.loadAsync(target, root); onToast(reloadedText) } } } },
             onEditOverwrite = { sheet = null; saveEditor(force = true) },
             onEdit = { p -> sheet = null; edit(p) },
             onDownload = onDownload,
@@ -433,54 +434,69 @@ fun FilesScreen(
             ) { s ->
                 when (val e = s.last()) {
                     is Entry.Dir -> DirView(root, rootLabel, e.path, version, changedPaths, onOpen = { f -> push(if (f.isDirectory) Entry.Dir(relPath(root, f)) else Entry.Doc(relPath(root, f))) }, onCrumb = { p -> forward = false; stack = stack.takeWhile { it !is Entry.Dir || (it as Entry.Dir).path != p } + Entry.Dir(p) }, onMore = { sheet = Sheet.Actions(it) })
-                    is Entry.Doc -> DocView(file(e.path), e.path, changedPaths[e.path], onDiff = { push(Entry.Diff(e.path)) }, onAsk = { onAsk(file(e.path)) }, onAttach = { onAttach(file(e.path)) }, onMore = { sheet = Sheet.Actions(e.path) }, markdown = markdown, onOpenInBrowser = onOpenInBrowser)
-                    is Entry.Edit -> EditView(
-                        file = file(e.path),
-                        editor = editor,
-                        relativePath = e.path,
-                        codeIntel = codeIntel,
-                        onOpenDiagnostics = { sheet = Sheet.EditDiagnostics },
-                        onOpenOutline = {
-                            val textSnapshot = editor.value.text
-                            outlineSymbols = emptyList()
-                            outlineBusy = true
-                            sheet = Sheet.EditOutline
-                            scope.launch {
-                                val resolved = runSuspendCatching {
-                                    withContext(Dispatchers.IO) {
-                                        codeIntel?.outline(e.path, textSnapshot).orEmpty()
-                                    }
-                                }.getOrElse { emptyList() }.ifEmpty {
-                                    withContext(Dispatchers.Default) {
-                                        FallbackOutline.parse(e.path, textSnapshot)
-                                    }
-                                }
-                                outlineSymbols = resolved
-                                outlineBusy = false
-                            }
-                        },
-                        onGoToDefinition = { ln, cl ->
-                            if (codeIntel != null && !defBusy) {
-                                val textSnapshot = editor.value.text
-                                defBusy = true
-                                scope.launch {
-                                    val targets = runSuspendCatching {
-                                        withContext(Dispatchers.IO) {
-                                            codeIntel.definition(e.path, textSnapshot, ln, cl)
+                    is Entry.Doc -> {
+                        val docFile = file(e.path)
+                        if (docFile != null) {
+                            DocView(docFile, root, e.path, changedPaths[e.path], onDiff = { push(Entry.Diff(e.path)) }, onAsk = { onAsk(docFile) }, onAttach = { onAttach(docFile) }, onMore = { sheet = Sheet.Actions(e.path) }, markdown = markdown, onOpenInBrowser = onOpenInBrowser)
+                        } else {
+                            Empty(stringResource(R.string.fe_unreadable))
+                        }
+                    }
+                    is Entry.Edit -> {
+                        val editFile = file(e.path)
+                        if (editFile != null) {
+                            EditView(
+                                file = editFile,
+                                root = root,
+                                editor = editor,
+                                relativePath = e.path,
+                                codeIntel = codeIntel,
+                                onOpenDiagnostics = { sheet = Sheet.EditDiagnostics },
+                                onOpenOutline = {
+                                    val textSnapshot = editor.value.text
+                                    outlineSymbols = emptyList()
+                                    outlineBusy = true
+                                    sheet = Sheet.EditOutline
+                                    scope.launch {
+                                        val resolved = runSuspendCatching {
+                                            withContext(Dispatchers.IO) {
+                                                codeIntel?.outline(e.path, textSnapshot).orEmpty()
+                                            }
+                                        }.getOrElse { emptyList() }.ifEmpty {
+                                            withContext(Dispatchers.Default) {
+                                                FallbackOutline.parse(e.path, textSnapshot)
+                                            }
                                         }
-                                    }.getOrElse { emptyList() }
-                                    defBusy = false
-                                    when {
-                                        targets.isEmpty() -> onToast(defNotFoundMsg)
-                                        targets.size == 1 -> jumpToTarget(targets.first())
-                                        else -> sheet = Sheet.EditDefinitions(targets)
+                                        outlineSymbols = resolved
+                                        outlineBusy = false
                                     }
-                                }
-                            }
-                        },
-                        definitionBusy = defBusy,
-                    )
-                    is Entry.Diff -> DiffView(e.path, changedPaths[e.path], git, version, file = file(e.path),
+                                },
+                                onGoToDefinition = { ln, cl ->
+                                    if (codeIntel != null && !defBusy) {
+                                        val textSnapshot = editor.value.text
+                                        defBusy = true
+                                        scope.launch {
+                                            val targets = runSuspendCatching {
+                                                withContext(Dispatchers.IO) {
+                                                    codeIntel.definition(e.path, textSnapshot, ln, cl)
+                                                }
+                                            }.getOrElse { emptyList() }
+                                            defBusy = false
+                                            when {
+                                                targets.isEmpty() -> onToast(defNotFoundMsg)
+                                                targets.size == 1 -> jumpToTarget(targets.first())
+                                                else -> sheet = Sheet.EditDefinitions(targets)
+                                            }
+                                        }
+                                    }
+                                },
+                                definitionBusy = defBusy,
+                            )
+                        } else {
+                            Empty(stringResource(R.string.fe_unreadable))
+                        }
+                    }
+                    is Entry.Diff -> DiffView(e.path, changedPaths[e.path], git, version, root = root, file = file(e.path),
                         onHunk = { ok -> onToast(if (ok) hunkReverted else hunkStale); refresh() },
                         onEmpty = { pop() },
                         onRevert = { ch ->
@@ -519,7 +535,7 @@ fun FilesScreen(
                     }
                     is Entry.CommitDiff -> DiffView(
                         e.file.path, GitChange(e.file.path, e.file.kind, e.file.added, e.file.deleted), git, version,
-                        onRevert = {}, history = { git?.commitDiff(e.info.hash, e.file).orEmpty() },
+                        root = root, onRevert = {}, history = { git?.commitDiff(e.info.hash, e.file).orEmpty() },
                     )
                     Entry.Search -> SearchView(
                         root, query, version, changedPaths,
@@ -956,6 +972,7 @@ private fun RecentCard(f: File, changed: Boolean, onClick: () -> Unit) {
 @Composable
 private fun DocView(
     f: File,
+    root: File,
     path: String,
     change: GitChange?,
     onDiff: () -> Unit,
@@ -972,12 +989,12 @@ private fun DocView(
         PdfView(f) { DocHeader(change, onDiff, onAsk, onAttach, onMore) }
         return
     }
-    val content by produceState<ViewText?>(null, f) {
+    val content by produceState<ViewText?>(null, f, root) {
         value = withContext(Dispatchers.IO) {
             when {
                 ext in ImageExt -> null
                 !looksText(f) -> ViewText(emptyList(), false)
-                else -> runCatching { readViewText(f) }.getOrDefault(ViewText(emptyList(), false))
+                else -> runCatching { readViewText(f, root = root) }.getOrDefault(ViewText(emptyList(), false))
             }
         }
     }
@@ -1207,6 +1224,7 @@ private fun DiffView(
     change: GitChange?,
     git: FilesGit?,
     version: Int,
+    root: File,
     onRevert: (GitChange) -> Unit,
     file: File? = null,
     /** Фрагмент отменён (true) или файл уже не такой, как в диффе (false). */
@@ -1273,9 +1291,9 @@ private fun DiffView(
                         stringResource(R.string.fs_hunk_revert), {
                             scope.launch {
                                 val ok = withContext(Dispatchers.IO) {
-                                    val doc = openForEdit(file).getOrNull() ?: return@withContext false
+                                    val doc = openForEdit(file, root).getOrNull() ?: return@withContext false
                                     val next = revertHunk(doc.text, hunk) ?: return@withContext false
-                                    saveEdit(file, next, doc.crlf, doc.stamp).getOrNull() is SaveResult.Saved
+                                    saveEdit(file, next, doc.crlf, doc.stamp, root = root).getOrNull() is SaveResult.Saved
                                 }
                                 if (ok) reverted = true
                                 onHunk(ok)
@@ -1844,7 +1862,7 @@ private fun ColumnScope.SheetBody(
     sheet: Sheet,
     root: File,
     changed: Map<String, GitChange>,
-    file: (String) -> File,
+    file: (String) -> File?,
     onDone: () -> Unit,
     onSheet: (Sheet) -> Unit,
     git: FilesGit?,
@@ -1908,7 +1926,7 @@ private fun ColumnScope.SheetBody(
             )
         }
         is Sheet.Actions -> {
-            val f = file(sheet.path)
+            val f = file(sheet.path) ?: run { onDone(); return }
             // `.fa-head`
             Row(Modifier.padding(start = 4.dp, end = 4.dp, bottom = 14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 FileTile(f.name, f.isDirectory)
@@ -1942,7 +1960,7 @@ private fun ColumnScope.SheetBody(
                     when (i) {
                         0 -> onSheet(Sheet.NewItem(folder = false))
                         1 -> onSheet(Sheet.NewItem(folder = true))
-                        2 -> { onDone(); onImport(file(currentDir)) }
+                        2 -> { onDone(); file(currentDir)?.let(onImport) }
                         else -> onSheet(Sheet.Clone)
                     }
                 },
@@ -1950,30 +1968,38 @@ private fun ColumnScope.SheetBody(
             )
             DshSheetHint(stringResource(R.string.fs_add_hint))
         }
-        is Sheet.NewItem -> NameForm(
-            title = stringResource(if (sheet.folder) R.string.fs_new_folder else R.string.fs_new_file),
-            initial = "",
-            action = stringResource(R.string.fs_create),
-            dir = file(currentDir),
-        ) { name ->
-            val target = File(file(currentDir), name)
-            val ok = runCatching { if (sheet.folder) target.mkdirs() else target.createNewFile() }.getOrDefault(false)
-            when {
-                !ok -> onToast(createFailed.format(name))
-                sheet.folder -> { refresh(); onDone() }
-                // Новый файл — сразу в правку: его создают, чтобы заполнить.
-                else -> { refresh(); onEdit(if (currentDir.isEmpty()) name else "$currentDir/$name") }
+        is Sheet.NewItem -> {
+            val parentDir = file(currentDir) ?: run { onDone(); return }
+            NameForm(
+                title = stringResource(if (sheet.folder) R.string.fs_new_folder else R.string.fs_new_file),
+                initial = "",
+                action = stringResource(R.string.fs_create),
+                dir = parentDir,
+            ) { name ->
+                val rel = if (currentDir.isEmpty()) name else "$currentDir/$name"
+                val target = com.dsh.core.model.WorkspacePathGuard.resolveInside(root, rel, allowRoot = false)
+                val ok = target != null && runCatching { if (sheet.folder) target.mkdirs() else target.createNewFile() }.getOrDefault(false)
+                when {
+                    !ok -> onToast(createFailed.format(name))
+                    sheet.folder -> { refresh(); onDone() }
+                    // Новый файл — сразу в правку: его создают, чтобы заполнить.
+                    else -> { refresh(); onEdit(rel) }
+                }
             }
         }
         is Sheet.Rename -> {
-            val f = file(sheet.path)
-            NameForm(stringResource(R.string.fs_rename_title), f.name, stringResource(R.string.fs_rename), f.parentFile ?: root, except = f.name) { name ->
-                if (runCatching { f.renameTo(File(f.parentFile, name)) }.getOrDefault(false)) { refresh(); onDone() }
+            val f = file(sheet.path) ?: run { onDone(); return }
+            val parent = f.parentFile ?: root
+            NameForm(stringResource(R.string.fs_rename_title), f.name, stringResource(R.string.fs_rename), parent, except = f.name) { name ->
+                val target = if (com.dsh.core.model.WorkspacePathGuard.isSafeSegment(name)) {
+                    com.dsh.core.model.WorkspacePathGuard.resolveInside(root, relPath(root, File(parent, name)), allowRoot = false)
+                } else null
+                if (target != null && runCatching { f.renameTo(target) }.getOrDefault(false)) { refresh(); onDone() }
                 else onToast(renameFailed.format(f.name))
             }
         }
         is Sheet.Delete -> {
-            val f = file(sheet.path)
+            val f = file(sheet.path) ?: run { onDone(); return }
             DshSheetTitle(stringResource(R.string.fs_delete_title, f.name))
             Text(
                 stringResource(if (f.isDirectory) R.string.fs_delete_dir_lead else R.string.fs_delete_lead),

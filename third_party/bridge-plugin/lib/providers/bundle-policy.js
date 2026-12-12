@@ -47,6 +47,93 @@ export const MARKET_BUNDLE = '@deepseek-ai/dsh-experimental-plugin-market-bundle
 export const LOCKED_BUNDLES = new Set([
     'dsh-mobile-bridge-plugin',
 ]);
+/**
+ * Core Host / system settings namespaces that must never be mutated through
+ * the bridge's `settings/update` operation.
+ */
+export const SYSTEM_SETTINGS_NAMESPACES = new Set([
+    'system',
+    'host',
+    'dsh',
+    'dsh-base',
+    'dsh-mobile-bridge',
+    'dsh-mobile-bridge-plugin',
+    'connection',
+    'remote-access',
+    'remoteaccess',
+    'auth',
+    'security',
+    'loader',
+    'profile',
+    'plugin-manager',
+    'pluginmanager',
+    'plugin-inventory',
+    'plugininventory',
+    'webserver',
+    'web-server',
+    'typertgateway',
+    'typert-gateway',
+    'gateway',
+    '@deepseek-ai/dsh',
+    '@deepseek-ai/dsh-remote-access',
+    '@deepseek-ai/dsh-plugin-manager',
+    '@deepseek-ai/dsh-server',
+    '@deepseek-ai/dsh-host',
+]);
+/** Check whether a bundle name is locked against disabling or uninstalling. */
+export function isLockedBundle(name) {
+    return LOCKED_BUNDLES.has(name);
+}
+/**
+ * Whether a settings namespace belongs to a locked bundle, a profile root, a
+ * hidden bundle, or a Host system namespace and therefore must be rejected by
+ * `settings/update`.
+ *
+ * Matches raw names as well as Loader-prefixed (`include:<ns>`), bundle-qualified
+ * (`<bundle>#<row>`), and sub-namespace (`<sys>.<child>`, `<sys>:<child>`,
+ * `<sys>/<child>`) forms so callers cannot bypass the lock via aliasing.
+ */
+export function isProtectedSettingsNamespace(ns) {
+    const trimmed = ns.trim();
+    if (trimmed === '')
+        return true;
+    const candidates = new Set([trimmed]);
+    if (trimmed.startsWith('include:')) {
+        candidates.add(trimmed.slice('include:'.length));
+    }
+    const hashAt = trimmed.indexOf('#');
+    if (hashAt > 0) {
+        candidates.add(trimmed.slice(0, hashAt));
+        candidates.add(trimmed.slice(hashAt + 1));
+    }
+    for (const candidate of candidates) {
+        if (LOCKED_BUNDLES.has(candidate)
+            || PROFILE_ROOT_BUNDLES.has(candidate)
+            || HIDDEN_BUNDLES.has(candidate)) {
+            return true;
+        }
+        const lower = candidate.toLowerCase();
+        if (SYSTEM_SETTINGS_NAMESPACES.has(lower))
+            return true;
+        for (const locked of LOCKED_BUNDLES) {
+            const lockedLower = locked.toLowerCase();
+            if (lower === lockedLower
+                || lower.startsWith(`${lockedLower}.`)
+                || lower.startsWith(`${lockedLower}:`)
+                || lower.startsWith(`${lockedLower}/`)) {
+                return true;
+            }
+        }
+        for (const sys of SYSTEM_SETTINGS_NAMESPACES) {
+            if (lower.startsWith(`${sys}.`)
+                || lower.startsWith(`${sys}:`)
+                || lower.startsWith(`${sys}/`)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
 /** Resolve the policy for one bundle name. */
 export function bundlePolicy(name) {
     const pinnedIndex = PINNED_BUNDLES.indexOf(name);

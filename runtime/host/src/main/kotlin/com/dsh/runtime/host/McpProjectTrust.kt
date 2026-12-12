@@ -51,17 +51,18 @@ class McpProjectTrust(
         val container = (root["mcpServers"] as? JsonObject) ?: (root["servers"] as? JsonObject) ?: return null
         val servers = mutableListOf<McpProjectServerItem>()
         for ((name, value) in container) {
-            if (!McpServers.validName(name)) continue
-            val spec = value as? JsonObject ?: continue
-            val url = (spec["url"] as? JsonPrimitive)?.contentOrNull?.trim()
-            val command = (spec["command"] as? JsonPrimitive)?.contentOrNull?.trim()
+            // Fail-closed: любая невалидная запись или неизвестный транспорт отклоняет весь проектный конфиг.
+            if (!McpServers.validName(name)) return null
+            val spec = value as? JsonObject ?: return null
+            val url = (spec["url"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull?.trim()
+            val command = (spec["command"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull?.trim()
             val args = (spec["args"] as? JsonArray)
-                ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+                ?.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.contentOrNull }
                 .orEmpty()
             val transport = when {
                 !url.isNullOrBlank() -> "streamable-http"
                 !command.isNullOrBlank() -> "stdio"
-                else -> continue
+                else -> return null
             }
             servers += McpProjectServerItem(
                 serverName = name,
@@ -107,7 +108,7 @@ class McpProjectTrust(
     private fun canonicalKey(dir: File): String? = runCatching { dir.canonicalPath }.getOrNull()
 
     private fun readMapLocked(): Map<String, String> {
-        if (!trustFile.isFile) return emptyMap()
+        if (!trustFile.isFile || WorkspacePathGuard.isSymlink(trustFile)) return emptyMap()
         val raw = runCatching { trustFile.readText(Charsets.UTF_8) }.getOrNull() ?: return emptyMap()
         val obj = runCatching { json.parseBoundedJson(raw).jsonObject }.getOrNull() ?: return emptyMap()
         val result = LinkedHashMap<String, String>()

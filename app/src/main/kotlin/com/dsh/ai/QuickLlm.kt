@@ -60,9 +60,12 @@ object QuickLlm {
         Endpoint(Protocol.GEMINI, "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse", "gemini-2.5-flash", "GEMINI_API_KEY"),
     )
 
-    /** Выбрать первый доступный профиль, для которого в [ApiKeyVault] сохранён ключ. */
+    /**
+     * Выбрать доступный профиль. Если пользователь явно передал [preferred],
+     * негласная смена провайдера запрещена (при отсутствии ключа возвращается null).
+     */
     fun resolveEndpoint(preferred: Endpoint? = null): Endpoint? {
-        if (preferred != null && ApiKeyVault.has(preferred.vaultRef)) return preferred
+        if (preferred != null) return preferred.takeIf { ApiKeyVault.has(it.vaultRef) }
         return DEFAULT_ENDPOINTS.firstOrNull { ApiKeyVault.has(it.vaultRef) }
     }
 
@@ -211,6 +214,7 @@ object QuickLlm {
         val conn = (URL(endpoint.url).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             doOutput = true
+            instanceFollowRedirects = false
             connectTimeout = 10_000
             readTimeout = 60_000
             setRequestProperty("Content-Type", "application/json")

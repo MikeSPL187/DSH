@@ -101,8 +101,14 @@ class ContextRepository internal constructor(private val calls: HostCalls) {
     }
 }
 
-/** Строка ссылки на путь: с пробелами — в кавычках, как в грамматике `@path` Host. */
-internal fun fileMention(path: String): String = if (path.any { it.isWhitespace() }) "@\"$path\"" else "@$path"
+/** Строка ссылки на путь: с пробелами или кавычками — в кавычках с экранированием, как в грамматике `@path` Host. */
+internal fun fileMention(path: String): String =
+    if (path.any { it.isWhitespace() || it == '"' || it == '\'' || it == '\\' }) {
+        val escaped = path.replace("\\", "\\\\").replace("\"", "\\\"")
+        "@\"$escaped\""
+    } else {
+        "@$path"
+    }
 
 private fun JsonElement?.fileCandidates(): List<ReferenceCandidate> = (this as? JsonArray).orEmpty().mapNotNull { item ->
     val obj = item as? JsonObject ?: return@mapNotNull null
@@ -138,9 +144,14 @@ fun localFileCandidates(root: java.io.File, query: String, limit: Int = 50): Lis
     val dirPart = query.substring(0, query.lastIndexOf('/') + 1)
     val needle = query.substring(dirPart.length)
     val base = runCatching { root.canonicalFile }.getOrNull() ?: return emptyList()
-    val dir = runCatching { java.io.File(base, dirPart).canonicalFile }.getOrNull() ?: return emptyList()
-    if (dir != base && !dir.path.startsWith(base.path + java.io.File.separator)) return emptyList()
-    val children = dir.listFiles().orEmpty().filter { it.name != ".git" && it.name.contains(needle, ignoreCase = true) }
+    val dir = com.dsh.core.model.WorkspacePathGuard.resolveInside(base, dirPart.trimEnd('/'), allowRoot = true)
+        ?: return emptyList()
+    val children = dir.listFiles().orEmpty().filter {
+        it.name != ".git" &&
+            !com.dsh.core.model.WorkspacePathGuard.isSymlink(it) &&
+            com.dsh.core.model.WorkspacePathGuard.contains(base, it, allowRoot = false) &&
+            it.name.contains(needle, ignoreCase = true)
+    }
     return children
         .sortedWith(compareBy<java.io.File>({ !it.isDirectory }, { !it.name.startsWith(needle, ignoreCase = true) }, { it.name.lowercase() }))
         .take(limit)

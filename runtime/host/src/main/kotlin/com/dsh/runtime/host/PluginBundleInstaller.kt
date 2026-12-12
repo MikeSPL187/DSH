@@ -3,6 +3,8 @@ package com.dsh.runtime.host
 import com.dsh.core.model.parseBoundedJson
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -46,8 +48,10 @@ class PluginBundleInstaller(
         .readTimeout(90, TimeUnit.SECONDS)
         .callTimeout(180, TimeUnit.SECONDS)
         .followRedirects(true)
+        .followSslRedirects(false)
         .build(),
 ) {
+    private val installMutex = Mutex()
     private val json = Json { ignoreUnknownKeys = true }
 
     private val profileDir: File
@@ -62,7 +66,8 @@ class PluginBundleInstaller(
      * @return при успехе `имя@версия`.
      */
     suspend fun install(rawSpec: String, onProgress: (Float, String) -> Unit): Result<String> =
-        withContext(Dispatchers.IO) {
+        installMutex.withLock {
+            withContext(Dispatchers.IO) {
             val spec = PluginInstallSpec.parse(rawSpec)
                 ?: return@withContext Result.failure(
                     IllegalStateException(HostStrings.get(R.string.pi_bad_spec, "Unrecognized plugin address: %1\$s", rawSpec))
@@ -150,6 +155,7 @@ class PluginBundleInstaller(
                 Result.success(if (version.isBlank()) name else "$name@$version")
             }
         }
+        }
 
     /**
      * Атомарно заменить подготовленный пакет в `node_modules/<name>`.
@@ -220,15 +226,17 @@ class PluginBundleInstaller(
      * @param packageName имя пакета, записанное при установке.
      * @return итог удаления; если папки нет — тоже успех (повтор безопасен).
      */
-    suspend fun uninstall(packageName: String): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
-            require(PluginInstallSpec.isValidPackageName(packageName)) { com.dsh.core.model.Tr.t("Invalid plugin package name: $packageName", "Недопустимое имя пакета плагина: $packageName") }
-            val target = safeChild(nodeModules, packageName)
-            if (target.exists() && !SafeFiles.deleteTree(target)) {
-                error(com.dsh.core.model.Tr.t("Failed to delete plugin directory: $packageName", "Не удалось удалить папку плагина: $packageName"))
+    suspend fun uninstall(packageName: String): Result<Unit> = installMutex.withLock {
+        withContext(Dispatchers.IO) {
+            runCatching {
+                require(PluginInstallSpec.isValidPackageName(packageName)) { com.dsh.core.model.Tr.t("Invalid plugin package name: $packageName", "Недопустимое имя пакета плагина: $packageName") }
+                val target = safeChild(nodeModules, packageName)
+                if (target.exists() && !SafeFiles.deleteTree(target)) {
+                    error(com.dsh.core.model.Tr.t("Failed to delete plugin directory: $packageName", "Не удалось удалить папку плагина: $packageName"))
+                }
+                WebAppPatchStore.removeBlock(webAppPatchFile(), WebAppPatchStore.KIND_INSTALLED, packageName)
+                Unit
             }
-            WebAppPatchStore.removeBlock(webAppPatchFile(), WebAppPatchStore.KIND_INSTALLED, packageName)
-            Unit
         }
     }
 

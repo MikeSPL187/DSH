@@ -204,7 +204,11 @@ class AgentNetworkProxy(
         val addresses = runCatching { resolve(host) }.getOrNull() ?: return null
         if (addresses.isEmpty()) return null
         if (addresses.any { isBlockedAddress(it) }) return BLOCKED_SENTINEL
-        return runCatching { connectAddress(addresses.first(), port) }.getOrNull()
+        for (addr in addresses) {
+            val socket = runCatching { connectAddress(addr, port) }.getOrNull()
+            if (socket != null) return socket
+        }
+        return null
     }
 
     private fun allowed(host: String): Boolean = runCatching { decide(host.lowercase().trimEnd('.')) }.getOrDefault(false)
@@ -295,8 +299,26 @@ class AgentNetworkProxy(
                 return isBlockedIpv4Bytes(raw)
             }
             if (address is Inet6Address && raw.size == 16) {
+                val b0 = raw[0].toInt() and 0xFF
+                val b1 = raw[1].toInt() and 0xFF
+                val b2 = raw[2].toInt() and 0xFF
+                val b3 = raw[3].toInt() and 0xFF
                 // IPv6 Unique Local Address fc00::/7
-                if ((raw[0].toInt() and 0xFE) == 0xFC) return true
+                if ((b0 and 0xFE) == 0xFC) return true
+                // 6to4 2002::/16 (embeds IPv4 in bytes 2..5)
+                if (b0 == 0x20 && b1 == 0x02) return true
+                // NAT64 well-known 64:ff9b::/96 and local-use 64:ff9b:1::/48
+                if (b0 == 0x00 && b1 == 0x64 && b2 == 0xFF && b3 == 0x9B) return true
+                // Discard-only 100::/64
+                if (b0 == 0x01 && b1 == 0x00 && (2..7).all { raw[it].toInt() == 0 }) return true
+                // IPv4-compatible IPv6 ::/96 (first 12 bytes zero)
+                if ((0..11).all { raw[it].toInt() == 0 }) return true
+                // IPv4-translated ::ffff:0:0:0/96
+                if ((0..7).all { raw[it].toInt() == 0 } &&
+                    (raw[8].toInt() and 0xFF) == 0xFF &&
+                    (raw[9].toInt() and 0xFF) == 0xFF &&
+                    raw[10].toInt() == 0 && raw[11].toInt() == 0
+                ) return true
                 // IPv4-mapped IPv6 ::ffff:0:0/96
                 val mapped = (0..9).all { raw[it].toInt() == 0 } &&
                     (raw[10].toInt() and 0xFF) == 0xFF &&

@@ -1,10 +1,5 @@
 /**
- * VM isolation and the standalone carrier.
- *
- * The isolation tests are the security claim: a client bundle runs with no DOM,
- * no timers, no network, and no dynamic import, so evaluating an official bundle
- * cannot reach the Host. The carrier test proves the same handler answers over a
- * real socket.
+ * Security boundary, static extraction, SVG/render-tree hardening, and standalone carrier tests.
  */
 
 import assert from 'node:assert/strict'
@@ -17,114 +12,153 @@ import {
   extractStaticRegistrations, resolveStaticLabel, resolveStaticLabelFor, toSlotRegistration,
 } from '../src/slots/static-slots.ts'
 import { bundleDictionaries } from '../src/slots/bundle-locale.ts'
-import { evaluateBundleSource, BundleEvaluationError } from '../src/slots/evaluate.ts'
+import {
+  evaluateBundleFile, evaluateBundleSource, BundleEvaluationError, VM_EXECUTION_DISABLED_MESSAGE,
+} from '../src/slots/evaluate.ts'
 import { createReactStub } from '../src/slots/react-stub.ts'
+import { parseViewBox, renderComponent, treeToSvg } from '../src/slots/render-tree.ts'
+import { placementOf, PLACEMENTS } from '../src/slot-placements.ts'
 
-/**
- * Evaluate a bundle source body, wrapping it in the loader call the real build
- * emits.
- * @param body - the factory body.
- * @returns the captured registrations.
- */
-function evaluate(body: string): ReturnType<typeof evaluateBundleSource> {
-  return evaluateBundleSource('probe', `
-window.__ModuleLoader__.load({ id: "probe", factory: (require) => {
-  const React = require("react");
-  const module = { exports: {} };
-  const exports = module.exports;
-  ${body}
-  return module.exports;
-} });
-`)
-}
-
-test('the VM exposes no document, window.fetch, timers, or dynamic import', () => {
-  const bundle = evaluate(`
-    const seen = {
-      document: typeof document,
-      fetch: typeof fetch,
-      setTimeout: typeof setTimeout,
-      setInterval: typeof setInterval,
-      XMLHttpRequest: typeof XMLHttpRequest,
-      WebSocket: typeof WebSocket,
-      process: typeof process,
-      require: typeof require,
-    };
-    exports.name = "probe";
-    exports.apply = (ctx) => {
-      ctx.slots.register({ name: "probe.slot", id: "probe" }, () => seen);
-    };
-  `)
-  assert.equal(bundle.registrations.length, 1)
+test('evaluateBundleSource refuses to execute untrusted JS in node:vm', () => {
+  const sentinel = Symbol('vm-never-runs')
+  ;(globalThis as Record<PropertyKey, unknown>)[sentinel] = false
+  try {
+    assert.throws(
+      () => evaluateBundleSource('probe', `
+        this.constructor.constructor("return globalThis")()[Symbol.for("should-not-run")] = true;
+        window.__ModuleLoader__.load({ id: "probe", factory: () => ({ name: "probe", apply: () => {} }) });
+      `),
+      (error: unknown) => error instanceof BundleEvaluationError
+        && error.message.includes(VM_EXECUTION_DISABLED_MESSAGE),
+    )
+    assert.equal((globalThis as Record<PropertyKey, unknown>)[sentinel], false)
+    assert.equal((globalThis as Record<PropertyKey, unknown>)[Symbol.for('should-not-run')], undefined)
+  } finally {
+    delete (globalThis as Record<PropertyKey, unknown>)[sentinel]
+  }
 })
 
-test('a bundle that reads document fails loudly instead of silently', () => {
-  assert.throws(
-    () => evaluate(`
-      exports.name = "probe";
-      exports.apply = (ctx) => {
-        document.createElement("div");
-        ctx.slots.register({ name: "probe.slot" }, () => null);
-      };
-    `),
+test('evaluateBundleFile refuses to execute untrusted bundle files in node:vm', async () => {
+  await assert.rejects(
+    async () => evaluateBundleFile('probe', '/nonexistent/bundle.js'),
     (error: unknown) => error instanceof BundleEvaluationError
-      && error.message.includes('apply threw'),
+      && error.message.includes(VM_EXECUTION_DISABLED_MESSAGE),
   )
 })
 
-test('a bundle that schedules a timer fails loudly', () => {
-  assert.throws(
-    () => evaluate(`
-      exports.name = "probe";
-      exports.apply = (ctx) => {
-        setTimeout(() => {}, 10);
-        ctx.slots.register({ name: "probe.slot" }, () => null);
-      };
-    `),
-    (error: unknown) => error instanceof BundleEvaluationError,
+test('renderComponent fails closed when serialized tree exceeds maxBytes', () => {
+  const react = createReactStub()
+  const BigCard = () => react.createElement('div', null, 'A'.repeat(2048))
+  const result = renderComponent(BigCard, {}, { maxDepth: 16, maxNodes: 500, maxBytes: 256 })
+  assert.equal(result.truncated, true)
+  assert.deepEqual(result.tree, { kind: 'opaque', reason: 'byte-budget' })
+  assert.ok(result.warnings.some(w => w.includes('budget')))
+
+  // Tiny budget where even the opaque marker exceeds maxBytes returns null.
+  const tiny = renderComponent(BigCard, {}, { maxDepth: 16, maxNodes: 500, maxBytes: 8 })
+  assert.equal(tiny.truncated, true)
+  assert.equal(tiny.tree, null)
+})
+
+test('renderComponent drops prototype-polluting prop keys', () => {
+  const react = createReactStub()
+  const props = JSON.parse('{"__proto__":{"polluted":true},"constructor":"bad","safe":"ok"}') as Record<string, unknown>
+  const Comp = () => react.createElement('div', props)
+  const result = renderComponent(Comp, {}, { maxDepth: 16, maxNodes: 500, maxBytes: 8192 })
+  assert.equal(result.tree?.kind, 'element')
+  if (result.tree?.kind === 'element') {
+    const child = result.tree.children[0]!
+    assert.equal(child.kind, 'element')
+    if (child.kind === 'element') {
+      assert.equal(Object.hasOwn(child.props, '__proto__'), false)
+      assert.equal(Object.hasOwn(child.props, 'constructor'), false)
+      assert.equal(child.props.safe, 'ok')
+    }
+  }
+})
+
+test('parseViewBox accepts only four finite numbers with non-negative dimensions', () => {
+  assert.equal(parseViewBox('0 0 24 24'), '0 0 24 24')
+  assert.equal(parseViewBox('  -10.5, 2.25, 100, 50  '), '-10.5 2.25 100 50')
+  assert.equal(parseViewBox('0 0 24 24" onload="alert(1)'), null)
+  assert.equal(parseViewBox('0 0 NaN 24'), null)
+  assert.equal(parseViewBox('0 0 Infinity 24'), null)
+  assert.equal(parseViewBox('0 0 24'), null)
+  assert.equal(parseViewBox('0 0 24 24 1'), null)
+  assert.equal(parseViewBox('0 0 -1 24'), null)
+  assert.equal(parseViewBox(''), null)
+})
+
+test('treeToSvg blocks XML/SVG attribute-name injection, event handlers, unsafe URIs, and invalid viewBox', () => {
+  const maliciousTree = {
+    kind: 'element' as const,
+    type: 'svg',
+    key: null,
+    props: {},
+    children: [{
+      kind: 'element' as const,
+      type: 'path',
+      key: null,
+      props: {
+        d: 'M0 0h10v10H0z',
+        fillRule: 'evenodd',
+        'd="x" onload="alert(1)" x': 'injected',
+        '"><script>alert(1)</script><path a': 'xss',
+        onload: 'alert(1)',
+        onClick: 'alert(1)',
+        xmlns: 'http://evil.example',
+        xlinkHref: 'javascript:alert(1)',
+        fill: 'url(javascript:alert(1))',
+        id: `a'b"c<d>e&f\u0000`,
+      },
+      children: [],
+    }],
+  }
+
+  const out = treeToSvg(maliciousTree, 24, '0 0 24 24')
+  assert.ok(out.svg !== null)
+  assert.equal(out.svg!.includes('onload'), false)
+  assert.equal(out.svg!.includes('onClick'), false)
+  assert.equal(out.svg!.includes('<script'), false)
+  assert.equal(out.svg!.includes('javascript:'), false)
+  assert.equal(out.svg!.includes('evil.example'), false)
+  assert.match(out.svg!, /d="M0 0h10v10H0z"/)
+  assert.match(out.svg!, /fill-rule="evenodd"/)
+  assert.match(out.svg!, /id="a&#39;b&quot;c&lt;d&gt;e&amp;f"/)
+  assert.ok(out.warnings.length >= 6)
+
+  // Invalid viewBox fails closed.
+  const badViewBox = treeToSvg(maliciousTree, 24, '0 0 24 24" onload="alert(1)')
+  assert.equal(badViewBox.svg, null)
+  assert.ok(badViewBox.warnings.some(w => w.includes('viewBox')))
+
+  // Oversized SVG fails closed against maxBytes.
+  const overBudget = treeToSvg(maliciousTree, 24, '0 0 24 24', 32)
+  assert.equal(overBudget.svg, null)
+  assert.ok(overBudget.warnings.some(w => w.includes('budget')))
+})
+
+test('treeToSvg allows safe local fragment href on <use>', () => {
+  const tree = {
+    kind: 'element' as const,
+    type: 'use',
+    key: null,
+    props: { xlinkHref: '#icon-star' },
+    children: [],
+  }
+  const out = treeToSvg(tree, 24, '0 0 24 24')
+  assert.equal(
+    out.svg,
+    '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><use href="#icon-star" /></svg>',
   )
 })
 
-test('a bundle that reaches the filesystem through process fails loudly', () => {
-  assert.throws(
-    () => evaluate(`
-      exports.name = "probe";
-      exports.apply = (ctx) => {
-        process.mainModule.require("node:fs");
-        ctx.slots.register({ name: "probe.slot" }, () => null);
-      };
-    `),
-    (error: unknown) => error instanceof BundleEvaluationError,
-  )
-})
-
-test('a bundle that registers no factory is reported, not guessed at', () => {
-  assert.throws(
-    () => evaluateBundleSource('probe', 'const x = 1;'),
-    (error: unknown) => error instanceof BundleEvaluationError
-      && error.message.includes('registered no module factory'),
-  )
-})
-
-test('a bundle that exports no apply is reported', () => {
-  assert.throws(
-    () => evaluateBundleSource('probe', 'window.__ModuleLoader__.load({ id: "probe", factory: () => ({ name: "probe" }) })'),
-    (error: unknown) => error instanceof BundleEvaluationError
-      && error.message.includes('exports no apply function'),
-  )
-})
-
-test('an uncarried module is stubbed and recorded instead of failing the bundle', () => {
-  // Throwing on the import would discard the bundle's slot declarations along with
-  // it, so the request is answered with a stub and named in `missingExternals`.
-  const evaluated = evaluateBundleSource('probe', `
-window.__ModuleLoader__.load({ id: "probe", factory: (require) => {
-  const primitives = require("@deepseek-ai/dsh-client-ui-primitives");
-  return { name: "probe", apply: () => { primitives.anything() } };
-} });
-`)
-  assert.equal(evaluated.entryId, 'probe')
-  assert.ok(evaluated.missingExternals.includes('@deepseek-ai/dsh-client-ui-primitives'))
+test('placementOf ignores prototype properties via Object.hasOwn', () => {
+  assert.deepEqual(placementOf('toString'), PLACEMENTS.other)
+  assert.deepEqual(placementOf('constructor'), PLACEMENTS.other)
+  assert.deepEqual(placementOf('__proto__'), PLACEMENTS.other)
+  assert.deepEqual(placementOf('valueOf'), PLACEMENTS.other)
+  assert.deepEqual(placementOf('settings.section'), PLACEMENTS.settings)
 })
 
 test('the React stub resolves hooks once and numbers ids deterministically', () => {
@@ -202,6 +236,20 @@ test('static extraction reads registrations without running the bundle', () => {
   ])
 })
 
+test('static extraction reads registerFactory calls and astral codePoint labels', () => {
+  const source = `
+    function apply(ctx) {
+      ctx.slots.registerFactory({ name: "sample.factory", id: "rocket", label: "🚀 Launch \\u{1F680} \\uD83D\\uDE00" }, Factory);
+    }
+  `
+  const found = extractStaticRegistrations(source)
+  assert.deepEqual(found, [
+    { slot: 'sample.factory', id: 'rocket', label: '🚀 Launch 🚀 😀', kind: 'factory' },
+  ])
+  const projected = toSlotRegistration('pkg', found[0]!)
+  assert.equal(projected.render?.kind, 'factory')
+})
+
 test('a static registration lands in the native placement its slot names', () => {
   const projected = toSlotRegistration('@deepseek-ai/dsh-client-x', { slot: 'sidebar.panellist', id: 'p' })
   assert.equal(projected.placement, 'drawer')
@@ -209,8 +257,6 @@ test('a static registration lands in the native placement its slot names', () =>
 })
 
 test('static extraction reads template-literal registrations (minified bundles)', () => {
-  // The genui client is minified with backtick strings; reading only quoted
-  // strings missed its keyed toolview entirely.
   const source = `
     function apply(e) {
       e.slots.inject(\`tool.call.toolview\`, () => e.slots.register({ name: \`tool.call.toolview\`, key: \`render_ui\` }, X));
@@ -256,7 +302,6 @@ test('static extraction captures literal and thunk labels', () => {
     { slot: 'settings.section', id: 'subscriptions', order: 92, labelKey: 'nav' },
     { slot: 'plugins.item', id: 'literal', label: 'Sample One' },
     { slot: 'plugins.item', id: 'text-thunk', label: 'Sample Two' },
-    // A computed label and a label inside `inject()` both yield nothing.
     { slot: 'plugins.item', id: 'computed' },
     { slot: 'plugins.item', id: 'minified', labelKey: 'nav' },
   ])
@@ -283,19 +328,19 @@ test('a thunk label resolves through the bundle inline dictionaries per language
     resolveStaticLabelFor(registration!, dictionaries, [], ['en-US', 'en']),
     'Subscriptions',
   )
-  // Nothing the preference reaches names the key: no invented label.
   assert.equal(
     resolveStaticLabelFor({ slot: 'settings.section', id: 'x', labelKey: 'absent' }, dictionaries, [], ['en']),
     undefined,
   )
 })
 
-test('a registration label is read from the package locale dictionary', () => {
+test('a registration label is read from the package locale dictionary without prototype leakage', () => {
   const zh = { items: { 'agent-loop': { title: '智能体运行设置' } }, meta: { title: '包名' } }
   assert.equal(resolveStaticLabel([zh], 'agent-loop'), '智能体运行设置')
-  // No entry for the id: the package title is not a stand-in for it.
   assert.equal(resolveStaticLabel([zh], 'unknown-id'), '包名')
-  // Nothing at all: no label, rather than a made-up one.
   assert.equal(resolveStaticLabel([{}], 'unknown-id'), undefined)
+  assert.equal(resolveStaticLabel([{}], 'toString'), undefined)
+  assert.equal(resolveStaticLabel([{}], 'constructor'), undefined)
+  assert.equal(resolveStaticLabel([{}], '__proto__'), undefined)
   assert.equal(resolveStaticLabel([zh], undefined), undefined)
 })

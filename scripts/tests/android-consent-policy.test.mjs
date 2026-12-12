@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { apply, isSafeReadOnlyShellCommand, isSensitivePath, needsConsent, policyAction } from '../../app/src/main/assets/rootfs-patches/android-consent-policy.mjs';
 
 test('arbitrary code needs consent even when the command hides deletion in Python', () => {
@@ -13,6 +16,9 @@ test('arbitrary code needs consent even when the command hides deletion in Pytho
 test('read-only mode allows safe read tools/commands and hard-denies mutating or chained commands', () => {
   assert.equal(policyAction('read_file', { path: 'src/a.kt' }, 'read-only'), 'allow');
   assert.equal(policyAction('bash', { command: 'git status' }, 'read-only'), 'allow');
+  assert.equal(policyAction('bash', { command: 'git branch' }, 'read-only'), 'allow');
+  assert.equal(policyAction('bash', { command: 'git branch -a --show-current' }, 'read-only'), 'allow');
+  assert.equal(policyAction('bash', { command: 'git branch --list feature/*' }, 'read-only'), 'allow');
   assert.equal(policyAction('bash', { command: 'ls -la src' }, 'read-only'), 'allow');
   assert.equal(policyAction('bash', { command: 'find src -name "*.kt"' }, 'read-only'), 'allow');
 
@@ -20,17 +26,54 @@ test('read-only mode allows safe read tools/commands and hard-denies mutating or
   assert.equal(policyAction('edit', { path: 'src/a.kt' }, 'read-only'), 'deny');
   assert.equal(policyAction('bash', { command: 'git status && rm -rf src' }, 'read-only'), 'deny');
   assert.equal(policyAction('bash', { command: 'find . -delete' }, 'read-only'), 'deny');
+  assert.equal(policyAction('bash', { command: 'find . -fprint /tmp/out' }, 'read-only'), 'deny');
+  assert.equal(policyAction('bash', { command: 'find . -fprintf /tmp/out "%p"' }, 'read-only'), 'deny');
+  assert.equal(policyAction('bash', { command: 'find . -fls /tmp/out' }, 'read-only'), 'deny');
+  assert.equal(policyAction('bash', { command: 'find . -exec sh -c id {} +' }, 'read-only'), 'deny');
+  assert.equal(policyAction('bash', { command: 'find . -okdir rm {} +' }, 'read-only'), 'deny');
+  assert.equal(policyAction('bash', { command: 'rg --pre sh foo' }, 'read-only'), 'deny');
+  assert.equal(policyAction('bash', { command: 'rg --pre=sh foo' }, 'read-only'), 'deny');
+  assert.equal(policyAction('bash', { command: 'rg --pre-glob="*.txt" foo' }, 'read-only'), 'deny');
+  for (const branchCmd of [
+    'git branch -d old',
+    'git branch -D old',
+    'git branch -m old new',
+    'git branch -M old new',
+    'git branch -c a b',
+    'git branch -C a b',
+    'git branch -Df old',
+    'git branch --delete old',
+    'git branch new-branch',
+  ]) {
+    assert.equal(policyAction('bash', { command: branchCmd }, 'read-only'), 'deny', `expected deny for: ${branchCmd}`);
+  }
   assert.equal(policyAction('bash', { command: 'cat a > b' }, 'read-only'), 'deny');
   assert.equal(policyAction('bash', {}, 'read-only'), 'deny');
   assert.equal(isSafeReadOnlyShellCommand({ command: 'echo hi > out.txt' }), false);
 });
 
-test('workspace-write asks consent for sensitive paths and destructive patches (Move to / +++ /dev/null)', () => {
+test('workspace-write asks consent for sensitive paths, symlinks, and destructive patches', () => {
   assert.equal(policyAction('write', { path: 'src/Main.kt' }, 'workspace-write'), 'allow');
-  for (const sensitive of ['.git/config', 'sub/.git/hooks/pre-commit', 'app/build.gradle.kts', 'Makefile', 'package.json', 'deploy.sh', '.env.production', '.github/workflows/ci.yml']) {
+  for (const sensitive of [
+    '.git/config', 'sub/.git/hooks/pre-commit', '.dsh/hooks.json', '.claude/settings.json',
+    '.agents/worktrees/w1', '.mcp.json', 'app/build.gradle.kts', 'Makefile', 'package.json',
+    'deploy.sh', '.env.production', '.github/workflows/ci.yml',
+  ]) {
     assert.equal(isSensitivePath(sensitive), true, `expected sensitive: ${sensitive}`);
     assert.equal(policyAction('write', { path: sensitive }, 'workspace-write'), 'ask', `write ${sensitive}`);
     assert.equal(policyAction('edit', { file_path: sensitive }, 'workspace-write'), 'ask', `edit ${sensitive}`);
+  }
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-consent-'));
+  try {
+    fs.mkdirSync(path.join(tmpDir, '.dsh'), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, '.dsh', 'hooks.json'), '{}');
+    fs.symlinkSync(path.join(tmpDir, '.dsh', 'hooks.json'), path.join(tmpDir, 'harmless.txt'));
+    fs.symlinkSync(path.join(tmpDir, '.dsh'), path.join(tmpDir, 'link-dir'));
+    assert.equal(isSensitivePath('harmless.txt', tmpDir), true);
+    assert.equal(policyAction('write', { path: 'harmless.txt' }, 'workspace-write', { cwd: tmpDir }), 'ask');
+    assert.equal(policyAction('write', { path: 'link-dir/new-hook.json' }, 'workspace-write', { cwd: tmpDir }), 'ask');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
   assert.equal(policyAction('write', {}, 'workspace-write'), 'ask');
   assert.equal(policyAction('apply_patch', { patch: '*** Update File: src/A.kt\n@@ -1 +1 @@\n-a\n+b' }, 'workspace-write'), 'allow');
@@ -38,6 +81,7 @@ test('workspace-write asks consent for sensitive paths and destructive patches (
   assert.equal(policyAction('apply_patch', { patch: '--- a/foo.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-old' }, 'workspace-write'), 'ask');
   assert.equal(policyAction('apply_patch', { patch: '*** Delete File: src/A.kt' }, 'workspace-write'), 'ask');
   assert.equal(policyAction('apply_patch', { patch: '*** Update File: .git/config\n@@ -1 +1 @@' }, 'workspace-write'), 'ask');
+  assert.equal(policyAction('apply_patch', { patch: '*** Update File: .dsh/hooks.json\n@@ -1 +1 @@' }, 'workspace-write'), 'ask');
 });
 
 for (const outcome of ['allowed-once', 'rejected', 'unavailable', 'cancelled']) {

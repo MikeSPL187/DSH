@@ -9,11 +9,13 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createClientAssetsProvider } from '../src/providers/client-assets.ts'
-import { createClientSlotsProvider, dedupeRegistrations } from '../src/providers/client-slots.ts'
+import { createClientSlotsProvider, dedupeRegistrations, LruCache } from '../src/providers/client-slots.ts'
 import { createHostSlotsProvider } from '../src/providers/host-slots.ts'
 import { createPackageInventoryProvider } from '../src/providers/package-inventory.ts'
 import { createRpcProvider } from '../src/providers/rpc.ts'
+import { createSettingsProvider } from '../src/providers/settings.ts'
 import { BridgeFailure, type WarningSink } from '../src/protocol/provider.ts'
+import { firstString, localizedString, readPath } from '../src/protocol/json.ts'
 import { createEchoGateway, createFixtureComposition } from './fixtures.ts'
 import { createEventQueue } from '../src/events.ts'
 import { createEventsProvider } from '../src/providers/events.ts'
@@ -252,7 +254,7 @@ test('package-inventory reports provider/unavailable with no manager', async () 
   )
 })
 
-test('client-slots/list captures registrations, labels, order, and package', async () => {
+test('client-slots/list captures composed bundle registrations statically without VM execution', async () => {
   const fixture = await createFixtureComposition()
   cleanup.push(() => rm(fixture.root, { recursive: true, force: true }))
   const provider = createClientSlotsProvider({
@@ -261,8 +263,7 @@ test('client-slots/list captures registrations, labels, order, and package', asy
     renderBudget: { maxDepth: 16, maxNodes: 500, maxBytes: 64 * 1024 },
     maxIconSize: 256,
     iconViewBox: '0 0 24 24',
-    // These suites exercise the execution path; the shipped phone default keeps it off.
-    executeBundles: true,
+    localeTags: ['en'],
   })
   const data = await provider.ops.list!({}, sink()) as {
     registrations: Record<string, unknown>[]
@@ -276,8 +277,8 @@ test('client-slots/list captures registrations, labels, order, and package', asy
       label: 'Sample Two',
       package: 'sample-plugin',
       placement: 'plugins.item',
-      origin: 'evaluated',
-      render: { kind: 'component', componentId: 'sample-two' },
+      origin: 'static',
+      render: { kind: 'component', componentId: 'sample-plugin#sample-two' },
     },
     {
       slot: 'plugins.item',
@@ -286,26 +287,25 @@ test('client-slots/list captures registrations, labels, order, and package', asy
       label: 'Sample One',
       package: 'sample-plugin',
       placement: 'plugins.item',
-      origin: 'evaluated',
+      origin: 'static',
       locale: 'sample',
-      render: { kind: 'component', componentId: 'sample-one' },
+      render: { kind: 'component', componentId: 'sample-plugin#sample-one' },
     },
     {
       slot: 'sample.factory',
       id: 'sample-factory',
+      label: 'Sample plugin',
       package: 'sample-plugin',
       // An unmapped slot stays visible under `other` instead of being dropped.
       placement: 'other',
-      origin: 'evaluated',
-      render: { kind: 'factory', componentId: 'sample-factory' },
+      origin: 'static',
+      render: { kind: 'factory', componentId: 'sample-plugin#sample-factory' },
     },
   ])
-  // `plugins.item` is occupied, so it is not an empty slot; nothing else was
-  // injected, so the list is empty.
   assert.deepEqual(data.emptySlots, [])
 })
 
-test('client-slots/list narrows to one slot and names the slots it saw', async () => {
+test('client-slots/list narrows to one slot and preserves registerFactory kind', async () => {
   const fixture = await createFixtureComposition()
   cleanup.push(() => rm(fixture.root, { recursive: true, force: true }))
   const provider = createClientSlotsProvider({
@@ -314,8 +314,7 @@ test('client-slots/list narrows to one slot and names the slots it saw', async (
     renderBudget: { maxDepth: 16, maxNodes: 500, maxBytes: 64 * 1024 },
     maxIconSize: 256,
     iconViewBox: '0 0 24 24',
-    // These suites exercise the execution path; the shipped phone default keeps it off.
-    executeBundles: true,
+    localeTags: ['en'],
   })
   const data = await provider.ops.list!({ slot: 'sample.factory' }, sink()) as {
     slot: string
@@ -326,7 +325,7 @@ test('client-slots/list narrows to one slot and names the slots it saw', async (
   assert.equal(data.registrations[0]!.render.kind, 'factory')
 })
 
-test('client-slots/describe returns one registration or fails', async () => {
+test('client-slots/describe returns one static registration or fails', async () => {
   const fixture = await createFixtureComposition()
   cleanup.push(() => rm(fixture.root, { recursive: true, force: true }))
   const provider = createClientSlotsProvider({
@@ -335,8 +334,7 @@ test('client-slots/describe returns one registration or fails', async () => {
     renderBudget: { maxDepth: 16, maxNodes: 500, maxBytes: 64 * 1024 },
     maxIconSize: 256,
     iconViewBox: '0 0 24 24',
-    // These suites exercise the execution path; the shipped phone default keeps it off.
-    executeBundles: true,
+    localeTags: ['en'],
   })
   const described = await provider.ops.describe!({ slot: 'plugins.item', id: 'sample-one' }, sink()) as {
     label: string
@@ -348,112 +346,26 @@ test('client-slots/describe returns one registration or fails', async () => {
   )
 })
 
-test('client-slots/render-tree serializes the component tree with props', async () => {
+test('client-slots/render-tree fails closed with provider/unavailable because VM execution is disabled', async () => {
   const fixture = await createFixtureComposition()
   cleanup.push(() => rm(fixture.root, { recursive: true, force: true }))
+  const warnings = sink()
   const provider = createClientSlotsProvider({
     clientModules: () => fixture.clientModules,
     entryIds: [],
     renderBudget: { maxDepth: 16, maxNodes: 500, maxBytes: 64 * 1024 },
     maxIconSize: 256,
     iconViewBox: '0 0 24 24',
-    // These suites exercise the execution path; the shipped phone default keeps it off.
-    executeBundles: true,
-  })
-  const data = await provider.ops['render-tree']!(
-    { componentId: 'sample-one', props: { view: 'summary' } },
-    sink(),
-  ) as { componentId: string; tree: unknown }
-  assert.equal(data.componentId, 'sample-one')
-  assert.deepEqual(data.tree, {
-    kind: 'element',
-    type: 'component:SampleCard',
-    key: null,
-    props: { view: 'summary' },
-    children: [{
-      kind: 'element',
-      type: 'div',
-      key: null,
-      props: { className: 'card' },
-      children: [
-        {
-          kind: 'element',
-          type: 'component:SampleIcon',
-          key: null,
-          props: { size: 20 },
-          children: [{
-            kind: 'element',
-            type: 'svg',
-            key: null,
-            props: { viewBox: '0 0 24 24', width: 20, height: 20 },
-            children: [{
-              kind: 'element',
-              type: 'path',
-              key: null,
-              props: { d: 'M4 4h16v16H4z', fillRule: 'evenodd' },
-              children: [],
-            }],
-          }],
-        },
-        {
-          kind: 'element',
-          type: 'span',
-          key: null,
-          props: {},
-          children: [{ kind: 'text', value: 'summary text' }],
-        },
-      ],
-    }],
-  })
-})
-
-test('client-slots/render-tree reports an unknown component and its known ids', async () => {
-  const fixture = await createFixtureComposition()
-  cleanup.push(() => rm(fixture.root, { recursive: true, force: true }))
-  const provider = createClientSlotsProvider({
-    clientModules: () => fixture.clientModules,
-    entryIds: [],
-    renderBudget: { maxDepth: 16, maxNodes: 500, maxBytes: 64 * 1024 },
-    maxIconSize: 256,
-    iconViewBox: '0 0 24 24',
-    // These suites exercise the execution path; the shipped phone default keeps it off.
     executeBundles: true,
   })
   await assert.rejects(
-    async () => provider.ops['render-tree']!({ componentId: 'absent' }, sink()),
-    (error: unknown) => {
-      if (!(error instanceof BridgeFailure)) return false
-      const details = error.details as { known: string[] }
-      return error.code === 'args/invalid' && details.known.includes('sample-one')
-    },
+    async () => provider.ops['render-tree']!({ componentId: 'sample-one', props: { view: 'summary' } }, warnings),
+    (error: unknown) => error instanceof BridgeFailure && error.code === 'provider/unavailable',
   )
+  assert.ok(warnings.messages.some(message => message.includes('VM bundle execution is disabled')))
 })
 
-test('client-slots/icon-svg converts artwork into one standalone document', async () => {
-  const fixture = await createFixtureComposition()
-  cleanup.push(() => rm(fixture.root, { recursive: true, force: true }))
-  const provider = createClientSlotsProvider({
-    clientModules: () => fixture.clientModules,
-    entryIds: [],
-    renderBudget: { maxDepth: 16, maxNodes: 500, maxBytes: 64 * 1024 },
-    maxIconSize: 256,
-    iconViewBox: '0 0 24 24',
-    // These suites exercise the execution path; the shipped phone default keeps it off.
-    executeBundles: true,
-  })
-  const data = await provider.ops['icon-svg']!({ componentId: 'sample-factory', size: 32 }, sink()) as {
-    size: number
-    svg: string | null
-  }
-  assert.equal(data.size, 32)
-  assert.equal(
-    data.svg,
-    '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 24 24" fill="currentColor">'
-      + '<path d="M4 4h16v16H4z" fill-rule="evenodd" /></svg>',
-  )
-})
-
-test('client-slots/icon-svg clamps the requested size to the ceiling', async () => {
+test('client-slots/icon-svg serves official artwork, returns null for static-only components, and blocks prototype keys', async () => {
   const fixture = await createFixtureComposition()
   cleanup.push(() => rm(fixture.root, { recursive: true, force: true }))
   const provider = createClientSlotsProvider({
@@ -463,16 +375,36 @@ test('client-slots/icon-svg clamps the requested size to the ceiling', async () 
     maxIconSize: 64,
     iconViewBox: '0 0 24 24',
   })
-  const data = await provider.ops['icon-svg']!({ componentId: 'sample-factory', size: 4096 }, sink()) as {
+  // Official artwork is served without any VM execution.
+  const official = await provider.ops['icon-svg']!({ componentId: 'shell', size: 4096 }, sink()) as {
     size: number
+    svg: string | null
   }
-  assert.equal(data.size, 64)
+  assert.equal(official.size, 64)
+  assert.match(official.svg!, /^<svg /)
+
+  // Non-official component returns null SVG (static extraction does not execute component code).
+  const nonOfficial = await provider.ops['icon-svg']!({ componentId: 'sample-factory', size: 32 }, sink()) as {
+    size: number
+    svg: string | null
+  }
+  assert.equal(nonOfficial.size, 32)
+  assert.equal(nonOfficial.svg, null)
+
+  // Prototype keys must never resolve on OFFICIAL_ARTWORK.
+  for (const protoKey of ['toString', 'constructor', '__proto__', 'valueOf', 'pkg#toString']) {
+    const proto = await provider.ops['icon-svg']!({ componentId: protoKey, size: 24 }, sink()) as {
+      svg: string | null
+    }
+    assert.equal(proto.svg, null, `prototype key "${protoKey}" must not return artwork`)
+  }
 })
 
-test('client-slots reports a bundle that throws as a warning, not a failure', async () => {
+test('client-slots never executes throwing or malicious bundle JS even if executeBundles:true is passed', async () => {
   const fixture = await createFixtureComposition({
     bundleId: 'broken-plugin',
     bundleSource: `
+globalThis.__dsh_should_not_run = true;
 window.__ModuleLoader__.load({ id: "broken-plugin", factory: () => ({
   name: "broken-plugin", apply: () => { throw new Error("apply exploded") },
 }) });
@@ -486,12 +418,12 @@ window.__ModuleLoader__.load({ id: "broken-plugin", factory: () => ({
     renderBudget: { maxDepth: 16, maxNodes: 500, maxBytes: 64 * 1024 },
     maxIconSize: 256,
     iconViewBox: '0 0 24 24',
-    // These suites exercise the execution path; the shipped phone default keeps it off.
     executeBundles: true,
   })
   const data = await provider.ops.list!({}, warnings) as { registrations: unknown[] }
   assert.deepEqual(data.registrations, [])
-  assert.ok(warnings.messages.some(message => message.includes('apply exploded')))
+  assert.equal((globalThis as Record<string, unknown>).__dsh_should_not_run, undefined)
+  assert.ok(warnings.messages.some(message => message.includes('VM bundle execution is disabled')))
 })
 
 test('rpc/invoke reaches an allowlisted method and refuses everything else', async () => {
@@ -587,6 +519,7 @@ async function labelledSlots(): Promise<{ provider: ReturnType<typeof createClie
     renderBudget: { maxDepth: 16, maxNodes: 500, maxBytes: 64 * 1024 },
     maxIconSize: 256,
     iconViewBox: '0 0 24 24',
+    clientBundleScan: true,
     clientRoots: () => [join(fixture.root, 'node_modules')],
     // The Host's own preference: English. A request may override it.
     localeTags: ['en'],
@@ -661,13 +594,14 @@ async function stageLabelledBundle(root: string, packageName = 'dsh-plugin-label
 }
 
 /** A provider over several roots, as the phone Host locates its `node_modules`. */
-function providerOverRoots(roots: readonly string[]): ReturnType<typeof createClientSlotsProvider> {
+function providerOverRoots(roots: readonly string[], clientBundleScan = true): ReturnType<typeof createClientSlotsProvider> {
   return createClientSlotsProvider({
     clientModules: () => undefined,
     entryIds: [],
     renderBudget: { maxDepth: 16, maxNodes: 500, maxBytes: 64 * 1024 },
     maxIconSize: 256,
     iconViewBox: '0 0 24 24',
+    clientBundleScan,
     clientRoots: () => [...roots],
     localeTags: ['en'],
   })
@@ -815,8 +749,6 @@ test('client-slots/list prefers real registrations over the official roster', as
     maxIconSize: 256,
     iconViewBox: '0 0 24 24',
     installModules: () => fixture.root,
-    // This suite covers the execution path; the shipped phone default keeps it off.
-    executeBundles: true,
     localeTags: ['zh'],
   })
   const data = await provider.ops.list!({ slot: 'plugins.item' }, sink()) as {
@@ -988,3 +920,294 @@ test('client-assets/locale flattens nested objects without top-level leaf string
   })
 })
 
+
+test('settings/update blocks LOCKED_BUNDLES and system namespaces', async () => {
+  const updates: { ns: string; patch: object; expectedRevision?: number }[] = []
+  const provider = createSettingsProvider({
+    settings: () => ({
+      describe: () => [
+        { ns: 'dsh-mobile-bridge-plugin', revision: 1 },
+        { ns: 'include:dsh-mobile-bridge-plugin', revision: 1 },
+        { ns: 'dsh-mobile-bridge-plugin#main', revision: 1 },
+        { ns: '@deepseek-ai/dsh-base', revision: 1 },
+        { ns: 'system', revision: 1 },
+        { ns: 'system.security', revision: 1 },
+        { ns: 'connection', revision: 1 },
+        { ns: 'remote-access', revision: 1 },
+        { ns: 'auth.session', revision: 1 },
+        { ns: 'plugin-manager', revision: 1 },
+        { ns: 'loader.entries', revision: 1 },
+      ],
+      update: async (ns, patch, expectedRevision) => {
+        updates.push({ ns, patch, expectedRevision })
+      },
+    }),
+  })
+  for (const ns of [
+    'dsh-mobile-bridge-plugin',
+    'include:dsh-mobile-bridge-plugin',
+    'dsh-mobile-bridge-plugin#main',
+    '@deepseek-ai/dsh-base',
+    'system',
+    'system.security',
+    'connection',
+    'remote-access',
+    'auth.session',
+    'plugin-manager',
+    'loader.entries',
+  ]) {
+    await assert.rejects(
+      async () => provider.ops.update!({ ns, patch: { enabled: false }, expectedRevision: 1 }, sink()),
+      (error: unknown) => error instanceof BridgeFailure && error.code === 'args/invalid',
+      `expected settings/update to block protected namespace "${ns}"`,
+    )
+  }
+  assert.equal(updates.length, 0)
+})
+
+test('settings/update requires expectedRevision, rejects stale revisions and prototype keys, and accepts valid writes', async () => {
+  const updates: { ns: string; patch: object; expectedRevision?: number }[] = []
+  const provider = createSettingsProvider({
+    settings: () => ({
+      describe: () => [{ ns: 'agent-loop', revision: 4 }],
+      update: async (ns, patch, expectedRevision) => {
+        updates.push({ ns, patch, expectedRevision })
+      },
+    }),
+  })
+
+  // Missing expectedRevision -> rejected.
+  await assert.rejects(
+    async () => provider.ops.update!({ ns: 'agent-loop', patch: { maxConcurrency: 2 } }, sink()),
+    (error: unknown) => error instanceof BridgeFailure && error.code === 'args/invalid',
+  )
+
+  // Non-integer or negative expectedRevision -> rejected.
+  for (const badRev of ['4', 4.5, -1, Number.NaN]) {
+    await assert.rejects(
+      async () => provider.ops.update!({ ns: 'agent-loop', patch: { maxConcurrency: 2 }, expectedRevision: badRev }, sink()),
+      (error: unknown) => error instanceof BridgeFailure && error.code === 'args/invalid',
+    )
+  }
+
+  // Stale revision -> rejected with currentRevision detail.
+  await assert.rejects(
+    async () => provider.ops.update!({ ns: 'agent-loop', patch: { maxConcurrency: 2 }, expectedRevision: 3 }, sink()),
+    (error: unknown) => error instanceof BridgeFailure
+      && error.code === 'args/invalid'
+      && (error.details as { currentRevision?: number })?.currentRevision === 4,
+  )
+
+  // Unknown namespace -> rejected.
+  await assert.rejects(
+    async () => provider.ops.update!({ ns: 'missing-plugin', patch: { a: 1 }, expectedRevision: 1 }, sink()),
+    (error: unknown) => error instanceof BridgeFailure && error.code === 'args/invalid',
+  )
+
+  // Prototype-polluting key in patch -> rejected.
+  const evilPatch = JSON.parse('{"__proto__":{"polluted":true}}') as Record<string, unknown>
+  await assert.rejects(
+    async () => provider.ops.update!({ ns: 'agent-loop', patch: evilPatch, expectedRevision: 4 }, sink()),
+    (error: unknown) => error instanceof BridgeFailure && error.code === 'args/invalid',
+  )
+
+  // Matching expectedRevision on non-protected namespace -> succeeds.
+  const ok = await provider.ops.update!(
+    { ns: 'agent-loop', patch: { maxConcurrency: 3 }, expectedRevision: 4 },
+    sink(),
+  )
+  assert.deepEqual(ok, { ns: 'agent-loop', updated: true })
+  assert.deepEqual(updates, [{ ns: 'agent-loop', patch: { maxConcurrency: 3 }, expectedRevision: 4 }])
+})
+
+test('package-inventory/bundles forces locked bundles to removable:false', async () => {
+  const provider = createPackageInventoryProvider({
+    pluginManager: () => ({
+      listBundles: async () => [{
+        name: 'dsh-mobile-bridge-plugin',
+        official: false,
+        optional: true,
+        removable: true,
+        enabled: true,
+        installed: true,
+        availability: 'profile',
+      }],
+    }),
+    pluginInventory: () => undefined,
+  })
+  const data = await provider.ops.bundles!({}, sink()) as {
+    bundles: { name: string; locked: boolean; removable: boolean }[]
+  }
+  assert.equal(data.bundles[0]!.locked, true)
+  assert.equal(data.bundles[0]!.removable, false)
+})
+
+test('client-slots enforces clientBundleScan:false by default and skips disk scanning', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'bridge-scan-policy-'))
+  cleanup.push(() => rm(root, { recursive: true, force: true }))
+  await stageLabelledBundle(root)
+
+  const disabled = providerOverRoots([join(root, 'node_modules')], false)
+  const empty = await disabled.ops.list!({ slot: 'settings.section' }, sink()) as {
+    registrations: LabelledRow[]
+  }
+  assert.deepEqual(empty.registrations, [])
+
+  const enabled = providerOverRoots([join(root, 'node_modules')], true)
+  const found = await enabled.ops.list!({ slot: 'settings.section' }, sink()) as {
+    registrations: LabelledRow[]
+  }
+  assert.equal(found.registrations.length, 1)
+  assert.equal(found.registrations[0]!.id, 'subscriptions')
+})
+
+test('client-slots blocks symlinks escaping the scanned root and file symlinks at lib/client.js', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'bridge-sym-root-'))
+  const outside = await mkdtemp(join(tmpdir(), 'bridge-sym-outside-'))
+  cleanup.push(() => rm(root, { recursive: true, force: true }))
+  cleanup.push(() => rm(outside, { recursive: true, force: true }))
+
+  // Outside bundle that must never be readable through a symlink inside `root/node_modules`.
+  await stageLabelledBundle(outside, 'outside-plugin')
+  const nodeModules = join(root, 'node_modules')
+  await mkdir(nodeModules, { recursive: true })
+
+  // 1. Package directory symlink pointing outside `node_modules`.
+  const escapedPkg = join(nodeModules, 'escaped-pkg')
+  // 2. Real package directory whose `lib/client.js` is a symlink pointing outside.
+  const symFilePkg = join(nodeModules, 'sym-file-pkg')
+  await mkdir(join(symFilePkg, 'lib'), { recursive: true })
+  await writeFile(join(symFilePkg, 'package.json'), JSON.stringify({ name: 'sym-file-pkg', dsh: { client: {} } }), 'utf8')
+  // 3. Legitimate pnpm-style symlink resolving inside the same `node_modules` root.
+  const pnpmStorePkg = join(nodeModules, '.pnpm', 'internal-pkg@1.0.0', 'node_modules', 'internal-pkg')
+  await mkdir(join(pnpmStorePkg, 'lib'), { recursive: true })
+  await writeFile(join(pnpmStorePkg, 'package.json'), JSON.stringify({ name: 'internal-pkg', dsh: { client: {} } }), 'utf8')
+  await writeFile(join(pnpmStorePkg, 'lib', 'client.js'), INLINE_LOCALE_BUNDLE, 'utf8')
+  const internalLink = join(nodeModules, 'internal-pkg')
+
+  try {
+    await symlink(join(outside, 'node_modules', 'outside-plugin'), escapedPkg, 'junction')
+    await symlink(join(outside, 'node_modules', 'outside-plugin', 'lib', 'client.js'), join(symFilePkg, 'lib', 'client.js'))
+    await symlink(pnpmStorePkg, internalLink, 'junction')
+  } catch (error) {
+    t.skip(`symlinks unavailable: ${(error as Error).message}`)
+    return
+  }
+
+  const provider = providerOverRoots([nodeModules], true)
+  const listed = await provider.ops.list!({ slot: 'settings.section' }, sink()) as {
+    registrations: LabelledRow[]
+  }
+  // Only the internal pnpm-contained package is accepted; escaped symlinks are rejected.
+  assert.deepEqual(listed.registrations.map(r => r.package), ['internal-pkg'])
+})
+
+test('LruCache bounds size and evicts the least-recently-used entry', () => {
+  const cache = new LruCache<string, number>(2)
+  cache.set('a', 1)
+  cache.set('b', 2)
+  // Touch 'a' so 'b' becomes least-recently-used.
+  assert.equal(cache.get('a'), 1)
+  cache.set('c', 3)
+  assert.equal(cache.size, 2)
+  assert.equal(cache.has('b'), false)
+  assert.equal(cache.get('a'), 1)
+  assert.equal(cache.get('c'), 3)
+})
+
+test('json helpers ignore prototype properties via Object.hasOwn', () => {
+  assert.equal(readPath({}, 'toString'), undefined)
+  assert.equal(readPath({}, 'constructor.prototype'), undefined)
+  assert.equal(firstString({}, ['toString', 'constructor']), undefined)
+  assert.equal(localizedString({ title: {} }, ['title'], ['toString', 'constructor']), undefined)
+})
+
+test('client-assets/locale supports BCP-47 fallback (ru-RU -> ru, en-US -> en, zh-Hans-CN -> zh) and rejects invalid tags', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-bridge-bcp47-'))
+  cleanup.push(() => rm(root, { recursive: true, force: true }))
+  await mkdir(join(root, 'lib'), { recursive: true })
+  await mkdir(join(root, 'locale'), { recursive: true })
+  await writeFile(join(root, 'lib', 'client.js'), 'export {}')
+  await writeFile(join(root, 'locale', 'ru.json'), JSON.stringify({ title: 'Привет' }))
+  await writeFile(join(root, 'locale', 'en.json'), JSON.stringify({ title: 'Hello' }))
+  await writeFile(join(root, 'locale', 'zh.json'), JSON.stringify({ title: '你好' }))
+
+  const provider = createClientAssetsProvider({
+    maxModuleBytes: 1024,
+    localeTags: ['zh', 'en', 'ru'],
+    clientModules: () => ({
+      graph: () => undefined,
+      clientPath: (id) => (id === 'bcp47-plugin' ? join(root, 'lib', 'client.js') : undefined),
+    }),
+  })
+
+  for (const tag of ['ru-RU', 'ru_RU', 'RU-ru', 'ru-Cyrl-RU']) {
+    const res = await provider.ops.locale!({ namespace: 'bcp47-plugin', locale: tag }, sink()) as {
+      locale: string
+      dictionary: Record<string, string>
+    }
+    assert.equal(res.locale, 'ru', `expected ${tag} to fall back to ru`)
+    assert.equal(res.dictionary.title, 'Привет')
+  }
+
+  const enUs = await provider.ops.locale!({ namespace: 'bcp47-plugin', locale: 'en-US' }, sink()) as {
+    locale: string
+    dictionary: Record<string, string>
+  }
+  assert.equal(enUs.locale, 'en')
+  assert.equal(enUs.dictionary.title, 'Hello')
+
+  const zhHansCn = await provider.ops.locale!({ namespace: 'bcp47-plugin', locale: 'zh-Hans-CN' }, sink()) as {
+    locale: string
+    dictionary: Record<string, string>
+  }
+  assert.equal(zhHansCn.locale, 'zh')
+  assert.equal(zhHansCn.dictionary.title, '你好')
+
+  await assert.rejects(
+    async () => provider.ops.locale!({ namespace: 'bcp47-plugin', locale: '../etc/passwd' }, sink()),
+    (error: unknown) => error instanceof BridgeFailure && error.code === 'args/invalid',
+  )
+})
+
+test('client-assets enforces response size ceilings across boot-graph, loader-rows, and locale', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-bridge-limits-'))
+  cleanup.push(() => rm(root, { recursive: true, force: true }))
+  await mkdir(join(root, 'lib'), { recursive: true })
+  await mkdir(join(root, 'locale'), { recursive: true })
+  await writeFile(join(root, 'lib', 'client.js'), 'export {}')
+  await writeFile(join(root, 'locale', 'en.json'), JSON.stringify({ big: 'x'.repeat(2048) }))
+
+  const provider = createClientAssetsProvider({
+    maxModuleBytes: 1024,
+    maxResponseBytes: 128,
+    maxLocaleBytes: 512,
+    localeTags: ['en'],
+    loaderRows: () => Array.from({ length: 50 }, (_, i) => `row-${i}-padding`),
+    clientModules: () => ({
+      graph: () => ({
+        rev: 'rev-big',
+        entries: Array.from({ length: 20 }, (_, i) => ({
+          id: `entry-${i}`,
+          url: `plugins/entry-${i}.js`,
+          rev: 'r1',
+        })),
+        batches: [],
+      }),
+      clientPath: (id) => (id === 'limits-plugin' ? join(root, 'lib', 'client.js') : undefined),
+    }),
+  })
+
+  await assert.rejects(
+    async () => provider.ops['boot-graph']!({}, sink()),
+    (error: unknown) => error instanceof BridgeFailure && error.code === 'budget/exceeded',
+  )
+  await assert.rejects(
+    async () => provider.ops['loader-rows']!({}, sink()),
+    (error: unknown) => error instanceof BridgeFailure && error.code === 'budget/exceeded',
+  )
+  await assert.rejects(
+    async () => provider.ops.locale!({ namespace: 'limits-plugin', locale: 'en' }, sink()),
+    (error: unknown) => error instanceof BridgeFailure && error.code === 'budget/exceeded',
+  )
+})

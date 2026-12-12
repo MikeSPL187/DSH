@@ -37,6 +37,11 @@ export interface SerializedRender {
  */
 export declare function renderComponent(component: unknown, props: Readonly<Record<string, unknown>>, budget?: RenderBudget): SerializedRender;
 /**
+ * Validate and normalize an SVG `viewBox` string to strictly four finite numbers.
+ * Returns `null` when the input is malformed, non-finite, or has negative dimensions.
+ */
+export declare function parseViewBox(raw: string): string | null;
+/**
  * Convert a serialized tree into one standalone SVG document.
  *
  * Only shape-bearing tags contribute; layout wrappers are transparent, because a
@@ -45,10 +50,11 @@ export declare function renderComponent(component: unknown, props: Readonly<Reco
  * caller learns that through `warnings`.
  * @param tree - the serialized tree.
  * @param size - the requested square edge in pixels.
- * @param viewBox - the coordinate space the shapes were drawn in.
- * @returns the SVG document text, or null when the tree drew nothing.
+ * @param viewBox - the coordinate space the shapes were drawn in (strictly 4 finite numbers).
+ * @param maxBytes - maximum UTF-8 bytes of the resulting SVG document (fail-closed).
+ * @returns the SVG document text, or null when the tree drew nothing or failed validation.
  */
-export declare function treeToSvg(tree: RenderNode | null, size: number, viewBox?: string): {
+export declare function treeToSvg(tree: RenderNode | null, size: number, viewBox?: string, maxBytes?: number): {
     svg: string | null;
     warnings: string[];
 };

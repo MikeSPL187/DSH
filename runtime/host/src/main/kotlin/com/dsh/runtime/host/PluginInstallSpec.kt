@@ -19,7 +19,7 @@ internal sealed class PluginInstallSpec {
 
     companion object {
         private val GITHUB = Regex(
-            """^(?:https?://)?(?:www\.)?github\.com/([^/\s#]+)/([^/\s#]+?)(?:\.git)?(?:#(\S+))?/?$""",
+            """^https://(?:www\.)?github\.com/([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))/([A-Za-z0-9._-]{1,100}?)(?:\.git)?(?:#([A-Za-z0-9._/-]{1,128}))?/?$""",
             RegexOption.IGNORE_CASE,
         )
         private val PACKAGE_NAME = Regex("""^(?:@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9][a-z0-9._~-]*$""")
@@ -44,7 +44,9 @@ internal sealed class PluginInstallSpec {
             GITHUB.matchEntire(spec)?.let { match ->
                 val owner = match.groupValues[1]
                 val repo = match.groupValues[2]
+                if (repo == "." || repo == ".." || ".." in repo) return null
                 val ref = match.groupValues[3].takeIf { it.isNotBlank() }
+                if (ref != null && (".." in ref || ref.startsWith("/") || ref.endsWith("/") || "//" in ref)) return null
                 return GitHub(owner, repo, ref)
             }
             if (spec.startsWith("/")) return LocalPath(spec)

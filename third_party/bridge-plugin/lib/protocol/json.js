@@ -79,8 +79,14 @@ export function projectJson(input, label = '') {
         const projected = {};
         for (const [key, entry] of Object.entries(record)) {
             const child = visit(entry, path === '' ? key : `${path}.${key}`, depth + 1);
-            if (child !== undefined)
-                projected[key] = child;
+            if (child !== undefined) {
+                Object.defineProperty(projected, key, {
+                    value: child,
+                    enumerable: true,
+                    configurable: true,
+                    writable: true,
+                });
+            }
         }
         seen.delete(object);
         return projected;
@@ -96,8 +102,9 @@ export function projectJson(input, label = '') {
 export function readPath(value, path) {
     let current = value;
     for (const segment of path.split('.')) {
-        if (typeof current !== 'object' || current === null)
+        if (typeof current !== 'object' || current === null || !Object.hasOwn(current, segment)) {
             return undefined;
+        }
         current = current[segment];
     }
     return current;
@@ -112,8 +119,14 @@ export function stringRecord(value) {
         return {};
     const out = {};
     for (const [key, entry] of Object.entries(value)) {
-        if (typeof entry === 'string')
-            out[key] = entry;
+        if (typeof entry === 'string') {
+            Object.defineProperty(out, key, {
+                value: entry,
+                enumerable: true,
+                configurable: true,
+                writable: true,
+            });
+        }
     }
     return out;
 }
@@ -128,6 +141,8 @@ export function firstString(value, fields) {
         return undefined;
     const record = value;
     for (const field of fields) {
+        if (!Object.hasOwn(record, field))
+            continue;
         const entry = record[field];
         if (typeof entry === 'string' && entry !== '')
             return entry;
@@ -150,12 +165,16 @@ export function localizedString(value, fields, tags) {
         return undefined;
     const record = value;
     for (const field of fields) {
+        if (!Object.hasOwn(record, field))
+            continue;
         const entry = record[field];
         if (typeof entry === 'string' && entry !== '')
             return entry;
         if (typeof entry === 'object' && entry !== null) {
             const map = entry;
             for (const tag of tags) {
+                if (!Object.hasOwn(map, tag))
+                    continue;
                 const text = map[tag];
                 if (typeof text === 'string' && text !== '')
                     return text;

@@ -27,6 +27,7 @@ import java.util.UUID
 object CanvasStage {
     const val STAGE_DIR = "canvas-stage"
     const val MAX_PAYLOAD_BYTES = 1024 * 1024 // 1 MiB
+    const val MAX_ENVELOPE_BYTES = 1536 * 1024 // 1.5 MiB
     const val MAX_STAGED_FILES = 24
     const val MAX_STAGE_AGE_MS = 24L * 60 * 60 * 1000
 
@@ -37,6 +38,16 @@ object CanvasStage {
      */
     const val CANVAS_CSP =
         "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
+
+    /**
+     * Сверхстрогая CSP для изолированного рендера SVG без выполнения любых скриптов:
+     * SVG рендерится как `data:image/svg+xml;base64,...` внутри `<img>`.
+     */
+    const val SVG_CANVAS_CSP =
+        "default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
+
+    fun cspFor(kind: String): String =
+        if (normalizeKind(kind) == "svg") SVG_CANVAS_CSP else CANVAS_CSP
 
     private val uuidRegex = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
     private val json = Json { ignoreUnknownKeys = true }
@@ -71,10 +82,6 @@ object CanvasStage {
 
         val normalizedKind = normalizeKind(kind)
         val safeTitle = title.trim().take(120)
-        val dir = stageDir(cacheDir)
-        if (!dir.exists() && !dir.mkdirs()) return null
-        prune(dir, nowMs, keepLimit = MAX_STAGED_FILES - 1)
-
         val id = UUID.randomUUID().toString()
         val payloadObj = buildJsonObject {
             put("id", JsonPrimitive(id))
@@ -85,7 +92,10 @@ object CanvasStage {
             put("createdAt", JsonPrimitive(nowMs))
         }
         val payloadBytes = payloadObj.toString().toByteArray(StandardCharsets.UTF_8)
-        if (payloadBytes.size > MAX_PAYLOAD_BYTES + 8192) return null
+        if (payloadBytes.size > MAX_ENVELOPE_BYTES) return null
+
+        val dir = stageDir(cacheDir)
+        if (!dir.exists() && !dir.mkdirs()) return null
 
         val target = File(dir, "$id.json")
         val tmp = File(dir, ".$id.tmp")
@@ -105,6 +115,8 @@ object CanvasStage {
                     StandardCopyOption.REPLACE_EXISTING,
                 )
             }
+            if (nowMs > 0L) runCatching { target.setLastModified(nowMs) }
+            pruneInternal(dir, nowMs, keepLimit = MAX_STAGED_FILES, protectedName = target.name)
             StagedCanvas(
                 id = id,
                 kind = normalizedKind,
@@ -126,8 +138,10 @@ object CanvasStage {
         val dir = stageDir(cacheDir)
         val file = WorkspacePathGuard.resolveInside(dir, "$id.json", allowRoot = false) ?: return null
         if (!file.isFile || WorkspacePathGuard.isSymlink(file)) return null
-        if (file.length() > MAX_PAYLOAD_BYTES + 16_384L) return null
-        val raw = runCatching { file.readText(StandardCharsets.UTF_8) }.getOrNull() ?: return null
+        if (file.length() > MAX_ENVELOPE_BYTES.toLong()) return null
+        val rawBytes = runCatching { file.readBytes() }.getOrNull() ?: return null
+        if (rawBytes.size > MAX_ENVELOPE_BYTES) return null
+        val raw = String(rawBytes, StandardCharsets.UTF_8)
         val obj = runCatching { json.parseBoundedJson(raw).jsonObject }.getOrNull() ?: return null
         return parseStagedObject(obj, expectedId = id)
     }
@@ -138,12 +152,22 @@ object CanvasStage {
         nowMs: Long = System.currentTimeMillis(),
         keepLimit: Int = MAX_STAGED_FILES,
     ) {
+        pruneInternal(dir, nowMs, keepLimit, protectedName = null)
+    }
+
+    private fun pruneInternal(
+        dir: File,
+        nowMs: Long,
+        keepLimit: Int,
+        protectedName: String?,
+    ) {
         if (!dir.isDirectory) return
         val files = dir.listFiles()?.filter { it.isFile } ?: return
         val active = mutableListOf<File>()
         for (f in files) {
+            val isProtected = protectedName != null && f.name == protectedName
             val isStaleTmp = f.name.endsWith(".tmp") && (nowMs - f.lastModified() > 60_000L)
-            val isExpired = f.name.endsWith(".json") && (nowMs - f.lastModified() > MAX_STAGE_AGE_MS)
+            val isExpired = !isProtected && f.name.endsWith(".json") && (nowMs - f.lastModified() > MAX_STAGE_AGE_MS)
             if (isStaleTmp || isExpired) {
                 runCatching { f.delete() }
             } else if (f.name.endsWith(".json")) {
@@ -152,7 +176,10 @@ object CanvasStage {
         }
         val cap = keepLimit.coerceAtLeast(0)
         if (active.size > cap) {
-            active.sortByDescending { it.lastModified() }
+            active.sortWith(
+                compareByDescending<File> { protectedName != null && it.name == protectedName }
+                    .thenByDescending { it.lastModified() },
+            )
             for (extra in active.drop(cap)) {
                 runCatching { extra.delete() }
             }
@@ -255,73 +282,105 @@ object CanvasHtmlBuilder {
         """.trimIndent()
     }
 
+    private val SVG_DOCTYPE_REGEX = Regex(
+        """<!DOCTYPE\b[^>\[]*(?:\[[^\]]*\])?\s*>""",
+        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+    )
+    private val SVG_ENTITY_REGEX = Regex(
+        """<!ENTITY\b[^>]*>""",
+        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+    )
+    private val SVG_FORBIDDEN_PAIRED_REGEX = Regex(
+        """<(?:[a-zA-Z0-9_-]+:)?(script|foreignObject|iframe|object|embed|applet|handler)\b[^>]*>.*?</(?:[a-zA-Z0-9_-]+:)?\1\s*>""",
+        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+    )
+    private val SVG_FORBIDDEN_TAG_REGEX = Regex(
+        """</?(?:[a-zA-Z0-9_-]+:)?(script|foreignObject|iframe|object|embed|applet|handler|base|meta|link)\b[^>]*>""",
+        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+    )
+    private val SVG_EVENT_ATTR_REGEX = Regex(
+        """\s+on[a-zA-Z0-9_:-]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s/>]+)""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val SVG_URI_ATTR_REGEX = Regex(
+        """\s+(?:[a-zA-Z0-9_-]+:)?(?:href|src|action|formaction|from|to|values)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s/>]+))""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val SVG_JS_URI_REGEX = Regex(
+        """(?:javascript|vbscript)\s*:|data\s*:\s*text/html|expression\s*\(|@import""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val SVG_OPEN_TAG_REGEX = Regex(
+        """<svg\b([^>]*)>""",
+        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+    )
+
+    internal fun sanitizeSvg(rawSvg: String): String? {
+        val trimmed = rawSvg.trim()
+        if (!SVG_OPEN_TAG_REGEX.containsMatchIn(trimmed)) return null
+        var cleaned = SVG_DOCTYPE_REGEX.replace(trimmed, "")
+        cleaned = SVG_ENTITY_REGEX.replace(cleaned, "")
+        repeat(4) {
+            val before = cleaned
+            cleaned = SVG_FORBIDDEN_PAIRED_REGEX.replace(cleaned, "")
+            cleaned = SVG_FORBIDDEN_TAG_REGEX.replace(cleaned, "")
+            cleaned = SVG_EVENT_ATTR_REGEX.replace(cleaned, "")
+            if (cleaned == before) return@repeat
+        }
+        cleaned = SVG_URI_ATTR_REGEX.replace(cleaned) { match ->
+            val rawVal = match.groupValues[1].ifEmpty { match.groupValues[2] }.ifEmpty { match.groupValues[3] }
+            val compact = rawVal.filterNot { it.isWhitespace() || it.code < 32 }.lowercase()
+            val dangerous = compact.startsWith("javascript:") ||
+                compact.startsWith("vbscript:") ||
+                compact.startsWith("data:text/html") ||
+                compact.startsWith("data:application/") ||
+                compact.startsWith("http:") ||
+                compact.startsWith("https:") ||
+                compact.startsWith("file:") ||
+                compact.contains("javascript:") ||
+                compact.contains("&#")
+            if (dangerous) "" else match.value
+        }
+        cleaned = SVG_JS_URI_REGEX.replace(cleaned, "")
+        val openMatch = SVG_OPEN_TAG_REGEX.find(cleaned) ?: return null
+        val attrs = openMatch.groupValues[1]
+        if (!attrs.contains("xmlns=", ignoreCase = true)) {
+            cleaned = cleaned.replaceRange(
+                openMatch.range,
+                "<svg xmlns=\"http://www.w3.org/2000/svg\"$attrs>",
+            )
+        }
+        return cleaned
+    }
+
     private fun buildSvgDocument(rawSvg: String, title: String, dark: Boolean): String {
-        val encodedSvg = jsonJsString(rawSvg)
         val safeTitle = escapeHtml(title.ifBlank { "SVG" })
+        val sanitized = sanitizeSvg(rawSvg)
+        val stageBody = if (sanitized != null) {
+            val b64 = java.util.Base64.getEncoder().encodeToString(sanitized.toByteArray(StandardCharsets.UTF_8))
+            """<img class="svg-img" src="data:image/svg+xml;base64,$b64" alt="$safeTitle">"""
+        } else {
+            """<pre class="fallback">${escapeHtml(rawSvg)}</pre>"""
+        }
         return """
             <!DOCTYPE html>
             <html>
             <head>
               <meta charset="utf-8">
               <meta name="viewport" content="width=device-width, initial-scale=1">
+              <meta http-equiv="Content-Security-Policy" content="${CanvasStage.SVG_CANVAS_CSP}">
               <meta name="color-scheme" content="${if (dark) "dark light" else "light dark"}">
               <title>$safeTitle</title>
               <style>
                 ${themeCss(dark)}
                 body { display: flex; flex-direction: column; min-height: 100dvh; }
-                .bar { display: flex; gap: 8px; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--line); background: var(--s1); }
-                .bar button { min-height: 40px; min-width: 40px; border: 1px solid var(--line); border-radius: 10px; background: var(--s2); color: var(--t1); font-size: 14px; padding: 0 12px; }
                 .stage { flex: 1; overflow: auto; display: flex; align-items: center; justify-content: center; padding: 16px; }
-                #viewport { transform-origin: center center; transition: transform 120ms ease-out; max-width: 100%; }
-                #viewport svg { max-width: 100%; height: auto; display: block; }
+                .svg-img { max-width: 100%; height: auto; display: block; }
+                .fallback { max-width: 100%; overflow: auto; background: var(--s1); border: 1px solid var(--line); border-radius: 12px; padding: 14px; font-size: 13px; }
               </style>
             </head>
             <body>
-              <div class="bar">
-                <button type="button" id="zoomOut">−</button>
-                <button type="button" id="zoomReset">100%</button>
-                <button type="button" id="zoomIn">+</button>
-              </div>
-              <div class="stage"><div id="viewport"></div></div>
-              <script>
-                (function() {
-                  var raw = $encodedSvg;
-                  var parser = new DOMParser();
-                  var doc = parser.parseFromString(raw, 'image/svg+xml');
-                  var svg = doc.documentElement;
-                  var vp = document.getElementById('viewport');
-                  if (!svg || svg.nodeName.toLowerCase() !== 'svg') {
-                    var pre = document.createElement('pre');
-                    pre.textContent = raw;
-                    vp.appendChild(pre);
-                    return;
-                  }
-                  var forbidden = svg.querySelectorAll('script, foreignObject, iframe, object, embed');
-                  for (var i = 0; i < forbidden.length; i++) forbidden[i].remove();
-                  var all = svg.querySelectorAll('*');
-                  function cleanAttrs(el) {
-                    var attrs = Array.prototype.slice.call(el.attributes);
-                    for (var j = 0; j < attrs.length; j++) {
-                      var n = attrs[j].name.toLowerCase();
-                      var v = attrs[j].value.trim().toLowerCase();
-                      if (n.indexOf('on') === 0 || ((n === 'href' || n === 'xlink:href') && v.indexOf('javascript:') === 0)) {
-                        el.removeAttribute(attrs[j].name);
-                      }
-                    }
-                  }
-                  cleanAttrs(svg);
-                  for (var k = 0; k < all.length; k++) cleanAttrs(all[k]);
-                  vp.appendChild(document.importNode(svg, true));
-                  var scale = 1;
-                  function apply() {
-                    vp.style.transform = 'scale(' + scale + ')';
-                    document.getElementById('zoomReset').textContent = Math.round(scale * 100) + '%';
-                  }
-                  document.getElementById('zoomIn').onclick = function() { scale = Math.min(4, scale + 0.25); apply(); };
-                  document.getElementById('zoomOut').onclick = function() { scale = Math.max(0.25, scale - 0.25); apply(); };
-                  document.getElementById('zoomReset').onclick = function() { scale = 1; apply(); };
-                })();
-              </script>
+              <div class="stage">$stageBody</div>
             </body>
             </html>
         """.trimIndent()

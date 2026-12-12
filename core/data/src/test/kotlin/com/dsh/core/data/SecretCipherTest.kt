@@ -77,4 +77,13 @@ class SecretCipherTest {
         assertEquals("secret", recoveringDecrypt.decrypt(recovered))
         assertEquals(2, reloadDecryptCalls)
     }
+
+    @Test
+    fun aadBindsCiphertextToRecordContext() {
+        val sealed = cipher.encrypt("top-secret", aad = "host:remote-1")
+        assertTrue(cipher.isEncrypted(sealed))
+        assertEquals("top-secret", cipher.decrypt(sealed, aad = "host:remote-1"))
+        assertNull(cipher.decrypt(sealed, aad = "host:remote-2"))
+        assertNull(cipher.decrypt(sealed))
+    }
 }

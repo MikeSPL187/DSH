@@ -133,8 +133,18 @@ internal class FileEditor {
         lastEdit = 0L; lastEditPos = -1
     }
 
-    fun load(file: File) {
-        openForEdit(file)
+    fun load(file: File, root: File) {
+        applyLoaded(openForEdit(file, root))
+    }
+
+    /** Загрузить файл с диска на Dispatchers.IO и применить состояние строго на Dispatchers.Main. */
+    suspend fun loadAsync(file: File, root: File) {
+        val loaded = withContext(Dispatchers.IO) { openForEdit(file, root) }
+        withContext(Dispatchers.Main) { applyLoaded(loaded) }
+    }
+
+    private fun applyLoaded(result: Result<EditDoc>) {
+        result
             .onSuccess {
                 doc = it; value = TextFieldValue(it.text); problem = null; clearHistory()
                 pendingFind?.let { (q, at) ->
@@ -320,6 +330,7 @@ private val KEYS = listOf("\t", "{", "}", "(", ")", "[", "]", "<", ">", "=", ";"
 @Composable
 internal fun EditView(
     file: File,
+    root: File,
     editor: FileEditor,
     relativePath: String = file.name,
     codeIntel: FilesCodeIntel? = null,
@@ -329,7 +340,7 @@ internal fun EditView(
     definitionBusy: Boolean = false,
 ) {
     val c = Dsh.colors
-    LaunchedEffect(file.path) { if (editor.doc == null && editor.problem == null) withContext(Dispatchers.IO) { editor.load(file) } }
+    LaunchedEffect(file.path) { if (editor.doc == null && editor.problem == null) editor.loadAsync(file, root) }
     Column(Modifier.fillMaxSize().background(c.bg).imePadding().padding(start = 16.dp, end = 16.dp, top = 4.dp)) {
         val problem = editor.problem
         if (problem != null) {

@@ -35,6 +35,8 @@ internal fun toolApprovalPolicy(
     lookupProjectKey: (hostId: String, sessionId: String?) -> String? = { _, _ -> null },
 ): Boolean? {
     val tool = (w.request["toolName"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: return null
+    // Режим "off" проверяется ПЕРВЫМ — до автоматизаций, [android-consent-required], SessionApprovalGrants и префиксов.
+    if (com.dsh.feature.settings.logic.ToolPolicy.mode(tool) == "off") return false
     val reason = (w.request["reason"] as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty()
     val callId = (w.request["callId"] as? kotlinx.serialization.json.JsonPrimitive)?.content
     val args = toolArgsText(w.request["args"] ?: w.request["arguments"])
@@ -52,7 +54,6 @@ internal fun toolApprovalPolicy(
     val projectKey = lookupProjectKey(w.hostId, w.agentId)
     if (com.dsh.feature.chat.isShellTool(tool)) {
         // Для shell-инструментов разрешается только гранулярный безопасный префикс проекта (не глобальный bash=auto).
-        if (com.dsh.feature.settings.logic.ToolPolicy.mode(tool) == "off") return false
         val prefixes = com.dsh.feature.settings.logic.ToolPolicy.allowedPrefixes(projectKey, tool)
         if (prefixes.any { com.dsh.feature.chat.matchesCommandPrefix(tool, args, it) }) return true
         return null

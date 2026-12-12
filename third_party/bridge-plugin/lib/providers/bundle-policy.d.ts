@@ -20,6 +20,23 @@ export declare const HIDDEN_BUNDLES: ReadonlySet<string>;
 export declare const MARKET_BUNDLE = "@deepseek-ai/dsh-experimental-plugin-market-bundle";
 /** Bundles the app must not let the user disable or uninstall. */
 export declare const LOCKED_BUNDLES: ReadonlySet<string>;
+/**
+ * Core Host / system settings namespaces that must never be mutated through
+ * the bridge's `settings/update` operation.
+ */
+export declare const SYSTEM_SETTINGS_NAMESPACES: ReadonlySet<string>;
+/** Check whether a bundle name is locked against disabling or uninstalling. */
+export declare function isLockedBundle(name: string): boolean;
+/**
+ * Whether a settings namespace belongs to a locked bundle, a profile root, a
+ * hidden bundle, or a Host system namespace and therefore must be rejected by
+ * `settings/update`.
+ *
+ * Matches raw names as well as Loader-prefixed (`include:<ns>`), bundle-qualified
+ * (`<bundle>#<row>`), and sub-namespace (`<sys>.<child>`, `<sys>:<child>`,
+ * `<sys>/<child>`) forms so callers cannot bypass the lock via aliasing.
+ */
+export declare function isProtectedSettingsNamespace(ns: string): boolean;
 /** Policy facts projected onto one bundle row. */
 export interface BundlePolicy {
     readonly profileRoot: boolean;

@@ -44,6 +44,8 @@ export interface StaticRegistration {
    * locale preference of the request, so the label arrives in the client's language.
    */
   readonly labelKey?: string
+  /** Registration kind when declared via `registerFactory`. Omitted for ordinary `register`. */
+  readonly kind?: 'component' | 'factory'
 }
 
 /** How far past `register(` to look for the spec object. */
@@ -53,28 +55,36 @@ const WINDOW_CHARS = 8_000
 const SLOT_NAME = /^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)+$/
 
 /** `key: value` where value is a quoted string (including backticks) or a signed integer. */
-const PROPERTY = /([A-Za-z_$][\w$]*)\s*:\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|`((?:[^`\\]|\\.)*)`|(-?\d+))/g
+const PROPERTY = /([A-Za-z_$][\w$]*)\s*:\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|`((?:[^`\\]|\\.)*)`|(-?\d+))/gu
+
+/** UTF-16 code-unit width of the Unicode code point starting at `pos` (1 for BMP, 2 for astral surrogate pairs). */
+function stepAt(text: string, pos: number): number {
+  const cp = text.codePointAt(pos)
+  return cp !== undefined && cp > 0xFFFF ? 2 : 1
+}
 
 /**
  * Extract every registration a compiled client bundle performs.
  *
- * A bundle from this repository registers through `…slots.register({ … }, Component)`,
- * so each `register(` call followed by an object literal is one registration. The walk
- * is deliberately literal: a registration built dynamically is invisible here, which is
- * reported by the caller's coverage rather than papered over.
+ * A bundle from this repository registers through `…slots.register({ … }, Component)`
+ * or `…slots.registerFactory({ … }, Factory)`, so each call followed by an object
+ * literal is one registration. The walk is deliberately literal: a registration
+ * built dynamically is invisible here, which is reported by the caller's coverage
+ * rather than papered over.
  * @param source compiled bundle text.
  * @returns registrations in source order, deduplicated by slot and id.
  */
 export function extractStaticRegistrations(source: string): StaticRegistration[] {
   const found: StaticRegistration[] = []
   const seen = new Set<string>()
-  const call = /\.register\s*\(/g
+  const call = /\.register(Factory)?\s*\(/g
   for (const match of source.matchAll(call)) {
     const start = match.index ?? 0
+    const isFactory = match[1] === 'Factory'
     const window = source.slice(start, start + WINDOW_CHARS)
     const objectStart = window.indexOf('{')
     if (objectStart < 0) continue
-    const spec = specOf(window.slice(objectStart))
+    const spec = specOf(window.slice(objectStart), isFactory ? 'factory' : undefined)
     if (spec?.slot === undefined) continue
     const identity = `${spec.slot}#${spec.id ?? spec.key ?? ''}`
     if (seen.has(identity)) continue
@@ -87,9 +97,10 @@ export function extractStaticRegistrations(source: string): StaticRegistration[]
 /**
  * Turn one `register({ … })` body into a registration.
  * @param text the object literal and whatever follows it.
+ * @param kind set to `'factory'` for `registerFactory(...)` calls.
  * @returns the registration, or undefined when this call names no slot.
  */
-function specOf(text: string): StaticRegistration | undefined {
+function specOf(text: string, kind?: 'factory'): StaticRegistration | undefined {
   const depthLimit = braceBody(text)
   if (depthLimit === undefined) return undefined
   const properties = new Map<string, string | number>()
@@ -99,7 +110,10 @@ function specOf(text: string): StaticRegistration | undefined {
     if (name === undefined) continue
     // A template literal with substitutions is not a static value.
     const backtick = backtickQuoted?.includes('${') === true ? undefined : backtickQuoted
-    const value = doubleQuoted ?? singleQuoted ?? backtick ?? (number === undefined ? undefined : Number(number))
+    const rawString = doubleQuoted ?? singleQuoted ?? backtick
+    const value = rawString !== undefined
+      ? decodeEscapes(rawString)
+      : (number === undefined ? undefined : Number(number))
     if (value === undefined) continue
     if (!properties.has(name)) properties.set(name, value)
   }
@@ -120,6 +134,7 @@ function specOf(text: string): StaticRegistration | undefined {
     ...(locale === undefined ? {} : { locale }),
     ...(label === undefined ? {} : { label }),
     ...(labelKey === undefined ? {} : { labelKey }),
+    ...(kind === undefined ? {} : { kind }),
   }
 }
 
@@ -200,27 +215,35 @@ function topLevelValue(body: string, name: string): string | undefined {
 function scanToBoundary(text: string, from: number): number {
   let depth = 0
   let quote: string | undefined
-  for (let at = from; at < text.length; at += 1) {
+  for (let at = from; at < text.length;) {
     const char = text[at]!
     if (quote !== undefined) {
-      if (char === '\\') at += 1
-      else if (char === quote) quote = undefined
+      if (char === '\\') {
+        at += at + 1 < text.length ? 1 + stepAt(text, at + 1) : 1
+        continue
+      }
+      if (char === quote) quote = undefined
+      at += stepAt(text, at)
       continue
     }
     if (char === '"' || char === "'" || char === '`') {
       quote = char
+      at += 1
       continue
     }
     if (char === '{' || char === '(' || char === '[') {
       depth += 1
+      at += 1
       continue
     }
     if (char === '}' || char === ')' || char === ']') {
       if (depth === 0) return at
       depth -= 1
+      at += 1
       continue
     }
     if (char === ',' && depth === 0) return at
+    at += stepAt(text, at)
   }
   return text.length
 }
@@ -255,16 +278,23 @@ function readQuotedAt(text: string, at: number): { value: string; end: number } 
   while (index < text.length) {
     const char = text[index]!
     if (char === '\\') {
-      raw += char + (text[index + 1] ?? '')
-      index += 2
+      if (index + 1 < text.length) {
+        const nextStep = stepAt(text, index + 1)
+        raw += '\\' + text.slice(index + 1, index + 1 + nextStep)
+        index += 1 + nextStep
+      } else {
+        raw += '\\'
+        index += 1
+      }
       continue
     }
     if (char === quote) {
       // `…${expr}…` is computed text, not a static literal.
-      return raw.includes('${') ? undefined : { value: raw, end: index + 1 }
+      return quote === '`' && raw.includes('${') ? undefined : { value: raw, end: index + 1 }
     }
-    raw += char
-    index += 1
+    const step = stepAt(text, index)
+    raw += text.slice(index, index + step)
+    index += step
   }
   return undefined
 }
@@ -283,7 +313,7 @@ function stringLiterals(
     const char = text[at]!
     // A template literal may carry substitutions: its text is not a static label.
     if (char !== '"' && char !== "'" && char !== '`') {
-      at += 1
+      at += stepAt(text, at)
       continue
     }
     const quoted = readQuotedAt(text, at)
@@ -316,22 +346,34 @@ function braceBody(text: string): string | undefined {
   if (start < 0) return undefined
   let depth = 0
   let quote: string | undefined
-  for (let index = start; index < text.length; index += 1) {
-    const char = text[index]
+  for (let index = start; index < text.length;) {
+    const char = text[index]!
     if (quote !== undefined) {
-      if (char === '\\') index += 1
-      else if (char === quote) quote = undefined
+      if (char === '\\') {
+        index += index + 1 < text.length ? 1 + stepAt(text, index + 1) : 1
+        continue
+      }
+      if (char === quote) quote = undefined
+      index += stepAt(text, index)
       continue
     }
     if (char === '"' || char === "'" || char === '`') {
       quote = char
+      index += 1
       continue
     }
-    if (char === '{') depth += 1
-    else if (char === '}') {
+    if (char === '{') {
+      depth += 1
+      index += 1
+      continue
+    }
+    if (char === '}') {
       depth -= 1
       if (depth === 0) return text.slice(start, index + 1)
+      index += 1
+      continue
     }
+    index += stepAt(text, index)
   }
   return undefined
 }
@@ -367,7 +409,10 @@ export function toSlotRegistration(entryId: string, registration: StaticRegistra
     ...(registration.labelKey === undefined ? {} : { labelKey: registration.labelKey }),
     // Nothing was rendered, so no component identity exists; the client shows the slot
     // and its id instead of pretending a renderable component was captured.
-    render: { kind: 'component', componentId: `${entryId}#${registration.id ?? registration.key ?? registration.slot}` },
+    render: {
+      kind: registration.kind ?? 'component',
+      componentId: `${entryId}#${registration.id ?? registration.key ?? registration.slot}`,
+    },
   }
 }
 
@@ -435,11 +480,11 @@ export function resolveStaticLabelFor(
   return resolveStaticLabel(fileLocales, registration.id ?? registration.key)
 }
 
-/** Read a dotted path out of a parsed dictionary. */
+/** Read a dotted path out of a parsed dictionary, ignoring prototype properties. */
 function valueAtPath(dictionary: Readonly<Record<string, unknown>>, path: readonly string[]): unknown {
   let node: unknown = dictionary
   for (const key of path) {
-    if (typeof node !== 'object' || node === null) return undefined
+    if (typeof node !== 'object' || node === null || !Object.hasOwn(node, key)) return undefined
     node = (node as Record<string, unknown>)[key]
   }
   return node
@@ -454,8 +499,8 @@ function findByLeaf(
 ): string | undefined {
   if (depth > 6 || typeof node !== 'object' || node === null) return undefined
   const record = node as Record<string, unknown>
-  const own = record[slug]
-  if (typeof own === 'object' && own !== null) {
+  const own = Object.hasOwn(record, slug) ? record[slug] : undefined
+  if (typeof own === 'object' && own !== null && Object.hasOwn(own, leaf)) {
     const title = (own as Record<string, unknown>)[leaf]
     if (typeof title === 'string' && title.trim() !== '') return title
   }

@@ -167,14 +167,31 @@ object GitHubPush {
     /**
      * Отправить текущую ветку в `origin` той же ветки. Успех — цель; затем локальная `refs/remotes/origin/<ветка>`
      * передвигается на отправленный коммит (как у обычного `git push`), а у ветки без upstream он появляется.
+     *
+     * Проверка конфигурации и сам `push()` выполняются на одном экземпляре [Repository] (без TOCTOU),
+     * а любые `url.*.insteadOf` / `url.*.pushInsteadOf` очищаются в памяти до сетевой операции.
      */
     suspend fun push(dir: File, token: String): Result<Target> = withContext(Dispatchers.IO) {
-        runCatching {
-            val target = target(dir).getOrThrow()
-            val ref = "refs/heads/${target.branch}"
+        runSuspendCatching {
+            isolate()
+            val dotGit = File(dir, ".git")
+            if (com.dsh.core.model.WorkspacePathGuard.isSymlink(dotGit)) throw PushException(Failure.UnsafeConfig)
+            if (!dotGit.isDirectory) throw PushException(Failure.NotGitHub)
+            if (!GitConfigGuard.isDirectRepoSafe(dir)) throw PushException(Failure.UnsafeConfig)
             Git.open(dir).use { git ->
-                // Только в памяти, на диск не пишется: хуки ищутся в несуществующей папке и не запускаются.
-                git.repository.config.setString("core", null, "hooksPath", File(dir, ".git/dsh-no-hooks-${System.nanoTime()}").absolutePath)
+                val repo = git.repository
+                val cfg = repo.config
+                if (!GitConfigGuard.isConfigTextSafe(cfg.toText())) throw PushException(Failure.UnsafeConfig)
+                val url = cfg.getString("remote", "origin", "url") ?: throw PushException(Failure.NotGitHub)
+                val (owner, name) = parseGitHubUrl(url) ?: throw PushException(Failure.NotGitHub)
+                val full = repo.fullBranch ?: throw PushException(Failure.Detached)
+                if (!full.startsWith(Constants.R_HEADS)) throw PushException(Failure.Detached)
+                val branch = full.removePrefix(Constants.R_HEADS)
+                val target = Target("https://github.com/$owner/$name.git", owner, name, branch)
+                val ref = "refs/heads/$branch"
+
+                // Очищаем url.*.insteadOf / pushInsteadOf и подменяем hooksPath только в памяти.
+                scrubInMemoryConfig(cfg, dir)
                 val results = try {
                     git.push()
                         .setRemote(target.url)
@@ -193,21 +210,30 @@ object GitHubPush {
                     null -> throw PushException(Failure.Other("no result"))
                     else -> throw PushException(Failure.Other(update.message ?: update.status.name))
                 }
-            }
-            // Заново, с конфигом с диска: подмена hooksPath выше не должна попасть в сохранённый конфиг.
-            Git.open(dir).use { git ->
-                val repo = git.repository
+
                 val head = repo.resolve(ref)
-                if (head != null) repo.updateRef("refs/remotes/origin/${target.branch}").apply { setNewObjectId(head); forceUpdate() }
-                val cfg = repo.config
+                if (head != null) {
+                    repo.updateRef("refs/remotes/origin/${target.branch}").apply { setNewObjectId(head); forceUpdate() }
+                }
                 if (cfg.getString("branch", target.branch, "remote") == null) {
+                    // Убираем временный hooksPath перед сохранением на диск.
+                    cfg.unset("core", null, "hooksPath")
                     cfg.setString("branch", target.branch, "remote", "origin")
                     cfg.setString("branch", target.branch, "merge", ref)
                     cfg.save()
                 }
+                target
             }
-            target
         }
+    }
+
+    private fun scrubInMemoryConfig(cfg: org.eclipse.jgit.lib.StoredConfig, dir: File) {
+        for (sub in cfg.getSubsections("url").toList()) {
+            cfg.unset("url", sub, "insteadOf")
+            cfg.unset("url", sub, "pushInsteadOf")
+            cfg.unsetSection("url", sub)
+        }
+        cfg.setString("core", null, "hooksPath", File(dir, ".git/dsh-no-hooks-${System.nanoTime()}").absolutePath)
     }
 
     /** Итог изолированного fast-forward `git pull`. */
@@ -215,7 +241,8 @@ object GitHubPush {
 
     /**
      * Изолированный fast-forward only `git pull` через JGit: проверяет [GitConfigGuard.isRepoSafe]
-     * до сетевой операции, подменяет `core.hooksPath` в памяти и не допускает merge-коммитов.
+     * и открытый конфиг на одном экземпляре [Repository], очищает `url.*.insteadOf`/`pushInsteadOf`,
+     * подменяет `core.hooksPath` в памяти и не допускает merge-коммитов.
      */
     suspend fun pull(dir: File, token: String? = null): Result<PullResult> = withContext(Dispatchers.IO) {
         runSuspendCatching {
@@ -223,18 +250,21 @@ object GitHubPush {
             if (!GitConfigGuard.isRepoSafe(dir) || !GitConfigGuard.isDirectRepoSafe(dir)) {
                 throw PushException(Failure.UnsafeConfig)
             }
-            val target = target(dir).getOrThrow()
             Git.open(dir).use { git ->
-                git.repository.config.setString(
-                    "core",
-                    null,
-                    "hooksPath",
-                    File(dir, ".git/dsh-no-hooks-${System.nanoTime()}").absolutePath,
-                )
-                val before = git.repository.resolve(Constants.HEAD)?.name
+                val repo = git.repository
+                val cfg = repo.config
+                if (!GitConfigGuard.isConfigTextSafe(cfg.toText())) throw PushException(Failure.UnsafeConfig)
+                val url = cfg.getString("remote", "origin", "url") ?: throw PushException(Failure.NotGitHub)
+                parseGitHubUrl(url) ?: throw PushException(Failure.NotGitHub)
+                val full = repo.fullBranch ?: throw PushException(Failure.Detached)
+                if (!full.startsWith(Constants.R_HEADS)) throw PushException(Failure.Detached)
+                val branch = full.removePrefix(Constants.R_HEADS)
+
+                scrubInMemoryConfig(cfg, dir)
+                val before = repo.resolve(Constants.HEAD)?.name
                 val cmd = git.pull()
                     .setRemote("origin")
-                    .setRemoteBranchName(target.branch)
+                    .setRemoteBranchName(branch)
                     .setFastForward(MergeCommand.FastForwardMode.FF_ONLY)
                     .setTimeout(60)
                 if (!token.isNullOrBlank()) {
@@ -256,9 +286,9 @@ object GitHubPush {
                     }
                     throw PushException(Failure.Other(mergeStatus.ifBlank { "pull failed" }))
                 }
-                val after = git.repository.resolve(Constants.HEAD)?.name.orEmpty()
+                val after = repo.resolve(Constants.HEAD)?.name.orEmpty()
                 PullResult(
-                    branch = target.branch,
+                    branch = branch,
                     updated = before != after,
                     head = after.take(7),
                 )

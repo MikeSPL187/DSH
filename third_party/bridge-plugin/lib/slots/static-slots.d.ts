@@ -40,14 +40,17 @@ export interface StaticRegistration {
      * locale preference of the request, so the label arrives in the client's language.
      */
     readonly labelKey?: string;
+    /** Registration kind when declared via `registerFactory`. Omitted for ordinary `register`. */
+    readonly kind?: 'component' | 'factory';
 }
 /**
  * Extract every registration a compiled client bundle performs.
  *
- * A bundle from this repository registers through `…slots.register({ … }, Component)`,
- * so each `register(` call followed by an object literal is one registration. The walk
- * is deliberately literal: a registration built dynamically is invisible here, which is
- * reported by the caller's coverage rather than papered over.
+ * A bundle from this repository registers through `…slots.register({ … }, Component)`
+ * or `…slots.registerFactory({ … }, Factory)`, so each call followed by an object
+ * literal is one registration. The walk is deliberately literal: a registration
+ * built dynamically is invisible here, which is reported by the caller's coverage
+ * rather than papered over.
  * @param source compiled bundle text.
  * @returns registrations in source order, deduplicated by slot and id.
  */

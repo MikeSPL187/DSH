@@ -81,7 +81,10 @@ internal class PluginDeps(
     val onClose: () -> Unit,
 )
 
-private fun bundleDir(rootfs: java.io.File, name: String) = java.io.File(rootfs, "root/.dsh/profiles/web/node_modules/$name")
+private fun bundleDir(rootfs: java.io.File, name: String): java.io.File? {
+    val modulesRoot = java.io.File(rootfs, "root/.dsh/profiles/web/node_modules")
+    return com.dsh.core.model.WorkspacePathGuard.resolveInside(modulesRoot, name, allowRoot = false)
+}
 
 /** Буква и оттенок иконки — по имени, чтобы у плагина всегда был свой цвет. */
 internal fun pluginHue(id: String): Float = ((id.hashCode().toLong() and 0x7fffffff) % 360).toFloat()
@@ -127,7 +130,7 @@ internal fun DshPluginsRoute(d: PluginDeps) {
     var sizes by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
     LaunchedEffect(d.bundles.map { it.name }) {
         sizes = withContext(Dispatchers.IO) {
-            d.bundles.associate { b -> b.name to StorageScanner.size(bundleDir(d.rootfsDir, b.name)) }.filterValues { it > 0 }
+            d.bundles.associate { b -> b.name to (bundleDir(d.rootfsDir, b.name)?.let(StorageScanner::size) ?: 0L) }.filterValues { it > 0 }
         }
     }
 
@@ -184,7 +187,7 @@ internal fun DshPluginsRoute(d: PluginDeps) {
             calls = callsWeek, errors = errs, last = last, log = calls,
             removable = b.removable && !b.locked,
             error = b.errorCode?.let { context.getString(R.string.plr_error_code, it) },
-            hasSource = dir.isDirectory,
+            hasSource = dir?.isDirectory == true,
         )
     }
 
@@ -263,7 +266,7 @@ internal fun DshPluginsRoute(d: PluginDeps) {
             d.onAsk(if (call != null) context.getString(R.string.plr_fix_prefill, call.tool, call.result) else context.getString(R.string.plr_ask_prefill, p.name))
         }
 
-        override fun openSource(id: String) = d.onOpenSource(bundleDir(d.rootfsDir, id))
+        override fun openSource(id: String) { bundleDir(d.rootfsDir, id)?.let(d.onOpenSource) }
 
         override suspend fun restart(id: String): Boolean = d.toggleBundle(id, false) && d.toggleBundle(id, true)
 

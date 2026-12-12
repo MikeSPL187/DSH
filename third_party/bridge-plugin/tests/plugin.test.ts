@@ -306,3 +306,16 @@ test('native-plugins awaits async pluginManager.listBundles()', async () => {
   assert.equal(parsed.ok, true)
   assert.deepEqual(parsed.data.companions.map(c => c.pluginId), ['acme.native'])
 })
+
+test('clientBundleScan defaults to false and avoids scanning DSH_HOME profiles', async () => {
+  const webServer = recordingWebServer()
+  const ctx = fakeContext({ webServer, connection: { requestRejection: () => undefined } })
+  const config = new Config({}) as Parameters<typeof apply>[1]
+  assert.equal(config.clientBundleScan, false)
+  apply(ctx as unknown as Parameters<typeof apply>[0], config)
+  const route = webServer.routes.find(candidate => candidate.path === MANIFEST_PATH)!
+  const res = recorder()
+  await route.handler(request({ method: 'GET', path: MANIFEST_PATH }), res as never)
+  const body = JSON.parse(res.body()) as { warnings: string[] }
+  assert.equal(body.warnings.some(w => w.includes('DSH_HOME')), false)
+})

@@ -33,8 +33,9 @@ internal fun ensureMissingPluginDir(context: android.content.Context, message: S
     if (message.isNullOrBlank()) return false
     val guestPath = Regex("mkdir '([^']+)'").find(message)?.groupValues?.getOrNull(1) ?: return false
     if (!guestPath.startsWith("/root/.dsh/")) return false
-    val relative = guestPath.removePrefix("/")
-    val target = File(context.filesDir, "rootfs/$relative")
+    val rel = guestPath.removePrefix("/root/.dsh/")
+    val dshRoot = File(context.filesDir, "rootfs/root/.dsh")
+    val target = com.dsh.core.model.WorkspacePathGuard.resolveInside(dshRoot, rel, allowRoot = false) ?: return false
     return runCatching { target.mkdirs() || target.isDirectory }.getOrDefault(false)
 }
 

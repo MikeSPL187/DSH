@@ -24,7 +24,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -87,25 +92,112 @@ internal fun PreviewSeg(viewLabel: String, codeLabel: String, showCode: Boolean,
 }
 
 /**
- * Страница HTML как картинка: без JavaScript, без сети и без доступа к файлам — превью не может ни выполнить код
- * из рабочей папки, ни сходить в интернет. Живую страницу открывает «Открыть в браузере».
+ * Страница HTML как картинка: без JavaScript, без сети, без навигации и без доступа к файлам —
+ * превью не может ни выполнить код из рабочей папки, ни сходить в интернет. Живую страницу открывает «Открыть в браузере».
  */
 @Composable
 internal fun HtmlStaticPreview(html: String) {
     val c = Dsh.colors
-    AndroidView(
-        factory = { ctx ->
-            android.webkit.WebView(ctx).apply {
-                settings.javaScriptEnabled = false
-                settings.blockNetworkLoads = true
-                settings.allowFileAccess = false
-                settings.allowContentAccess = false
-                setBackgroundColor(AndroidColor.WHITE)
-            }
-        },
-        update = { it.loadDataWithBaseURL(null, html, "text/html", "utf-8", null) },
-        modifier = Modifier.fillMaxWidth().height(320.dp).clip(RoundedCornerShape(20.dp)).border(1.dp, c.line, RoundedCornerShape(20.dp)),
-    )
+    var renderGeneration by remember { mutableIntStateOf(0) }
+    var crashCount by remember { mutableIntStateOf(0) }
+    var renderFailed by remember { mutableStateOf(false) }
+    val boxModifier = Modifier
+        .fillMaxWidth()
+        .height(320.dp)
+        .clip(RoundedCornerShape(20.dp))
+        .border(1.dp, c.line, RoundedCornerShape(20.dp))
+
+    if (renderFailed) {
+        Box(
+            modifier = boxModifier
+                .background(c.s2)
+                .clickable {
+                    crashCount = 0
+                    renderFailed = false
+                    renderGeneration += 1
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = "HTML preview unavailable",
+                style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.sp),
+                color = c.t2,
+            )
+        }
+        return
+    }
+
+    key(renderGeneration) {
+        AndroidView(
+            factory = { ctx ->
+                android.webkit.WebView(ctx).apply {
+                    settings.javaScriptEnabled = false
+                    settings.blockNetworkLoads = true
+                    settings.allowFileAccess = false
+                    settings.allowContentAccess = false
+                    @Suppress("DEPRECATION")
+                    settings.allowFileAccessFromFileURLs = false
+                    @Suppress("DEPRECATION")
+                    settings.allowUniversalAccessFromFileURLs = false
+                    settings.setGeolocationEnabled(false)
+                    settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                    if (android.os.Build.VERSION.SDK_INT >= 26) settings.safeBrowsingEnabled = true
+                    setDownloadListener { _, _, _, _, _ -> }
+                    webViewClient = object : android.webkit.WebViewClient() {
+                        override fun shouldOverrideUrlLoading(
+                            view: android.webkit.WebView?,
+                            request: android.webkit.WebResourceRequest?,
+                        ): Boolean = true
+
+                        override fun shouldInterceptRequest(
+                            view: android.webkit.WebView?,
+                            request: android.webkit.WebResourceRequest?,
+                        ): android.webkit.WebResourceResponse? {
+                            if (request?.url?.toString() == "about:blank") return null
+                            return android.webkit.WebResourceResponse(
+                                "text/plain",
+                                "utf-8",
+                                403,
+                                "Forbidden",
+                                mapOf("X-Content-Type-Options" to "nosniff"),
+                                java.io.ByteArrayInputStream(ByteArray(0)),
+                            )
+                        }
+
+                        override fun onRenderProcessGone(
+                            view: android.webkit.WebView?,
+                            detail: android.webkit.RenderProcessGoneDetail?,
+                        ): Boolean {
+                            runCatching { (view?.parent as? android.view.ViewGroup)?.removeView(view) }
+                            runCatching { view?.destroy() }
+                            crashCount += 1
+                            if (crashCount <= 2) {
+                                renderGeneration += 1
+                            } else {
+                                renderFailed = true
+                            }
+                            return true
+                        }
+                    }
+                    setBackgroundColor(AndroidColor.WHITE)
+                }
+            },
+            update = { view ->
+                if (view.tag != html) {
+                    view.tag = html
+                    view.loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
+                }
+            },
+            onRelease = { view ->
+                runCatching {
+                    view.stopLoading()
+                    view.loadUrl("about:blank")
+                    view.destroy()
+                }
+            },
+            modifier = boxModifier,
+        )
+    }
 }
 
 /** Открытый PDF: `PdfRenderer` не потокобезопасен — страницы рисуются по одной под замком. */

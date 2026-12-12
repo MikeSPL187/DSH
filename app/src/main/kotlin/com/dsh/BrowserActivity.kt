@@ -25,15 +25,27 @@ import java.io.File
  * `bridgePort`, `proxyPort`).
  */
 class BrowserActivity : ComponentActivity() {
+    private var protectRecents = false
 
     override fun attachBaseContext(base: Context) {
         super.attachBaseContext(AppLanguage.wrap(base))
+    }
+
+    override fun onResume() {
+        super.onResume()
+        applyRecentsProtection(
+            this,
+            protectRecents || com.dsh.feature.settings.logic.DshUserPrefs.biometric,
+        )
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         AppLanguage.applySaved(this)
+        protectRecents = intent.getBooleanExtra(EXTRA_PROTECT_RECENTS, false) ||
+            com.dsh.feature.settings.logic.DshUserPrefs.biometric
+        applyRecentsProtection(this, protectRecents)
 
         val url = intent.getStringExtra(EXTRA_URL)?.trim().orEmpty()
         val workspaceRoot = intent.getStringExtra(EXTRA_WORKSPACE_ROOT)
@@ -64,6 +76,10 @@ class BrowserActivity : ComponentActivity() {
             DshTheme(darkTheme = effectiveDark) {
                 val barBackground = Dsh.colors.bg.toArgb()
                 SideEffect {
+                    applyRecentsProtection(
+                        this@BrowserActivity,
+                        protectRecents || com.dsh.feature.settings.logic.DshUserPrefs.biometric,
+                    )
                     @Suppress("DEPRECATION")
                     window.statusBarColor = android.graphics.Color.TRANSPARENT
                     @Suppress("DEPRECATION")
@@ -88,6 +104,7 @@ class BrowserActivity : ComponentActivity() {
         const val EXTRA_WORKSPACE_ROOT = "dsh.browser.workspaceRoot"
         const val EXTRA_CANVAS_ID = "dsh.browser.canvasId"
         const val EXTRA_BLOCKED_PORTS = "dsh.browser.blockedPorts"
+        const val EXTRA_PROTECT_RECENTS = "dsh.browser.protectRecents"
 
         fun launch(context: Context, target: BrowserTarget, blockedPorts: Set<Int>) {
             val intent = Intent(context, BrowserActivity::class.java).apply {
@@ -95,6 +112,7 @@ class BrowserActivity : ComponentActivity() {
                 target.workspaceRoot?.absolutePath?.let { putExtra(EXTRA_WORKSPACE_ROOT, it) }
                 target.canvasId?.let { putExtra(EXTRA_CANVAS_ID, it) }
                 putExtra(EXTRA_BLOCKED_PORTS, blockedPorts.filter { it in 1..65535 }.toIntArray())
+                putExtra(EXTRA_PROTECT_RECENTS, com.dsh.feature.settings.logic.DshUserPrefs.biometric)
                 if (context !is android.app.Activity) {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }

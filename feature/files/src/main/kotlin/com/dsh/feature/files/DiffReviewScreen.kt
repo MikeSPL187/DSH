@@ -360,9 +360,9 @@ fun MultiFileDiffReviewScreen(
                                         val targetFile = com.dsh.core.model.WorkspacePathGuard.resolveInside(root, ch.path, allowRoot = false)
                                         val ok = if (targetFile != null) {
                                             withContext(Dispatchers.IO) {
-                                                val doc = openForEdit(targetFile).getOrNull() ?: return@withContext false
+                                                val doc = openForEdit(targetFile, root).getOrNull() ?: return@withContext false
                                                 val next = revertHunk(doc.text, hunk) ?: return@withContext false
-                                                saveEdit(targetFile, next, doc.crlf, doc.stamp).getOrNull() is SaveResult.Saved
+                                                saveEdit(targetFile, next, doc.crlf, doc.stamp, root = root).getOrNull() is SaveResult.Saved
                                             }
                                         } else false
                                         onToast(if (ok) hunkRevertedMsg else hunkStaleMsg)

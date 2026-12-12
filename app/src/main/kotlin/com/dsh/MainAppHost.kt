@@ -124,7 +124,17 @@ fun MainAppHost(
         initialWorkspace = activeWorkspace,
         initialAllFilesAccess = StorageAccess.hasAccess(context),
     )
-    LaunchedEffect(workspaceChoiceKey) { if (workspaceChoiceKey > 0) ui.filesDir = activeWorkspace }
+    LaunchedEffect(workspaceChoiceKey) {
+        if (workspaceChoiceKey > 0) {
+            ui.filesDir = activeWorkspace
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                if (runner.statusFlow.value.phase == RuntimePhase.RUNNING) {
+                    runSuspendCatching { runtimeManager.stop() }
+                    runSuspendCatching { runtimeManager.start(activeWorkspace.absolutePath) }
+                }
+            }
+        }
+    }
     // Обновляем статус доступа к файлам по ON_RESUME и после legacy-запроса (без 1-секундного поллинга).
     val appLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     androidx.compose.runtime.DisposableEffect(appLifecycle) {
@@ -742,7 +752,7 @@ fun MainAppHost(
         val local = waterfall.hostId == com.dsh.core.model.HostDescriptor.Local().id
         val workspacePath = sessions.find { it.hostId == waterfall.hostId && it.sessionId == waterfall.agentId }?.workspacePath
             ?: dshRepository.sessionProjectKey(waterfall.hostId, waterfall.agentId)
-            ?: if (sameSession) activeWorkspace.path else null
+            ?: if (sameSession && runtimeUi.activeWorkspaceName.isNotBlank()) "/workspace/${runtimeUi.activeWorkspaceName}" else null
         com.dsh.feature.chat.ChatApproval(
             eventId = waterfall.eventId,
             toolName = toolName,

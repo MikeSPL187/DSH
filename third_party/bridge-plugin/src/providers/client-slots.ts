@@ -1,13 +1,12 @@
 /**
  * `client-slots`: the generic compatibility primitive.
  *
- * It evaluates official client bundles in the isolated VM, captures their slot
- * registrations as data, and renders a captured component under the React stub
- * so a native client can obtain official artwork without a WebView.
+ * Reads client bundle slot registrations statically (without executing untrusted
+ * JavaScript in `node:vm`), resolves localized labels from inline copy tables
+ * and package locale files, and serves official artwork and UI dispatch events.
  *
- * Execution is deterministic and side-effect free: the VM provides no DOM, no
- * timers, and no network, and one evaluation is cached per bundle revision so a
- * repeated query re-reads nothing.
+ * All filesystem operations are asynchronous (`node:fs/promises`), reject
+ * symlinks escaping their root, and store parsed results in bounded LRU caches.
  */
 
 import {
@@ -16,16 +15,14 @@ import {
 } from '../protocol/provider.ts'
 import type { DispatchData, IconSvgData, RenderTreeData, SlotListData, SlotRegistration } from '../protocol/types.ts'
 import { projectJson } from '../protocol/json.ts'
-import { evaluateBundleFile, type CapturedComponent, type EvaluatedBundle } from '../slots/evaluate.ts'
 import {
   extractStaticRegistrations, resolveStaticLabelFor, toSlotRegistration, type StaticRegistration,
 } from '../slots/static-slots.ts'
 import { bundleDictionaries } from '../slots/bundle-locale.ts'
 import { HIDDEN_BUNDLES } from './bundle-policy.ts'
-import { DEFAULT_RENDER_BUDGET, renderComponent, treeToSvg, type RenderBudget } from '../slots/render-tree.ts'
-import { readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { DEFAULT_RENDER_BUDGET, type RenderBudget } from '../slots/render-tree.ts'
+import { lstat, readdir, readFile, realpath } from 'node:fs/promises'
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { placementOf } from '../slot-placements.ts'
 import type { ClientModulesFace } from './client-assets.ts'
 import {
@@ -35,22 +32,79 @@ import {
 /** The slot the Host's own Plugins page lists its official plugins in. */
 const OFFICIAL_ITEM_SLOT = 'plugins.item'
 
+/** Maximum size of a single client bundle read for static extraction (8 MiB). */
+const MAX_STATIC_BUNDLE_BYTES = 8 * 1024 * 1024
+
+/** Maximum size of a single package manifest or locale JSON file (256 KiB). */
+const MAX_METADATA_FILE_BYTES = 256 * 1024
+
+/** Default LRU capacity for parsed bundle sources. */
+const DEFAULT_SOURCE_CACHE_ENTRIES = 64
+
+/** Default LRU capacity for locale-projected registration lists. */
+const DEFAULT_PROJECTION_CACHE_ENTRIES = 128
+
+/** Strict BCP-47 tag pattern safe to use as a filename stem. */
+const SAFE_LOCALE_TAG = /^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$/
+
 /**
- * How many client bundles one request may evaluate by default.
- *
- * Each evaluation builds a module graph with React stubs, and a phone Host cannot
- * afford many of them at once: one per request keeps each response cheap, and the walk
- * continues across requests until the installation has been covered.
+ * Bounded least-recently-used cache backed by JavaScript `Map` insertion order.
  */
-const DEFAULT_MAX_CLIENT_BUNDLES = 1
+export class LruCache<K, V> {
+  private readonly entries = new Map<K, V>()
+  readonly maxEntries: number
+
+  constructor(maxEntries: number) {
+    this.maxEntries = Math.max(1, Math.floor(Number.isFinite(maxEntries) ? maxEntries : 1))
+  }
+
+  get size(): number {
+    return this.entries.size
+  }
+
+  has(key: K): boolean {
+    return this.entries.has(key)
+  }
+
+  get(key: K): V | undefined {
+    if (!this.entries.has(key)) return undefined
+    const value = this.entries.get(key)!
+    this.entries.delete(key)
+    this.entries.set(key, value)
+    return value
+  }
+
+  set(key: K, value: V): void {
+    if (this.entries.has(key)) {
+      this.entries.delete(key)
+    }
+    this.entries.set(key, value)
+    while (this.entries.size > this.maxEntries) {
+      const oldest = this.entries.keys().next().value as K
+      this.entries.delete(oldest)
+    }
+  }
+
+  delete(key: K): boolean {
+    return this.entries.delete(key)
+  }
+
+  clear(): void {
+    this.entries.clear()
+  }
+
+  keys(): IterableIterator<K> {
+    return this.entries.keys()
+  }
+}
 
 /** `client-slots` configuration. */
 export interface ClientSlotsOptions {
   /** Resolve the client-modules service, or undefined when absent. */
   readonly clientModules: () => ClientModulesFace | undefined
-  /** Entry ids to evaluate, in order. Empty means every composed entry. */
+  /** Entry ids to scan from the boot graph, in order. Empty means every composed entry. */
   readonly entryIds: readonly string[]
-  /** Ceilings applied to one `render-tree` call. */
+  /** Ceilings applied to one render call. */
   readonly renderBudget: RenderBudget
   /** Largest `size` an `icon-svg` call may request. */
   readonly maxIconSize: number
@@ -61,16 +115,24 @@ export interface ClientSlotsOptions {
   /** Directories whose packages may ship a `lib/client.js` client half. */
   readonly clientRoots?: () => readonly string[]
   /**
-   * Whether a bundle may be *executed* in the VM.
+   * Whether scanning `clientRoots` on disk is enabled.
    *
-   * Reading a bundle's text is always safe; running it is not, because a Client/Host
-   * package's `apply` performs real mount work (`ctx.slots.provideRoot`, transports) and
-   * throwing there has taken the Host down. Execution therefore stays opt-in and never
-   * happens behind an icon or format request.
+   * Strictly opt-in (`false` by default): when disabled, the provider does not
+   * walk `clientRoots` on disk and only inspects explicitly composed boot-graph
+   * entries or the official roster.
+   */
+  readonly clientBundleScan?: boolean
+  /**
+   * Deprecated legacy switch for `node:vm` execution.
+   *
+   * Untrusted bundle execution in `node:vm` is disabled unconditionally for
+   * security; passing `true` never executes JavaScript and only emits a warning.
    */
   readonly executeBundles?: boolean
-  /** How many client bundles one request may evaluate; discovery beyond it is skipped. */
+  /** How many client bundles one request may scan (unused when static scan runs). */
   readonly maxClientBundles?: number
+  /** Optional override for bounded LRU cache capacity (defaults to 64/128). */
+  readonly maxCacheEntries?: number
   /** Locale tags to read the official roster's text with, preferred first. */
   readonly localeTags?: readonly string[]
   /**
@@ -87,9 +149,6 @@ export interface ClientSlotsOptions {
   readonly emit?: (event: string, payload: Readonly<Record<string, unknown>>) => void
   /**
    * Run the action a native control reported, when the plugin registered one.
-   *
-   * A transpiled tree carries no onClick closure: the closure lives in the plugin's
-   * client half. The plugin's Host half registers actions through the mobileUi`n   * service, and dispatch calls them here before the generic bus event.
    */
   readonly runAction?: (
     componentId: string,
@@ -98,17 +157,18 @@ export interface ClientSlotsOptions {
   ) => Promise<boolean>
 }
 
-/** One cached evaluation, keyed by entry id and bundle revision. */
-interface CachedEvaluation {
-  readonly rev: string
-  readonly bundle: EvaluatedBundle
-  readonly components: Map<string, CapturedComponent>
-}
-
 /** One bundle parsed statically: its registrations and the copy tables they resolve through. */
 interface StaticBundleSource {
   readonly registrations: readonly StaticRegistration[]
   readonly dictionaries: ReadonlyMap<string, ReadonlyMap<string, string>>
+}
+
+/** One discovered bundle file ready for static extraction. */
+interface DiscoveredBundle {
+  readonly id: string
+  readonly dir?: string
+  readonly path: string
+  readonly rev: string
 }
 
 /**
@@ -117,170 +177,89 @@ interface StaticBundleSource {
  * @returns the provider to register.
  */
 export function createClientSlotsProvider(options: ClientSlotsOptions): Provider {
-  const cache = new Map<string, CachedEvaluation>()
-  /** Incremental walk over the installation's client halves, plus what it found. */
-  const scan: {
-    catalogue?: { id: string; path: string; rev: string }[]
-    cursor: number
-    seen: Set<string>
-    registrations: SlotRegistration[]
-    emptySlots: Set<string>
-  } = { cursor: 0, seen: new Set(), registrations: [], emptySlots: new Set() }
-  /** 静态抽取结果：不执行 bundle，按「文件版本 + 语言偏好」缓存。 */
-  const staticCache = new Map<string, SlotRegistration[]>()
-  /** 每个 bundle 版本的静态解析：注册与其内联词典，与语言偏好无关。 */
-  const staticSources = new Map<string, StaticBundleSource>()
+  const sourceLimit = options.maxCacheEntries ?? DEFAULT_SOURCE_CACHE_ENTRIES
+  const projectionLimit = options.maxCacheEntries ?? DEFAULT_PROJECTION_CACHE_ENTRIES
+  /** Per-version-and-locale bounded LRU cache of projected registrations. */
+  const staticCache = new LruCache<string, SlotRegistration[]>(projectionLimit)
+  /** Per-version bounded LRU cache of static parse + inline dictionaries. */
+  const staticSources = new LruCache<string, StaticBundleSource>(sourceLimit)
 
-  /**
-   * The client bundles this provider may evaluate, in declared order.
-   *
-   * Two sources, because they answer different Hosts: a Host that composes rows
-   * server-side names its entries in the boot graph, while a Host serving a prebuilt
-   * web client composes none — yet every package still ships its client half as
-   * `lib/client.js`. Reading those files is what makes the *real* slot declarations
-   * reachable there, with no table of expected entries.
-   */
-  const selectedEntries = (): { id: string; dir?: string; path: string; rev: string }[] => {
-    // Execution is opt-in on both discovery paths: evaluating a composed entry runs
-    // official client code inside the Host process, and one throwing bundle would end
-    // the Host. The static transpiler reads the same declarations from bundle text.
-    if (options.executeBundles !== true) return []
-    const fromGraph = entriesFromGraph()
-    return fromGraph.length > 0 ? fromGraph : entriesFromInstallation()
+  /** Warn callers if legacy VM execution was requested; never run untrusted JS in node:vm. */
+  const warnIfVmRequested = (warnings: WarningSink): void => {
+    if (options.executeBundles === true) {
+      warnings.warn('client-slots: VM bundle execution is disabled for security; using static extraction only')
+    }
   }
 
-  /** Entries named by the Host's composed boot graph. */
-  const entriesFromGraph = (): { id: string; dir?: string; path: string; rev: string }[] => {
+  /** Entries named by the Host's composed boot graph, verified as non-symlink files. */
+  const entriesFromGraph = async (warnings: WarningSink): Promise<DiscoveredBundle[]> => {
     const face = options.clientModules()
     const graph = face?.graph()
     if (face === undefined || graph === undefined) return []
     const wanted = options.entryIds.length === 0
       ? graph.entries
       : graph.entries.filter(entry => options.entryIds.includes(entry.id))
-    const rows: { id: string; path: string; rev: string }[] = []
+    const rows: DiscoveredBundle[] = []
     for (const entry of wanted) {
-      const path = face.clientPath(entry.id)
-      // An entry the Host composes but cannot locate on disk is skipped rather
-      // than reported as a broken registration source.
-      if (path === undefined) continue
-      rows.push({ id: entry.id, path, rev: entry.rev })
+      const bundlePath = face.clientPath(entry.id)
+      if (bundlePath === undefined) continue
+      try {
+        const info = await lstat(bundlePath)
+        if (info.isSymbolicLink() || !info.isFile()) {
+          warnings.warn(`${entry.id}: skipped client bundle because path is not a regular file`)
+          continue
+        }
+        if (info.size > MAX_STATIC_BUNDLE_BYTES) {
+          warnings.warn(`${entry.id}: skipped client bundle (${info.size} bytes exceeds ${MAX_STATIC_BUNDLE_BYTES}-byte ceiling)`)
+          continue
+        }
+        const canonicalBundle = await realpath(bundlePath)
+        // A composed bundle lives at <package>/lib/client.js; its package dir is one level above `lib`.
+        const packageDir = resolve(dirname(canonicalBundle), '..')
+        rows.push({
+          id: entry.id,
+          dir: packageDir,
+          path: canonicalBundle,
+          rev: `${entry.rev}:${info.mtimeMs}:${info.size}`,
+        })
+      } catch {
+        // An entry the Host composes but cannot read on disk is skipped.
+      }
     }
     return rows
   }
 
-  /** Client halves found on disk, one per package that ships `lib/client.js`. */
-  /**
-   * The next batch of client halves to evaluate.
-   *
-   * Evaluating every bundle in one request exhausts a phone Host's heap, so the walk
-   * is incremental: each request evaluates a small batch, the results accumulate, and
-   * a later request continues where this one stopped. Progress is reported as a
-   * warning so a client can tell "nothing registered" from "not scanned yet".
-   */
-  const entriesFromInstallation = (): { id: string; dir?: string; path: string; rev: string }[] => {
-    // Execution is opt-in: a request that only needs formatting must never run a
-    // bundle, or one Client/Host package's mount work can end the process.
-    if (options.executeBundles !== true) return []
-    const wanted = options.entryIds.length === 0 ? undefined : new Set(options.entryIds)
-    const batch = options.maxClientBundles ?? DEFAULT_MAX_CLIENT_BUNDLES
-    const catalogue = installationCatalogue()
-    const rows: { id: string; dir?: string; path: string; rev: string }[] = []
-    while (scan.cursor < catalogue.length && rows.length < batch) {
-      const bundle = catalogue[scan.cursor]!
-      scan.cursor += 1
-      if (wanted !== undefined && !wanted.has(bundle.id)) continue
-      if (scan.seen.has(bundle.id)) continue
-      scan.seen.add(bundle.id)
-      rows.push(bundle)
-    }
-    return rows
-  }
-
-  /** Static registrations across the configured roots, cached per file version and locale preference. */
+  /** Static registrations from composed graph entries and (if opted in) configured roots. */
   const staticRegistrations = async (
     localeTags: readonly string[],
     warnings: WarningSink,
-  ): Promise<SlotRegistration[]> =>
-    staticRegistrationsFor(
-      options.clientRoots?.() ?? [], staticSources, staticCache, warnings, localeTags,
-    )
+  ): Promise<SlotRegistration[]> => {
+    const all: SlotRegistration[] = []
+    const scanned = new Set<string>()
 
-  /** Every client half found under the configured roots, sorted for a stable walk. */
-  const installationCatalogue = (): { id: string; dir?: string; path: string; rev: string }[] => {
-    if (scan.catalogue !== undefined) return scan.catalogue
-    const found: { id: string; dir?: string; path: string; rev: string }[] = []
-    for (const root of options.clientRoots?.() ?? []) found.push(...listClientBundles(root))
-    found.sort((left, right) => left.id.localeCompare(right.id))
-    scan.catalogue = found
-    return found
-  }
+    // 1. Composed boot graph entries are explicitly registered by the Host.
+    const graphBundles = await entriesFromGraph(warnings)
+    for (const bundle of graphBundles) {
+      if (HIDDEN_BUNDLES.has(bundle.id)) continue
+      const extracted = await extractBundleRegistrations(
+        bundle, staticSources, staticCache, scanned, warnings, localeTags,
+      )
+      all.push(...extracted)
+    }
 
-  /** Evaluate one entry, reusing a cached result for the same revision. */
-  const evaluationOf = async (id: string, path: string, rev: string): Promise<CachedEvaluation> => {
-    const cached = cache.get(id)
-    if (cached !== undefined && cached.rev === rev) return cached
-    const bundle = await evaluateBundleFile(id, path)
-    const components = new Map<string, CapturedComponent>()
-    for (const registration of bundle.registrations) {
-      components.set(registration.componentId, {
-        componentId: registration.componentId,
-        component: registration.component,
-        slot: registration.slot,
-        entryId: id,
-      })
+    // 2. Disk scan of `clientRoots` is strictly gated on `clientBundleScan === true`.
+    if (options.clientBundleScan === true) {
+      const fromRoots = await staticRegistrationsFor(
+        options.clientRoots?.() ?? [], staticSources, staticCache, scanned, warnings, localeTags,
+      )
+      all.push(...fromRoots)
     }
-    const entry: CachedEvaluation = { rev, bundle, components }
-    cache.set(id, entry)
-    return entry
-  }
 
-  /** Evaluate every selected entry, reporting per-bundle failures as warnings. */
-  const evaluateAll = async (warnings: WarningSink): Promise<CachedEvaluation[]> => {
-    const entries: CachedEvaluation[] = []
-    for (const row of selectedEntries()) {
-      try {
-        const evaluation = await evaluationOf(row.id, row.path, row.rev)
-        entries.push(evaluation)
-        for (const note of evaluation.bundle.warnings) warnings.warn(note)
-        for (const specifier of evaluation.bundle.missingExternals) {
-          warnings.warn(`${row.id} requested ${specifier}, which the bridge VM does not provide`)
-        }
-      } catch (error) {
-        warnings.warn((error as Error).message)
-      }
-    }
-    return entries
-  }
-
-  const findComponent = (
-    entries: readonly CachedEvaluation[],
-    componentId: string,
-  ): CapturedComponent | undefined => {
-    // Try the exact componentId first (new format: entryId#id).
-    for (const entry of entries) {
-      const found = entry.components.get(componentId)
-      if (found !== undefined) return found
-    }
-    // Fall back to the bare id for statically-extracted registrations
-    // (old format where componentId did not include the entryId prefix).
-    const bareId = componentId.includes('#') ? componentId.slice(componentId.indexOf('#') + 1) : componentId
-    if (bareId !== componentId) {
-      for (const entry of entries) {
-        const found = entry.components.get(bareId)
-        if (found !== undefined) return found
-      }
-    }
-    return undefined
+    return dedupeRegistrations(all)
   }
 
   /**
    * The official roster, as registrations the client can render.
-   *
-   * Used only when no evaluated bundle contributed to `plugins.item` — a prebuilt
-   * web client composes no entry graph at all, so the slot would otherwise be
-   * empty even though the page has an Official group. Text is read from each
-   * package's own locale file; a package that is not installed contributes
-   * nothing, so the roster always describes this Host rather than a design.
    */
   const officialItems = async (
     localeTags: readonly string[],
@@ -316,57 +295,22 @@ export function createClientSlotsProvider(options: ClientSlotsOptions): Provider
     version: 1,
     readOnly: true,
     ops: {
-      /** Every captured registration, optionally narrowed to one slot. */
+      /** Every statically captured registration, optionally narrowed to one slot. */
       list: async (args, warnings): Promise<SlotListData> => {
         const slot = optionalString(args, 'slot')
         const localeTags = preferredLocaleTags(optionalLocale(args), options.localeTags ?? [])
-        // 静态抽取先做：它只读文本，不受内存限制，也不执行插件代码。标签按本次请求的
-        // 语言解析，因此同一份缓存可以服务不同语言的客户端。
-        const staticList = await staticRegistrations(localeTags, warnings)
-        const entries = await evaluateAll(warnings)
-        // Incremental scan: this batch joins what earlier requests collected, and the
-        // next request continues the walk. Bundles already evaluated are not repeated.
-        for (const entry of entries) {
-          for (const injected of entry.bundle.injectedSlots) scan.emptySlots.add(injected)
-          for (const registration of entry.bundle.registrations) {
-            scan.registrations.push({
-              slot: registration.slot,
-              ...(registration.id === undefined ? {} : { id: registration.id }),
-              ...(registration.key === undefined ? {} : { key: registration.key }),
-              ...(registration.order === undefined ? {} : { order: registration.order }),
-              ...(registration.label === undefined ? {} : { label: registration.label }),
-              ...(registration.priority === undefined ? {} : { priority: registration.priority }),
-              package: entry.bundle.entryId,
-              // The native placement is decided here so clients do not each keep a
-              // slot-to-screen table of their own.
-              placement: placementOf(registration.slot).placement,
-              origin: 'evaluated' as const,
-              ...(registration.locale === undefined ? {} : { locale: registration.locale }),
-              render: { kind: registration.kind, componentId: registration.componentId },
-            })
-          }
-        }
-        // One contribution per slot/id/package: the same bundle is reachable through
-        // several installation roots, and the client must not list a row three times.
-        const collected = dedupeRegistrations([...staticList, ...scan.registrations])
+        warnIfVmRequested(warnings)
+        const collected = await staticRegistrations(localeTags, warnings)
         const touched = new Set(collected.map(registration => registration.slot))
-        for (const empty of scan.emptySlots) touched.add(empty)
         const registrations = collected
           .filter(registration => slot === undefined || registration.slot === slot)
         const occupied = new Set(registrations.map(registration => registration.slot))
-        // The official roster answers only while nothing real has been collected for
-        // that slot; an incremental scan therefore replaces it as it progresses.
         const asksOfficial = slot === undefined || slot === OFFICIAL_ITEM_SLOT
         if (asksOfficial && !occupied.has(OFFICIAL_ITEM_SLOT)) {
           for (const registration of await officialItems(localeTags, warnings)) {
             registrations.push(registration)
             occupied.add(registration.slot)
           }
-        }
-        const scanned = scan.catalogue === undefined ? 0 : scan.cursor
-        const total = scan.catalogue?.length ?? 0
-        if (total > 0 && scanned < total) {
-          warnings.warn(`client bundles: scanned ${scanned}/${total}; more registrations appear as the walk continues`)
         }
         return {
           slot: slot ?? null,
@@ -380,99 +324,46 @@ export function createClientSlotsProvider(options: ClientSlotsOptions): Provider
         const slot = requiredString(args, 'slot')
         const id = requiredString(args, 'id')
         const localeTags = preferredLocaleTags(optionalLocale(args), options.localeTags ?? [])
-        // The static read is the phone's only source, and it carries the localized
-        // label; the evaluated path answers only when a bundle was executed.
+        warnIfVmRequested(warnings)
         for (const registration of await staticRegistrations(localeTags, warnings)) {
           if (registration.slot !== slot) continue
           if (registration.id !== id && registration.key !== id
             && registration.render?.componentId !== id) continue
           return registration
         }
-        const entries = await evaluateAll(warnings)
-        for (const entry of entries) {
-          const match = entry.bundle.registrations.find(
-            registration => registration.slot === slot
-              && (registration.id === id || registration.key === id || registration.componentId === id),
-          )
-          if (match === undefined) continue
-          return {
-            slot: match.slot,
-            ...(match.id === undefined ? {} : { id: match.id }),
-            ...(match.key === undefined ? {} : { key: match.key }),
-            ...(match.order === undefined ? {} : { order: match.order }),
-            ...(match.label === undefined ? {} : { label: match.label }),
-            ...(match.priority === undefined ? {} : { priority: match.priority }),
-            package: entry.bundle.entryId,
-            ...(match.locale === undefined ? {} : { locale: match.locale }),
-            render: { kind: match.kind, componentId: match.componentId },
-          }
-        }
         throw new BridgeFailure('args/invalid', `no registration ${slot}/${id}`)
       },
 
-      /** Serialize one captured component's element tree. */
+      /** Fail closed: component rendering requires untrusted VM execution, which is disabled. */
       'render-tree': async (args, warnings): Promise<RenderTreeData> => {
-        const componentId = requiredString(args, 'componentId')
-        const props = optionalObject(args, 'props') ?? {}
-        const entries = await evaluateAll(warnings)
-        const found = findComponent(entries, componentId)
-        if (found === undefined) {
-          throw new BridgeFailure('args/invalid', `no captured component ${componentId}`, 200, {
-            known: entries.flatMap(entry => [...entry.components.keys()]),
-          })
-        }
-        const projected = projectJson(props, 'props')
-        for (const path of projected.dropped) warnings.warn(`dropped prop ${path}`)
-        const rendered = renderComponent(
-          found.component,
-          (projected.value ?? {}) as Readonly<Record<string, unknown>>,
-          options.renderBudget,
+        requiredString(args, 'componentId')
+        optionalObject(args, 'props')
+        warnIfVmRequested(warnings)
+        throw new BridgeFailure(
+          'provider/unavailable',
+          'render-tree is unavailable because untrusted bundle VM execution is disabled for security',
         )
-        for (const note of rendered.warnings) warnings.warn(note)
-        return { componentId, tree: rendered.tree }
       },
 
-      /** Convert one captured component's artwork into a standalone SVG document. */
+      /** Return official artwork for known items, or null when no static artwork exists. */
       'icon-svg': async (args, warnings): Promise<IconSvgData> => {
         const componentId = requiredString(args, 'componentId')
         const size = optionalPositiveInt(args, 'size', 24, options.maxIconSize)
-        // Registration identities look like `<package>#<slot>`; the artwork table
-        // is keyed by the registration id (`subagent`, `web-search`, …). Try the
-        // full identity first, then its suffix, so official config rows keep their
-        // artwork without evaluating any bundle.
         const artworkKey = componentId.slice(componentId.lastIndexOf('#') + 1)
-        const artwork = OFFICIAL_ARTWORK[componentId] ?? OFFICIAL_ARTWORK[artworkKey]
+        const artwork = Object.hasOwn(OFFICIAL_ARTWORK, componentId)
+          ? OFFICIAL_ARTWORK[componentId]
+          : Object.hasOwn(OFFICIAL_ARTWORK, artworkKey)
+            ? OFFICIAL_ARTWORK[artworkKey]
+            : undefined
         if (artwork !== undefined) {
-          // 官方条目的图形是固定 artwork，不来自被评估的 bundle。
           return { componentId, size, svg: artwork }
         }
-        const entries = await evaluateAll(warnings)
-        const found = findComponent(entries, componentId)
-        if (found === undefined) {
-          // 组件未捕获时返回 null SVG，让客户端使用默认图标。
-          // 这是一个正常路径：静态抽取的注册没有可渲染的组件。
-          return { componentId, size, svg: null }
-        }
-        try {
-          const rendered = renderComponent(found.component, { size }, options.renderBudget)
-          const converted = treeToSvg(rendered.tree, size, options.iconViewBox)
-          for (const note of [...rendered.warnings, ...converted.warnings]) warnings.warn(note)
-          return { componentId, size, svg: converted.svg }
-        } catch (error) {
-          // 渲染失败不阻塞目录：返回 null 让客户端使用默认图标。
-          warnings.warn(`icon ${componentId}: render failed: ${(error as Error).message}`)
-          return { componentId, size, svg: null }
-        }
+        warnIfVmRequested(warnings)
+        return { componentId, size, svg: null }
       },
 
       /**
        * Deliver one native UI event to the plugin.
-       *
-       * The phone never executes plugin JavaScript: a tap, an edit, or a toggle
-       * arrives here as data, the bridge re-broadcasts it on the Host event bus
-       * as `ui/<componentId>/<event>` (so a plugin listening with `ctx.on` learns
-       * about it), and a `client/refresh` message is queued for the phone so the
-       * component's tree is re-pulled once the plugin has reacted.
        */
       dispatch: async (args, warnings): Promise<DispatchData> => {
         const componentId = requiredString(args, 'componentId')
@@ -487,9 +378,9 @@ export function createClientSlotsProvider(options: ClientSlotsOptions): Provider
         let handled = false
         for (const path of projected.dropped) warnings.warn(`dropped payload member ${path}`)
         const body = (projected.value ?? {}) as Readonly<Record<string, unknown>>
-        // A registered action runs the plugin's own Host code first: that is what
-        // "the plugin's button was pressed" means when its browser half never runs.
-        const actionId = typeof body.actionId === 'string' ? body.actionId : ''
+        const actionId = Object.hasOwn(body, 'actionId') && typeof body.actionId === 'string'
+          ? body.actionId
+          : ''
         if (options.runAction !== undefined && actionId.length > 0) {
           try {
             const ran = await options.runAction(componentId, actionId, body)
@@ -511,11 +402,7 @@ export function createClientSlotsProvider(options: ClientSlotsOptions): Provider
         } else {
           warnings.warn('this Host composition has no event bus; the plugin was not notified')
         }
-        // The phone re-pulls the tree on its next poll; the refresh message makes
-        // the update visible without waiting for the poll interval.
         options.notify?.('client/refresh', componentId)
-        // handled:false 表示没有插件逻辑执行（Host 半边没注册动作）；客户端可以据此
-        // 降级到整页 Web 界面，而不是让按钮看起来「点了没反应」。
         return { ok: true, handled }
       },
     },
@@ -528,9 +415,6 @@ const EVENT_NAMES = new Set(['press', 'input', 'toggle', 'submit'])
 /**
  * Order registrations the way the client dispatches them: slot, then declared
  * order, then id, so two calls return the same sequence.
- * @param left - first registration.
- * @param right - second registration.
- * @returns the comparison result.
  */
 function compareRegistrations(left: SlotRegistration, right: SlotRegistration): number {
   if (left.slot !== right.slot) return left.slot < right.slot ? -1 : 1
@@ -545,76 +429,151 @@ function compareRegistrations(left: SlotRegistration, right: SlotRegistration): 
 /** Re-exported so the plugin assembly can share one budget default. */
 export { DEFAULT_RENDER_BUDGET }
 
+/** Whether `target` resolves strictly inside `root`. */
+function isPathInside(root: string, target: string): boolean {
+  const rel = relative(root, target)
+  return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel)
+}
+
 /**
- * Every `lib/client.js` under one `node_modules` root.
- *
- * The client half's own file is the declaration source: it is the exact code the
- * browser would run, so a registration read here is the plugin's real declaration.
- * @param root absolute `node_modules` directory.
- * @returns entry ids and paths, in directory order.
+ * Resolve a candidate directory inside `canonicalRoot`, rejecting symlinks that
+ * escape `canonicalRoot` or targets that are not directories.
  */
-function listClientBundles(root: string): { id: string; dir: string; path: string; rev: string }[] {
-  const rows: { id: string; dir: string; path: string; rev: string }[] = []
+async function resolveContainedDir(canonicalRoot: string, candidatePath: string): Promise<string | undefined> {
+  try {
+    const info = await lstat(candidatePath)
+    if (info.isSymbolicLink()) {
+      const target = await realpath(candidatePath)
+      if (!isPathInside(canonicalRoot, target)) return undefined
+      const targetInfo = await lstat(target)
+      if (!targetInfo.isDirectory()) return undefined
+      return target
+    }
+    if (!info.isDirectory()) return undefined
+    const canonical = await realpath(candidatePath)
+    return isPathInside(canonicalRoot, canonical) ? canonical : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Verify a regular non-symlink file inside `containerDir` (and optional outer root)
+ * within `maxBytes`.
+ */
+async function resolveSafeRegularFile(
+  filePath: string,
+  containerDir: string,
+  maxBytes: number,
+  outerRoot?: string,
+): Promise<{ path: string; rev: string } | undefined> {
+  try {
+    const info = await lstat(filePath)
+    if (info.isSymbolicLink() || !info.isFile() || info.size > maxBytes) {
+      return undefined
+    }
+    const canonical = await realpath(filePath)
+    if (!isPathInside(containerDir, canonical)) return undefined
+    if (outerRoot !== undefined && !isPathInside(outerRoot, canonical)) return undefined
+    return { path: canonical, rev: `${info.mtimeMs}:${info.size}` }
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Every safe `lib/client.js` under one `node_modules` root, discovered
+ * asynchronously with symlink-escape protection.
+ *
+ * Package directories may be symlinks only when they resolve inside the same
+ * `node_modules` root (such as pnpm's `.pnpm/` store). Symlinks escaping the
+ * root, or symlinks at `lib/`, `lib/client.js`, or `package.json`, are rejected.
+ * @param root absolute `node_modules` directory.
+ * @returns entry ids and canonical paths, in directory order.
+ */
+async function listClientBundles(root: string): Promise<DiscoveredBundle[]> {
+  const rows: DiscoveredBundle[] = []
+  let canonicalRoot: string
+  try {
+    canonicalRoot = await realpath(root)
+  } catch {
+    return rows
+  }
   let entries
   try {
-    entries = readdirSync(root, { withFileTypes: true })
+    entries = await readdir(canonicalRoot, { withFileTypes: true })
   } catch {
     return rows
   }
   for (const entry of entries) {
     if (!isDirectoryEntry(entry)) continue
     const scoped = entry.name.startsWith('@')
-    const packages = scoped
-      ? readdirSync(join(root, entry.name), { withFileTypes: true })
-          .filter(child => isDirectoryEntry(child))
-          .map(child => ({ id: `${entry.name}/${child.name}`, dir: join(root, entry.name, child.name) }))
-      : [{ id: entry.name, dir: join(root, entry.name) }]
-    for (const candidate of packages) {
-      const clientPath = join(candidate.dir, 'lib', 'client.js')
+    const packages: { id: string; dir: string }[] = []
+    if (scoped) {
+      const scopeDir = await resolveContainedDir(canonicalRoot, join(canonicalRoot, entry.name))
+      if (scopeDir === undefined) continue
+      let children
       try {
-        const stat = statSync(clientPath)
-        if (!stat.isFile()) continue
-        // Only browser UI packages declare slots. A Host service that also ships a
-        // client half (remote-access, job-controller, …) does real work in `apply`,
-        // which must never run inside the bridge VM.
-        if (!isUiClientPackage(candidate.dir, candidate.id)) continue
-        rows.push({ id: candidate.id, dir: candidate.dir, path: clientPath, rev: `${stat.mtimeMs}:${stat.size}` })
+        children = await readdir(scopeDir, { withFileTypes: true })
       } catch {
-        // No client half: most packages are Host-only.
+        continue
       }
+      for (const child of children) {
+        if (!isDirectoryEntry(child)) continue
+        packages.push({ id: `${entry.name}/${child.name}`, dir: join(scopeDir, child.name) })
+      }
+    } else {
+      packages.push({ id: entry.name, dir: join(canonicalRoot, entry.name) })
+    }
+
+    for (const candidate of packages) {
+      const realPkgDir = await resolveContainedDir(canonicalRoot, candidate.dir)
+      if (realPkgDir === undefined) continue
+      // Ensure `lib` itself is a real directory inside the package, not a symlink.
+      try {
+        const libStat = await lstat(join(realPkgDir, 'lib'))
+        if (libStat.isSymbolicLink() || !libStat.isDirectory()) continue
+      } catch {
+        continue
+      }
+      const clientFile = await resolveSafeRegularFile(
+        join(realPkgDir, 'lib', 'client.js'),
+        realPkgDir,
+        MAX_STATIC_BUNDLE_BYTES,
+        canonicalRoot,
+      )
+      if (clientFile === undefined) continue
+      if (!(await isUiClientPackage(realPkgDir, canonicalRoot, candidate.id))) continue
+      rows.push({
+        id: candidate.id,
+        dir: realPkgDir,
+        path: clientFile.path,
+        rev: clientFile.rev,
+      })
     }
   }
   return rows
 }
 
-/**
- * Whether a directory entry leads to a directory.
- *
- * A pnpm `node_modules` links each package into place, and a link's own dirent is
- * neither a file nor a directory — treating links as non-directories would skip
- * every installed package, which is precisely the layout this Host ships.
- * @param entry dirent to classify.
- * @returns whether the entry can be read as a directory.
- */
+/** Whether a directory entry is a directory or symbolic link (further validated via lstat/realpath). */
 function isDirectoryEntry(entry: { isDirectory(): boolean; isSymbolicLink(): boolean }): boolean {
   return entry.isDirectory() || entry.isSymbolicLink()
 }
 
 /**
  * Whether a package contributes browser UI rather than a Host service.
- *
- * The rule mirrors the repository's own naming: UI packages are `dsh-client-*`. A
- * package outside that namespace can still be a Client/Host package, which it declares
- * with a `dsh.client` manifest field. Everything else is a Host service whose client
- * half exists only for transport, and evaluating it would run real work.
- * @param dir absolute package directory.
- * @param id package name.
- * @returns whether the package's client half may be evaluated.
  */
-function isUiClientPackage(dir: string, id: string): boolean {
+async function isUiClientPackage(dir: string, canonicalRoot: string, id: string): Promise<boolean> {
   if (id.startsWith('@deepseek-ai/dsh-client-')) return true
+  const manifestFile = await resolveSafeRegularFile(
+    join(dir, 'package.json'),
+    dir,
+    MAX_METADATA_FILE_BYTES,
+    canonicalRoot,
+  )
+  if (manifestFile === undefined) return false
   try {
-    const manifest = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { dsh?: { client?: unknown } }
+    const manifest = JSON.parse(await readFile(manifestFile.path, 'utf8')) as { dsh?: { client?: unknown } }
     return manifest.dsh?.client !== undefined
   } catch {
     return false
@@ -623,23 +582,6 @@ function isUiClientPackage(dir: string, id: string): boolean {
 
 /**
  * Remove the duplicate registrations one bundle contributes through more than one root.
- *
- * A phone Host locates its installation's `node_modules` through several path forms
- * (a `require.resolve` answer, the running entry point, and the profile's own
- * `node_modules` symlink). Walking each root re-discovers the same client halves, so
- * the same `settings.section` contribution arrived three times and the Settings page
- * listed it three times. Identity is the contribution itself, not the path it was
- * found through:
- *
- * ```
- * `${slot}|${id ?? key ?? ''}|${package}`
- * ```
- *
- * The first occurrence wins, which is discovery order: roots are ordered install-first,
- * so the authoritative copy supplies the row (and its localized label).
- *
- * @param registrations rows in discovery order.
- * @returns one row per contribution identity, in the original order.
  */
 export function dedupeRegistrations(
   registrations: readonly SlotRegistration[],
@@ -656,23 +598,15 @@ export function dedupeRegistrations(
 }
 
 /**
- * The roots to scan, with textual and symlink duplicates resolved away.
- *
- * Two roots that are the same directory reached by different path spellings would
- * otherwise repeat the whole scan. A root that cannot be resolved is kept as written:
- * the scanner already treats an unreadable root as "no bundles", so dropping it would
- * be the one failure mode that hides a plugin's UI.
- *
- * @param roots absolute `node_modules` directories, authoritative first.
- * @returns the distinct directories, in the same order.
+ * The roots to scan, with textual and symlink duplicates resolved away asynchronously.
  */
-function uniqueRoots(roots: readonly string[]): string[] {
+async function uniqueRoots(roots: readonly string[]): Promise<string[]> {
   const seen = new Set<string>()
   const unique: string[] = []
   for (const root of roots) {
     let key = root
     try {
-      key = realpathSync(root)
+      key = await realpath(root)
     } catch {
       // Keep the literal path; the scanner reports an unreadable root by finding nothing.
     }
@@ -683,104 +617,103 @@ function uniqueRoots(roots: readonly string[]): string[] {
   return unique
 }
 
-/**
- * Registrations read from every UI client bundle's source.
- *
- * This is the discovery path that works on a phone Host: it reads text instead of
- * executing bundles, so a client half's mount work never runs and the heap stays flat.
- * Labels are resolved per request: a registration written as `label: () => t("nav")`
- * takes its text from the bundle's own inline copy tables, in the language the
- * caller's tag preference selects. Results are cached per file version and tag
- * preference, and a missing or unreadable bundle contributes nothing rather than
- * failing the whole list.
- *
- * A bundle reachable through several roots is scanned once (`id@rev` is the same file
- * version everywhere), and the returned rows are deduplicated by contribution
- * identity, because a symlinked path can still present the same bundle under another
- * root spelling.
- * @param roots - directories whose packages may ship a `lib/client.js`.
- * @param sources - per-version cache of the static parse and its copy tables.
- * @param cache - per-version-and-language cache of the projected registrations.
- * @param warnings - sink for per-bundle notes.
- * @returns registrations from all bundles, in package order, one per contribution.
- */
-async function staticRegistrationsFor(
-  roots: readonly string[],
-  sources: Map<string, StaticBundleSource>,
-  cache: Map<string, SlotRegistration[]>,
+/** Extract and cache registrations for one discovered bundle. */
+async function extractBundleRegistrations(
+  bundle: DiscoveredBundle,
+  sources: LruCache<string, StaticBundleSource>,
+  cache: LruCache<string, SlotRegistration[]>,
+  scanned: Set<string>,
   warnings: WarningSink,
   localeTags: readonly string[],
 ): Promise<SlotRegistration[]> {
-  // 客户端换语言会产生新的缓存键；文本很小，重新解析比无界增长便宜。
-  if (cache.size > 128) cache.clear()
+  const versionKey = `${bundle.id}@${bundle.rev}`
+  if (scanned.has(versionKey)) return []
+  scanned.add(versionKey)
+  const cacheKey = `${versionKey}@${localeTags.join(',')}`
+  const cached = cache.get(cacheKey)
+  if (cached !== undefined) return cached
+  try {
+    let scan = sources.get(versionKey)
+    if (scan === undefined) {
+      const source = await readFile(bundle.path, 'utf8')
+      scan = {
+        registrations: extractStaticRegistrations(source),
+        dictionaries: bundleDictionaries(source),
+      }
+      sources.set(versionKey, scan)
+    }
+    const locales = await localeDictionaries(bundle.dir, localeTags)
+    const registrations = scan.registrations.map(registration => {
+      const projected = toSlotRegistration(bundle.id, registration)
+      const label = resolveStaticLabelFor(registration, scan.dictionaries, locales, localeTags)
+      return label === undefined ? projected : { ...projected, label }
+    })
+    cache.set(cacheKey, registrations)
+    return registrations
+  } catch (error) {
+    warnings.warn(`${bundle.id}: cannot read its client bundle (${(error as Error).message})`)
+    return []
+  }
+}
+
+/**
+ * Registrations read from every UI client bundle's source across configured roots.
+ */
+async function staticRegistrationsFor(
+  roots: readonly string[],
+  sources: LruCache<string, StaticBundleSource>,
+  cache: LruCache<string, SlotRegistration[]>,
+  scanned: Set<string>,
+  warnings: WarningSink,
+  localeTags: readonly string[],
+): Promise<SlotRegistration[]> {
   const all: SlotRegistration[] = []
-  /** `id@rev` pairs already scanned in this call: the same file under another root. */
-  const scanned = new Set<string>()
-  for (const root of uniqueRoots(roots)) {
-    for (const bundle of listClientBundles(root)) {
-      // 不在手机上出现的 bundle（例如只提供插槽示例的 cordis runner）也不贡献
-      // registrations，否则插件页会多出永远打不开的 “My entry”。
+  for (const root of await uniqueRoots(roots)) {
+    for (const bundle of await listClientBundles(root)) {
       if (HIDDEN_BUNDLES.has(bundle.id)) continue
-      const versionKey = `${bundle.id}@${bundle.rev}`
-      // The same package version is the same bundle no matter which root reached it.
-      if (scanned.has(versionKey)) continue
-      scanned.add(versionKey)
-      const cacheKey = `${versionKey}@${localeTags.join(',')}`
-      const cached = cache.get(cacheKey)
-      if (cached !== undefined) {
-        all.push(...cached)
-        continue
-      }
-      try {
-        let scan = sources.get(versionKey)
-        if (scan === undefined) {
-          const source = await readFile(bundle.path, 'utf8')
-          scan = {
-            registrations: extractStaticRegistrations(source),
-            dictionaries: bundleDictionaries(source),
-          }
-          sources.set(versionKey, scan)
-        }
-        const locales = await localeDictionaries(bundle.dir, localeTags)
-        const registrations = scan.registrations.map(registration => {
-          const projected = toSlotRegistration(bundle.id, registration)
-          const label = resolveStaticLabelFor(registration, scan.dictionaries, locales, localeTags)
-          // A package without any matching text keeps no label: the client shows the id,
-          // which is honest, instead of a name nobody wrote.
-          return label === undefined ? projected : { ...projected, label }
-        })
-        cache.set(cacheKey, registrations)
-        all.push(...registrations)
-      } catch (error) {
-        warnings.warn(`${bundle.id}: cannot read its client bundle (${(error as Error).message})`)
-      }
+      const extracted = await extractBundleRegistrations(
+        bundle, sources, cache, scanned, warnings, localeTags,
+      )
+      all.push(...extracted)
     }
   }
   return dedupeRegistrations(all)
 }
 
 /**
- * The package's own locale dictionaries, most preferred tag first.
- *
- * A client package ships `locale/<tag>.json`; that file is what the browser reads to
- * label its contributions, so it is also what a static reader must consult. Missing
- * files simply contribute nothing.
- * @param dir absolute package directory.
- * @param tags preferred language tags.
- * @returns parsed dictionaries in preference order.
+ * The package's own locale dictionaries, most preferred tag first, with symlink
+ * and containment checks.
  */
 async function localeDictionaries(
   dir: string | undefined,
   tags: readonly string[],
 ): Promise<readonly Readonly<Record<string, unknown>>[]> {
   if (dir === undefined) return []
+  let realDir: string
+  try {
+    realDir = await realpath(dir)
+    const localeDirStat = await lstat(join(realDir, 'locale'))
+    if (localeDirStat.isSymbolicLink() || !localeDirStat.isDirectory()) return []
+  } catch {
+    return []
+  }
   const out: Readonly<Record<string, unknown>>[] = []
   for (const tag of tags.length === 0 ? ['zh', 'en', 'ru'] : tags) {
-    const candidate = join(dir, 'locale', `${tag}.json`)
+    const normalized = tag.trim().replaceAll('_', '-')
+    if (!SAFE_LOCALE_TAG.test(normalized)) continue
+    const candidate = await resolveSafeRegularFile(
+      join(realDir, 'locale', `${normalized}.json`),
+      realDir,
+      MAX_METADATA_FILE_BYTES,
+    )
+    if (candidate === undefined) continue
     try {
-      out.push(JSON.parse(await readFile(candidate, 'utf8')) as Record<string, unknown>)
+      const parsed = JSON.parse(await readFile(candidate.path, 'utf8'))
+      if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+        out.push(parsed as Record<string, unknown>)
+      }
     } catch {
-      // No dictionary for this tag: try the next.
+      // Malformed dictionary: try the next tag.
     }
   }
   return out

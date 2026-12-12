@@ -40,15 +40,34 @@ object WorkspacePathGuard {
         if (!targetCanonical.startsWith(rootCanonical)) return@runCatching false
         if (!allowRoot && targetCanonical == rootCanonical) return@runCatching false
 
-        // Проверяем отсутствие симлинков на каждом шаге от root к target по нераскрытому пути.
+        // Проверяем отсутствие симлинков ДО канонизации на каждом шаге от root к нераскрытому target.
         val rootAbs = root.absoluteFile.toPath().normalize()
         val targetAbs = target.absoluteFile.toPath().normalize()
-        if (targetAbs.startsWith(rootAbs)) {
-            if (hasSymlinkSegment(rootAbs, targetAbs)) return@runCatching false
-        } else {
-            // Если target передан через канонический путь корня (например, /sdcard vs /storage/emulated/0),
-            // проверяем сегменты от канонического корня.
-            if (hasSymlinkSegment(rootCanonical, targetCanonical)) return@runCatching false
+        when {
+            targetAbs.startsWith(rootAbs) -> {
+                if (hasSymlinkSegment(rootAbs, targetAbs)) return@runCatching false
+            }
+            targetAbs.startsWith(rootCanonical) -> {
+                if (hasSymlinkSegment(rootCanonical, targetAbs)) return@runCatching false
+            }
+            else -> {
+                // Target передан через другой алиас корня (например, /sdcard vs /storage/emulated/0):
+                // поднимаемся вверх по нераскрытым сегментам targetAbs до совпадения с rootCanonical
+                // и отклоняем любой симлинк по пути.
+                var cursor: Path? = targetAbs
+                var matchedRoot = false
+                var steps = 0
+                while (cursor != null && steps++ < 256) {
+                    val cursorCanonical = runCatching { cursor.toFile().canonicalFile.toPath() }.getOrNull()
+                    if (cursorCanonical == rootCanonical) {
+                        matchedRoot = true
+                        break
+                    }
+                    if (Files.isSymbolicLink(cursor)) return@runCatching false
+                    cursor = cursor.parent
+                }
+                if (!matchedRoot) return@runCatching false
+            }
         }
         true
     }.getOrDefault(false)

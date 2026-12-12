@@ -295,11 +295,11 @@ internal data class ViewText(val lines: List<String>, val truncated: Boolean)
  */
 internal fun readViewText(
     file: File,
+    root: File,
     maxLines: Int = MAX_VIEW_LINES,
     maxLineChars: Int = MAX_VIEW_LINE_CHARS,
     maxChars: Int = MAX_VIEW_CHARS,
     maxRead: Long = MAX_VIEW_READ,
-    root: File? = null,
 ): ViewText {
     if (!WorkspacePathGuard.isSafeTarget(file, root)) return ViewText(emptyList(), truncated = false)
     val lines = ArrayList<String>()
@@ -370,8 +370,8 @@ class EditException(val problem: EditProblem) : Exception(problem.name)
 
 internal fun stampOf(file: File): Pair<Long, Long> = file.length() to file.lastModified()
 
-/** Открыть для правки: только обычный файл внутри [root] (если задан), строгий UTF-8 до [MAX_EDIT_BYTES]. */
-internal fun openForEdit(file: File, root: File? = null): Result<EditDoc> = runCatching {
+/** Открыть для правки: только обычный файл внутри [root], строгий UTF-8 до [MAX_EDIT_BYTES]. */
+internal fun openForEdit(file: File, root: File): Result<EditDoc> = runCatching {
     if (!WorkspacePathGuard.isSafeTarget(file, root) || !file.isFile) throw EditException(EditProblem.UNREADABLE)
     if (file.length() > MAX_EDIT_BYTES) throw EditException(EditProblem.TOO_BIG)
     val stamp = stampOf(file)
@@ -405,11 +405,11 @@ internal fun saveEdit(
     text: String,
     crlf: Boolean,
     expected: Pair<Long, Long>?,
+    root: File,
     force: Boolean = false,
-    root: File? = null,
 ): Result<SaveResult> = runCatching {
     if (!WorkspacePathGuard.isSafeTarget(file, root)) throw EditException(EditProblem.UNREADABLE)
-    if (!force && expected != null && file.exists() && stampOf(file) != expected) return@runCatching SaveResult.Conflict
+    if (!force && expected != null && (!file.exists() || stampOf(file) != expected)) return@runCatching SaveResult.Conflict
     val out = if (crlf) text.replace("\r\n", "\n").replace("\n", "\r\n") else text
     val exec = file.canExecute()
     val tmp = File(file.parentFile, ".${file.name}.dsh-edit-${System.nanoTime()}")
@@ -548,29 +548,46 @@ interface FilesSearch {
  * Маски разделяются запятой или пробелом; префикс `!` исключает совпадение; поддерживаются `**`, `*`, `?`.
  * Маска без `/` (например `*.kt`) проверяется и против имени файла, и против всего пути.
  */
-fun globMatches(relativePath: String, globSpec: String): Boolean {
-    val tokens = globSpec.split(',', ' ', '\t', '\n')
-        .map { it.trim() }
-        .filter { it.isNotEmpty() }
-    if (tokens.isEmpty()) return true
-    val norm = relativePath.replace('\\', '/').trimStart('/')
-    val base = norm.substringAfterLast('/')
-    val includes = mutableListOf<String>()
-    val excludes = mutableListOf<String>()
-    for (token in tokens) {
-        if (token.startsWith('!') && token.length > 1) excludes += token.substring(1)
-        else if (token != "!") includes += token
-    }
-    if (includes.isNotEmpty() && includes.none { matchSingleGlob(norm, base, it) }) return false
-    if (excludes.any { matchSingleGlob(norm, base, it) }) return false
-    return true
+private data class CompiledGlobSpec(
+    val includes: List<Pair<Boolean, Regex>>,
+    val excludes: List<Pair<Boolean, Regex>>,
+)
+
+private val globSpecCache = object : LinkedHashMap<String, CompiledGlobSpec>(64, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CompiledGlobSpec>?): Boolean = size > 128
 }
 
-private fun matchSingleGlob(normPath: String, baseName: String, rawPattern: String): Boolean {
-    val pattern = rawPattern.replace('\\', '/').trimStart('/')
-    val regex = globToRegex(pattern)
-    return if ('/' !in pattern) regex.matches(baseName) || regex.matches(normPath)
-    else regex.matches(normPath)
+private fun compileGlobSpec(globSpec: String): CompiledGlobSpec = synchronized(globSpecCache) {
+    globSpecCache.getOrPut(globSpec) {
+        val tokens = globSpec.split(',', ' ', '\t', '\n')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        val includes = mutableListOf<Pair<Boolean, Regex>>()
+        val excludes = mutableListOf<Pair<Boolean, Regex>>()
+        for (token in tokens) {
+            val rawPattern = when {
+                token.startsWith('!') && token.length > 1 -> token.substring(1)
+                token == "!" -> continue
+                else -> token
+            }.replace('\\', '/').trimStart('/')
+            val entry = ('/' in rawPattern) to globToRegex(rawPattern)
+            if (token.startsWith('!')) excludes += entry else includes += entry
+        }
+        CompiledGlobSpec(includes, excludes)
+    }
+}
+
+fun globMatches(relativePath: String, globSpec: String): Boolean {
+    if (globSpec.isBlank()) return true
+    val compiled = compileGlobSpec(globSpec)
+    if (compiled.includes.isEmpty() && compiled.excludes.isEmpty()) return true
+    val norm = relativePath.replace('\\', '/').trimStart('/')
+    val base = norm.substringAfterLast('/')
+    fun matches(entry: Pair<Boolean, Regex>): Boolean =
+        if (entry.first) entry.second.matches(norm) else entry.second.matches(base) || entry.second.matches(norm)
+    if (compiled.includes.isNotEmpty() && compiled.includes.none(::matches)) return false
+    if (compiled.excludes.any(::matches)) return false
+    return true
 }
 
 private fun globToRegex(glob: String): Regex {
@@ -614,14 +631,15 @@ private const val GREP_TAIL = 160
 
 /** Строки [text] с [query] без учёта регистра: первые [keep] и сколько всего (не больше [limit]). */
 internal fun grepText(text: String, query: String, keep: Int = GREP_KEEP, limit: Int = Int.MAX_VALUE): Pair<List<TextHit>, Int> {
-    if (query.isEmpty()) return emptyList<TextHit>() to 0
+    val cleanQuery = query.replace("\r", "").replace("\n", "")
+    if (cleanQuery.isEmpty()) return emptyList<TextHit>() to 0
     val out = ArrayList<TextHit>()
     var total = 0
     var pos = 0
     var no = 1
     var counted = 0
     while (total < limit && pos <= text.length) {
-        val k = text.indexOf(query, pos, ignoreCase = true)
+        val k = text.indexOf(cleanQuery, pos, ignoreCase = true)
         if (k < 0) break
         for (x in counted until k) if (text[x] == '\n') no++
         counted = k
@@ -634,10 +652,11 @@ internal fun grepText(text: String, query: String, keep: Int = GREP_KEEP, limit:
             val lead = line.length - line.trimStart().length
             val from = maxOf(minOf(lead, col), col - GREP_LEAD)
             val cut = if (from > lead) "…" else ""
-            val tailEnd = minOf(line.length, col + query.length + GREP_TAIL)
+            val tailEnd = minOf(line.length, col + cleanQuery.length + GREP_TAIL)
             val snippet = cut + line.substring(from, tailEnd) + if (tailEnd < line.length) "…" else ""
-            val s = cut.length + col - from
-            out += TextHit(no, k, snippet, s, s + query.length)
+            val s = (cut.length + col - from).coerceIn(0, snippet.length)
+            val e = (s + cleanQuery.length).coerceIn(s, snippet.length)
+            out += TextHit(no, k, snippet, s, e)
         }
         // Одна строка — одна находка: дальше ищем со следующей.
         pos = le + 1

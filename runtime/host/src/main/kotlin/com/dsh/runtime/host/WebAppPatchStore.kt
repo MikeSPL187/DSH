@@ -122,54 +122,71 @@ object WebAppPatchStore {
         return appendBlocks(stripped, formatted)
     }
 
+    private fun parseMarker(trimmed: String, prefix: String): Pair<String, String>? {
+        if (!trimmed.startsWith(prefix)) return null
+        val rest = trimmed.removePrefix(prefix)
+        val colon = rest.indexOf(':')
+        if (colon <= 0) return null
+        val kind = rest.substring(0, colon).trim()
+        val id = rest.substring(colon + 1).trim()
+        if (kind.isEmpty() || id.isEmpty()) return null
+        return kind to id
+    }
+
     /** Чистая функция: убрать конкретный блок `(kind, id)` (парный или legacy). */
     fun removeBlockFromText(text: String, kind: String, id: String): String {
-        val targetBegin = beginMarker(kind, id)
-        val targetEnd = endMarker(kind, id)
-        val targetLegacy = legacyMarker(kind, id)
+        val targetKey = kind.trim() to id.trim()
         return filterLines(
             text = text,
-            matchesPairedStart = { trimmed -> if (trimmed == targetBegin) targetEnd else null },
-            matchesLegacyStart = { trimmed -> trimmed == targetLegacy },
+            matchesPairedStart = { trimmed ->
+                parseMarker(trimmed, "# begin-android-")?.takeIf { it == targetKey }
+            },
+            matchesLegacyStart = { trimmed ->
+                parseMarker(trimmed, "# android-") == targetKey
+            },
         )
     }
 
     /** Чистая функция: убрать все блоки вида [kind] (парные и legacy). */
     fun removeAllOfKindFromText(text: String, kind: String): String {
-        val beginPrefix = "# begin-android-$kind: "
-        val legacyPrefix = "# android-$kind: "
-        val legacyBare = "# android-$kind"
+        val cleanKind = kind.trim()
+        val legacyBare = "# android-$cleanKind"
         return filterLines(
             text = text,
             matchesPairedStart = { trimmed ->
-                if (trimmed.startsWith(beginPrefix)) {
-                    val id = trimmed.removePrefix(beginPrefix).trim()
-                    endMarker(kind, id)
-                } else {
-                    null
-                }
+                parseMarker(trimmed, "# begin-android-")?.takeIf { it.first == cleanKind }
             },
-            matchesLegacyStart = { trimmed -> trimmed.startsWith(legacyPrefix) || trimmed == legacyBare },
+            matchesLegacyStart = { trimmed ->
+                parseMarker(trimmed, "# android-")?.first == cleanKind || trimmed == legacyBare
+            },
         )
     }
 
     private fun filterLines(
         text: String,
-        matchesPairedStart: (String) -> String?,
+        matchesPairedStart: (String) -> Pair<String, String>?,
         matchesLegacyStart: (String) -> Boolean,
     ): String {
         val lines = text.lines()
         val kept = ArrayList<String>(lines.size)
-        var awaitingEnd: String? = null
+        var awaitingEnd: Pair<String, String>? = null
         var skippingLegacy = false
 
         for (line in lines) {
             val trimmed = line.trim()
             if (awaitingEnd != null) {
-                if (trimmed == awaitingEnd) {
+                val endMarker = parseMarker(trimmed, "# end-android-")
+                if (endMarker == awaitingEnd) {
                     awaitingEnd = null
+                    continue
                 }
-                continue
+                // Если встретилась новая граница блока, а старый end был повреждён/утерян —
+                // не стираем последующие блоки cordis.patch.yml!
+                if (isAnyBoundaryLine(trimmed)) {
+                    awaitingEnd = null
+                } else {
+                    continue
+                }
             }
             if (skippingLegacy) {
                 if (isAnyBoundaryLine(trimmed)) {
@@ -179,9 +196,9 @@ object WebAppPatchStore {
                     continue
                 }
             }
-            val pairedEnd = matchesPairedStart(trimmed)
-            if (pairedEnd != null) {
-                awaitingEnd = pairedEnd
+            val pairedKey = matchesPairedStart(trimmed)
+            if (pairedKey != null) {
+                awaitingEnd = pairedKey
                 continue
             }
             if (matchesLegacyStart(trimmed)) {

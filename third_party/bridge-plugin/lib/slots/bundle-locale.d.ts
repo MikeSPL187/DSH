@@ -32,7 +32,11 @@ interface Token {
  * everything else is an identifier, number, template string, or punctuation.
  */
 export declare function tokenize(source: string): Token[];
-/** Decode the escape sequences of one string token body. */
+/**
+ * Decode the escape sequences of one string token body in a single pass with
+ * full Unicode code-point (surrogate pair) handling. Out-of-range `\u{...}`
+ * code points decode to U+FFFD instead of throwing RangeError.
+ */
 export declare function decodeEscapes(text: string): string;
 /** One inline locale dictionary a bundle carries. */
 export interface BundleDictionary {

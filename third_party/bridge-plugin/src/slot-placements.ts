@@ -149,7 +149,7 @@ const SLOT_PLACEMENTS: Readonly<Record<string, SlotPlacement>> = {
  * @returns the placement; unknown slots land in `other` so they stay visible.
  */
 export function placementOf(slot: string): SlotPlacement {
-  return SLOT_PLACEMENTS[slot] ?? PLACEMENTS.other
+  return Object.hasOwn(SLOT_PLACEMENTS, slot) ? SLOT_PLACEMENTS[slot]! : PLACEMENTS.other
 }
 
 /** Every known slot name, for capability reporting and tests. */

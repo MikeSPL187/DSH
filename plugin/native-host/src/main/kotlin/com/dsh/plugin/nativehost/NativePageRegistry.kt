@@ -126,15 +126,25 @@ object NativePageRegistry {
         ?.takeIf { it.isNotEmpty() }
 
     private fun NativePageRegistration.owns(owner: String): Boolean {
-        if (owner == pluginId || owner == jsPackage) return true
-        val declared = jsPackage?.takeIf { it.isNotBlank() } ?: return false
+        if (owner == pluginId) return true
+        val declared = jsPackage?.trim()?.takeIf { it.isNotBlank() } ?: return false
+        // Сторонние APK не могут перехватывать официальные системные пакеты @deepseek-ai/*.
+        if (declared.startsWith("@deepseek-ai/", ignoreCase = true) ||
+            owner.startsWith("@deepseek-ai/", ignoreCase = true)
+        ) {
+            return false
+        }
+        if (owner == declared) return true
         val candidates = buildSet {
-            add(declared.substringBeforeLast('@'))
-            add(declared.substringAfterLast('/').substringBefore('@'))
-            if (declared.contains("://") || declared.startsWith("git+")) {
+            val baseName = stripPackageVersion(declared)
+            if (isValidScopedOrPlainPackage(baseName)) {
+                add(baseName)
+                add(baseName.substringAfterLast('/'))
+            } else if (declared.startsWith("https://", ignoreCase = true) || declared.startsWith("git+https://", ignoreCase = true)) {
                 // Адрес GitHub/Git: имя пакета — имя репозитория (без .git / #ref / ?query).
                 val path = declared.substringBefore('#').substringBefore('?').trimEnd('/')
-                add(path.substringAfterLast('/').removeSuffix(".git"))
+                val repoName = path.substringAfterLast('/').removeSuffix(".git")
+                if (repoName.isNotBlank()) add(repoName)
             }
         }
         // Часто с одной стороны `dsh-plugin-x`, с другой просто `x` — сравнить ещё раз без известных префиксов.
@@ -155,6 +165,17 @@ object NativePageRegistry {
             ownerAliases.any { it in aliases }
         }
     }
+
+    /** Убрать суффикс `@version`, корректно сохраняя `@scope/name`. */
+    private fun stripPackageVersion(declared: String): String {
+        val at = declared.indexOf('@', startIndex = 1)
+        return if (at > 0) declared.substring(0, at) else declared
+    }
+
+    private fun isValidScopedOrPlainPackage(name: String): Boolean =
+        SCOPED_OR_PLAIN_PKG.matches(name)
+
+    private val SCOPED_OR_PLAIN_PKG = Regex("""^(?:@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9][a-z0-9._~-]*$""")
 
     /** Частые префиксы имени пакета, не меняющие плагин. */
     private val PACKAGE_PREFIXES = listOf("dsh-plugin-", "dsh-")

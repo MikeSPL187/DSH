@@ -15,8 +15,10 @@ internal object SecretMask {
         Regex("""\bAKIA[0-9A-Z]{16}\b"""),
         Regex("""\bAIza[0-9A-Za-z_\-]{35}\b"""),
         Regex("""(?<=\bBearer )[A-Za-z0-9._~+/\-]{20,}=*"""),
-        // `password: …`, `api_key=…`, `TOKEN="…"` — маскируется только значение.
-        Regex("""(?i)(?<![a-z])(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|client[_-]?secret)["']?\s{0,3}[:=]\s{0,3}["']?([^\s"']{8,})"""),
+        // `password: …`, `api_key=…`, `apiKey:"…"`, экранированный JSON `\"accessToken\":\"…\"` — маскируется только значение.
+        Regex("""(?i)(?<![a-z])(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|auth[_-]?token|bearer[_-]?token|session[_-]?token|private[_-]?key|secret[_-]?key|signing[_-]?key)(?:\\?["'])?\s{0,3}[:=]\s{0,3}(?:\\?["'])?([^\s"'\\]{8,})"""),
+        // camelCase ключи с префиксом (например, `githubToken`, `deepseekApiKey`, `openaiKey`).
+        Regex("""(?<![A-Za-z0-9_])[a-z][A-Za-z0-9]*(?:ApiKey|AccessToken|RefreshToken|AuthToken|SecretKey|ClientSecret|PrivateKey|Password|Token)(?:\\?["'])?\s{0,3}[:=]\s{0,3}(?:\\?["'])?([^\s"'\\]{8,})"""),
     )
 
     /** Диапазоны секретов в [text], без пересечений, по возрастанию. */

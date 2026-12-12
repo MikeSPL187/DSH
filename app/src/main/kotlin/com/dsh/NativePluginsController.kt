@@ -93,9 +93,21 @@ class NativePluginsController internal constructor(
             }
     }
 
+    private fun candidateId(candidate: InstalledNativePlugin): String =
+        "${candidate.pluginId}/${candidate.packageName}/${candidate.signatureFingerprint}"
+
     fun dismiss(candidate: InstalledNativePlugin) {
-        dismissed.add("${candidate.packageName}/${candidate.signatureFingerprint}")
+        dismissed.add(candidateId(candidate))
         pendingApprovals.remove(candidate)
+    }
+
+    /** Отозвать доверие, отвязать IPC-сервис и очистить изолированное хранилище плагина. */
+    fun revoke(pluginId: String) {
+        trustStore.revoke(pluginId)
+        loader.unbind(pluginId)
+        activeCapabilities.remove(pluginId)
+        ScopedPluginStorage.clear(context, pluginId)
+        rescan()
     }
 
     /** Довериться: запомнить подпись, поставить парный JS-плагин (если его нет) и пересканировать. */
@@ -135,7 +147,7 @@ class NativePluginsController internal constructor(
         } ?: return
         val (discovered, awaiting) = result
         pendingApprovals.clear()
-        pendingApprovals.addAll(awaiting.filter { "${it.packageName}/${it.signatureFingerprint}" !in dismissed })
+        pendingApprovals.addAll(awaiting.filter { candidateId(it) !in dismissed })
         runtimeUi.nativeDiscovered = discovered
         runtimeUi.nativePluginItems = discovered.map(::itemOf)
     }
@@ -150,6 +162,13 @@ class NativePluginsController internal constructor(
             pins = trustStore.pins(),
             expectedBindPermission = expectedPermission,
         )
+        // Если сторонние плагины запрещены политикой — немедленно отвязываем все компаньоны и не подключаем новые.
+        if (!com.dsh.runtime.bridge.BridgePolicy.isThirdPartyPluginsAllowed(context)) {
+            loader.unbindAll()
+            activeCapabilities.clear()
+            NativePageRegistry.replaceAll(emptyList())
+            return discovered to emptyList()
+        }
         val ready = discovered.filter {
             it.status == InstalledNativePlugin.Status.READY &&
                 !com.dsh.feature.settings.logic.NativePluginPrefs.isDisabled(context, it.pluginId)
@@ -171,9 +190,13 @@ class NativePluginsController internal constructor(
                 plugin = installed,
                 expectedBindPermission = expectedPermission,
             ) { descriptor, capabilities, allowedHosts ->
+                // Изоляция scope строго по подтверждённому installed.pluginId (игнорируем подмены descriptor.id).
+                require(descriptor.id == installed.pluginId) {
+                    "IPC pluginId mismatch: expected ${installed.pluginId}, got ${descriptor.id}"
+                }
                 createScopedPluginHostApi(
                     context = context,
-                    pluginId = descriptor.id,
+                    pluginId = installed.pluginId,
                     declaredCapabilities = capabilities,
                     allowedUrlHosts = allowedHosts,
                     themeProvider = themeProvider,
@@ -187,7 +210,7 @@ class NativePluginsController internal constructor(
         val registrations = bound.map { b ->
             activeCapabilities[b.plugin.pluginId] = b.effectiveCapabilities.sorted()
             NativePageRegistration(
-                pluginId = b.descriptor.id,
+                pluginId = b.plugin.pluginId,
                 jsPackage = b.plugin.jsPackage,
                 pages = b.pages,
             )

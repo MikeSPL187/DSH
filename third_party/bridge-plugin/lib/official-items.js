@@ -21,8 +21,16 @@
  * Nothing is reported for a package that is not installed: an item only appears
  * when the Host actually ships the plugin behind it.
  */
-import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { lstat, readFile, realpath } from 'node:fs/promises';
+import { isAbsolute, join, relative } from 'node:path';
+/** Strict BCP-47 locale tag pattern used as a filename stem. */
+const SAFE_LOCALE_TAG = /^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$/;
+/** Maximum bytes for one official item locale JSON file. */
+const MAX_LOCALE_FILE_BYTES = 256 * 1024;
+function isPathInside(root, target) {
+    const rel = relative(root, target);
+    return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel);
+}
 /**
  * The official roster in page order.
  *
@@ -58,21 +66,38 @@ export { OFFICIAL_ARTWORK } from "./official-artwork.generated.js";
  * @returns the text, or undefined when the package or its locale is absent.
  */
 export async function readOfficialItemText(installModules, item, localeTag) {
-    const localeDir = join(installModules, item.packageName, 'locale');
-    // Preferred locale first, then English, then whatever single file exists: the
-    // page has to render something rather than dropping an installed plugin.
-    const candidates = [`${localeTag}.json`, 'en.json'];
+    const normalizedTag = localeTag.trim().replaceAll('_', '-');
+    if (!SAFE_LOCALE_TAG.test(normalizedTag))
+        return undefined;
+    let realRoot;
+    try {
+        realRoot = await realpath(installModules);
+    }
+    catch {
+        return undefined;
+    }
+    const localeDir = join(realRoot, item.packageName, 'locale');
+    // Preferred locale first, then English: the page has to render something
+    // rather than dropping an installed plugin.
+    const candidates = normalizedTag.toLowerCase() === 'en' ? ['en.json'] : [`${normalizedTag}.json`, 'en.json'];
     for (const file of candidates) {
-        const text = await readLocaleMeta(join(localeDir, file));
+        const text = await readLocaleMeta(realRoot, join(localeDir, file));
         if (text !== undefined)
             return text;
     }
     return undefined;
 }
-/** Read `meta.title`/`meta.description` from one locale document. */
-async function readLocaleMeta(path) {
+/** Read `meta.title`/`meta.description` from one locale document, rejecting symlinks escaping root. */
+async function readLocaleMeta(realRoot, path) {
     try {
-        const parsed = JSON.parse(await readFile(path, 'utf8'));
+        const info = await lstat(path);
+        if (info.isSymbolicLink() || !info.isFile() || info.size > MAX_LOCALE_FILE_BYTES) {
+            return undefined;
+        }
+        const canonical = await realpath(path);
+        if (!isPathInside(realRoot, canonical))
+            return undefined;
+        const parsed = JSON.parse(await readFile(canonical, 'utf8'));
         const title = typeof parsed.meta?.title === 'string' ? parsed.meta.title : undefined;
         if (title === undefined || title.length === 0)
             return undefined;

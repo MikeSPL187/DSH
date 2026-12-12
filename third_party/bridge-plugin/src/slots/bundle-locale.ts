@@ -75,18 +75,27 @@ export function tokenize(source: string): Token[] {
     return ![')', ']', '}', '++', '--'].includes(previous.value)
   }
 
+  /** UTF-16 code-unit width of the Unicode code point starting at `pos` (1 for BMP, 2 for astral surrogate pairs). */
+  const stepAt = (pos: number): number => {
+    const cp = source.codePointAt(pos)
+    return cp !== undefined && cp > 0xFFFF ? 2 : 1
+  }
+
   while (index < length) {
     const char = source[index]!
     if (char === '\n') { line += 1; index += 1; continue }
-    if (char === ' ' || char === '\t' || char === '\r' || char === '' || char === '') { index += 1; continue }
+    if (char === ' ' || char === '\t' || char === '\r' || char === '\v' || char === '\f' || char === '\uFEFF') {
+      index += 1
+      continue
+    }
     if (char === '/' && source[index + 1] === '/') {
-      while (index < length && source[index] !== '\n') index += 1
+      while (index < length && source[index] !== '\n') index += stepAt(index)
       continue
     }
     if (char === '/' && source[index + 1] === '*') {
       const end = source.indexOf('*/', index + 2)
       const stop = end < 0 ? length : end + 2
-      for (let at = index; at < stop; at += 1) if (source[at] === '\n') line += 1
+      for (let at = index; at < stop; at += stepAt(at)) if (source[at] === '\n') line += 1
       index = stop
       continue
     }
@@ -97,15 +106,23 @@ export function tokenize(source: string): Token[] {
       while (index < length) {
         const c = source[index]!
         if (c === '\\') {
-          value += source[index]! + (source[index + 1] ?? '')
-          if (source[index + 1] === '\n') line += 1
-          index += 2
+          if (index + 1 < length) {
+            const nextStep = stepAt(index + 1)
+            const escaped = source.slice(index + 1, index + 1 + nextStep)
+            if (escaped === '\n') line += 1
+            value += '\\' + escaped
+            index += 1 + nextStep
+          } else {
+            value += '\\'
+            index += 1
+          }
           continue
         }
         if (c === char) { index += 1; break }
         if (c === '\n') { line += 1 }
-        value += c
-        index += 1
+        const step = stepAt(index)
+        value += source.slice(index, index + step)
+        index += step
       }
       push('string', value, start, index)
       continue
@@ -117,13 +134,26 @@ export function tokenize(source: string): Token[] {
       let depth = 0
       while (index < length) {
         const c = source[index]!
-        if (c === '\\') { value += source[index]! + (source[index + 1] ?? ''); index += 2; continue }
+        if (c === '\\') {
+          if (index + 1 < length) {
+            const nextStep = stepAt(index + 1)
+            const escaped = source.slice(index + 1, index + 1 + nextStep)
+            if (escaped === '\n') line += 1
+            value += '\\' + escaped
+            index += 1 + nextStep
+          } else {
+            value += '\\'
+            index += 1
+          }
+          continue
+        }
         if (c === '`' && depth === 0) { index += 1; break }
         if (c === '$' && source[index + 1] === '{') { depth += 1; value += '${'; index += 2; continue }
         if (c === '}' && depth > 0) { depth -= 1; value += c; index += 1; continue }
         if (c === '\n') line += 1
-        value += c
-        index += 1
+        const step = stepAt(index)
+        value += source.slice(index, index + step)
+        index += step
       }
       push('template', value, start, index)
       continue
@@ -134,12 +164,15 @@ export function tokenize(source: string): Token[] {
       let inClass = false
       while (index < length) {
         const c = source[index]!
-        if (c === '\\') { index += 2; continue }
+        if (c === '\\') {
+          index += index + 1 < length ? 1 + stepAt(index + 1) : 1
+          continue
+        }
         if (c === '\n') break
         if (c === '[') inClass = true
         else if (c === ']') inClass = false
         else if (c === '/' && !inClass) { index += 1; break }
-        index += 1
+        index += stepAt(index)
       }
       while (index < length && /[a-z]/i.test(source[index]!)) index += 1
       push('regex', source.slice(start, index), start, index)
@@ -164,7 +197,7 @@ export function tokenize(source: string): Token[] {
       if (source.startsWith(punct, index)) { matched = punct; break }
     }
     if (matched === undefined) {
-      index += 1
+      index += stepAt(index)
       continue
     }
     push('punct', matched, index, index + matched.length)
@@ -189,7 +222,13 @@ class Cursor {
   matchDelimiter(openIndex: number): number {
     const openToken = this.tokens[openIndex]
     if (openToken === undefined || openToken.kind !== 'punct') return openIndex + 1
-    const close = { '(': ')', '{': '}', '[': ']' }[openToken.value]
+    const close = openToken.value === '('
+      ? ')'
+      : openToken.value === '{'
+        ? '}'
+        : openToken.value === '['
+          ? ']'
+          : undefined
     if (close === undefined) return openIndex + 1
     let depth = 0
     for (let at = openIndex; at < this.tokens.length; at += 1) {
@@ -232,16 +271,93 @@ function splitTopLevel(cursor: Cursor, start: number, end: number): [number, num
 // String escape decoding
 // ---------------------------------------------------------------------------
 
-/** Decode the escape sequences of one string token body. */
+/**
+ * Decode the escape sequences of one string token body in a single pass with
+ * full Unicode code-point (surrogate pair) handling. Out-of-range `\u{...}`
+ * code points decode to U+FFFD instead of throwing RangeError.
+ */
 export function decodeEscapes(text: string): string {
-  return text
-    .replace(/\\u\{([0-9a-fA-F]+)\}/g, (_, hex: string) => String.fromCodePoint(parseInt(hex, 16)))
-    .replace(/\\u([0-9a-fA-F]{4})/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)))
-    .replace(/\\x([0-9a-fA-F]{2})/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)))
-    .replace(/\\n/g, '\n')
-    .replace(/\\r/g, '\r')
-    .replace(/\\t/g, '\t')
-    .replace(/\\(.)/g, '$1')
+  let out = ''
+  let i = 0
+  while (i < text.length) {
+    const ch = text[i]!
+    if (ch !== '\\') {
+      const cp = text.codePointAt(i)!
+      const step = cp > 0xFFFF ? 2 : 1
+      out += text.slice(i, i + step)
+      i += step
+      continue
+    }
+    if (i + 1 >= text.length) {
+      out += '\\'
+      break
+    }
+    const next = text[i + 1]!
+    if (next === 'u') {
+      if (text[i + 2] === '{') {
+        const close = text.indexOf('}', i + 3)
+        if (close > i + 3) {
+          const hex = text.slice(i + 3, close)
+          if (/^[0-9a-fA-F]+$/.test(hex)) {
+            const cp = parseInt(hex, 16)
+            out += Number.isFinite(cp) && cp >= 0 && cp <= 0x10FFFF ? String.fromCodePoint(cp) : '\uFFFD'
+            i = close + 1
+            continue
+          }
+        }
+      }
+      const hex4 = text.slice(i + 2, i + 6)
+      if (/^[0-9a-fA-F]{4}$/.test(hex4)) {
+        const hi = parseInt(hex4, 16)
+        // Combine UTF-16 surrogate pair escapes (\uD800-\uDBFF followed by \uDC00-\uDFFF)
+        if (hi >= 0xD800 && hi <= 0xDBFF && text[i + 6] === '\\' && text[i + 7] === 'u') {
+          const lowHex = text.slice(i + 8, i + 12)
+          if (/^[0-9a-fA-F]{4}$/.test(lowHex)) {
+            const lo = parseInt(lowHex, 16)
+            if (lo >= 0xDC00 && lo <= 0xDFFF) {
+              const cp = ((hi - 0xD800) << 10) + (lo - 0xDC00) + 0x10000
+              out += String.fromCodePoint(cp)
+              i += 12
+              continue
+            }
+          }
+        }
+        out += String.fromCharCode(hi)
+        i += 6
+        continue
+      }
+    }
+    if (next === 'x') {
+      const hex2 = text.slice(i + 2, i + 4)
+      if (/^[0-9a-fA-F]{2}$/.test(hex2)) {
+        out += String.fromCharCode(parseInt(hex2, 16))
+        i += 4
+        continue
+      }
+    }
+    switch (next) {
+      case 'n': out += '\n'; i += 2; continue
+      case 'r': out += '\r'; i += 2; continue
+      case 't': out += '\t'; i += 2; continue
+      case 'b': out += '\b'; i += 2; continue
+      case 'f': out += '\f'; i += 2; continue
+      case 'v': out += '\v'; i += 2; continue
+      case '0': out += '\0'; i += 2; continue
+      case '\\': out += '\\'; i += 2; continue
+      case "'": out += "'"; i += 2; continue
+      case '"': out += '"'; i += 2; continue
+      case '`': out += '`'; i += 2; continue
+      case '\n': i += 2; continue
+      case '\r': i += text[i + 2] === '\n' ? 3 : 2; continue
+      default: {
+        const cp = text.codePointAt(i + 1)!
+        const step = cp > 0xFFFF ? 2 : 1
+        out += text.slice(i + 1, i + 1 + step)
+        i += 1 + step
+      }
+    }
+  }
+  return out
 }
 
 // ---------------------------------------------------------------------------

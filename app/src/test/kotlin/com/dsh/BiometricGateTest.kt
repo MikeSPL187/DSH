@@ -103,4 +103,80 @@ class BiometricGateTest {
         assertFalse(BiometricLock.refreshAvailability(app))
         assertFalse(BiometricLock.isAvailable)
     }
+
+    @Test
+    @Config(sdk = [34], application = Application::class)
+    fun unlockResetsPausedAtAndPreventsFalseRelockOnResume() {
+        var now = 10_000L
+        BiometricLock.clockMs = { now }
+        BiometricLock.locked = false
+
+        BiometricLock.onPause()
+        now = 90_000L
+        BiometricLock.onResume()
+        assertTrue(BiometricLock.locked)
+
+        // После успешной разблокировки pausedAt сброшен: повторный onResume без нового onPause не запирает экран.
+        BiometricLock.unlock()
+        assertFalse(BiometricLock.locked)
+        now = 250_000L
+        BiometricLock.onResume()
+        assertFalse(BiometricLock.locked)
+
+        // При отключении блокировки сброс pausedAt через clearPauseTimestamp также исключает ложное запирание.
+        BiometricLock.onPause()
+        BiometricLock.clearPauseTimestamp()
+        now = 400_000L
+        BiometricLock.onResume()
+        assertFalse(BiometricLock.locked)
+    }
+
+    @Test
+    @Config(sdk = [26], application = Application::class)
+    fun api26AvailabilityUsesKeyguardDeviceSecure() {
+        val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<Application>()
+        val keyguard = app.getSystemService(android.app.KeyguardManager::class.java)
+        val shadow = org.robolectric.Shadows.shadowOf(keyguard)
+
+        shadow.setIsDeviceSecure(false)
+        assertFalse(BiometricLock.refreshAvailability(app))
+        assertFalse(BiometricLock.isAvailable)
+
+        shadow.setIsDeviceSecure(true)
+        assertTrue(BiometricLock.refreshAvailability(app))
+        assertTrue(BiometricLock.isAvailable)
+    }
+
+    @Test
+    @Config(sdk = [28], application = Application::class)
+    fun api28AvailabilityUsesKeyguardDeviceSecure() {
+        val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<Application>()
+        val keyguard = app.getSystemService(android.app.KeyguardManager::class.java)
+        val shadow = org.robolectric.Shadows.shadowOf(keyguard)
+
+        shadow.setIsDeviceSecure(true)
+        assertTrue(BiometricLock.refreshAvailability(app))
+        assertTrue(BiometricLock.isAvailable)
+
+        shadow.setIsDeviceSecure(false)
+        assertFalse(BiometricLock.refreshAvailability(app))
+        assertFalse(BiometricLock.isAvailable)
+    }
+
+    @Test
+    @Config(sdk = [34], application = Application::class)
+    fun notificationsSetPrivateVisibilityForLockScreen() {
+        val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<Application>()
+        DshNotifications.notify(app, "Agent", "Secret command output")
+        DshNotifications.idleWarning(app)
+        val manager = app.getSystemService(android.app.NotificationManager::class.java)
+        val posted = org.robolectric.Shadows.shadowOf(manager).allNotifications
+        assertTrue(posted.size >= 2)
+        posted.forEach { notification ->
+            org.junit.Assert.assertEquals(
+                androidx.core.app.NotificationCompat.VISIBILITY_PRIVATE,
+                notification.visibility,
+            )
+        }
+    }
 }

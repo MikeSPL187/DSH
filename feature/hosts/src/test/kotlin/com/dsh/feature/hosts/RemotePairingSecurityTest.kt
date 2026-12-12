@@ -60,24 +60,30 @@ class RemotePairingSecurityTest {
 
     @Test
     fun successWithoutTokenIsAFailure() = withGateway("{}") { url ->
-        val result = runBlocking { RemotePairingManager().executePairing(payload(url), "phone") }
+        val result = runBlocking { RemotePairingManager(allowLoopback = true).executePairing(payload(url), "phone") }
         assertTrue(result.isFailure)
     }
 
     @Test
     fun nonStringOrShortTokenIsAFailure() {
         withGateway("""{"token": 12345}""") { url ->
-            assertTrue(runBlocking { RemotePairingManager().executePairing(payload(url), "phone") }.isFailure)
+            assertTrue(runBlocking { RemotePairingManager(allowLoopback = true).executePairing(payload(url), "phone") }.isFailure)
         }
         withGateway("""{"token": "short"}""") { url ->
-            assertTrue(runBlocking { RemotePairingManager().executePairing(payload(url), "phone") }.isFailure)
+            assertTrue(runBlocking { RemotePairingManager(allowLoopback = true).executePairing(payload(url), "phone") }.isFailure)
         }
     }
 
     @Test
     fun realTokenIsAccepted() = withGateway("""{"token": "tok_0123456789abcdef"}""") { url ->
-        val result = runBlocking { RemotePairingManager().executePairing(payload(url), "phone") }
+        val result = runBlocking { RemotePairingManager(allowLoopback = true).executePairing(payload(url), "phone") }
         assertEquals("tok_0123456789abcdef", result.getOrThrow().deviceToken)
+    }
+
+    @Test
+    fun loopbackSsrfIsRefusedByDefault() = withGateway("""{"token": "tok_0123456789abcdef"}""") { url ->
+        val result = runBlocking { RemotePairingManager().executePairing(payload(url), "phone") }
+        assertTrue("Loopback pairing must be rejected by default to prevent SSRF", result.isFailure)
     }
 
     @Test

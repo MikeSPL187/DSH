@@ -19,7 +19,10 @@ object DshNotifications {
                         CHANNEL_ID,
                         context.getString(R.string.notify_channel_name),
                         NotificationManager.IMPORTANCE_DEFAULT
-                    ).apply { description = context.getString(R.string.notify_channel_desc) }
+                    ).apply {
+                        description = context.getString(R.string.notify_channel_desc)
+                        lockscreenVisibility = android.app.Notification.VISIBILITY_PRIVATE
+                    }
                 )
             }
         }
@@ -32,6 +35,7 @@ object DshNotifications {
             .setContentTitle(title)
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setAutoCancel(true)
             // Нажатие открывает приложение (раньше уведомление никуда не вело).
             .setContentIntent(
@@ -67,6 +71,7 @@ object DshNotifications {
             .setSmallIcon(android.R.drawable.stat_notify_chat)
             .setContentTitle(context.getString(R.string.idle_warning_title))
             .setContentText(context.getString(R.string.idle_warning_text))
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setAutoCancel(true)
             .setTimeoutAfter(IDLE_WARNING_MS)
             .addAction(0, context.getString(R.string.idle_warning_keep), keep)

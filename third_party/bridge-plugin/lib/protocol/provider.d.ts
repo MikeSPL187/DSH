@@ -86,6 +86,12 @@ export declare function optionalLocale(args: Readonly<Record<string, unknown>>, 
  * @param configured - the Host's configured tags, in preference order.
  * @returns the tags to try, most preferred first.
  */
+/**
+ * Expand one BCP-47 tag into its progressively shorter fallback chain, most
+ * specific first (e.g. `zh_Hans_CN` → `['zh-Hans-CN', 'zh-Hans', 'zh']`,
+ * `ru-RU` → `['ru-RU', 'ru']`).
+ */
+export declare function expandBcp47Subtags(raw: string): string[];
 export declare function preferredLocaleTags(requested: string | undefined, configured: readonly string[]): string[];
 /**
  * Read an optional positive integer field, clamped to a ceiling.

@@ -162,37 +162,67 @@ private fun isRedirectionToken(word: String): Boolean =
 /**
  * Безопасный префикс команды для гранулярного правила `allow-project-prefix`
  * (например, `./gradlew test`, `git status`, `npm test`), либо null, если команду нельзя
- * обобщать до префикса (опасная, многосегментная, перенаправление, интерпретатор).
+ * обобщать до префикса (строгий белый список read/test/build команд, без однословных
+ * `curl`/`wget`/`npx`/`timeout`/`rg`/`find`, без пользовательских `env` и небезопасного `cwd`).
  */
 fun safeCommandPrefix(toolName: String, args: String?): String? {
     if (!isShellTool(toolName)) return null
     if (approvalTier(toolName, args) != ApprovalTier.WRITE) return null
+    if (hasUnsafeEnvOrCwd(args)) return null
     val raw = rawApprovalTarget(args)?.trim() ?: return null
     if (raw.isEmpty() || UNSAFE_PREFIX_META.containsMatchIn(raw)) return null
     val tokens = raw.split(Regex("\\s+")).filter { it.isNotEmpty() }
     if (tokens.isEmpty()) return null
-    val head = commandName(tokens[0]).lowercase()
+    val rawHead = tokens[0]
+    if (!rawHead.matches(SAFE_TOKEN_RE)) return null
+    val head = commandName(rawHead).lowercase()
     if (head in INTERPRETER_OR_INDIRECTION) return null
-    if (head in SUBCOMMAND_TOOLS) {
+    val allowedSubs = SAFE_PREFIX_SUBCOMMANDS[head]
+    if (allowedSubs != null) {
         val sub = tokens.getOrNull(1)?.takeIf { !it.startsWith("-") && it.matches(SAFE_TOKEN_RE) } ?: return null
-        return "${tokens[0]} $sub"
+        if (sub.lowercase() !in allowedSubs) return null
+        return "$rawHead $sub"
     }
-    if (!tokens[0].matches(SAFE_TOKEN_RE)) return null
-    return tokens[0]
+    if (head in SAFE_PREFIX_SINGLE_COMMANDS) {
+        return rawHead
+    }
+    return null
 }
 
 /** Проверяет, подходит ли вызов под разрешённый префикс проекта (строго один безопасный сегмент, не DESTRUCTIVE). */
 fun matchesCommandPrefix(toolName: String, args: String?, allowedPrefix: String): Boolean {
     if (allowedPrefix.isBlank() || !isShellTool(toolName)) return false
     if (approvalTier(toolName, args) != ApprovalTier.WRITE) return false
+    if (hasUnsafeEnvOrCwd(args)) return false
     val raw = rawApprovalTarget(args)?.trim() ?: return false
     if (raw.isEmpty() || UNSAFE_PREFIX_META.containsMatchIn(raw)) return false
     val cmdTokens = raw.split(Regex("\\s+")).filter { it.isNotEmpty() }
     val prefixTokens = allowedPrefix.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
     if (prefixTokens.isEmpty() || cmdTokens.size < prefixTokens.size) return false
-    val head = commandName(cmdTokens[0]).lowercase()
-    if (head in INTERPRETER_OR_INDIRECTION) return false
+    val derived = safeCommandPrefix(toolName, args) ?: return false
+    val derivedTokens = derived.split(Regex("\\s+")).filter { it.isNotEmpty() }
+    if (prefixTokens != derivedTokens) return false
     return cmdTokens.take(prefixTokens.size) == prefixTokens
+}
+
+private fun hasUnsafeEnvOrCwd(args: String?): Boolean {
+    if (args.isNullOrBlank()) return false
+    val obj = parseArgs(args) as? JsonObject ?: return false
+    val envEl = obj["env"] ?: obj["environment"]
+    if (envEl != null && envEl !is kotlinx.serialization.json.JsonNull) {
+        when (envEl) {
+            is JsonObject -> if (envEl.isNotEmpty()) return true
+            is JsonArray -> if (envEl.isNotEmpty()) return true
+            is JsonPrimitive -> if (envEl.content.isNotBlank()) return true
+        }
+    }
+    val cwdEl = (obj["cwd"] ?: obj["workdir"] ?: obj["workingDirectory"]) as? JsonPrimitive
+    val cwd = cwdEl?.takeIf { it.isString }?.content?.trim()
+    if (!cwd.isNullOrEmpty()) {
+        if (cwd.contains('\u0000') || cwd.split('/').any { it == ".." }) return true
+        if (cwd.startsWith("/") && cwd != "/workspace" && !cwd.startsWith("/workspace/")) return true
+    }
+    return false
 }
 
 /** Необратима ли команда оболочки. */
@@ -200,42 +230,58 @@ internal fun isDestructiveCommand(command: String): Boolean {
     val text = command.lowercase()
     if (DESTRUCTIVE_PHRASES.any { it in text }) return true
     if (DESTRUCTIVE_REGEXES.any { it.containsMatchIn(command) }) return true
-    return commandSegments(text).any { words ->
+    return commandSegments(command).any { rawWords ->
+        val words = rawWords.map { it.lowercase() }
         val names = words.map(::commandName)
         names.any { it in DELETE_COMMANDS || it.startsWith("mkfs") } ||
-            ("find" in names && ("-delete" in words || "-exec" in words || "-execdir" in words)) ||
+            ("find" in names && words.any { it == "-delete" || it.startsWith("-exec") || it.startsWith("-ok") || it.startsWith("-fprint") || it == "-fls" }) ||
             ("dd" in names && words.any { it.startsWith("of=") }) ||
             ("rsync" in names && words.any { it.startsWith("--delete") }) ||
-            isDestructiveGit(words)
+            isDestructiveGit(rawWords)
     }
 }
 
-private fun isDestructiveGit(words: List<String>): Boolean {
-    val gitIdx = words.indexOfFirst { commandName(it) == "git" }
+private fun isDestructiveGit(rawWords: List<String>): Boolean {
+    val gitIdx = rawWords.indexOfFirst { commandName(it).lowercase() == "git" }
     if (gitIdx < 0) return false
-    // Пропускаем глобальные опции git (-C <dir>, -c k=v, --git-dir=..., --work-tree=...).
+    // Пропускаем глобальные опции git (-C <dir>, -c k=v, -P/--no-pager, --git-dir=..., --work-tree=...).
     var i = gitIdx + 1
-    while (i < words.size) {
-        val w = words[i]
+    while (i < rawWords.size) {
+        val w = rawWords[i]
+        val wl = w.lowercase()
         when {
-            w == "-c" || w == "--git-dir" || w == "--work-tree" || w == "--namespace" -> i += 2
-            w == "-c" || w.startsWith("-c") || w.startsWith("--") -> i += 1
+            wl == "-c" || wl == "--git-dir" || wl == "--work-tree" || wl == "--namespace" -> i += 2
+            w == "-P" || w == "-p" || wl == "--paginate" || wl == "--no-pager" || wl == "--bare" ||
+                wl == "--no-replace-objects" || wl == "--literal-pathspecs" ||
+                wl.startsWith("-c") || wl.startsWith("--") -> i += 1
             else -> break
         }
     }
-    val sub = words.getOrNull(i) ?: return false
-    val rest = words.drop(i + 1)
+    val sub = rawWords.getOrNull(i)?.lowercase() ?: return false
+    val restRaw = rawWords.drop(i + 1)
+    val rest = restRaw.map { it.lowercase() }
     return when (sub) {
         "reset" -> rest.any { it == "--hard" || it == "--merge" }
         "clean" -> true
         "restore" -> true
-        "checkout" -> rest.any { it == "--" || it == "." || it == "-f" || it == "--force" }
+        "checkout", "switch" -> restRaw.any { raw ->
+            val tok = raw.lowercase()
+            tok == "--" || tok == "." || tok == "-f" || tok == "--force" ||
+                raw == "-B" ||
+                COMBINED_FORCE_FLAG_RE.matches(tok) ||
+                COMBINED_CHECKOUT_UPPER_B_RE.matches(raw)
+        }
         "rebase", "filter-branch" -> true
-        "branch" -> rest.any { it == "-d" || it == "-D" || it == "--delete" }
+        "branch" -> restRaw.any { raw ->
+            val tok = raw.lowercase()
+            tok == "-d" || tok == "--delete" || tok == "--move" ||
+                COMBINED_BRANCH_MUTATE_RE.matches(tok)
+        }
         "stash" -> rest.any { it == "drop" || it == "clear" }
         "push" -> rest.any { tok ->
             tok == "-f" || tok == "--force" || tok.startsWith("--force-with-lease") ||
                 tok == "--delete" || tok == "--mirror" || tok == "--prune" ||
+                COMBINED_FORCE_FLAG_RE.matches(tok) ||
                 tok.startsWith("+") || tok.startsWith(":")
         }
         else -> false
@@ -266,14 +312,28 @@ private val SHELL_EXACT_TOKENS = setOf("sh", "zsh", "python", "python3", "node",
 private val DESTRUCTIVE_TOOL_WORDS = listOf("delete", "remove", "unlink", "truncate", "rmdir", "erase", "wipe", "purge", "destroy")
 private val DESTRUCTIVE_TOOL_TOKENS = setOf("rm", "del", "rmrf")
 private val DESTRUCTIVE_FS_ACTIONS = setOf("delete", "remove", "unlink", "rename", "move", "rmdir", "truncate")
-private val DELETE_COMMANDS = setOf("rm", "rmdir", "unlink", "shred", "truncate")
+private val DELETE_COMMANDS = setOf("rm", "rmdir", "unlink", "shred", "truncate", "mv")
+private val COMBINED_FORCE_FLAG_RE = Regex("^-[a-z]*f[a-z]*$")
+private val COMBINED_CHECKOUT_UPPER_B_RE = Regex("^-[A-Za-z]*B[A-Za-z]*$")
+private val COMBINED_BRANCH_MUTATE_RE = Regex("^-[a-z]*[dm][a-z]*$")
 private val INTERPRETER_OR_INDIRECTION = setOf(
     "sh", "bash", "zsh", "dash", "eval", "exec", "env", "sudo", "su", "xargs", "find",
     "python", "python3", "node", "perl", "ruby", "php", "awk", "sed",
+    "curl", "wget", "npx", "timeout", "rg", "ripgrep",
 )
-private val SUBCOMMAND_TOOLS = setOf(
-    "git", "npm", "pnpm", "yarn", "cargo", "go", "docker", "kubectl",
-    "gradlew", "pytest", "pip", "pip3", "uv", "gradle", "mvn",
+private val SAFE_PREFIX_SINGLE_COMMANDS = setOf(
+    "pwd", "ls", "cat", "head", "tail", "wc", "stat", "file", "which", "uname", "date", "echo", "pytest",
+)
+private val SAFE_PREFIX_SUBCOMMANDS = mapOf(
+    "git" to setOf("status", "log", "diff", "show", "rev-parse", "ls-files", "branch"),
+    "gradlew" to setOf("test", "check", "lint", "lintdebug", "assembledebug", "compiledebugkotlin", "tasks", "help"),
+    "gradle" to setOf("test", "check", "lint", "lintdebug", "assembledebug", "compiledebugkotlin", "tasks", "help"),
+    "npm" to setOf("test", "lint", "typecheck", "build", "check"),
+    "pnpm" to setOf("test", "lint", "typecheck", "build", "check"),
+    "yarn" to setOf("test", "lint", "typecheck", "build", "check"),
+    "cargo" to setOf("test", "check", "build", "clippy", "fmt", "doc"),
+    "go" to setOf("test", "vet", "build", "fmt", "list"),
+    "mvn" to setOf("test", "compile", "verify", "check"),
 )
 private val PATCH_DESTRUCTIVE_RE = Regex("(?im)(?:delete file:|move to:|\\+\\+\\+\\s+/dev/null(?:\\s|$))")
 private val DESTRUCTIVE_REGEXES = listOf(

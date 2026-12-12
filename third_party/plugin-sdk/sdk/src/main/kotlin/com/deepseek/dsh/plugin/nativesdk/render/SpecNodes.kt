@@ -374,7 +374,7 @@ object SpecNodes {
     @Composable
     fun GridContainer(node: JsonObject, theme: PluginTheme, host: PluginHostApi, depth: Int) {
         // 简化：grid 在原生端按列分组为纵向堆叠的行，每行 weight 均分。
-        val columns = node.num("columns").takeIf { it > 0 }?.toInt() ?: 2
+        val columns = node.num("columns").takeIf { it.isFinite() && it >= 1.0 }?.toInt()?.coerceIn(1, 12) ?: 2
         val children = node.arr("items", "children").filterIsInstance<JsonObject>()
         Column(verticalArrangement = Arrangement.spacedBy(theme.spacingUnit)) {
             children.chunked(columns).forEach { rowItems ->
@@ -403,11 +403,12 @@ object SpecNodes {
             return
         }
         val values = data.mapNotNull { point ->
-            if (point is JsonObject) point.str("label") to point.num("value") else null
+            if (point is JsonObject) point.str("label") to point.num("value").takeIf { it.isFinite() }.let { it ?: 0.0 } else null
         }
-        val max = values.maxOfOrNull { it.second }?.takeIf { it > 0 } ?: return
+        val max = values.maxOfOrNull { it.second }?.takeIf { it.isFinite() && it > 0.0 } ?: return
         Column(verticalArrangement = Arrangement.spacedBy(theme.spacingUnit / 2)) {
             for ((label, value) in values) {
+                val ratio = (value / max).takeIf { it.isFinite() }?.coerceIn(0.0, 1.0) ?: 0.0
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(theme.spacingUnit),
@@ -421,7 +422,7 @@ object SpecNodes {
                     Box(
                         modifier = Modifier
                             .weight(2f)
-                            .height((8 + 24 * (value / max)).dp)
+                            .height((8 + 24 * ratio).dp)
                             .background(theme.colorPrimary, theme.shapeChip),
                     )
                 }
@@ -458,7 +459,7 @@ object SpecNodes {
         } ?: ""
 
     internal fun JsonObject.num(key: String): Double =
-        this[key]?.let { runCatching { it.jsonPrimitive.content.toDouble() }.getOrNull() } ?: 0.0
+        this[key]?.let { runCatching { it.jsonPrimitive.content.toDouble() }.getOrNull()?.takeIf { v -> v.isFinite() } } ?: 0.0
 
     internal fun JsonObject.arr(vararg keys: String): List<JsonElement> =
         keys.firstNotNullOfOrNull { key ->

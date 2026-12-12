@@ -1,4 +1,7 @@
 /** Android deployment policy. A guard prevents other waterfall listeners bypassing consent. */
+import fs from 'node:fs';
+import path from 'node:path';
+
 export const name = 'android-consent-policy';
 export const inject = ['tools'];
 export const CONSENT = '[android-consent-required]';
@@ -15,6 +18,10 @@ const PATCH_DESTRUCTIVE_RE = /(?:^\*{3}\s*(?:delete file|move to):|^\+\+\+\s+\/d
 
 const SENSITIVE_PATH_PATTERNS = [
   /(?:^|\/)\.git(?:\/|$)/i,
+  /(?:^|\/)\.dsh(?:\/|$)/i,
+  /(?:^|\/)\.claude(?:\/|$)/i,
+  /(?:^|\/)\.agents(?:\/|$)/i,
+  /(?:^|\/)\.mcp\.json$/i,
   /(?:^|\/)\.github\/workflows(?:\/|$)/i,
   /(?:^|\/)\.env(?:\..+)?$/i,
   /(?:^|\/)(?:build\.gradle(?:\.kts)?|settings\.gradle(?:\.kts)?|gradle\.properties|gradlew(?:\.bat)?)$/i,
@@ -24,7 +31,13 @@ const SENSITIVE_PATH_PATTERNS = [
 
 const SHELL_META_RE = /[\n\r;|&`<>]|(?:\$\()|\$\{/;
 const SAFE_READ_ONLY_SHELL_RE = /^(?:pwd|ls|cat|head|tail|wc|stat|file|which|whoami|uname|date|echo|rg|grep|git\s+(?:status|log|diff|show|branch|rev-parse|ls-files))(?:\s|$)/;
-const UNSAFE_READ_ONLY_FLAGS_RE = /(?:^|\s)(?:-i\b|--in-place\b|-exec\b|-execdir\b|-delete\b|-ok\b|--output\b|-o\b)/;
+const UNSAFE_READ_ONLY_FLAGS_RE = /(?:^|\s)(?:-i\b|--in-place(?:=|\s|$)|-exec\w*\b|-delete\b|-ok\w*\b|-fprint\w*\b|-fls\b|--pre(?:=|\s|$)|--pre-glob(?:=|\s|$)|--output(?:=|\s|$)|-o\b)/;
+const SAFE_GIT_BRANCH_FLAGS = new Set([
+  '-a', '--all', '-r', '--remotes', '-v', '-vv', '--verbose', '--list',
+  '--show-current', '--merged', '--no-merged', '--contains', '--no-contains',
+  '--points-at', '--sort', '--format', '--color', '--no-color', '--abbrev', '--no-abbrev',
+]);
+const MUTATING_GIT_BRANCH_FLAGS_RE = /(?:^|\s)(?:-[dDmMcCuf]\b|-[a-zA-Z]*[dDmMcCuf][a-zA-Z]*\b|--delete\b|--move\b|--copy\b|--force\b|--set-upstream(?:-to)?(?:=|\s|$)|--unset-upstream\b|--edit-description\b|--create-reflog\b|--track(?:=|\s|$)|--no-track\b)/;
 
 function safeStringify(value, maxLen = 4096) {
   try {
@@ -47,10 +60,72 @@ function collectCandidatePaths(args) {
   return out;
 }
 
-export function isSensitivePath(path) {
-  if (typeof path !== 'string' || !path.trim()) return false;
-  const normalized = path.replaceAll('\\', '/').trim();
+function matchesSensitivePattern(rawPath) {
+  const normalized = path.posix.normalize(rawPath.replaceAll('\\', '/').trim());
   return SENSITIVE_PATH_PATTERNS.some(re => re.test(normalized));
+}
+
+function resolveWithExistingAncestor(candidatePath) {
+  try {
+    return fs.realpathSync(candidatePath);
+  } catch {
+    const tail = [];
+    let current = candidatePath;
+    for (let depth = 0; depth < 64; depth++) {
+      const parent = path.dirname(current);
+      if (parent === current) break;
+      tail.unshift(path.basename(current));
+      current = parent;
+      try {
+        const realParent = fs.realpathSync(current);
+        return path.join(realParent, ...tail);
+      } catch {
+        // continue walking upward
+      }
+    }
+    return null;
+  }
+}
+
+export function isSensitivePath(candidate, cwd) {
+  if (typeof candidate !== 'string' || !candidate.trim()) return false;
+  const trimmed = candidate.trim();
+  if (matchesSensitivePattern(trimmed)) return true;
+  const base = typeof cwd === 'string' && cwd.trim() ? cwd.trim() : process.cwd();
+  const full = path.isAbsolute(trimmed) ? trimmed : path.resolve(base, trimmed);
+  if (matchesSensitivePattern(full)) return true;
+  const resolved = resolveWithExistingAncestor(full);
+  if (resolved && matchesSensitivePattern(resolved)) return true;
+  return false;
+}
+
+function isSafeGitBranchCommand(trimmed) {
+  if (MUTATING_GIT_BRANCH_FLAGS_RE.test(trimmed)) return false;
+  const tokens = trimmed.split(/\s+/).slice(2); // after `git branch`
+  let expectFlagValue = false;
+  let explicitListMode = false;
+  for (const tok of tokens) {
+    if (expectFlagValue) {
+      expectFlagValue = false;
+      continue;
+    }
+    if (tok === '--list' || tok === '-l') {
+      explicitListMode = true;
+      continue;
+    }
+    if (tok.startsWith('-')) {
+      const eqIdx = tok.indexOf('=');
+      const flagName = eqIdx >= 0 ? tok.slice(0, eqIdx) : tok;
+      if (!SAFE_GIT_BRANCH_FLAGS.has(flagName)) return false;
+      if (eqIdx < 0 && (flagName === '--contains' || flagName === '--no-contains' || flagName === '--points-at' || flagName === '--sort' || flagName === '--format' || flagName === '--merged' || flagName === '--no-merged')) {
+        expectFlagValue = true;
+      }
+      continue;
+    }
+    // Positional argument without --list creates a branch in `git branch <name>`.
+    if (!explicitListMode) return false;
+  }
+  return true;
 }
 
 export function isSafeReadOnlyShellCommand(args) {
@@ -59,6 +134,7 @@ export function isSafeReadOnlyShellCommand(args) {
   const trimmed = cmd.trim();
   if (!trimmed || SHELL_META_RE.test(trimmed)) return false;
   if (UNSAFE_READ_ONLY_FLAGS_RE.test(trimmed)) return false;
+  if (/^git\s+branch(?:\s|$)/.test(trimmed)) return isSafeGitBranchCommand(trimmed);
   if (/^find(?:\s|$)/.test(trimmed)) return true;
   return SAFE_READ_ONLY_SHELL_RE.test(trimmed);
 }
@@ -79,7 +155,7 @@ function collectStrings(value, out = [], depth = 0) {
   return out;
 }
 
-function patchTouchesSensitiveOrDestructive(args) {
+function patchTouchesSensitiveOrDestructive(args, cwd) {
   const texts = collectStrings(args);
   if (texts.length === 0) return true;
   const headerRe = /(?:^\*{3}\s*(?:Update|Add|Delete|Move)\s+File:\s*|^\*{3}\s*Move to:\s*|^(?:\+\+\+|---)\s+(?:[ab]\/)?)(.+)$/gim;
@@ -89,11 +165,11 @@ function patchTouchesSensitiveOrDestructive(args) {
     let m;
     while ((m = headerRe.exec(raw)) !== null) {
       const p = m[1].trim().split(/\s+/)[0];
-      if (p === '/dev/null' || isSensitivePath(p)) return true;
+      if (p === '/dev/null' || isSensitivePath(p, cwd)) return true;
     }
   }
   for (const p of collectCandidatePaths(args)) {
-    if (isSensitivePath(p)) return true;
+    if (isSensitivePath(p, cwd)) return true;
   }
   return false;
 }
@@ -104,9 +180,10 @@ function patchTouchesSensitiveOrDestructive(args) {
  * - `'ask'`: requires explicit user consent via approval waterfall
  * - `'deny'`: hard-blocked (mutating tools in `read-only` mode)
  */
-export function policyAction(tool, args, mode) {
+export function policyAction(tool, args, mode, options) {
   if (mode === 'danger-full-access') return 'allow';
   const effectiveMode = mode === 'workspace-write' ? 'workspace-write' : 'read-only';
+  const cwd = options?.cwd;
 
   if (effectiveMode === 'read-only') {
     if (READ_ONLY_TOOLS.has(tool)) return 'allow';
@@ -122,26 +199,27 @@ export function policyAction(tool, args, mode) {
     return 'ask';
   }
   if (/patch/i.test(tool)) {
-    return patchTouchesSensitiveOrDestructive(args) ? 'ask' : 'allow';
+    return patchTouchesSensitiveOrDestructive(args, cwd) ? 'ask' : 'allow';
   }
   if (WRITE_TOOLS.has(tool)) {
     const paths = collectCandidatePaths(args);
-    if (paths.length === 0 || paths.some(isSensitivePath)) return 'ask';
+    if (paths.length === 0 || paths.some(p => isSensitivePath(p, cwd))) return 'ask';
     return 'allow';
   }
   // Third-party tools have no verified non-deletion contract on this deployment.
   return 'ask';
 }
 
-export function needsConsent(tool, args, mode) {
-  return policyAction(tool, args, mode) !== 'allow';
+export function needsConsent(tool, args, mode, options) {
+  return policyAction(tool, args, mode, options) !== 'allow';
 }
 
 export function apply(ctx) {
   const allowed = new WeakSet();
   const modeOf = exec => exec.agent?.ctx.get('sandboxPolicy')?.resolve({ session: exec.agent.session }).mode ?? 'read-only';
+  const cwdOf = exec => exec.agent?.session?.workdir ?? exec.agent?.session?.cwd ?? process.cwd();
   ctx.tools.guard(exec => {
-    const action = policyAction(exec.name, exec.args, modeOf(exec));
+    const action = policyAction(exec.name, exec.args, modeOf(exec), { cwd: cwdOf(exec) });
     if (action === 'allow') return;
     if (action === 'deny') return `${CONSENT} Read-only mode blocks ${exec.name} on Android.`;
     if (allowed.delete(exec)) return;
@@ -150,7 +228,7 @@ export function apply(ctx) {
   ctx.on('tools/pre-execute', async (exec, next) => {
     const decision = await next();
     if (decision.kind === 'deny' || decision.kind === 'cancel') return decision;
-    const action = policyAction(exec.name, exec.args, modeOf(exec));
+    const action = policyAction(exec.name, exec.args, modeOf(exec), { cwd: cwdOf(exec) });
     if (action === 'allow') return decision;
     if (action === 'deny') return { kind: 'deny', reason: `${CONSENT} Read-only mode blocks ${exec.name} on Android.` };
     const approval = exec.agent?.ctx.get('approval');

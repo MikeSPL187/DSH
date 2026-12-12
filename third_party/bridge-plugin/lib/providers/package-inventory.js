@@ -154,7 +154,7 @@ function projectBundle(bundle, localeTags, entries) {
         ...policy,
         official: bundle.official,
         optional: bundle.optional,
-        removable: bundle.removable,
+        removable: policy.locked ? false : bundle.removable,
         enabled: bundle.enabled,
         installed: bundle.installed,
         availability: bundle.availability,

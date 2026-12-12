@@ -23,6 +23,8 @@ object BrowserUrls {
 
     private val LOOPBACK = setOf("localhost", "127.0.0.1", "[::1]", "::1")
     private val CANVAS_UUID = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+    private val IPV4_INPUT = Regex("""^(\d{1,3}(?:\.\d{1,3}){3})(?::\d+)?(?:/.*)?$""")
+    private val LOCALHOST_INPUT = Regex("""^localhost(?::\d+)?(?:/.*)?$""", RegexOption.IGNORE_CASE)
 
     /** Виртуальный адрес staged-артефакта Live Canvas. */
     fun canvasUrl(id: String): String {
@@ -147,17 +149,32 @@ object BrowserUrls {
         return port <= 0 || port in blockedPorts
     }
 
+    private fun isPrivateOrLoopbackIpv4(ip: Long): Boolean {
+        val a = (ip ushr 24) and 0xFFL
+        val b = (ip ushr 16) and 0xFFL
+        return a == 127L ||
+            a == 10L ||
+            (a == 192L && b == 168L) ||
+            (a == 172L && b in 16L..31L) ||
+            (a == 169L && b == 254L)
+    }
+
     /**
-     * Адрес из строки ввода: без схемы — `http://` для localhost и `IP:порт`, `https://` для остального.
-     * null — пусто, не http(s) (`file:`, `intent:`, `javascript:`…), открытый HTTP не на localhost,
-     * wildcard-адрес или обращение к заблокированному внутреннему порту DSH.
+     * Адрес из строки ввода: без схемы — `http://` для localhost/loopback и частных IPv4, `https://` для
+     * доменов и публичных IPv4. null — пусто, не http(s) (`file:`, `intent:`, `javascript:`…),
+     * открытый HTTP не на localhost, wildcard-адрес или обращение к заблокированному внутреннему порту DSH.
      */
     fun normalize(input: String, blockedPorts: Set<Int> = emptySet()): String? {
         val raw = input.trim()
         if (raw.isEmpty() || raw.any { it.isWhitespace() }) return null
+        val ipv4Match = if (raw.contains("://")) null else IPV4_INPUT.matchEntire(raw)
         val withScheme = when {
             raw.contains("://") -> raw
-            raw.startsWith("localhost", ignoreCase = true) || Regex("""^\d{1,3}(\.\d{1,3}){3}(:\d+)?(/.*)?$""").matches(raw) || raw.startsWith("[::1]") -> "http://$raw"
+            LOCALHOST_INPUT.matches(raw) || raw.startsWith("[::1]") -> "http://$raw"
+            ipv4Match != null -> {
+                val parsedIp = parseIpv4Literal(ipv4Match.groupValues[1]) ?: return null
+                if (isPrivateOrLoopbackIpv4(parsedIp)) "http://$raw" else "https://$raw"
+            }
             else -> "https://$raw"
         }
         val uri = runCatching { URI(withScheme) }.getOrNull() ?: return null

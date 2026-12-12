@@ -641,21 +641,24 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
         override fun gitHubErrorOf(t: Throwable) = GitHubAccount.errorOf(t)
         override fun gitHubSignOut() { GitHubAccount.signOut(context); ghTick++ }
 
+        private fun instRoot(scope: com.dsh.feature.settings.logic.InstructionScope): java.io.File =
+            if (scope == com.dsh.feature.settings.logic.InstructionScope.GLOBAL) d.layout.dshHomeDir else d.activeProjectDir
+
         override suspend fun readInstruction(scope: com.dsh.feature.settings.logic.InstructionScope): Result<String?> {
             val file = instFile(scope) ?: return Result.success(null)
-            return withContext(Dispatchers.IO) { com.dsh.feature.settings.logic.AgentInstructions.read(file) }
+            return withContext(Dispatchers.IO) { com.dsh.feature.settings.logic.AgentInstructions.read(file, instRoot(scope)) }
         }
 
         override suspend fun saveInstruction(scope: com.dsh.feature.settings.logic.InstructionScope, text: String): Boolean {
             val file = instFile(scope) ?: return false
-            val ok = withContext(Dispatchers.IO) { com.dsh.feature.settings.logic.AgentInstructions.write(file, text) }
+            val ok = withContext(Dispatchers.IO) { com.dsh.feature.settings.logic.AgentInstructions.write(file, text, instRoot(scope)) }
             instTick++
             return ok
         }
 
         override suspend fun deleteInstruction(scope: com.dsh.feature.settings.logic.InstructionScope): Boolean {
             val file = instFile(scope) ?: return false
-            val ok = withContext(Dispatchers.IO) { com.dsh.feature.settings.logic.AgentInstructions.delete(file) }
+            val ok = withContext(Dispatchers.IO) { com.dsh.feature.settings.logic.AgentInstructions.delete(file, instRoot(scope)) }
             instTick++
             return ok
         }

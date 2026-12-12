@@ -27,7 +27,17 @@ const KNOWN_HOST_TAGS = new Set([
  */
 export function renderComponent(component, props, budget = DEFAULT_RENDER_BUDGET) {
     const warnings = [];
-    const counter = { nodes: 0, truncated: false };
+    const maxBytes = Number.isFinite(budget.maxBytes) && budget.maxBytes >= 0 ? budget.maxBytes : 0;
+    const counter = { nodes: 0, approxBytes: 0, truncated: false, byteBudgetExceeded: false };
+    const chargeBytes = (delta) => {
+        counter.approxBytes += delta;
+        if (counter.approxBytes > maxBytes) {
+            counter.truncated = true;
+            counter.byteBudgetExceeded = true;
+            return false;
+        }
+        return true;
+    };
     const callComponent = (fn, callProps, depth) => {
         if (typeof fn !== 'function')
             return null;
@@ -52,12 +62,24 @@ export function renderComponent(component, props, budget = DEFAULT_RENDER_BUDGET
             counter.truncated = true;
             return { kind: 'opaque', reason: 'node-budget' };
         }
+        if (counter.byteBudgetExceeded || !chargeBytes(32)) {
+            return { kind: 'opaque', reason: 'byte-budget' };
+        }
         if (value === null || value === undefined || typeof value === 'boolean')
             return null;
-        if (typeof value === 'string')
+        if (typeof value === 'string') {
+            if (!chargeBytes(Buffer.byteLength(value, 'utf8'))) {
+                return { kind: 'opaque', reason: 'byte-budget' };
+            }
             return { kind: 'text', value };
-        if (typeof value === 'number')
-            return { kind: 'text', value: String(value) };
+        }
+        if (typeof value === 'number') {
+            const text = String(value);
+            if (!chargeBytes(Buffer.byteLength(text, 'utf8'))) {
+                return { kind: 'opaque', reason: 'byte-budget' };
+            }
+            return { kind: 'text', value: text };
+        }
         if (Array.isArray(value)) {
             // An array is several siblings; the caller flattens them into its own
             // children list, so a bare array at the root is reported as a fragment.
@@ -84,7 +106,7 @@ export function renderComponent(component, props, budget = DEFAULT_RENDER_BUDGET
     const serializeElement = (element, depth) => {
         const type = element.type;
         const childrenOf = (props, nextDepth) => {
-            const raw = props.children;
+            const raw = Object.hasOwn(props, 'children') ? props.children : undefined;
             if (raw === undefined)
                 return [];
             const list = [];
@@ -92,11 +114,16 @@ export function renderComponent(component, props, budget = DEFAULT_RENDER_BUDGET
                 const child = serialize(item, nextDepth);
                 if (child !== null)
                     list.push(child);
+                if (counter.byteBudgetExceeded)
+                    break;
             }
             return list;
         };
         if (typeof type === 'string') {
             const props = projectProps(element.props, warnings);
+            if (!chargeBytes(Buffer.byteLength(JSON.stringify(props), 'utf8'))) {
+                return { kind: 'opaque', reason: 'byte-budget' };
+            }
             const known = KNOWN_HOST_TAGS.has(type);
             return {
                 kind: 'element',
@@ -114,11 +141,15 @@ export function renderComponent(component, props, budget = DEFAULT_RENDER_BUDGET
                 ?? type.name
                 ?? 'anonymous';
             const inner = callComponent(type, element.props, depth + 1);
+            const projected = projectProps(element.props, warnings);
+            if (!chargeBytes(Buffer.byteLength(JSON.stringify(projected), 'utf8'))) {
+                return { kind: 'opaque', reason: 'byte-budget' };
+            }
             return {
                 kind: 'element',
                 type: `component:${name}`,
                 key: element.key,
-                props: projectProps(element.props, warnings),
+                props: projected,
                 children: inner === null ? [] : [inner],
             };
         }
@@ -140,15 +171,21 @@ export function renderComponent(component, props, budget = DEFAULT_RENDER_BUDGET
             props: props,
         }
         : component, 0);
-    if (root !== null) {
-        const bytes = Buffer.byteLength(JSON.stringify(root), 'utf8');
-        if (bytes > budget.maxBytes) {
+    let finalTree = root;
+    if (finalTree !== null) {
+        const bytes = Buffer.byteLength(JSON.stringify(finalTree), 'utf8');
+        if (counter.byteBudgetExceeded || bytes > maxBytes) {
             counter.truncated = true;
-            warnings.push(`serialized tree is ${bytes} bytes, above the ${budget.maxBytes}-byte budget`);
+            warnings.push(`serialized tree is ${bytes} bytes, above the ${maxBytes}-byte budget`);
+            // Fail closed: never return an oversized tree.
+            const fallback = { kind: 'opaque', reason: 'byte-budget' };
+            finalTree = Buffer.byteLength(JSON.stringify(fallback), 'utf8') <= maxBytes ? fallback : null;
         }
     }
-    return { tree: root, warnings, truncated: counter.truncated };
+    return { tree: finalTree, warnings, truncated: counter.truncated };
 }
+/** Property names skipped when projecting props to prevent prototype pollution. */
+const FORBIDDEN_PROP_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 /**
  * Copy element props into JSON, dropping functions, symbols, and cycles.
  * @param props - the element's props.
@@ -160,33 +197,48 @@ function projectProps(props, warnings) {
     for (const [key, value] of Object.entries(props)) {
         // Children are serialized into their own field; keeping the raw value here
         // would duplicate the subtree in a form a client cannot read.
-        if (key === 'children')
+        if (key === 'children' || FORBIDDEN_PROP_KEYS.has(key))
             continue;
         switch (typeof value) {
             case 'string':
             case 'number':
             case 'boolean':
-                out[key] = value;
+                Object.defineProperty(out, key, { value, enumerable: true, configurable: true, writable: true });
                 break;
             case 'undefined':
                 break;
             case 'function':
                 // A callback is not renderable data; a client supplies its own handler.
-                out[key] = `<function:${value.name ?? 'anonymous'}>`;
+                Object.defineProperty(out, key, {
+                    value: `<function:${value.name ?? 'anonymous'}>`,
+                    enumerable: true,
+                    configurable: true,
+                    writable: true,
+                });
                 break;
             case 'object':
                 if (value === null) {
-                    out[key] = null;
+                    Object.defineProperty(out, key, { value: null, enumerable: true, configurable: true, writable: true });
                     break;
                 }
                 if (isStubElement(value)) {
                     // Children are serialized separately; a nested element in a prop
                     // (a slot prop, an icon prop) keeps only its type name.
-                    out[key] = `<element:${describeType(value.type)}>`;
+                    Object.defineProperty(out, key, {
+                        value: `<element:${describeType(value.type)}>`,
+                        enumerable: true,
+                        configurable: true,
+                        writable: true,
+                    });
                     break;
                 }
                 try {
-                    out[key] = JSON.parse(JSON.stringify(value));
+                    Object.defineProperty(out, key, {
+                        value: JSON.parse(JSON.stringify(value)),
+                        enumerable: true,
+                        configurable: true,
+                        writable: true,
+                    });
                 }
                 catch {
                     warnings.push(`prop ${key} is not JSON-serializable and was dropped`);
@@ -210,6 +262,32 @@ function describeType(type) {
     return typeof type;
 }
 /**
+ * Validate and normalize an SVG `viewBox` string to strictly four finite numbers.
+ * Returns `null` when the input is malformed, non-finite, or has negative dimensions.
+ */
+export function parseViewBox(raw) {
+    if (typeof raw !== 'string')
+        return null;
+    const trimmed = raw.trim();
+    if (trimmed === '' || trimmed.length > 128)
+        return null;
+    const parts = trimmed.split(/[\s,]+/);
+    if (parts.length !== 4)
+        return null;
+    const numbers = [];
+    for (const part of parts) {
+        if (!/^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(part))
+            return null;
+        const value = Number(part);
+        if (!Number.isFinite(value))
+            return null;
+        numbers.push(value);
+    }
+    if (numbers[2] < 0 || numbers[3] < 0)
+        return null;
+    return `${numbers[0]} ${numbers[1]} ${numbers[2]} ${numbers[3]}`;
+}
+/**
  * Convert a serialized tree into one standalone SVG document.
  *
  * Only shape-bearing tags contribute; layout wrappers are transparent, because a
@@ -218,11 +296,22 @@ function describeType(type) {
  * caller learns that through `warnings`.
  * @param tree - the serialized tree.
  * @param size - the requested square edge in pixels.
- * @param viewBox - the coordinate space the shapes were drawn in.
- * @returns the SVG document text, or null when the tree drew nothing.
+ * @param viewBox - the coordinate space the shapes were drawn in (strictly 4 finite numbers).
+ * @param maxBytes - maximum UTF-8 bytes of the resulting SVG document (fail-closed).
+ * @returns the SVG document text, or null when the tree drew nothing or failed validation.
  */
-export function treeToSvg(tree, size, viewBox = '0 0 24 24') {
+export function treeToSvg(tree, size, viewBox = '0 0 24 24', maxBytes = DEFAULT_RENDER_BUDGET.maxBytes) {
     const warnings = [];
+    if (!Number.isFinite(size) || size <= 0) {
+        warnings.push('invalid SVG size: must be a positive finite number');
+        return { svg: null, warnings };
+    }
+    const normalizedViewBox = parseViewBox(viewBox);
+    if (normalizedViewBox === null) {
+        warnings.push('invalid SVG viewBox: must be 4 finite numbers');
+        return { svg: null, warnings };
+    }
+    const byteCeiling = Number.isFinite(maxBytes) && maxBytes >= 0 ? maxBytes : 0;
     const shapes = [];
     let sawSvgRoot = false;
     const walk = (node) => {
@@ -258,7 +347,7 @@ export function treeToSvg(tree, size, viewBox = '0 0 24 24') {
             warnings.push(`dropped an unknown element type ${node.type.slice('unknown:'.length)}`);
             return;
         }
-        if (SHAPE_TAGS.has(node.type)) {
+        if (isValidSvgShapeTag(node.type)) {
             shapes.push({ tag: node.type, props: node.props });
             return;
         }
@@ -268,25 +357,60 @@ export function treeToSvg(tree, size, viewBox = '0 0 24 24') {
     if (shapes.length === 0) {
         return { svg: null, warnings: sawSvgRoot ? warnings : [...warnings, 'the component drew no SVG shapes'] };
     }
-    const body = shapes.map(shape => `<${shape.tag}${attributesOf(shape.props)} />`).join('');
-    return {
-        svg: `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="${viewBox}" fill="currentColor">${body}</svg>`,
-        warnings,
-    };
+    const body = shapes.map(shape => `<${shape.tag}${attributesOf(shape.props, warnings)} />`).join('');
+    const escapedSize = escapeAttribute(String(size));
+    const escapedViewBox = escapeAttribute(normalizedViewBox);
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${escapedSize}" height="${escapedSize}" viewBox="${escapedViewBox}" fill="currentColor">${body}</svg>`;
+    const svgBytes = Buffer.byteLength(svg, 'utf8');
+    if (svgBytes > byteCeiling) {
+        warnings.push(`serialized SVG is ${svgBytes} bytes, above the ${byteCeiling}-byte budget`);
+        return { svg: null, warnings };
+    }
+    return { svg, warnings };
 }
 /** SVG tags that draw something on their own. */
 const SHAPE_TAGS = new Set([
     'circle', 'ellipse', 'line', 'path', 'polygon', 'polyline', 'rect',
     'g', 'defs', 'linearGradient', 'radialGradient', 'mask', 'clipPath', 'use', 'stop',
 ]);
+/** Strict XML local-name check for SVG tags. */
+const SAFE_SVG_TAG_NAME = /^[a-z][a-zA-Z0-9]*$/;
+/** Strict XML attribute-name check (no whitespace, quotes, angle brackets, colons, or `=`). */
+const SAFE_SVG_ATTR_NAME = /^[a-zA-Z][a-zA-Z0-9-]*$/;
+/** Allowlisted safe SVG attributes for icon shapes. */
+const ALLOWED_SVG_ATTRIBUTES = new Set([
+    'id', 'd', 'fill', 'fill-rule', 'fill-opacity',
+    'stroke', 'stroke-width', 'stroke-linecap', 'stroke-linejoin',
+    'stroke-dasharray', 'stroke-dashoffset', 'stroke-miterlimit', 'stroke-opacity',
+    'opacity', 'color',
+    'cx', 'cy', 'r', 'rx', 'ry', 'x', 'y', 'x1', 'y1', 'x2', 'y2',
+    'width', 'height', 'points', 'transform', 'viewBox', 'preserveAspectRatio',
+    'offset', 'stop-color', 'stop-opacity',
+    'clip-path', 'clip-rule', 'clipPathUnits',
+    'mask', 'maskUnits', 'maskContentUnits',
+    'gradientUnits', 'gradientTransform', 'spreadMethod', 'fx', 'fy', 'fr',
+    'patternUnits', 'marker-end', 'marker-start', 'marker-mid',
+    'vector-effect', 'paint-order', 'shape-rendering', 'pathLength',
+    'href',
+]);
+/** Local fragment reference pattern for safe `<use href="#id">`. */
+const SAFE_FRAGMENT_HREF = /^#[A-Za-z_][A-Za-z0-9_.:-]*$/;
+/** Reject unsafe URI schemes inside SVG attribute values. */
+const UNSAFE_URI_SCHEME = /\b(?:javascript|vbscript|data)\s*:/i;
 /** Tags whose props are element references, not shapes, and are dropped from output. */
 const DROPPED_ATTRIBUTES = new Set(['children', 'key', 'ref', 'className', 'style', 'dangerouslySetInnerHTML']);
+/** Verify a tag is both in the allowlist and syntactically a safe XML tag name. */
+function isValidSvgShapeTag(tag) {
+    return SHAPE_TAGS.has(tag) && SAFE_SVG_TAG_NAME.test(tag);
+}
 /**
- * Render one prop map as SVG attributes.
+ * Render one prop map as SVG attributes, strictly validating attribute names
+ * and escaping all values.
  * @param props - the element props.
+ * @param warnings - sink for dropped unsafe attributes.
  * @returns the attribute text, including a leading space per attribute.
  */
-function attributesOf(props) {
+function attributesOf(props, warnings) {
     const parts = [];
     for (const [key, value] of Object.entries(props)) {
         if (DROPPED_ATTRIBUTES.has(key))
@@ -296,7 +420,31 @@ function attributesOf(props) {
         if (typeof value === 'function' || typeof value === 'object')
             continue;
         const name = SVG_ATTRIBUTE_NAMES.get(key) ?? key;
-        parts.push(` ${name}="${escapeAttribute(String(value))}"`);
+        if (!SAFE_SVG_ATTR_NAME.test(name) || /^on/i.test(name) || !ALLOWED_SVG_ATTRIBUTES.has(name)) {
+            warnings.push(`dropped unsafe or unsupported SVG attribute "${key}"`);
+            continue;
+        }
+        const rawValue = String(value);
+        if (name === 'href') {
+            if (!SAFE_FRAGMENT_HREF.test(rawValue)) {
+                warnings.push('dropped unsafe SVG href attribute');
+                continue;
+            }
+        }
+        else if (UNSAFE_URI_SCHEME.test(rawValue)) {
+            warnings.push(`dropped SVG attribute "${name}" with unsafe URI scheme`);
+            continue;
+        }
+        if (name === 'viewBox') {
+            const normalized = parseViewBox(rawValue);
+            if (normalized === null) {
+                warnings.push('dropped invalid SVG viewBox attribute');
+                continue;
+            }
+            parts.push(` viewBox="${escapeAttribute(normalized)}"`);
+            continue;
+        }
+        parts.push(` ${name}="${escapeAttribute(rawValue)}"`);
     }
     return parts.join('');
 }
@@ -325,11 +473,13 @@ const SVG_ATTRIBUTE_NAMES = new Map([
     ['markerMid', 'marker-mid'],
     ['xlinkHref', 'href'],
 ]);
-/** Escape one attribute value for XML. */
+/** Escape one attribute value for XML and strip invalid XML 1.0 control characters. */
 function escapeAttribute(value) {
     return value
+        .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
         .replaceAll('&', '&amp;')
         .replaceAll('<', '&lt;')
         .replaceAll('>', '&gt;')
-        .replaceAll('"', '&quot;');
+        .replaceAll('"', '&quot;')
+        .replaceAll("'", '&#39;');
 }

@@ -46,57 +46,64 @@ class SecretCipher(private val keyProvider: () -> SecretKey) {
         }
     }
 
-    private fun encryptWithKey(plain: String, key: SecretKey): String {
+    private fun encryptWithKey(plain: String, key: SecretKey, aad: String): String {
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, key)
+        if (aad.isNotEmpty()) cipher.updateAAD(aad.toByteArray(Charsets.UTF_8))
         val iv = cipher.iv
         require(iv.size == IV_BYTES) { "unexpected GCM IV size ${iv.size}" }
         val sealed = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
-        return PREFIX + java.util.Base64.getEncoder().encodeToString(iv + sealed)
+        val prefix = if (aad.isNotEmpty()) PREFIX_V2 else PREFIX
+        return prefix + java.util.Base64.getEncoder().encodeToString(iv + sealed)
     }
 
-    private fun decryptWithKey(raw: ByteArray, key: SecretKey): String {
+    private fun decryptWithKey(raw: ByteArray, key: SecretKey, aad: String): String {
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TAG_BITS, raw, 0, IV_BYTES))
+        if (aad.isNotEmpty()) cipher.updateAAD(aad.toByteArray(Charsets.UTF_8))
         return String(cipher.doFinal(raw, IV_BYTES, raw.size - IV_BYTES), Charsets.UTF_8)
     }
 
-    /** Зашифровать; пустая строка остаётся пустой («не задано»). */
-    fun encrypt(plain: String): String {
+    /** Зашифровать с необязательным AES-GCM [aad] (контекст записи); пустая строка остаётся пустой («не задано»). */
+    fun encrypt(plain: String, aad: String = ""): String {
         if (plain.isEmpty()) return ""
         return try {
-            encryptWithKey(plain, resolveKey())
+            encryptWithKey(plain, resolveKey(), aad)
         } catch (_: InvalidKeyException) {
-            encryptWithKey(plain, resolveKey(forceReload = true))
+            encryptWithKey(plain, resolveKey(forceReload = true), aad)
         } catch (_: UnrecoverableKeyException) {
-            encryptWithKey(plain, resolveKey(forceReload = true))
+            encryptWithKey(plain, resolveKey(forceReload = true), aad)
         }
     }
 
     /**
-     * Расшифровать; старый открытый текст — как есть. Повреждённый шифр или утерянный ключ (например, Keystore очищен после переустановки) — null:
-     * вызывающий просит ввести заново, а не падает.
+     * Расшифровать с необязательным [aad]; старый открытый текст — как есть. Повреждённый шифр или утерянный ключ — null.
      */
-    fun decrypt(stored: String): String? {
+    fun decrypt(stored: String, aad: String = ""): String? {
         if (stored.isEmpty()) return ""
         if (!isEncrypted(stored)) return stored
+        val isV2 = stored.startsWith(PREFIX_V2)
+        val effectiveAad = if (isV2) aad else ""
+        if (isV2 && effectiveAad.isEmpty()) return null
         return runCatching {
-            val raw = java.util.Base64.getDecoder().decode(stored.removePrefix(PREFIX))
+            val payload = if (isV2) stored.removePrefix(PREFIX_V2) else stored.removePrefix(PREFIX)
+            val raw = java.util.Base64.getDecoder().decode(payload)
             require(raw.size > IV_BYTES) { "ciphertext too short" }
             try {
-                decryptWithKey(raw, resolveKey())
+                decryptWithKey(raw, resolveKey(), effectiveAad)
             } catch (_: InvalidKeyException) {
-                decryptWithKey(raw, resolveKey(forceReload = true))
+                decryptWithKey(raw, resolveKey(forceReload = true), effectiveAad)
             } catch (_: UnrecoverableKeyException) {
-                decryptWithKey(raw, resolveKey(forceReload = true))
+                decryptWithKey(raw, resolveKey(forceReload = true), effectiveAad)
             }
         }.getOrNull()
     }
 
-    fun isEncrypted(stored: String): Boolean = stored.startsWith(PREFIX)
+    fun isEncrypted(stored: String): Boolean = stored.startsWith(PREFIX_V2) || stored.startsWith(PREFIX)
 
     companion object {
         private const val PREFIX = "ks1:"
+        private const val PREFIX_V2 = "ks2:"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         private const val IV_BYTES = 12
         private const val TAG_BITS = 128
