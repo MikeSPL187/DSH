@@ -458,6 +458,7 @@ internal fun SessionsClient.handleDurableEventImpl(
                         sessionId,
                         RunState(status, seq, event.optLong("time") ?: 0L, code, message?.let { friendlyRunError(code, it) }),
                         reqId,
+                        fromSnapshot = batchSink != null,
                     ),
                 )
             }
@@ -530,6 +531,7 @@ internal fun SessionsClient.handleDurableEventImpl(
                             if (unavailableSandbox) Tr.t("This Host cannot safely run a read-only shell command.", "Этот Host не поддерживает безопасный запуск shell в режиме только чтения.")
                             else Tr.t("The command requires your approval. The run was stopped.", "Команда требует вашего подтверждения. Запуск остановлен."),
                         ),
+                        fromSnapshot = batchSink != null,
                     ),
                 )
             }

@@ -60,6 +60,7 @@ internal class JobsClient(private val conn: HostConnection) : JobsApi {
     ): Flow<String> = callbackFlow {
         val statusLock = Any()
         var pendingStatusFrame: String? = null
+        var statusSendJob: kotlinx.coroutines.Job? = null
         val handle = conn.mux.openStream(
             hostId = hostId,
             endpoint = "job/follow",
@@ -77,15 +78,19 @@ internal class JobsClient(private val conn: HostConnection) : JobsApi {
                     val frameText = valueEl?.toString() ?: return@MuxStreamCallbacks
                     val isStatus = (valueEl as? JsonObject)?.optString("type") == "status"
                     if (trySend(frameText).isFailure && isStatus) {
-                        // Гарантируем доставку финального статуса при перегрузке буфера (DSH-134).
-                        synchronized(statusLock) { pendingStatusFrame = frameText }
-                        launch {
-                            val toSend = synchronized(statusLock) {
-                                val s = pendingStatusFrame
-                                pendingStatusFrame = null
-                                s
+                        // Гарантируем доставку финального статуса при перегрузке буфера без гонки с onEnd (DSH-134).
+                        synchronized(statusLock) {
+                            pendingStatusFrame = frameText
+                            val prev = statusSendJob
+                            statusSendJob = launch {
+                                prev?.join()
+                                val toSend = synchronized(statusLock) {
+                                    val s = pendingStatusFrame
+                                    pendingStatusFrame = null
+                                    s
+                                }
+                                if (toSend != null) runSuspendCatching { send(toSend) }
                             }
-                            if (toSend != null) runSuspendCatching { send(toSend) }
                         }
                     }
                 },
@@ -94,17 +99,17 @@ internal class JobsClient(private val conn: HostConnection) : JobsApi {
                     close(IllegalStateException("job/follow error ($code): $message"))
                 },
                 onEnd = {
-                    val trailingStatus = synchronized(statusLock) {
-                        val s = pendingStatusFrame
-                        pendingStatusFrame = null
-                        s
-                    }
-                    if (trailingStatus != null) {
-                        launch {
-                            runSuspendCatching { send(trailingStatus) }
-                            close()
+                    val inFlightJob = synchronized(statusLock) { statusSendJob }
+                    launch {
+                        inFlightJob?.join()
+                        val trailingStatus = synchronized(statusLock) {
+                            val s = pendingStatusFrame
+                            pendingStatusFrame = null
+                            s
                         }
-                    } else {
+                        if (trailingStatus != null) {
+                            runSuspendCatching { send(trailingStatus) }
+                        }
                         close()
                     }
                 },

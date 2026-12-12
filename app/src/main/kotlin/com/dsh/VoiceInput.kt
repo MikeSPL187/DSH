@@ -101,22 +101,32 @@ class VoiceInput internal constructor(
             val catalog = com.dsh.core.model.runSuspendCatching {
                 repository.speech.speechCatalog(targetHost).getOrNull()
             }.getOrNull() ?: return@launch
-            val secs = catalog.maxDurationSeconds.takeIf { it > 0 }?.coerceIn(5, 600) ?: 120
-            val bytes = catalog.maxAudioBytes.takeIf { it > 44L }?.coerceAtLeast(32_044L) ?: (4L * 1024 * 1024)
-            maxSeconds = secs
-            maxAudioBytes = bytes
-            recorder.maxPcmBytes = (bytes - 44L).coerceAtLeast(32_000L)
+            applyCatalogLimits(catalog.maxDurationSeconds, catalog.maxAudioBytes)
         }
+    }
+
+    internal fun applyCatalogLimits(catalogMaxSeconds: Int, catalogMaxAudioBytes: Long) {
+        val secs = catalogMaxSeconds.takeIf { it > 0 }?.coerceAtMost(600) ?: 120
+        val bytes = catalogMaxAudioBytes.takeIf { it > 44L } ?: (4L * 1024 * 1024)
+        maxSeconds = secs
+        maxAudioBytes = bytes
+        // Учитываем строгий минимум из байтового и временного лимитов провайдера (DSH-136).
+        val effectivePcm = minOf(bytes - 44L, secs.toLong() * 32_000L).coerceAtLeast(1L)
+        recorder.maxPcmBytes = effectivePcm
+        duplexController.maxUtterancePcmBytes = effectivePcm
     }
 
     private fun onRecorderError() {
         if (!runtimeUi.voiceRecording && !runtimeUi.voiceBusy) return
-        sessionGen.incrementAndGet()
+        val errGen = sessionGen.incrementAndGet()
         runtimeUi.voiceRecording = false
         runtimeUi.voiceBusy = false
         runtimeUi.voiceLevel = 0f
         runtimeUi.voiceError = context.getString(R.string.voice_device_unsupported)
-        scope.launch(Dispatchers.IO) { recorder.cancel() }
+        scope.launch(Dispatchers.IO) {
+            // Не отменяем новую запись, если пользователь успел нажать start() до выполнения IO-очистки (C-27).
+            if (sessionGen.get() == errGen) recorder.cancel()
+        }
     }
 
     private fun postMain(block: () -> Unit) {
@@ -230,7 +240,9 @@ class VoiceInput internal constructor(
             if (!started) runtimeUi.voiceError = context.getString(R.string.voice_device_unsupported)
             return
         }
-        recorder.maxPcmBytes = (maxAudioBytes - 44L).coerceAtLeast(32_000L)
+        val effectivePcm = minOf(maxAudioBytes - 44L, maxSeconds.toLong() * 32_000L).coerceAtLeast(1L)
+        recorder.maxPcmBytes = effectivePcm
+        duplexController.maxUtterancePcmBytes = effectivePcm
         refreshLimits(startHost)
         runtimeUi.voiceRecording = recorder.start()
         if (!runtimeUi.voiceRecording) runtimeUi.voiceError = context.getString(R.string.voice_device_unsupported)
@@ -248,6 +260,9 @@ class VoiceInput internal constructor(
         runtimeUi.voiceError = null
         runtimeUi.duplexVoiceUtterance = null
         runtimeUi.voiceSeconds = 0
+        val effectivePcm = minOf(maxAudioBytes - 44L, maxSeconds.toLong() * 32_000L).coerceAtLeast(1L)
+        duplexController.maxUtterancePcmBytes = effectivePcm
+        refreshLimits(capturedHostId)
         val started = duplexController.start()
         runtimeUi.voiceDuplexActive = started
         runtimeUi.voiceRecording = started
@@ -339,14 +354,10 @@ class VoiceInput internal constructor(
             return
         }
         // Обновляем кешированные лимиты и проверяем размер WAV до отправки (DSH-136).
-        if (catalog.maxDurationSeconds > 0) maxSeconds = catalog.maxDurationSeconds.coerceIn(5, 600)
-        if (catalog.maxAudioBytes > 44L) {
-            maxAudioBytes = catalog.maxAudioBytes.coerceAtLeast(32_044L)
-            recorder.maxPcmBytes = (maxAudioBytes - 44L).coerceAtLeast(32_000L)
-            if (wav.size.toLong() > catalog.maxAudioBytes) {
-                runtimeUi.voiceError = context.getString(R.string.voice_failed, "audio exceeds ${catalog.maxAudioBytes} bytes")
-                return
-            }
+        applyCatalogLimits(catalog.maxDurationSeconds, catalog.maxAudioBytes)
+        if (catalog.maxAudioBytes > 44L && wav.size.toLong() > catalog.maxAudioBytes) {
+            runtimeUi.voiceError = context.getString(R.string.voice_audio_too_large)
+            return
         }
         // Распознаватель не готов — говорим об этом прямо, а не общим «не удалось распознать».
         val phase = provider.preparation?.phase

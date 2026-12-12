@@ -167,7 +167,7 @@ internal fun ColumnScope.SkillEditorSheet(
     val hasConflict = cleanId.isNotEmpty() && existingItems.any { item ->
         val isSameEditing = editing != null &&
             item.scope == editing.scope &&
-            (item.fileName == editing.fileName || item.id.equals(editing.id, ignoreCase = true))
+            item.fileName == editing.fileName
         !isSameEditing && item.scope == targetScope && (
             item.id.equals(cleanId, ignoreCase = true) ||
                 item.fileName.equals(cleanId, ignoreCase = true)

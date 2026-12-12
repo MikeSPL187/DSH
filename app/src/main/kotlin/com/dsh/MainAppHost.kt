@@ -220,7 +220,7 @@ fun MainAppHost(
         repository = dshRepository,
         hostId = { ui.activeHostId },
         scope = scope,
-        activeChatKey = { "${ui.activeHostId}|${ui.selectedSessionId ?: "pending"}" },
+        activeChatKey = { "${ui.effectiveChatHostId}|${ui.selectedSessionId ?: "new:${ui.pendingChatId}"}" },
     ) {
         ui.chatMode != com.dsh.core.model.ChatMode.AGENT || latestStatus.phase != RuntimePhase.RUNNING
     }

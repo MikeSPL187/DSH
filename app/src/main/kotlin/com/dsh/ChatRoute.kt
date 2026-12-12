@@ -656,7 +656,7 @@ internal fun ChatRoute(d: ChatDeps) {
         voiceError = runtimeUi.voiceError,
         voiceTranscript = runtimeUi.voiceTranscript?.takeIf {
             val target = runtimeUi.voiceTranscriptTarget
-            target == null || target == "$hostId|${sessionId ?: "pending"}"
+            target == null || target == "${ui.effectiveChatHostId}|${sessionId ?: "new:${ui.pendingChatId}"}"
         },
         onVoiceStart = d.voice::start,
         onVoiceStop = d.voice::stop,

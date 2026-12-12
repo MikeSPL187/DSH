@@ -191,16 +191,13 @@ object SubagentsStore {
         val existing = mutableListOf<SubagentSpec>()
         readScope(baseDir, relRoot, scope, existing)
         val targetName = if (explicitFile != null) {
-            existing.firstOrNull { it.fileName == explicitFile }?.fileName ?: return false
+            existing.firstOrNull {
+                it.fileName == explicitFile && (clean.isEmpty() || it.id.equals(clean, ignoreCase = true))
+            }?.fileName ?: return false
         } else {
             val idMatches = existing.filter { it.id.equals(clean, ignoreCase = true) }
-            when {
-                idMatches.size == 1 -> idMatches.first().fileName
-                idMatches.size > 1 -> idMatches.firstOrNull { it.fileName.equals("$clean.md", ignoreCase = true) }?.fileName ?: return false
-                else -> existing.firstOrNull { it.fileName == "$rawId.md" }?.fileName
-                    ?: existing.firstOrNull { it.fileName.removeSuffix(".md").equals(clean, ignoreCase = true) }?.fileName
-                    ?: return false
-            }
+            if (idMatches.size != 1) return false
+            idMatches.first().fileName
         }
 
         val target = WorkspacePathGuard.resolveInside(baseDir, "$relRoot/$targetName", allowRoot = false) ?: return false

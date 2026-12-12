@@ -48,11 +48,9 @@ internal fun rememberDayBoundaryTick(): Int {
         var lastStamp = currentDayStamp()
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                val nowStamp = currentDayStamp()
-                if (nowStamp != lastStamp) {
-                    lastStamp = nowStamp
-                    tick += 1
-                }
+                // Всегда пересчитываем таймер до полуночи и обновляем расход при возврате из deep sleep (DSH-153).
+                lastStamp = currentDayStamp()
+                tick += 1
             }
         }
         lifecycle.addObserver(observer)

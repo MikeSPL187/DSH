@@ -114,6 +114,7 @@
     <string name="voice_service_unavailable">Speech recognition failed: service unavailable</string>
     <string name="voice_prepare_required">Speech recognition unavailable. Prepare the model in Voice settings first.</string>
     <string name="voice_failed">Speech recognition failed: %1$s</string>
+    <string name="voice_audio_too_large">Voice recording exceeds the provider size limit</string>
     <string name="plugin_native_description">Native UI plugin (%1$s)</string>
     <string name="plugin_status_installed">Installed</string>
     <string name="plugin_status_update_plugin">Update plugin</string>

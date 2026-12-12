@@ -113,7 +113,12 @@ object AutomationScheduler {
     @Synchronized internal fun claimOccurrenceOutcome(context: Context, id: String, at: Long): ClaimOutcome {
         val rows = occurrences(context, id)
         if (rows.any { it.substringAfter(':').toLongOrNull() == at }) return ClaimOutcome.ALREADY_RECORDED
-        return if (saveOccurrences(context, id, rows + "pending:$at")) ClaimOutcome.CLAIMED else ClaimOutcome.WRITE_FAILED
+        if (saveOccurrences(context, id, rows + "pending:$at")) return ClaimOutcome.CLAIMED
+        // В Android SharedPreferencesImpl неудавшийся commit() оставляет запись в mMap в памяти — откатываем её (DSH-064).
+        prefs(context).edit()
+            .putString("occurrences/$id", org.json.JSONArray(rows.takeLast(128)).toString())
+            .apply()
+        return ClaimOutcome.WRITE_FAILED
     }
 
     @Synchronized internal fun claimOccurrence(context: Context, id: String, at: Long): Boolean =
@@ -354,7 +359,9 @@ object AutomationRunner {
             withRunWakeLock(app) {
                 runClaimed(app, id, a, plannedAt)
             }
-            if (plannedAt > 0) AutomationScheduler.completeOccurrence(app, id, plannedAt)
+            if (plannedAt > 0 && !AutomationScheduler.completeOccurrence(app, id, plannedAt)) {
+                android.util.Log.w("AutomationRunner", "Failed to persist completeOccurrence for $id@$plannedAt")
+            }
             return true
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             // Локальная сессия автоматизации уже отменяется внутри execute() до закрытия dedicatedClient (DSH-038).
@@ -362,7 +369,9 @@ object AutomationRunner {
             val stopped = sid == null || cancelledStopResults.remove(id) == true
             if (stopped && plannedAt > 0) {
                 withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
-                    AutomationScheduler.releaseOccurrence(app, id, plannedAt)
+                    if (!AutomationScheduler.releaseOccurrence(app, id, plannedAt)) {
+                        android.util.Log.w("AutomationRunner", "Failed to persist releaseOccurrence for $id@$plannedAt")
+                    }
                 }
             }
             throw cancelled
@@ -417,6 +426,7 @@ object AutomationRunner {
             }
             val sid = session.sessionId
             activeSessions[a.id] = ActiveRun(LOCAL_HOST, sid, a.perm, projectDir = projectDir, guestWorkspacePath = workspace)
+            repo.markSessionViewed(LOCAL_HOST, sid)
             repo.watchSession(LOCAL_HOST, sid)
             // Права — до промпта, и без запасного пути: не удалось — сессия не запускается. Иначе автоматизация
             // «только читать» в фоне, без пользователя, работала бы с правами сессии по умолчанию (вплоть до полного доступа).
@@ -454,9 +464,12 @@ object AutomationRunner {
             val answer = messages.lastOrNull { it.role == MessageRole.ASSISTANT }
                 ?.let { com.dsh.core.model.MessageBlocksCodec.visibleText(it.blocks.ifEmpty { com.dsh.core.model.MessageBlocksCodec.decode(it.content, it.role) }) }
                 .orEmpty()
-            // Определяем реальные файловые изменения по фактическому диффу рабочей папки и ChangesAnnounced (DSH-065).
+            // Определяем реальные файловые изменения по фактическому диффу, ChangesSummary и отпечатку проекта (DSH-065).
             val afterFingerprint = snapshotProjectFingerprint(projectDir)
-            val announcedChanges = repo.changesFlow.value?.files?.isNotEmpty() == true
+            val summaryFromHost = com.dsh.core.model.runSuspendCatching {
+                (dedicatedClient.fetchChangesSummary(LOCAL_HOST, sid) as? com.dsh.core.protocol.RemoteResult.Success)?.data
+            }.getOrNull()
+            val announcedChanges = summaryFromHost?.files?.isNotEmpty() == true || repo.changesFlow.value?.files?.isNotEmpty() == true
             val changed = announcedChanges || beforeFingerprint != afterFingerprint
             val summary = answer.lineSequence().map { it.trim().trimStart('#', '-', '*', ' ') }.firstOrNull { it.isNotBlank() }?.take(140)
             when {
@@ -484,7 +497,7 @@ object AutomationRunner {
         }
     }
 
-    /** Снимок отпечатков файлов проекта (путь -> длина/mtime) для детекции реальных правок (DSH-065). */
+    /** Снимок отпечатков проекта (отсортированный обход файлов, каталогов и симлинков) для детекции правок (DSH-065). */
     internal fun snapshotProjectFingerprint(projectDir: File, maxEntries: Int = 5_000): Map<String, Pair<Long, Long>> {
         if (!projectDir.isDirectory) return emptyMap()
         val result = LinkedHashMap<String, Pair<Long, Long>>()
@@ -493,18 +506,22 @@ object AutomationRunner {
         stack.addLast(projectDir)
         while (stack.isNotEmpty() && result.size < maxEntries) {
             val dir = stack.removeLast()
-            val children = dir.listFiles() ?: continue
+            val children = dir.listFiles()?.sortedBy { it.name } ?: continue
             for (child in children) {
                 val name = child.name
                 if (name == ".git" || name == "node_modules" || name == ".dsh-tmp") continue
-                if (java.nio.file.Files.isSymbolicLink(child.toPath())) continue
-                if (child.isDirectory) {
+                val rel = child.absolutePath.removePrefix(basePath)
+                val path = child.toPath()
+                if (java.nio.file.Files.isSymbolicLink(path)) {
+                    val target = runCatching { java.nio.file.Files.readSymbolicLink(path).toString() }.getOrDefault("")
+                    result["link:$rel"] = target.hashCode().toLong() to child.lastModified()
+                } else if (child.isDirectory) {
+                    result["dir:$rel"] = 0L to 0L
                     stack.addLast(child)
                 } else if (child.isFile) {
-                    val rel = child.absolutePath.removePrefix(basePath)
                     result[rel] = child.length() to child.lastModified()
-                    if (result.size >= maxEntries) break
                 }
+                if (result.size >= maxEntries) break
             }
         }
         return result
@@ -523,14 +540,22 @@ object AutomationRunner {
         a: Automation,
         catalog: com.dsh.core.model.ModelCatalogInfo = app.dshRepository.hostSettings.modelCatalogFlow.value,
     ): Triple<String, String?, String?>? {
-        val resolved = resolveAutomationModel(a, catalog, automationDefault(AutomationStore.defaultModel, app.settingsRepository.settingsFlow.value, catalog)) ?: return null
-        if (resolved != a) {
-            // Атомарно обновляем только поля модели, не затирая свежую историю и не воскрешая удалённую задачу (DSH-063).
+        val latest = AutomationStore.get(a.id) ?: a
+        val default = automationDefault(AutomationStore.defaultModel, app.settingsRepository.settingsFlow.value, catalog)
+        val resolved = resolveAutomationModel(latest, catalog, default) ?: return null
+        if (resolved != latest) {
+            // Атомарно обновляем модель и reasoning только если пользователь не изменил их параллельно (DSH-063).
             AutomationStore.updateIfPresent(a.id) { current ->
-                current.copy(
+                val unchanged = current.model == latest.model &&
+                    current.providerId == latest.providerId &&
+                    current.modelId == latest.modelId &&
+                    current.reasoning == latest.reasoning &&
+                    current.reasoningEffort == latest.reasoningEffort
+                if (!unchanged) current else current.copy(
                     model = resolved.model,
                     providerId = resolved.providerId,
                     modelId = resolved.modelId,
+                    reasoning = resolved.reasoning,
                     reasoningEffort = resolved.reasoningEffort,
                 )
             }

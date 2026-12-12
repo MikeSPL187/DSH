@@ -3,6 +3,7 @@ package com.dsh
 import android.content.Context
 import com.dsh.core.data.AgentLimitValue
 import com.dsh.core.data.AgentMemory
+import com.dsh.core.data.MemoryState
 import com.dsh.core.data.WebSearchState
 import com.dsh.core.designsystem.kit.ToastState
 import com.dsh.core.model.runSuspendCatching
@@ -38,7 +39,7 @@ internal class SettingsAgentActions(
     private val hostId: String,
     private val toast: ToastState,
     private val providers: () -> List<ModelProviderUi>,
-    private val currentMemory: () -> AgentMemory.State,
+    private val currentMemory: () -> MemoryState,
     private val currentMemProject: () -> String?,
     private val currentWebSearch: () -> WebSearchState?,
     private val currentInstFiles: () -> List<InstructionFile>,

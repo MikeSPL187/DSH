@@ -7,6 +7,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import com.dsh.core.data.AgentMemory
+import com.dsh.core.data.MemoryState
 import com.dsh.core.data.MemoryIssue
 import com.dsh.core.designsystem.DshGlyphs
 import com.dsh.core.designsystem.kit.MemoryFactSheet
@@ -56,7 +57,7 @@ internal fun resolveChatSheet(
     onAppendToComposer: (String) -> Unit,
     onInsertReference: () -> Unit,
     onSetActiveCommand: (String) -> Unit,
-    memory: AgentMemory.State,
+    memory: MemoryState,
     memProject: String?,
     reader: SpeechReader,
     subagents: List<SubagentInfo>,
@@ -229,6 +230,7 @@ internal fun resolveChatSheet(
         {
             val ctx = LocalContext.current
             val saved = stringResource(R.string.mem_saved)
+            val memScope = androidx.compose.runtime.rememberCoroutineScope()
             MemoryFactSheet(
                 initial = AgentMemory.normalize(initText),
                 isNew = true,
@@ -242,9 +244,15 @@ internal fun resolveChatSheet(
                         ?.let { MemoryFieldIssue.valueOf(it.name) }
                 },
                 onSave = { text, scope ->
-                    if (AgentMemory.add(text, fromChat = true, project = if (scope == 1) memProject else null) == null) {
-                        sheets.rememberText = null
-                        android.widget.Toast.makeText(ctx, saved, android.widget.Toast.LENGTH_SHORT).show()
+                    val proj = if (scope == 1) memProject else null
+                    memScope.launch {
+                        val err = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            AgentMemory.add(text, fromChat = true, project = proj)
+                        }
+                        if (err == null) {
+                            sheets.rememberText = null
+                            android.widget.Toast.makeText(ctx, saved, android.widget.Toast.LENGTH_SHORT).show()
+                        }
                     }
                 },
                 onCancel = { sheets.rememberText = null },

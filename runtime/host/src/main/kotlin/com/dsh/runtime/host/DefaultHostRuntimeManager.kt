@@ -669,7 +669,10 @@ class DefaultHostRuntimeManager(
 
     override suspend fun stop(): Result<Unit> = lifecycle.stopping { stopLocked() }
 
-    override suspend fun stop(reason: HostStopReason): Result<Unit> = lifecycle.stopping { stopLocked(reason) }
+    override suspend fun stop(reason: HostStopReason): Result<Unit> =
+        lifecycle.stopping(interruptStarting = reason !in setOf(HostStopReason.TASKS_FINISHED, HostStopReason.UI_CLOSED)) {
+            stopLocked(reason)
+        }
 
     private suspend fun stopLocked(reason: HostStopReason = HostStopReason.USER): Result<Unit> = withContext(Dispatchers.IO) {
         if (reason in setOf(HostStopReason.UI_CLOSED, HostStopReason.TASKS_FINISHED) &&

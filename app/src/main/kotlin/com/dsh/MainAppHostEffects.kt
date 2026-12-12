@@ -209,11 +209,12 @@ internal fun MainAppHostPreGateEffects(
             runtimeUi.didInitialResume = true
         }
     }
-    LaunchedEffect(ui.activeHostId, status.phase, savedPrompts.map { it.sessionId }.distinct()) {
-        if (runner.statusFlow.value.phase == RuntimePhase.RUNNING) {
-            savedPrompts.filter { it.hostId == ui.activeHostId }.mapNotNull { it.sessionId }.distinct().forEach {
-                dshRepository.watchSession(ui.activeHostId, it)
-            }
+    LaunchedEffect(ui.activeHostId, status.phase, savedPrompts.map { it.sessionId }.distinct(), runningSessionIds) {
+        val hostAvailable = ui.activeHostId != com.dsh.core.model.HostDescriptor.Local().id ||
+            runner.statusFlow.value.phase == RuntimePhase.RUNNING
+        if (hostAvailable) {
+            val toWatch = (savedPrompts.filter { it.hostId == ui.activeHostId }.mapNotNull { it.sessionId } + runningSessionIds).distinct()
+            toWatch.forEach { dshRepository.watchSession(ui.activeHostId, it) }
             dshRepository.refreshSessions(ui.activeHostId)
         }
     }
@@ -229,34 +230,48 @@ internal fun MainAppHostPreGateEffects(
     }
     LaunchedEffect(dshRepository) {
         val lastNotifiedSeq = HashMap<com.dsh.core.model.SessionKey, Long>()
+        val failedTurns = HashSet<com.dsh.core.model.SessionKey>()
         dshRepository.sessionEvents.collect { (eventHostId, event) ->
+            if (event is com.dsh.core.protocol.RemoteEvent.SessionRunning && event.running) {
+                failedTurns.remove(com.dsh.core.model.SessionKey(eventHostId, event.sessionId))
+                return@collect
+            }
             if (event !is com.dsh.core.protocol.RemoteEvent.TurnCompleted) return@collect
+            // Исторический повтор из snapshot при переподключении не должен вызывать push-уведомления (C-28, DSH-186).
+            if (event.fromSnapshot) return@collect
             if (AutomationRunner.ownsSession(eventHostId, event.sessionId)) return@collect
             val key = com.dsh.core.model.SessionKey(eventHostId, event.sessionId)
             val seq = event.state.seq
-            if (seq > 0L && lastNotifiedSeq[key] == seq) return@collect
+            if (seq > 0L && seq <= (lastNotifiedSeq[key] ?: 0L)) return@collect
             if (seq > 0L) lastNotifiedSeq[key] = seq
             val settings = latestSettings
-            if (!settings.notificationsEnabled || UserActivity.isForeground) return@collect
             val title = latestSessions.find { it.sessionId == event.sessionId }?.title
                 ?: context.getString(R.string.notify_session)
             when (event.state.status) {
-                com.dsh.core.model.RunStatus.FAILED -> if (settings.notifyOnError) {
-                    DshNotifications.notify(
-                        context,
-                        context.getString(R.string.notify_error_title),
-                        context.getString(R.string.notify_error_body, title),
-                    )
+                com.dsh.core.model.RunStatus.FAILED -> {
+                    failedTurns += key
+                    if (settings.notificationsEnabled && !UserActivity.isForeground && settings.notifyOnError) {
+                        DshNotifications.notify(
+                            context,
+                            context.getString(R.string.notify_error_title),
+                            context.getString(R.string.notify_error_body, title),
+                        )
+                    }
                 }
-                com.dsh.core.model.RunStatus.SUCCEEDED -> if (settings.notifyOnTurnComplete) {
-                    DshNotifications.notify(
-                        context,
-                        context.getString(R.string.notify_done_title),
-                        context.getString(R.string.notify_done_body, title),
-                    )
+                com.dsh.core.model.RunStatus.SUCCEEDED -> {
+                    // Подавляем последующий turn/end SUCCEEDED после tool/result FAILED в том же ходе (DSH-187).
+                    if (failedTurns.remove(key)) return@collect
+                    if (settings.notificationsEnabled && !UserActivity.isForeground && settings.notifyOnTurnComplete) {
+                        DshNotifications.notify(
+                            context,
+                            context.getString(R.string.notify_done_title),
+                            context.getString(R.string.notify_done_body, title),
+                        )
+                    }
                 }
                 com.dsh.core.model.RunStatus.CANCELLED,
                 com.dsh.core.model.RunStatus.INTERRUPTED,
+                -> { failedTurns.remove(key) }
                 com.dsh.core.model.RunStatus.QUEUED,
                 com.dsh.core.model.RunStatus.RUNNING,
                 -> Unit
