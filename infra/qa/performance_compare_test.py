@@ -94,5 +94,64 @@ class PerformanceCompareTest(unittest.TestCase):
             with self.assertRaises(ValueError): validate_devices(device, bad)
         with self.assertRaises(ValueError): validate_devices({}, device)
 
+    def test_baseline_cannot_be_reused_as_candidate_and_malformed_metrics_exits_2_and_clears_output(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            device = {
+                "deviceId": "fixture", "osBuild": "test", "refreshHz": 120, "fontScale": 1.0,
+                "powerSave": False, "compilationMode": "None", "appState": "fresh-onboarding",
+                "ramGb": 8, "isPhysical": True, "sourceRevision": "abc",
+            }
+            baseline, info = root / "baseline.json", root / "device.json"
+            baseline.write_text(json.dumps(fixture()))
+            info.write_text(json.dumps(device))
+            c1, c2, c3 = (root / f"c-{i}.json" for i in range(3))
+            for p in (c1, c2, c3): p.write_text(json.dumps(fixture(120)))
+            output = root / "comparison.json"
+            output.write_text('{"stale": true}\n')
+            # DSH-211: baseline path inside --candidate must exit 2 and clear stale output.
+            cmd_dup = [sys.executable, str(Path(__file__).with_name("performance_compare.py")),
+                       "--baseline", str(baseline), "--candidate", str(baseline), str(c1), str(c2),
+                       "--baseline-device", str(info), "--candidate-device", str(info), "--output", str(output)]
+            res_dup = subprocess.run(cmd_dup, check=False, capture_output=True, text=True)
+            self.assertEqual(2, res_dup.returncode, res_dup.stderr)
+            self.assertFalse(output.exists())
+
+            # DSH-214: metrics: null must exit 2 (not 1) and remove stale output.
+            output.write_text('{"stale": true}\n')
+            broken = fixture()
+            broken["benchmarks"][0]["metrics"] = None
+            c1.write_text(json.dumps(broken))
+            cmd_bad = [sys.executable, str(Path(__file__).with_name("performance_compare.py")),
+                       "--baseline", str(baseline), "--candidate", str(c1), str(c2), str(c3),
+                       "--baseline-device", str(info), "--candidate-device", str(info), "--output", str(output)]
+            res_bad = subprocess.run(cmd_bad, check=False, capture_output=True, text=True)
+            self.assertEqual(2, res_bad.returncode, res_bad.stderr)
+            self.assertFalse(output.exists())
+
+    def test_classname_disambiguates_same_method_names_and_empty_settings_rejected(self):
+        # DSH-212: same method name in two classes is distinct.
+        rep = {"context": {"build": {"model": "fixture", "sdk": 35}}, "benchmarks": [
+            {"className": "com.dsh.ClassA", "name": "run", "metrics": {"timeToInitialDisplayMs": {"median": 100}}},
+            {"className": "com.dsh.ClassB", "name": "run", "metrics": {"timeToInitialDisplayMs": {"median": 200}}},
+        ]}
+        self.assertTrue(compare(rep, [copy.deepcopy(rep) for _ in range(3)])["accepted"])
+        other_class = copy.deepcopy(rep)
+        other_class["benchmarks"][1]["className"] = "com.dsh.ClassC"
+        with self.assertRaises(ValueError):
+            compare(rep, [other_class] * 3)
+
+        # DSH-213: empty or null SETTINGS fields are rejected.
+        device = {
+            "deviceId": "fixture", "osBuild": "test", "refreshHz": 120, "fontScale": 1.0,
+            "powerSave": False, "compilationMode": "None", "appState": "fresh-onboarding",
+            "ramGb": 8, "isPhysical": True, "sourceRevision": "abc",
+        }
+        for key, bad_val in (("deviceId", ""), ("osBuild", "   "), ("compilationMode", None),
+                             ("appState", ""), ("fontScale", None), ("powerSave", None)):
+            bad = dict(device, **{key: bad_val})
+            with self.assertRaises(ValueError, msg=f"expected rejection for {key}={bad_val!r}"):
+                validate_devices(bad, bad)
+
 
 if __name__ == "__main__": unittest.main()

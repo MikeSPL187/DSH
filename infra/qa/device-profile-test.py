@@ -125,6 +125,40 @@ class DeviceProfileTest(unittest.TestCase):
         self.assertEqual('swipe', dev.actions[0][2])
         self.assertEqual(('shell', 'input', 'tap', '360', '1380'), dev.actions[1])
 
+    def test_wait_detects_system_anr_before_predicate_and_ignores_app_text(self):
+        class FakeDevice(ANDROID_DEVICE.Device):
+            def __init__(self, dumps):
+                self._dumps = iter(dumps)
+
+            def dump(self):
+                return list(ET.fromstring(next(self._dumps)).iter('node'))
+
+        # DSH-215: system ANR dialog fails wait even if predicate would match background app node.
+        anr_xml = (
+            '<hierarchy>'
+            '<node package="app.dsh.mobile.debug" text="Ready" />'
+            '<node package="android" text="DSH isn\'t responding" />'
+            '</hierarchy>'
+        )
+        dev_anr = FakeDevice([anr_xml])
+        with self.assertRaisesRegex(AssertionError, 'ANR during native QA'):
+            dev_anr.wait(lambda nodes: any(n.get('text') == 'Ready' for n in nodes), seconds=5)
+
+        # DSH-215: normal app text containing "responding" does not trigger false ANR.
+        app_text_xml = (
+            '<hierarchy>'
+            '<node package="app.dsh.mobile.debug" text="Server is not responding yet" />'
+            '</hierarchy>'
+        )
+        done_xml = (
+            '<hierarchy>'
+            '<node package="app.dsh.mobile.debug" text="Done" />'
+            '</hierarchy>'
+        )
+        dev_ok = FakeDevice([app_text_xml, done_xml])
+        nodes = dev_ok.wait(lambda ns: any(n.get('text') == 'Done' for n in ns), seconds=5)
+        self.assertTrue(any(n.get('text') == 'Done' for n in nodes))
+
 
 if __name__ == '__main__':
     unittest.main()

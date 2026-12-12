@@ -29,14 +29,29 @@ class PerformanceFixtureActivity : ComponentActivity() {
                 if (scenario == "files") {
                     val root = remember { File(cacheDir, "benchmark-files-$count") }
                     var ready by remember { mutableStateOf(false) }
-                    LaunchedEffect(root) {
+                    LaunchedEffect(root, count) {
                         withContext(Dispatchers.IO) {
-                            root.mkdirs()
-                            repeat(count) { File(root, "folder-%05d".format(java.util.Locale.ROOT, it)).mkdir() }
+                            // DSH-216: пересоздаём и проверяем точное число count папок перед открытием FilesScreen.
+                            val existingCount = if (root.isDirectory) {
+                                root.listFiles { f -> f.isDirectory && f.name.startsWith("folder-") }?.size ?: -1
+                            } else -1
+                            val totalChildren = if (root.isDirectory) root.listFiles()?.size ?: -1 else -1
+                            if (existingCount != count || totalChildren != count) {
+                                if (root.exists()) {
+                                    check(root.deleteRecursively()) { "Failed to clean benchmark fixture dir: $root" }
+                                }
+                                check(root.mkdirs() || root.isDirectory) { "Failed to create benchmark root dir: $root" }
+                                repeat(count) { index ->
+                                    val dir = File(root, "folder-%05d".format(java.util.Locale.ROOT, index))
+                                    check(dir.mkdir() || dir.isDirectory) { "Failed to create benchmark folder: $dir" }
+                                }
+                                val verified = root.listFiles { f -> f.isDirectory && f.name.startsWith("folder-") }?.size ?: -1
+                                check(verified == count) { "Expected $count benchmark folders, got $verified" }
+                            }
                         }
                         ready = true
                     }
-                    if (ready) FilesScreen(root = root, rootLabel = "Benchmark", refreshKey = 0, git = null,
+                    if (ready) FilesScreen(root = root, rootLabel = "Benchmark ($count)", refreshKey = 0, git = null,
                         onClose = { finish() }, onAttach = {}, onAsk = {}, onReview = {},
                         commitMessage = null, onShare = {}, onImport = {}, onToast = {})
                 } else {

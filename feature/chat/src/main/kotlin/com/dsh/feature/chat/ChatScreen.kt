@@ -423,7 +423,7 @@ fun ModernChatScreen(
     )
 
     DshSheetScaffold(sheet = sheet, onDismiss = sheets::closeAll, modifier = modifier) {
-        val dangerOverlayOpen = dangerOpen && destructive && pendingApproval != null
+        val dangerOverlayOpen = dangerOpen && destructive
         Box(
             modifier = Modifier
                 .fillMaxSize()

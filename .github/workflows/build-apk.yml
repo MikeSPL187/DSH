@@ -105,13 +105,14 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Verify app-v* tag matches versionName and versionCode is strictly monotonic
-        if: startsWith(github.ref, 'refs/tags/app-v')
+      - name: Verify app-v* / android-v* tag matches versionName and versionCode is strictly monotonic
+        if: startsWith(github.ref, 'refs/tags/app-v') || startsWith(github.ref, 'refs/tags/android-v')
         run: |
           VERSION=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts | head -n1)
-          EXPECTED="app-v${VERSION}"
-          if [ "$GITHUB_REF_NAME" != "$EXPECTED" ]; then
-            echo "::error::Tag $GITHUB_REF_NAME does not match versionName $VERSION (expected $EXPECTED)"
+          EXPECTED_APP="app-v${VERSION}"
+          EXPECTED_ANDROID="android-v${VERSION}"
+          if [ "$GITHUB_REF_NAME" != "$EXPECTED_APP" ] && [ "$GITHUB_REF_NAME" != "$EXPECTED_ANDROID" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match versionName $VERSION (expected $EXPECTED_APP or $EXPECTED_ANDROID)"
             exit 1
           fi
           CURRENT_CODE=$(grep -oP 'versionCode\s*=\s*\K\d+' app/build.gradle.kts | head -n1)

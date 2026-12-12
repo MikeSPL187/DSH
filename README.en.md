@@ -22,7 +22,7 @@ DSH is a single-APK Android application (`app.dsh.mobile`) built for **both inst
   - Gradle dependency SHA-256 verification, R8 release shrinking, CycloneDX SBOM, and monotonic release checks.
 - **Reliable & battery-friendly.**
   - Unified `/api/remote.mux` WebSocket multiplexer, Room v6 (offline FTS4 search, bookmarks, folders, branching), atomic stores, and streaming OOM caps across all network/file readers.
-  - Atomic Debian/Node rootfs transactions with rollback on crash or power loss; idle Host auto-sleep with zero background polling; runs on Android 8.0+ (API 26–35).
+  - Atomic Debian/Node rootfs transactions with rollback on crash or power loss; idle Host auto-sleep with zero idle/network background polling (while a task is actively running, `HostService` uses only local 30-second in-process timers for task completion and `WakeLock`); runs on Android 8.0+ (API 26–35).
 - **Languages:** Russian and English.
 
 ## Capabilities

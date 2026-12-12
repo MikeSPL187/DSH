@@ -284,6 +284,7 @@ internal class SettingsHostActions(
 
     suspend fun checkUpdates(): String? {
         UpdateCenter.check(context)
+        if (UpdateCenter.error.value != null) return null
         return UpdateCenter.update.value?.tag?.takeIf { UpdateCenter.hasUpdate(context) }
     }
 

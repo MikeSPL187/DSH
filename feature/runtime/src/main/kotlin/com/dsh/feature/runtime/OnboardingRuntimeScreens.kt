@@ -143,7 +143,6 @@ private fun InstallCard(install: LinuxInstall, modifier: Modifier, onCopyReport:
                 )
                 val eta = when {
                     install.done -> stringResource(R.string.ob_ready)
-                    install.error != null -> ""
                     install.etaSeconds == null -> ""
                     install.etaSeconds >= 90 -> stringResource(R.string.ob_eta_min, (install.etaSeconds + 30) / 60)
                     else -> stringResource(R.string.ob_eta_s, maxOf(5, install.etaSeconds))
@@ -152,10 +151,10 @@ private fun InstallCard(install: LinuxInstall, modifier: Modifier, onCopyReport:
             }
             val width by animateFloatAsState(install.progress.coerceIn(0f, 1f), DshMotion.smooth(), label = "ob-bar")
             Box(Modifier.padding(top = 10.dp, bottom = 8.dp).fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)).background(c.s3)) {
-                val fill = when {
-                    install.error != null -> Brush.horizontalGradient(listOf(c.danger, c.danger))
-                    install.done -> Brush.horizontalGradient(listOf(c.ok, c.ok))
-                    else -> Brush.horizontalGradient(listOf(c.accent, c.accent2))
+                val fill = if (install.done) {
+                    Brush.horizontalGradient(listOf(c.ok, c.ok))
+                } else {
+                    Brush.horizontalGradient(listOf(c.accent, c.accent2))
                 }
                 Box(Modifier.fillMaxWidth(width.coerceIn(0f, 1f)).height(8.dp).clip(RoundedCornerShape(4.dp)).background(fill))
             }
