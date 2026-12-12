@@ -3,13 +3,23 @@ package com.dsh.core.data
 import com.dsh.core.model.HostCommandInfo
 import com.dsh.core.model.HostCommandResult
 import com.dsh.core.model.SkillInfo
+import com.dsh.core.protocol.parseHostJson
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+
+/** Типизированный исход выполнения слэш-команды (различает неизвестную команду и сбой транспорта, DSH-058). */
+sealed interface CommandExecuteOutcome {
+    data class Executed(val result: HostCommandResult) : CommandExecuteOutcome
+    data object UnknownCommand : CommandExecuteOutcome
+    data class TransportError(val message: String) : CommandExecuteOutcome
+}
 
 /** Слэш-команды и навыки сессии (`commands/...`, `skills/list`). */
 class CommandsRepository internal constructor(private val calls: HostCalls) {
@@ -38,19 +48,45 @@ class CommandsRepository internal constructor(private val calls: HostCalls) {
     }
 
     /**
-     * Выполнить слэш-команду (`commands/execute`).
-     * @return null — Host не знает такой команды, её надо отправить обычным сообщением.
+     * Выполнить слэш-команду (`commands/execute`) с различением транспортного сбоя и неизвестной команды (DSH-058).
      */
-    suspend fun executeHostCommand(hostId: String, sessionId: String, line: String): HostCommandResult? {
+    suspend fun executeHostCommandOutcome(hostId: String, sessionId: String, line: String): CommandExecuteOutcome {
         val args = buildJsonObject {
             put("agentId", sessionId)
             put("line", line)
             put("submittedAttachments", JsonArray(emptyList()))
         }
-        val result = (calls.value(hostId, "commands/execute", args) as? JsonObject)?.get("result")
-            as? JsonObject ?: return null
-        return HostCommandResult(kind = result.str("kind").orEmpty(), text = result.str("text"))
+        val raw = calls.rpc(hostId, "commands/execute", args).getOrElse { err ->
+            return CommandExecuteOutcome.TransportError(err.message ?: "Host unavailable")
+        }
+        val root = runCatching { hostJson.parseHostJson(raw) as? JsonObject }.getOrNull()
+            ?: return CommandExecuteOutcome.TransportError("Malformed Host response")
+        val envelope = root["result"] as? JsonObject
+            ?: return CommandExecuteOutcome.TransportError("Missing result in Host response")
+        val ok = (envelope["ok"] as? JsonPrimitive)?.booleanOrNull
+        if (ok == false) {
+            val errObj = envelope["error"] as? JsonObject
+            val code = errObj?.str("code").orEmpty()
+            val msg = errObj?.str("message").orEmpty()
+            val isUnknown = code.contains("not-found", ignoreCase = true) ||
+                code.contains("not_found", ignoreCase = true) ||
+                code.contains("unknown", ignoreCase = true)
+            return if (isUnknown) CommandExecuteOutcome.UnknownCommand
+            else CommandExecuteOutcome.TransportError(msg.ifBlank { code.ifBlank { "Host rejected command" } })
+        }
+        val value = envelope["value"] as? JsonObject
+        val result = value?.get("result") as? JsonObject ?: return CommandExecuteOutcome.UnknownCommand
+        return CommandExecuteOutcome.Executed(
+            HostCommandResult(kind = result.str("kind").orEmpty(), text = result.str("text")),
+        )
     }
+
+    /**
+     * Выполнить слэш-команду (`commands/execute`).
+     * @return null — Host не знает такой команды или не ответил.
+     */
+    suspend fun executeHostCommand(hostId: String, sessionId: String, line: String): HostCommandResult? =
+        (executeHostCommandOutcome(hostId, sessionId, line) as? CommandExecuteOutcome.Executed)?.result
 
     /** Навыки сессии (`skills/list`; агент не активируется). */
     suspend fun listSkills(hostId: String, sessionId: String): List<SkillInfo> =

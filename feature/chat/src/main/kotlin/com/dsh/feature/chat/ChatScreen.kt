@@ -189,6 +189,8 @@ fun ModernChatScreen(
     online: Boolean? = null,
     initialSheet: String? = null,
     defaultModelId: String? = null,
+    hostId: String = "",
+    pendingChatId: String = "",
     modifier: Modifier = Modifier,
     wave6State: ChatWave6State = ChatWave6State(),
     wave6Actions: ChatWave6Actions = ChatWave6Actions(),
@@ -202,8 +204,8 @@ fun ModernChatScreen(
     @Suppress("NAME_SHADOWING")
     val messages = remember(messages) { stripMemoryTagsFromMessages(messages) }
 
-    val persistedDraftKey = if (wave6State.isIncognito) null else sessionId?.takeIf { it.isNotBlank() }
-    val draftKey = persistedDraftKey ?: "__new__"
+    val persistedDraftKey = if (wave6State.isIncognito) null else SessionDraftStore.keyFor(hostId, sessionId, pendingChatId)
+    val draftKey = persistedDraftKey ?: "incognito:$hostId:${sessionId ?: pendingChatId}"
     var rememberText by remember { mutableStateOf(if (initialSheet == "remember") messages.firstOrNull { it.role == MessageRole.USER }?.visibleText() else null) }
     // В режиме Инкогнито черновик хранится только в RAM (без rememberSaveable Bundle на диске).
     var persistedInput by rememberSaveable(draftKey, stateSaver = DraftValueSaver) {
@@ -228,7 +230,7 @@ fun ModernChatScreen(
 
     LaunchedEffect(voiceTranscript) {
         val transcript = voiceTranscript?.trim()
-        if (!transcript.isNullOrEmpty() && !inputValue.text.trimEnd().endsWith(transcript)) insertAtCursor(transcript)
+        if (!transcript.isNullOrEmpty()) insertAtCursor(transcript)
         if (voiceTranscript != null) onVoiceTranscriptConsumed()
     }
 

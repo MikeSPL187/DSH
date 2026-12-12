@@ -66,7 +66,9 @@ class AppChatServices(
         ui.selectedSessionId?.let { repository.loadAttachmentImage(host, it, ref.attachmentId) }
 
     override val workflowRuns: Flow<List<WorkflowRunInfo>> =
-        repository.workflowRunsFlow.map { runs -> ui.selectedSessionId?.let { runs[it] }.orEmpty() }
+        repository.workflowRunsByKeyFlow.map { runs ->
+            ui.selectedSessionId?.let { sid -> runs[com.dsh.core.data.SessionKey(ui.activeHostId, sid)] }.orEmpty()
+        }
 
     override fun sessionFrames(): List<SessionRawFrame> = ui.selectedSessionId?.let(repository::rawSessionFrames).orEmpty()
 

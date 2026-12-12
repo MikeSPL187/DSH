@@ -90,11 +90,14 @@ internal class SettingsHostActions(
     }
 
     suspend fun selectHost(hostId: String): String? {
-        d.ui.activeHostId = hostId
-        d.ui.selectedSessionId = null
         val res = app.switchToHost(hostId, d.workspace.absolutePath)
-        d.runtimeUi.hostAuthFailed = res.isFailure
-        return res.exceptionOrNull()?.message
+        if (res.isSuccess) {
+            d.ui.activeHostId = hostId
+            d.ui.selectedSessionId = null
+            d.runtimeUi.hostAuthFailed = false
+            return null
+        }
+        return res.exceptionOrNull()?.message ?: "Host switch failed"
     }
 
     suspend fun addGatewayHost(
@@ -147,14 +150,18 @@ internal class SettingsHostActions(
     suspend fun removeHost(hostId: String) {
         val wasActive = d.ui.activeHostId == hostId
         runSuspendCatching { app.sshPortForwarder.stopForHost(hostId) }
+        val removed = app.remoteHostRegistry.remove(hostId)
+        if (!removed) return
         withContext(Dispatchers.IO) { runCatching { app.sshKeyManager.deleteKey(hostId) } }
-        app.remoteHostRegistry.remove(hostId)
         onSshChanged()
         if (wasActive) {
             val localId = HostDescriptor.Local().id
-            d.ui.activeHostId = localId
-            d.ui.selectedSessionId = null
-            app.switchToHost(localId, d.workspace.absolutePath)
+            val switched = app.switchToHost(localId, d.workspace.absolutePath)
+            if (switched.isSuccess) {
+                d.ui.activeHostId = localId
+                d.ui.selectedSessionId = null
+                d.runtimeUi.hostAuthFailed = false
+            }
         }
     }
 

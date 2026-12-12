@@ -131,20 +131,27 @@ object AttachmentImporter {
         }
     }.getOrNull()
 
-    /** Без перезаписи: name.png → name-1.png → name-2.png. */
-    private fun uniqueFile(dir: File, name: String): File {
+    /** Без перезаписи: атомарное резервирование имени через Files.createFile (CREATE_NEW, DSH-024). */
+    internal fun uniqueFile(dir: File, name: String): File {
+        dir.mkdirs()
         val safe = safeAttachmentName(name)
-        var candidate = File(dir, safe)
-        if (!candidate.exists()) return candidate
         val dot = safe.lastIndexOf('.')
         val stem = if (dot > 0) safe.substring(0, dot) else safe
         val ext = if (dot > 0) safe.substring(dot) else ""
-        var index = 1
-        while (candidate.exists()) {
-            candidate = File(dir, "$stem-$index$ext")
-            index += 1
+        var index = 0
+        while (index < 10_000) {
+            val fileName = if (index == 0) safe else "$stem-$index$ext"
+            val candidate = File(dir, fileName)
+            try {
+                java.nio.file.Files.createFile(candidate.toPath())
+                return candidate
+            } catch (_: java.nio.file.FileAlreadyExistsException) {
+                index += 1
+            }
         }
-        return candidate
+        val fallback = File(dir, "$stem-${System.nanoTime()}$ext")
+        java.nio.file.Files.createFile(fallback.toPath())
+        return fallback
     }
 
     private const val ATTACHMENTS_DIR = "attachments"

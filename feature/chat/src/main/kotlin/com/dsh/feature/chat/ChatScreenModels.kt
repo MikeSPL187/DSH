@@ -78,13 +78,19 @@ internal val CollapsedTurnsSaver = mapSaver<SnapshotStateMap<String, Boolean>>(
     },
 )
 
-/** In-memory хранилище черновиков чата по `sessionId` (переживает переключение A -> B -> A, кап 50 сессий). */
+/** In-memory хранилище черновиков чата по `(hostId, sessionId/pendingChatId)` (кап 50 сессий, DSH-057). */
 internal object SessionDraftStore {
     private const val MAX_SESSIONS = 50
     private val lock = Any()
     private val drafts = object : LinkedHashMap<String, TextFieldValue>(MAX_SESSIONS + 1, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, TextFieldValue>?): Boolean =
             size > MAX_SESSIONS
+    }
+
+    fun keyFor(hostId: String, sessionId: String?, pendingChatId: String = ""): String {
+        val hostPart = hostId.ifBlank { "default" }
+        val sid = sessionId?.takeIf { it.isNotBlank() }
+        return if (sid != null) "$hostPart\u0000$sid" else "$hostPart\u0000__new__\u0000$pendingChatId"
     }
 
     fun get(sessionKey: String): TextFieldValue = synchronized(lock) {

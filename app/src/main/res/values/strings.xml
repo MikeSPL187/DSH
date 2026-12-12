@@ -250,4 +250,8 @@
     <string name="share_label">Ask DSH</string>
     <plurals name="share_skipped"><item quantity="one">%d file not added: over 100 MB or unreadable</item><item quantity="other">%d files not added: over 100 MB or unreadable</item></plurals>
     <string name="send_attachment_missing">An attachment is no longer available. Restore the file before retrying.</string>
+    <string name="send_image_too_large">Image is too large to send. Reduce its size and retry.</string>
+    <string name="send_image_invalid">Could not read the attached image. Choose another file.</string>
+    <string name="subagent_images_as_path">Images were attached as workspace file references for the subagent</string>
+    <string name="host_switch_failed">Could not switch Host</string>
 </resources>

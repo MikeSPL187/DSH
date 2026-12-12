@@ -42,12 +42,25 @@ class RemoteHostRegistry(
     @Volatile
     private var loaded = false
 
+    @Volatile
+    var isCorrupted: Boolean = false
+        private set
+
+    @Volatile
+    var lastCorruptBackup: File? = null
+        private set
+
     suspend fun load(): RemoteHostRegistrySnapshot = mutex.withLock {
         if (loaded) return@withLock _state.value
         val snapshot = withContext(Dispatchers.IO) { readSnapshot() }
         _state.value = snapshot
         loaded = true
         snapshot
+    }
+
+    /** Явный сброс блокировки записи после ручного восстановления/подтверждения пользователем. */
+    suspend fun resetCorruptedState() = mutex.withLock {
+        isCorrupted = false
     }
 
     suspend fun addGateway(record: RemoteHostRecord, token: String): Result<RemoteHostRecord> = mutex.withLock {
@@ -133,18 +146,20 @@ class RemoteHostRegistry(
         Result.success(clean)
     }
 
-    suspend fun remove(hostId: String) = mutex.withLock {
+    suspend fun remove(hostId: String): Boolean = mutex.withLock {
         ensureLoadedLocked()
-        if (!isSafeRemoteHostId(hostId)) return@withLock
+        if (!isSafeRemoteHostId(hostId)) return@withLock false
         val target = _state.value.hosts.firstOrNull { it.id == hostId }
         val remaining = _state.value.hosts.filterNot { it.id == hostId }
         val nextActive = if (_state.value.activeHostId == hostId) HostDescriptor.Local().id else _state.value.activeHostId
         val next = RemoteHostRegistrySnapshot(activeHostId = nextActive, hosts = remaining)
+        val persisted = withContext(Dispatchers.IO) { writeSnapshot(next) }
+        if (!persisted) return@withLock false
         withContext(Dispatchers.IO) {
             tokenStore.delete(target?.tokenVaultRef ?: "remote_host_$hostId")
-            writeSnapshot(next)
         }
         _state.value = next
+        true
     }
 
     suspend fun replaceToken(hostId: String, token: String): Boolean = mutex.withLock {
@@ -172,7 +187,7 @@ class RemoteHostRegistry(
 
     fun hasToken(hostId: String): Boolean = tokenStore.has("remote_host_$hostId")
 
-    suspend fun setActiveHost(hostId: String) = mutex.withLock {
+    suspend fun setActiveHost(hostId: String): Boolean = mutex.withLock {
         ensureLoadedLocked()
         val validTarget = hostId == HostDescriptor.Local().id || _state.value.hosts.any { it.id == hostId }
         val nextId = if (validTarget) hostId else HostDescriptor.Local().id
@@ -181,8 +196,10 @@ class RemoteHostRegistry(
             if (it.id == nextId) it.copy(lastConnectedAt = now) else it
         }
         val next = RemoteHostRegistrySnapshot(activeHostId = nextId, hosts = updatedHosts)
-        withContext(Dispatchers.IO) { writeSnapshot(next) }
+        val persisted = withContext(Dispatchers.IO) { writeSnapshot(next) }
+        if (!persisted) return@withLock false
         _state.value = next
+        true
     }
 
     fun find(hostId: String): RemoteHostRecord? = _state.value.hosts.firstOrNull { it.id == hostId }
@@ -195,7 +212,14 @@ class RemoteHostRegistry(
     }
 
     private fun readSnapshot(): RemoteHostRegistrySnapshot {
-        if (!file.isFile || WorkspacePathGuard.isSymlink(file)) return RemoteHostRegistrySnapshot()
+        if (!file.exists()) {
+            isCorrupted = false
+            return RemoteHostRegistrySnapshot()
+        }
+        if (!file.isFile || WorkspacePathGuard.isSymlink(file)) {
+            isCorrupted = true
+            return RemoteHostRegistrySnapshot()
+        }
         return runCatching {
             val raw = file.readText(Charsets.UTF_8)
             val el = json.parseBoundedJson(raw)
@@ -209,11 +233,26 @@ class RemoteHostRegistry(
             } else {
                 HostDescriptor.Local().id
             }
+            isCorrupted = false
             RemoteHostRegistrySnapshot(activeHostId = safeActive, hosts = safeHosts)
-        }.getOrDefault(RemoteHostRegistrySnapshot())
+        }.getOrElse {
+            isCorrupted = true
+            backupCorruptFile()
+            RemoteHostRegistrySnapshot()
+        }
+    }
+
+    private fun backupCorruptFile() {
+        val parent = file.parentFile ?: return
+        val backup = File(parent, "${file.name}.corrupt-${System.currentTimeMillis()}")
+        runCatching {
+            file.copyTo(backup, overwrite = true)
+            lastCorruptBackup = backup
+        }
     }
 
     private fun writeSnapshot(snapshot: RemoteHostRegistrySnapshot): Boolean = runCatching {
+        if (isCorrupted) return false
         if (WorkspacePathGuard.isSymlink(file)) return false
         file.parentFile?.mkdirs()
         val tmp = File(file.parentFile, ".${file.name}.tmp-${System.nanoTime()}")

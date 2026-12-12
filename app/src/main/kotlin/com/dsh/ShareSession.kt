@@ -38,12 +38,16 @@ internal fun ColumnScope.ShareSessionSheet(
     project: String,
     onClose: () -> Unit,
 ) {
-    // null — ещё загружается. Ранняя история догружается страницами: делиться половиной разговора нельзя.
+    // null — ещё загружается. Ранняя история догружается страницами до конца с синхронной записью в Room
+    // и вычитывается целиком без лимита 1500 записей (DSH-047, DSH-048).
     val messages by produceState<List<ChatMessage>?>(null, hostId, sessionId) {
         runSuspendCatching {
-            repeat(MAX_PAGES) { if (!repository.loadOlderMessages(hostId, sessionId)) return@runSuspendCatching }
+            repeat(MAX_PAGES) {
+                val res = repository.loadOlderMessagesResult(hostId, sessionId)
+                if (res.isFailure || res.getOrDefault(false) == false) return@runSuspendCatching
+            }
         }
-        value = runSuspendCatching { repository.getMessages(hostId, sessionId).first() }.getOrDefault(emptyList())
+        value = runSuspendCatching { repository.getAllMessagesOnce(hostId, sessionId) }.getOrDefault(emptyList())
     }
     val date = java.time.LocalDate.now().format(DateTimeFormatter.ofPattern("d MMM yyyy", Locale.getDefault()))
     ShareSessionSheetBody(

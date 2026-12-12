@@ -66,14 +66,16 @@ internal class ModelProviders(
         if (com.dsh.feature.settings.logic.ProviderCatalog.isSubscriptionToken(key)) return false
         if (com.dsh.feature.settings.logic.ProviderCatalog.blocked(provider.id)) return false
         val vaultRef = vaultRefOf(provider)
+        val previousKey = if (key.isNotBlank()) ApiKeyVault.use(vaultRef) { it } else null
         if (key.isNotBlank()) {
             if (!repository.plugins.setCredential(hostId, provider.keyRef, key)) return false
             if (!saveLocalKey(vaultRef, key)) {
                 // Roll back the remote replacement too when the previous key is available.
-                val restored = ApiKeyVault.use(vaultRef) { previous ->
-                    repository.plugins.setCredential(hostId, provider.keyRef, previous)
+                if (previousKey != null) {
+                    repository.plugins.setCredential(hostId, provider.keyRef, previousKey)
+                } else if (!provider.configured) {
+                    repository.plugins.unsetCredential(hostId, provider.keyRef)
                 }
-                if (restored == null && !provider.configured) repository.plugins.unsetCredential(hostId, provider.keyRef)
                 return false
             }
         }
@@ -95,24 +97,37 @@ internal class ModelProviders(
             }
             if (values.isNotEmpty()) saved = repository.hostSettings.setSettings(hostId, provider.settingsNs, values, null)
         }
-        if (!saved && !provider.configured && key.isNotBlank()) {
-            if (repository.plugins.unsetCredential(hostId, provider.keyRef)) ApiKeyVault.delete(vaultRef)
+        // При отказе setSettings откатываем ключ и для нового, и для уже настроенного провайдера (DSH-172).
+        if (!saved && key.isNotBlank()) {
+            if (previousKey != null) {
+                repository.plugins.setCredential(hostId, provider.keyRef, previousKey)
+                saveLocalKey(vaultRef, previousKey)
+            } else if (!provider.configured) {
+                if (repository.plugins.unsetCredential(hostId, provider.keyRef)) ApiKeyVault.delete(vaultRef)
+            }
         }
         refresh(hostId)
         repository.hostSettings.refreshModelCatalog(hostId)
         return saved
     }
 
-    /** Удалить провайдера целиком: ключ из Host и Keystore и его профиль настроек (он уйдёт из списка и выбора модели). */
+    /** Удалить провайдера целиком: СНАЧАЛА профиль настроек (unsetSettings), и только затем ключи из Host и Keystore (DSH-173). */
     suspend fun remove(hostId: String, provider: ModelProviderUi): Boolean {
-        // Host не удалил ключ — провайдер остаётся как был: иначе ключ жил бы в Host без следа в «Настройках».
-        if (!repository.plugins.unsetCredential(hostId, provider.keyRef)) return false
+        if (provider.settingsNs.isNotBlank() && provider.settingsPath.isNotEmpty()) {
+            if (!repository.hostSettings.unsetSettings(hostId, provider.settingsNs, listOf(provider.settingsPath))) {
+                refresh(hostId)
+                return false
+            }
+        }
+        if (!repository.plugins.unsetCredential(hostId, provider.keyRef)) {
+            refresh(hostId)
+            repository.hostSettings.refreshModelCatalog(hostId)
+            return false
+        }
         ApiKeyVault.delete(vaultRefOf(provider))
-        val ok = provider.settingsNs.isBlank() || provider.settingsPath.isEmpty() ||
-            repository.hostSettings.unsetSettings(hostId, provider.settingsNs, listOf(provider.settingsPath))
         refresh(hostId)
         repository.hostSettings.refreshModelCatalog(hostId)
-        return ok
+        return true
     }
 
     /**

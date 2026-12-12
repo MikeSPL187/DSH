@@ -86,7 +86,9 @@ internal fun ChatRoute(d: ChatDeps) {
     val deliverables by repository.deliverablesFlow.collectAsState()
     val changes by repository.changesFlow.collectAsState()
     val queued by repository.queuedMessagesFlow.collectAsState()
-    val hostSessionModels by repository.sessionModelFlow.collectAsState()
+    val hostSessionModels by remember(repository, hostId) {
+        repository.sessionModelsForHost(hostId)
+    }.collectAsState(initial = emptyMap())
     val hostCommands by repository.commands.hostCommandsFlow.collectAsState()
     val pendingQuestions by repository.approvals.pendingQuestionsFlow.collectAsState()
     val hiddenPlan = pendingQuestions.firstOrNull {
@@ -95,7 +97,7 @@ internal fun ChatRoute(d: ChatDeps) {
         (w.request["questions"] as? kotlinx.serialization.json.JsonArray)?.let { planReviewOf(w.eventId, it) }
     }
     val hostSkills by repository.commands.hostSkillsFlow.collectAsState()
-    val stats by remember(sessionId) { repository.getStatsForSession(sessionId.orEmpty()) }
+    val stats by remember(hostId, sessionId) { repository.getStatsForSession(hostId, sessionId.orEmpty()) }
         .collectAsState(initial = ComposerStats())
 
     val model = rememberChatModelSelection(
@@ -103,8 +105,10 @@ internal fun ChatRoute(d: ChatDeps) {
         cachedGroups = d.cachedModelGroups,
         available = d.availableModels,
         idByName = d.modelIdByName,
-        sessionModel = d.activeSession?.model ?: ui.currentAppSettings.defaultModel,
+        sessionModel = d.activeSession?.model,
         hostSessionModel = sessionId?.let { hostSessionModels[it] },
+        defaultModel = ui.currentAppSettings.defaultModel,
+        hasActiveSession = sessionId != null,
     )
     val defaultProvider = if (d.hasApiKey) "deepseek-official" else "deepseek-account"
     val directGroups = remember(ui.chatMode, ui.activePage) { DirectProfileResolver.availableDirectModelGroups() }
@@ -251,8 +255,18 @@ internal fun ChatRoute(d: ChatDeps) {
         } else {
             val view = ui.subagentView
             if (view != null && view.mode == com.dsh.core.model.SubagentInfo.Mode.CONTINUABLE) {
+                // Для продолжаемого субагента передаём картинки как @-ссылки на файлы рабочей папки и уведомляем (DSH-061).
+                val imageRefs = d.attachments.filter { it.displayName.substringAfterLast('.', "").lowercase() in setOf("png", "jpg", "jpeg", "webp", "gif") }
+                d.attachments.clear()
+                val textWithImages = if (imageRefs.isEmpty()) {
+                    finalText
+                } else {
+                    toast(context.getString(R.string.subagent_images_as_path), long = true)
+                    val refsBlock = imageRefs.joinToString(" ") { "@${it.workspaceRelativePath}" }
+                    if (finalText.isBlank()) refsBlock else "$finalText\n$refsBlock"
+                }
                 scope.launch {
-                    repository.context.promptSubagent(hostId, view.parentSessionId, view.childSessionId, finalText)
+                    repository.context.promptSubagent(hostId, view.parentSessionId, view.childSessionId, textWithImages)
                         .onFailure { toast(context.getString(R.string.send_failed_toast, it.message.orEmpty()).trimEnd(' ', ':'), long = true) }
                 }
             } else {
@@ -536,18 +550,18 @@ internal fun ChatRoute(d: ChatDeps) {
         },
         modelGroups = effectiveModelGroups,
         onModelSelected = { provider, modelId, name ->
-            // Провайдер и id — из группы каталога Host, а не по названию (иначе Claude/Kimi
-            // записались бы как deepseek-*). У новой сессии id ещё нет: выбор станет моделью
-            // по умолчанию и уйдёт с первым сообщением.
+            // Провайдер и id — из группы каталога Host (DSH-167); в новом чате явный выбор главнее defaultModel (DSH-168).
             val displayName = name.ifBlank { modelId }
-            model.rememberChoice(displayName)
+            val resolvedId = modelId.ifBlank { d.modelIdByName[displayName] ?: displayName }
+            val resolvedProvider = provider.ifBlank { defaultProvider }
+            model.rememberChoice(resolvedProvider, resolvedId, displayName)
             if (ui.chatMode == ChatMode.AGENT) {
                 withSession { sid ->
                     repository.selectModel(
                         hostId,
                         sid,
-                        modelId.ifBlank { d.modelIdByName[displayName] ?: displayName },
-                        provider.ifBlank { defaultProvider },
+                        resolvedId,
+                        resolvedProvider,
                         displayName = displayName,
                     ).onFailure { error ->
                         toast(context.getString(R.string.model_switch_failed, error.message.orEmpty()), long = true)
@@ -578,15 +592,18 @@ internal fun ChatRoute(d: ChatDeps) {
         selectedReasoningId = model.reasoningId,
         effortLabelOverride = model.effortLabel,
         onReasoningSelected = { option ->
-            // Разделяем effort модели (`defaultReasoningEffort`) и пресет `defaultReasoningLevel` — не перезаписываем настройки.
+            // Захватываем (hostId, sid, modelId, providerId, previousEffort) синхронно при нажатии (DSH-170).
+            val targetHost = hostId
+            val targetSid = ui.selectedSessionId
+            val targetModelId = model.id
+            val targetProviderId = model.providerGroup?.id
+            val previousEffort = model.reasoningId
             model.rememberEffort(option.id)
-            if (ui.chatMode == ChatMode.AGENT) {
+            if (ui.chatMode == ChatMode.AGENT && targetSid != null) {
                 scope.launch {
-                    // Без сессии уровень уйдёт с первым сообщением (ModelChoice.reasoningEffort); отказ Host — тост (G-24).
-                    ui.selectedSessionId?.let { sid ->
-                        repository.selectModel(hostId, sid, model.id, model.providerGroup?.id, option.id).onFailure { error ->
-                            toast(context.getString(R.string.model_switch_failed, error.message.orEmpty()), long = true)
-                        }
+                    repository.selectModel(targetHost, targetSid, targetModelId, targetProviderId, option.id).onFailure { error ->
+                        model.rememberEffort(previousEffort)
+                        toast(context.getString(R.string.model_switch_failed, error.message.orEmpty()), long = true)
                     }
                 }
             }
@@ -638,6 +655,8 @@ internal fun ChatRoute(d: ChatDeps) {
             }
         },
         attachments = d.attachments,
+        hostId = hostId,
+        pendingChatId = ui.pendingChatId,
         onRemoveAttachment = { d.attachments.remove(it) },
         onPickAttachments = d.onPickAttachments,
         onPickPhotos = d.onPickPhotos,

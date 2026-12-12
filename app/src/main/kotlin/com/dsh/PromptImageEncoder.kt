@@ -20,33 +20,52 @@ internal object PromptImageEncoder {
     /** Небольшие изображения отправляются как есть (сохраняются прозрачность и анимация). */
     const val PASS_THROUGH_BYTES = 1L * 1024 * 1024
     const val MAX_SOURCE_BYTES = 40L * 1024 * 1024
+    /** Порог для попытки даунскейлинга крупных исходных изображений через inSampleSize (DSH-141). */
+    const val MAX_DECODE_SOURCE_BYTES = 100L * 1024 * 1024
 
-    fun encode(file: File, mediaType: String, name: String): PromptImagePart? {
-        if (!file.isFile || file.length() > MAX_SOURCE_BYTES) return null
+    sealed interface EncodeResult {
+        data class Ok(val part: PromptImagePart) : EncodeResult
+        data object Missing : EncodeResult
+        data object TooLarge : EncodeResult
+        data object Unsupported : EncodeResult
+    }
+
+    fun encode(file: File, mediaType: String, name: String): PromptImagePart? =
+        (encodeResult(file, mediaType, name) as? EncodeResult.Ok)?.part
+
+    fun encodeResult(file: File, mediaType: String, name: String): EncodeResult {
+        if (!file.isFile) return EncodeResult.Missing
+        val length = file.length()
+        if (length > MAX_DECODE_SOURCE_BYTES) return EncodeResult.TooLarge
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.absolutePath, bounds)
         val longest = maxOf(bounds.outWidth, bounds.outHeight)
+        if (length > MAX_SOURCE_BYTES && longest <= 0) return EncodeResult.TooLarge
         val hasGpsExif = hasSensitiveExif(file)
-        val small = file.length() <= PASS_THROUGH_BYTES && longest in 1..MAX_SIDE && !hasGpsExif
-        if (small || (mediaType == "image/gif" && file.length() <= PASS_THROUGH_BYTES)) {
-            return PromptImagePart(mediaType = mediaType, base64 = base64(file.readBytes()), name = name)
+        val small = length <= PASS_THROUGH_BYTES && longest in 1..MAX_SIDE && !hasGpsExif
+        if (small || (mediaType == "image/gif" && length <= PASS_THROUGH_BYTES)) {
+            return EncodeResult.Ok(PromptImagePart(mediaType = mediaType, base64 = base64(file.readBytes()), name = name))
         }
-        if (longest <= 0) return null
+        if (longest <= 0) return EncodeResult.Unsupported
         var sample = 1
         while (longest / (sample * 2) >= MAX_SIDE) sample *= 2
-        val bitmap = BitmapFactory.decodeFile(
-            file.absolutePath,
-            BitmapFactory.Options().apply { inSampleSize = sample },
-        ) ?: return null
+        val bitmap = runCatching {
+            BitmapFactory.decodeFile(
+                file.absolutePath,
+                BitmapFactory.Options().apply { inSampleSize = sample },
+            )
+        }.getOrNull() ?: return if (length > MAX_SOURCE_BYTES) EncodeResult.TooLarge else EncodeResult.Unsupported
         val scaled = rotateByExif(file, scaleDown(bitmap))
         val out = ByteArrayOutputStream()
         scaled.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
         scaled.recycle()
         if (!bitmap.isRecycled) bitmap.recycle()
-        return PromptImagePart(
-            mediaType = "image/jpeg",
-            base64 = base64(out.toByteArray()),
-            name = name.substringBeforeLast('.') + ".jpg",
+        return EncodeResult.Ok(
+            PromptImagePart(
+                mediaType = "image/jpeg",
+                base64 = base64(out.toByteArray()),
+                name = name.substringBeforeLast('.') + ".jpg",
+            ),
         )
     }
 
@@ -93,6 +112,31 @@ internal object PromptImageEncoder {
         }
     }.getOrDefault(false)
 
+    /** Матрица преобразования EXIF, включая все зеркальные ориентации 2, 4, 5, 7 (DSH-142). */
+    internal fun exifMatrixFor(orientation: Int): android.graphics.Matrix? = when (orientation) {
+        android.media.ExifInterface.ORIENTATION_FLIP_HORIZONTAL ->
+            android.graphics.Matrix().apply { postScale(-1f, 1f) }
+        android.media.ExifInterface.ORIENTATION_ROTATE_180 ->
+            android.graphics.Matrix().apply { postRotate(180f) }
+        android.media.ExifInterface.ORIENTATION_FLIP_VERTICAL ->
+            android.graphics.Matrix().apply { postScale(1f, -1f) }
+        android.media.ExifInterface.ORIENTATION_TRANSPOSE ->
+            android.graphics.Matrix().apply {
+                postScale(-1f, 1f)
+                postRotate(270f)
+            }
+        android.media.ExifInterface.ORIENTATION_ROTATE_90 ->
+            android.graphics.Matrix().apply { postRotate(90f) }
+        android.media.ExifInterface.ORIENTATION_TRANSVERSE ->
+            android.graphics.Matrix().apply {
+                postScale(-1f, 1f)
+                postRotate(90f)
+            }
+        android.media.ExifInterface.ORIENTATION_ROTATE_270 ->
+            android.graphics.Matrix().apply { postRotate(270f) }
+        else -> null
+    }
+
     @android.annotation.SuppressLint("ExifInterface")
     private fun rotateByExifBytes(bytes: ByteArray, bitmap: Bitmap): Bitmap {
         val orientation = runCatching {
@@ -103,16 +147,8 @@ internal object PromptImageEncoder {
                 )
             }
         }.getOrDefault(android.media.ExifInterface.ORIENTATION_NORMAL)
-        val degrees = when (orientation) {
-            android.media.ExifInterface.ORIENTATION_ROTATE_90 -> 90f
-            android.media.ExifInterface.ORIENTATION_ROTATE_180 -> 180f
-            android.media.ExifInterface.ORIENTATION_ROTATE_270 -> 270f
-            else -> return bitmap
-        }
-        val rotated = Bitmap.createBitmap(
-            bitmap, 0, 0, bitmap.width, bitmap.height,
-            android.graphics.Matrix().apply { postRotate(degrees) }, true,
-        )
+        val matrix = exifMatrixFor(orientation) ?: return bitmap
+        val rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
         if (rotated !== bitmap) bitmap.recycle()
         return rotated
     }
@@ -164,16 +200,8 @@ internal object PromptImageEncoder {
                 android.media.ExifInterface.ORIENTATION_NORMAL,
             )
         }.getOrDefault(android.media.ExifInterface.ORIENTATION_NORMAL)
-        val degrees = when (orientation) {
-            android.media.ExifInterface.ORIENTATION_ROTATE_90 -> 90f
-            android.media.ExifInterface.ORIENTATION_ROTATE_180 -> 180f
-            android.media.ExifInterface.ORIENTATION_ROTATE_270 -> 270f
-            else -> return bitmap
-        }
-        val rotated = Bitmap.createBitmap(
-            bitmap, 0, 0, bitmap.width, bitmap.height,
-            android.graphics.Matrix().apply { postRotate(degrees) }, true,
-        )
+        val matrix = exifMatrixFor(orientation) ?: return bitmap
+        val rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
         if (rotated !== bitmap) bitmap.recycle()
         return rotated
     }

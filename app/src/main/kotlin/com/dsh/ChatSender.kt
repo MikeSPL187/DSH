@@ -63,22 +63,42 @@ class ChatSender(
     }
 
     fun send(text: String, model: ModelChoice) {
-        // Слэш-команда идёт в commands/execute; незнакомую Host отправляем обычным prompt.
+        // Слэш-команда идёт в commands/execute; захватываем (hostId, sessionId, workspace) синхронно до launch (DSH-058).
         val commandLine = text.trim()
+        val commandHost = ui.activeHostId
         val commandSession = ui.selectedSessionId
+        val commandWorkspace = workspaceRoot().absolutePath
+        val commandWorkspaceName = runtimeUi.activeWorkspaceName
         if (commandLine.startsWith("/") && commandSession != null) {
             // Вложения уже в тексте команды (@путь); картинки команде не передать — сказать, а не
             // оставлять их в поле: иначе они молча ушли бы со следующим сообщением.
             if (attachments.any { imageTypeOf(it.displayName) != null }) toast(context.getString(R.string.cmd_images_skipped))
             attachments.clear()
             scope.launch {
-                val result = repository.commands.executeHostCommand(ui.activeHostId, commandSession, commandLine)
-                if (result != null) {
-                    toast(result.text ?: result.kind)
-                    repository.refreshSessionStats(ui.activeHostId, commandSession)
-                } else {
-                    // Host не знает команды (или не ответил) — отправить как сообщение; сбой виден в пузыре.
-                    dispatch(SavedPrompt(commandLine, commandLine, emptyList(), model))
+                when (val outcome = repository.commands.executeHostCommandOutcome(commandHost, commandSession, commandLine)) {
+                    is com.dsh.core.data.CommandExecuteOutcome.Executed -> {
+                        toast(outcome.result.text ?: outcome.result.kind)
+                        repository.refreshSessionStats(commandHost, commandSession)
+                    }
+                    is com.dsh.core.data.CommandExecuteOutcome.TransportError -> {
+                        // При транспортной ошибке НЕ отправляем команду как обычное сообщение в другой чат (DSH-058).
+                        toast(friendlySendError(outcome.message), long = true)
+                    }
+                    is com.dsh.core.data.CommandExecuteOutcome.UnknownCommand -> {
+                        dispatch(
+                            SavedPrompt(
+                                text = commandLine,
+                                prompt = commandLine,
+                                images = emptyList(),
+                                model = model,
+                                hostId = commandHost,
+                                sessionId = commandSession,
+                                workspace = commandWorkspace,
+                                workspaceName = commandWorkspaceName,
+                            ),
+                            useExplicitTarget = true,
+                        )
+                    }
                 }
             }
             return
@@ -98,7 +118,7 @@ class ChatSender(
         // Разрешение относительных путей через File.isFile вынесено в deliver() на Dispatchers.IO.
         val images = attachments.mapNotNull { attachment ->
             val mediaType = imageTypeOf(attachment.displayName) ?: return@mapNotNull null
-            SavedImage(attachment.workspaceRelativePath, mediaType, attachment.displayName)
+            SavedImage(attachment.workspaceRelativePath, mediaType, attachment.displayName, attachment.localPath)
         }
         attachments.clear()
         dispatch(SavedPrompt(quotedText, prompt, images, model, ui.pendingPermissionPreset.takeIf { ui.selectedSessionId == null }))
@@ -113,12 +133,18 @@ class ChatSender(
         dispatch(outgoing.copy(id = "", status = com.dsh.core.model.RunStatus.QUEUED, error = null, partial = "", startedSeq = 0, conversationId = if (outgoing.sessionId == null) ui.pendingChatId else outgoing.conversationId), replacing = messageId)
     }
 
-    private fun dispatch(outgoing: SavedPrompt, replacing: String? = null) {
-        val submission = journal.reserveSubmission(ui.activeHostId)
+    private fun dispatch(
+        outgoing: SavedPrompt,
+        replacing: String? = null,
+        useExplicitTarget: Boolean = false,
+    ) {
+        val targetHost = if (useExplicitTarget) outgoing.hostId else ui.activeHostId
+        val targetSession = if (useExplicitTarget) outgoing.sessionId else ui.selectedSessionId
+        val submission = journal.reserveSubmission(targetHost)
         val request = outgoing.copy(
             id = java.util.UUID.randomUUID().toString(),
-            hostId = ui.activeHostId,
-            sessionId = ui.selectedSessionId,
+            hostId = targetHost,
+            sessionId = targetSession,
             workspace = outgoing.workspace.ifBlank { workspaceRoot().absolutePath },
             workspaceName = outgoing.workspaceName.ifBlank { runtimeUi.activeWorkspaceName },
             createdAt = System.currentTimeMillis(),
@@ -130,8 +156,10 @@ class ChatSender(
             runtimeUi.isSending = true
             try {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    journal.put(request)
-                    if (replacing != null) journal.remove(replacing)
+                    runCatching {
+                        journal.put(request)
+                        if (replacing != null) journal.remove(replacing)
+                    }
                 }
                 kotlinx.coroutines.withTimeoutOrNull(DELIVER_QUEUE_WAIT_MS) {
                     submission.previous?.await()
@@ -141,7 +169,9 @@ class ChatSender(
                 } ?: com.dsh.core.model.Tr.t("Request timed out. Retry.", "Истекло время отправки. Повторите.")
                 if (error != null) {
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        journal.update(request.id) { it.copy(status = com.dsh.core.model.RunStatus.FAILED, error = error) }
+                        runCatching {
+                            journal.update(request.id) { it.copy(status = com.dsh.core.model.RunStatus.FAILED, error = error) }
+                        }
                     }
                 }
             } catch (cancelled: CancellationException) {
@@ -149,7 +179,10 @@ class ChatSender(
                 throw cancelled
             } catch (error: Exception) {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable + kotlinx.coroutines.Dispatchers.IO) {
-                    journal.update(request.id) { it.copy(status = com.dsh.core.model.RunStatus.FAILED, error = friendlySendError(error.message.orEmpty())) }
+                    // Перехватываем возможный IOException при записи в журнал на полном диске (DSH-049).
+                    runCatching {
+                        journal.update(request.id) { it.copy(status = com.dsh.core.model.RunStatus.FAILED, error = friendlySendError(error.message.orEmpty())) }
+                    }
                 }
             } finally {
                 if (activeSends.decrementAndGet() <= 0) runtimeUi.isSending = false
@@ -178,15 +211,17 @@ class ChatSender(
         // «идёт ход» и пустеет после хода: раньше по нему каждое второе сообщение
         // создавало новую сессию (казалось, что сессия меняется, а ответа нет).
         if (sid == null) {
-            suspend fun createOnce(): String? = repository.createSession(
+            val isLocalHost = outgoing.hostId == com.dsh.core.model.HostDescriptor.Local().id
+            suspend fun createOnce(): Result<com.dsh.core.model.SessionInfo> = repository.createSession(
                 outgoing.hostId,
                 sessionTitle(outgoing.text),
                 "/workspace/${outgoing.workspaceName}",
                 (ui.pendingAgentPreset ?: ui.currentAppSettings.transcriptView).takeIf { it.isNotBlank() },
-            ).getOrNull()?.sessionId
-            sid = createOnce()
-            if (sid == null) {
-                // Host мог упасть или ещё не готов: один перезапуск и реактивное ожидание статуса (без слепого delay(10000)).
+            )
+            var createResult = createOnce()
+            sid = createResult.getOrNull()?.sessionId
+            if (sid == null && isLocalHost) {
+                // Только для локального Host: один перезапуск и реактивное ожидание статуса (DSH-051).
                 runtimeManager.start(outgoing.workspace)
                 val flow = hostStatusFlow
                 if (flow != null) {
@@ -194,20 +229,30 @@ class ChatSender(
                         flow.first { it.phase == RuntimePhase.RUNNING || it.phase == RuntimePhase.ERROR }
                     }
                 }
-                sid = createOnce()
+                createResult = createOnce()
+                sid = createResult.getOrNull()?.sessionId
             }
-            if (sid == null) return context.getString(R.string.session_create_failed)
-            // Валидируем sid против path traversal и создаём папку сессии на Dispatchers.IO.
+            if (sid == null) {
+                val err = createResult.exceptionOrNull()?.message
+                return if (!isLocalHost && !err.isNullOrBlank()) friendlySendError(err)
+                else context.getString(R.string.session_create_failed)
+            }
+            // Валидируем sid против path traversal и создаём локальную папку сессии только для локального Host (DSH-051).
             val safeSid = sid
             if (!com.dsh.core.model.WorkspacePathGuard.isSafeSegment(safeSid)) {
                 return context.getString(R.string.session_create_failed)
             }
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                val baseDir = File(context.filesDir, "$HOST_SESSIONS_DIR/${workspaceSessionDirName(outgoing.workspaceName)}")
-                baseDir.mkdirs()
-                com.dsh.core.model.WorkspacePathGuard.resolveInside(baseDir, safeSid, allowRoot = false)?.mkdirs()
+            if (isLocalHost) {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    val baseDir = File(context.filesDir, "$HOST_SESSIONS_DIR/${workspaceSessionDirName(outgoing.workspaceName)}")
+                    baseDir.mkdirs()
+                    com.dsh.core.model.WorkspacePathGuard.resolveInside(baseDir, safeSid, allowRoot = false)?.mkdirs()
+                }
             }
-            if (ui.pendingChatId == outgoing.conversationId) ui.selectedSessionId = sid
+            // Не перебиваем ручной переход пользователя в другую существующую сессию (DSH-171).
+            if (ui.selectedSessionId == null && ui.pendingChatId == outgoing.conversationId) {
+                ui.selectedSessionId = sid
+            }
             createdSession = true
             val created = sid
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { journal.bindConversation(outgoing.hostId, outgoing.conversationId, created) }
@@ -254,9 +299,13 @@ class ChatSender(
         val encodedImages = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             val wsRoot = outgoing.workspace.takeIf { it.isNotBlank() }?.let(::File) ?: workspaceRoot()
             outgoing.images.map { image ->
-                val resolved = resolveAttachmentFile(image.path, wsRoot, outgoing.workspaceName)
-                require(resolved.isFile) { context.getString(R.string.send_attachment_missing) }
-                requireNotNull(PromptImageEncoder.encode(resolved, image.mediaType, image.name)) { context.getString(R.string.send_attachment_missing) }
+                val resolved = resolveAttachmentFile(image.path, wsRoot, outgoing.workspaceName, image.localPath)
+                when (val encoded = PromptImageEncoder.encodeResult(resolved, image.mediaType, image.name)) {
+                    is PromptImageEncoder.EncodeResult.Ok -> encoded.part
+                    is PromptImageEncoder.EncodeResult.Missing -> error(context.getString(R.string.send_attachment_missing))
+                    is PromptImageEncoder.EncodeResult.TooLarge -> error(context.getString(R.string.send_image_too_large))
+                    is PromptImageEncoder.EncodeResult.Unsupported -> error(context.getString(R.string.send_image_invalid))
+                }
             }
         }
         snapshotBefore(outgoing, sid, localId)
@@ -319,11 +368,18 @@ internal fun hasUsableTransport(
     hasLanOrVpn: Boolean,
 ): Boolean = hasActiveNetwork && (hasInternet || hasLanOrVpn)
 
-private fun resolveAttachmentFile(path: String, workspaceRoot: File, workspaceName: String): File = listOf(
-    File(path),
+internal fun resolveAttachmentFile(
+    path: String,
+    workspaceRoot: File,
+    workspaceName: String,
+    localPath: String = "",
+): File = listOfNotNull(
+    // Сначала точный localPath импорта, затем папка проекта <workspaceRoot>/<workspaceName>, и лишь затем корень (DSH-143).
+    localPath.takeIf { it.isNotBlank() }?.let(::File),
+    File(path).takeIf { it.isAbsolute },
+    workspaceName.takeIf { it.isNotBlank() }?.let { File(File(workspaceRoot, it), path) },
     File(workspaceRoot, path),
-    File(File(workspaceRoot, workspaceName), path),
-).firstOrNull { it.isFile } ?: File(workspaceRoot, path)
+).firstOrNull { it.isFile } ?: workspaceName.takeIf { it.isNotBlank() }?.let { File(File(workspaceRoot, it), path) } ?: File(workspaceRoot, path)
 
 /** Тип картинки, которая уходит частью image внутри prompt; null — файл уходит ссылкой @. */
 private fun imageTypeOf(name: String): String? = when (name.substringAfterLast('.', "").lowercase()) {

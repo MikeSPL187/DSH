@@ -22,12 +22,31 @@ class HostSettingsRepository internal constructor(
     private val client: DshClientProtocol,
     private val calls: HostCalls,
 ) {
-    private val _modelCatalogFlow =
-        MutableStateFlow(ModelCatalogInfo(routableProviders = emptyList(), groups = emptyList(), defaultModel = ""))
+    private val emptyCatalog = ModelCatalogInfo(routableProviders = emptyList(), groups = emptyList(), defaultModel = "")
+    private val _modelCatalogByHost = MutableStateFlow<Map<String, ModelCatalogInfo>>(emptyMap())
+    private val _modelCatalogHostId = MutableStateFlow<String?>(null)
+    private val _modelCatalogFlow = MutableStateFlow(emptyCatalog)
     val modelCatalogFlow: StateFlow<ModelCatalogInfo> = _modelCatalogFlow.asStateFlow()
+    val modelCatalogHostIdFlow: StateFlow<String?> = _modelCatalogHostId.asStateFlow()
+
+    @Volatile
+    private var activeCatalogHostId: String? = null
+
+    fun setActiveHost(hostId: String) {
+        if (activeCatalogHostId == hostId) return
+        activeCatalogHostId = hostId
+        val cached = _modelCatalogByHost.value[hostId]
+        _modelCatalogFlow.value = cached ?: emptyCatalog
+        _modelCatalogHostId.value = if (cached != null) hostId else null
+    }
 
     suspend fun refreshModelCatalog(hostId: String) {
-        (client.getModelCatalog(hostId) as? RemoteResult.Success)?.data?.let { _modelCatalogFlow.value = it }
+        val fetched = (client.getModelCatalog(hostId) as? RemoteResult.Success)?.data ?: return
+        _modelCatalogByHost.value = _modelCatalogByHost.value + (hostId to fetched)
+        if (activeCatalogHostId == null || activeCatalogHostId == hostId) {
+            _modelCatalogFlow.value = fetched
+            _modelCatalogHostId.value = hostId
+        }
     }
 
     // ── Документы настроек ───────────────────────────────────────────────────

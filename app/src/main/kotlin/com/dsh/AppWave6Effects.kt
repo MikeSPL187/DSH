@@ -152,13 +152,15 @@ internal fun AppWave6PreGateEffects(
     todos: List<TodoEntryInfo> = emptyList(),
     activeToolName: String? = null,
 ) {
-    val incoming by IncomingShare.pending.collectAsState()
+    val incomingQueue by IncomingShare.pendingQueue.collectAsState()
+    val incomingSingle by IncomingShare.pending.collectAsState()
+    val incoming = incomingQueue.firstOrNull() ?: incomingSingle
     LaunchedEffect(incoming, runtimeUi.showOnboarding) {
         if (runtimeUi.showOnboarding) return@LaunchedEffect
         val inc = incoming ?: return@LaunchedEffect
         when (inc.target) {
             Incoming.Target.VOICE -> {
-                IncomingShare.pending.value = null
+                IncomingShare.consume(inc)
                 ui.selectedSessionId = null
                 ui.chatMode = ChatMode.DIRECT
                 ui.escalatedToAgent = false
@@ -167,7 +169,7 @@ internal fun AppWave6PreGateEffects(
                 if (!inc.text.isNullOrBlank()) ui.pendingComposerText = inc.text
             }
             Incoming.Target.CAMERA -> {
-                IncomingShare.pending.value = null
+                IncomingShare.consume(inc)
                 ui.chatMode = ChatMode.DIRECT
                 ui.escalatedToAgent = false
                 ui.activePage = ActivePage.CHAT
@@ -175,7 +177,7 @@ internal fun AppWave6PreGateEffects(
                 if (!inc.text.isNullOrBlank()) ui.pendingComposerText = inc.text
             }
             Incoming.Target.INCOGNITO -> {
-                IncomingShare.pending.value = null
+                IncomingShare.consume(inc)
                 ui.selectedSessionId = null
                 ui.chatMode = ChatMode.INCOGNITO
                 ui.escalatedToAgent = false
@@ -183,7 +185,7 @@ internal fun AppWave6PreGateEffects(
                 if (!inc.text.isNullOrBlank()) ui.pendingComposerText = inc.text
             }
             Incoming.Target.CODE -> {
-                IncomingShare.pending.value = null
+                IncomingShare.consume(inc)
                 ui.selectedSessionId = null
                 ui.chatMode = ChatMode.AGENT
                 ui.escalatedToAgent = true
@@ -191,15 +193,15 @@ internal fun AppWave6PreGateEffects(
                 if (!inc.text.isNullOrBlank()) ui.pendingComposerText = inc.text
             }
             Incoming.Target.TERMINAL -> {
-                IncomingShare.pending.value = null
+                IncomingShare.consume(inc)
                 ui.activePage = ActivePage.TERMINAL
             }
             Incoming.Target.FILES -> {
-                IncomingShare.pending.value = null
+                IncomingShare.consume(inc)
                 ui.activePage = ActivePage.FILES
             }
             Incoming.Target.DEVTOOLS_CONTEXT -> {
-                IncomingShare.pending.value = null
+                IncomingShare.consume(inc)
                 ui.activePage = ActivePage.CHAT
                 if (!inc.text.isNullOrBlank()) ui.pendingComposerText = inc.text
             }
@@ -209,7 +211,7 @@ internal fun AppWave6PreGateEffects(
                 ui.escalatedToAgent = false
                 ui.activePage = ActivePage.CHAT
                 if (inc.files.isEmpty() && inc.skipped.isEmpty()) {
-                    IncomingShare.pending.value = null
+                    IncomingShare.consume(inc)
                     if (!inc.text.isNullOrBlank()) ui.pendingComposerText = inc.text
                 }
             }
@@ -312,13 +314,15 @@ internal fun AppWave6PostGateEffects(
         }
     }
 
-    val incoming by IncomingShare.pending.collectAsState()
+    val incomingQueue by IncomingShare.pendingQueue.collectAsState()
+    val incomingSingle by IncomingShare.pending.collectAsState()
+    val incoming = incomingQueue.firstOrNull() ?: incomingSingle
     LaunchedEffect(incoming) {
         val inc = incoming ?: return@LaunchedEffect
         if (inc.target != Incoming.Target.NEW_CHAT || (inc.files.isEmpty() && inc.skipped.isEmpty())) {
             return@LaunchedEffect
         }
-        IncomingShare.pending.value = null
+        IncomingShare.consume(inc)
         ui.selectedSessionId = null
         ui.chatMode = ChatMode.DIRECT
         ui.activePage = ActivePage.CHAT

@@ -151,9 +151,11 @@ class ProcessTextActivity : ComponentActivity() {
                             } else {
                                 "> ${selectedText.take(300)}\n\n$answer"
                             }
-                            IncomingShare.pending.value = Incoming(
-                                target = Incoming.Target.NEW_CHAT,
-                                text = combined,
+                            IncomingShare.enqueue(
+                                Incoming(
+                                    target = Incoming.Target.NEW_CHAT,
+                                    text = combined,
+                                ),
                             )
                             startActivity(
                                 Intent(this, MainActivity::class.java).apply {

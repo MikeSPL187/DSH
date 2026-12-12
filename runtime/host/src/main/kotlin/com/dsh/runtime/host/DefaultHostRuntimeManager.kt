@@ -293,12 +293,17 @@ class DefaultHostRuntimeManager(
     override val bridgePort: Int get() = bridgeServer?.localPort ?: 0
     override val proxyPort: Int get() = activeNetworkProxy?.port ?: 0
 
-    /** Номер последней завершённой попытки запуска и её результат (см. [start]). */
+    /** Номер последней завершённой попытки запуска, смонтированный workspace и результат (см. [start]). */
     private val startAttempts = java.util.concurrent.atomic.AtomicLong(0)
     @Volatile
     private var lastStartResult: Result<RuntimeStatus>? = null
     @Volatile
     private var lastStartFailedAt = 0L
+    @Volatile
+    private var activeWorkspacePath: String? = null
+
+    private fun normalizeWorkspacePath(path: String): String =
+        runCatching { File(path).canonicalPath }.getOrElse { File(path).absolutePath }
 
     override suspend fun warmUp(workspacePath: String): Result<RuntimeStatus> {
         val failure = lastStartResult?.takeIf { it.isFailure }
@@ -312,20 +317,24 @@ class DefaultHostRuntimeManager(
 
     /**
      * При открытии приложения Host запрашивают сразу несколько мест (Application,
-     * экран запуска, проверка rootfs). Раньше каждый вызов из очереди за замком запуска
-     * после неудачной попытки заново поднимал proot — несколько тяжёлых запусков
-     * подряд и минуты до показа ошибки. Вызовы, которые ждали, пока шла попытка,
-     * теперь получают её результат; явный повтор (после ошибки) запускает новую.
+     * экран запуска, проверка rootfs). Если Host уже работает с другой папкой хранилища,
+     * останавливаем прежний proot и монтируем новый путь (DSH-147).
      */
     override suspend fun start(workspacePath: String): Result<RuntimeStatus> {
+        val targetWorkspace = normalizeWorkspacePath(workspacePath)
         val observedAttempt = startAttempts.get()
         return lifecycle.starting {
-            if (runner.isRunning()) return@starting Result.success(runner.statusFlow.value)
+            if (runner.isRunning()) {
+                if (activeWorkspacePath == targetWorkspace) {
+                    return@starting Result.success(runner.statusFlow.value)
+                }
+                stopLocked(HostStopReason.USER)
+            }
             val finishedMeanwhile = lastStartResult
-            if (startAttempts.get() != observedAttempt && finishedMeanwhile != null) {
+            if (startAttempts.get() != observedAttempt && finishedMeanwhile != null && activeWorkspacePath == targetWorkspace) {
                 return@starting finishedMeanwhile
             }
-            startLocked(workspacePath).also {
+            startLocked(workspacePath, targetWorkspace).also {
                 lastStartResult = it
                 // Запуск, отменённый остановкой, — не сбой: автопрогрев после него не должен ждать 5 минут.
                 if (it.isFailure && !lifecycle.stopRequested) lastStartFailedAt = System.currentTimeMillis()
@@ -334,7 +343,7 @@ class DefaultHostRuntimeManager(
         }
     }
 
-    private suspend fun startLocked(workspacePath: String): Result<RuntimeStatus> {
+    private suspend fun startLocked(workspacePath: String, normalizedWorkspacePath: String): Result<RuntimeStatus> {
         // Отказ до запуска процесса тоже виден экрану: иначе он ждёт таймаут в STOPPED.
         fun fail(e: Throwable): Result<RuntimeStatus> {
             runner.markError(e.message ?: HostStrings.get(R.string.rt_host_exited, "The Host process exited during startup"))
@@ -640,6 +649,7 @@ class DefaultHostRuntimeManager(
         McpServers(layout).markApplied(mcpConfiguration)
         LspServers(layout).markApplied(lspConfiguration)
         hooksRuntime.markApplied(hooksConfiguration)
+        activeWorkspacePath = normalizedWorkspacePath
         runner.markReady()
         Result.success(runner.statusFlow.value)
         }
@@ -659,6 +669,7 @@ class DefaultHostRuntimeManager(
         HostRuntimeHolder.onAfterHostStop?.let { runSuspendCatching { it() } }
 
         val result = runner.terminate(reason)
+        activeWorkspacePath = null
         stopHostService()
         result
     }

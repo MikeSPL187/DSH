@@ -85,7 +85,8 @@ internal fun MainAppHostPreGateEffects(
         if (workspaceChoiceKey > 0) {
             ui.filesDir = activeWorkspace
             withContext(Dispatchers.IO) {
-                if (runner.statusFlow.value.phase == RuntimePhase.RUNNING) {
+                val phase = runner.statusFlow.value.phase
+                if (phase == RuntimePhase.RUNNING || phase == RuntimePhase.STARTING) {
                     runSuspendCatching { runtimeManager.stop() }
                     runSuspendCatching { runtimeManager.start(activeWorkspace.absolutePath) }
                 }
@@ -154,6 +155,7 @@ internal fun MainAppHostPreGateEffects(
         if (previousSessionIds.isNotEmpty() && currentIds.isNotEmpty()) {
             (previousSessionIds - currentIds).forEach { removedSid ->
                 TerminalHub.dropSession(ui.activeHostId, removedSid)
+                dshRepository.unwatchSession(ui.activeHostId, removedSid)
             }
         }
         if (currentIds.isNotEmpty()) {
@@ -239,23 +241,23 @@ internal fun MainAppHostPreGateEffects(
         runtimeUi.wasSessionRunning = sessionRunningNow
     }
 
-    // Кэш каталога моделей на Dispatchers.IO.
-    LaunchedEffect(Unit) {
-        val loaded = withContext(Dispatchers.IO) { readCachedModelCatalog(context) }
-        cachedModels.applyIfEmpty(loaded)
-    }
-    LaunchedEffect(catalogGroups) {
-        if (catalogGroups.isNotEmpty()) {
-            cachedModels.groups = catalogGroups
-            withContext(Dispatchers.IO) { writeCachedModelGroups(context, catalogGroups) }
+    // Кэш каталога моделей на Dispatchers.IO, изолированно по `ui.activeHostId` (DSH-086).
+    val catalogHostId by dshRepository.hostSettings.modelCatalogHostIdFlow.collectAsState()
+    LaunchedEffect(ui.activeHostId) {
+        val hostId = ui.activeHostId
+        cachedModels.replaceForHost(hostId, emptyCachedModelCatalog())
+        val loaded = withContext(Dispatchers.IO) { readCachedModelCatalog(context, hostId) }
+        if (ui.activeHostId == hostId) {
+            cachedModels.replaceForHost(hostId, loaded)
         }
     }
-    LaunchedEffect(hostModels) {
-        if (hostModels.isNotEmpty()) {
-            cachedModels.names = hostModels.map { it.name }
-            cachedModels.ids = hostModels.map { it.id }
-            withContext(Dispatchers.IO) { writeCachedModelNames(context, cachedModels.names, cachedModels.ids) }
-        }
+    LaunchedEffect(ui.activeHostId, catalogHostId, catalogGroups, hostModels) {
+        val hostId = ui.activeHostId
+        if (catalogHostId != hostId) return@LaunchedEffect
+        val names = hostModels.map { it.name }
+        val ids = hostModels.map { it.id }
+        cachedModels.replaceForHost(hostId, CachedModelCatalog(catalogGroups, names, ids))
+        withContext(Dispatchers.IO) { writeCachedModelCatalog(context, hostId, catalogGroups, names, ids) }
     }
 
     LaunchedEffect(ui.activeHostId, ui.selectedSessionId, claudeCodeModsEnabled) {

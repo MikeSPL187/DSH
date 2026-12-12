@@ -15,6 +15,7 @@ import com.dsh.feature.settings.logic.AutomationStore
 import com.dsh.feature.settings.logic.DshUserPrefs
 import com.dsh.runtime.host.RuntimePhase
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -326,6 +327,8 @@ object AutomationRunner {
         }
     }
 
+    private val activeRunRepos = java.util.concurrent.ConcurrentHashMap<String, com.dsh.core.data.DshRepository>()
+
     suspend fun run(app: DshApplication, id: String, plannedAt: Long = 0): Boolean {
         val a = AutomationStore.get(id) ?: return true
         if (!claim(id, app.getString(R.string.au_run_interrupted))) return false
@@ -338,14 +341,16 @@ object AutomationRunner {
             return true
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             val sid = activeSessions[id]?.sessionId
+            val cancelRepo = activeRunRepos[id] ?: app.dshRepository
             val stopped = sid == null || withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
                 com.dsh.core.model.runSuspendCatching {
-                    app.dshRepository.cancelSession(LOCAL_HOST, sid, AutomationStore.get(id)?.history?.firstOrNull()?.at)
+                    cancelRepo.cancelSession(LOCAL_HOST, sid, AutomationStore.get(id)?.history?.firstOrNull()?.at)
                 }.getOrDefault(false)
             }
             if (stopped && plannedAt > 0) AutomationScheduler.releaseOccurrence(app, id, plannedAt)
             throw cancelled
         } finally {
+            activeRunRepos.remove(id)
             activeSessions.remove(id)
             release(id)
         }
@@ -369,73 +374,85 @@ object AutomationRunner {
     private data class Outcome(val ok: Boolean, val summary: String, val sessionId: String?, val changed: Boolean)
 
     private suspend fun execute(app: DshApplication, a: Automation): Outcome = withContext(Dispatchers.IO) {
-        val repo = app.dshRepository
         val workspaceRoot = StorageAccess.workspaceRoot(app)
         val workspace = automationWorkspacePath(a.project, workspaceRoot)
             ?: return@withContext Outcome(false, app.getString(R.string.au_run_no_project), null, false)
         val projectDir = File(workspaceRoot, workspace.removePrefix(HOST_WORKSPACE_ROOT).trimStart('/'))
         if (!projectDir.isDirectory) return@withContext Outcome(false, app.getString(R.string.au_run_no_project), null, false)
-        // Host: разбудить и привязать клиента, если приложение закрыто.
+        // Host: разбудить локальный процесс и открыть выделенный локальный клиент, не трогая defaultClient UI (DSH-038).
         val status = app.runtimeManager.getStatus().takeIf { it.phase == RuntimePhase.RUNNING && it.port != null }
             ?: app.runtimeManager.start(workspaceRoot.absolutePath).getOrNull()
             ?: return@withContext Outcome(false, app.getString(R.string.au_run_no_host), null, false)
-        if (status.port != null && !app.bindLocalHost(status.port!!, status.token)) {
-            return@withContext Outcome(false, app.getString(R.string.au_run_no_host), null, false)
-        }
-        repo.subscribeRemoteEvents(LOCAL_HOST)
-
-        val session = repo.createSession(LOCAL_HOST, a.name, workspace).getOrElse {
-            return@withContext Outcome(false, app.getString(R.string.au_run_no_session, it.message ?: ""), null, false)
-        }
-        val sid = session.sessionId
-        activeSessions[a.id] = ActiveRun(LOCAL_HOST, sid, a.perm, projectDir = projectDir, guestWorkspacePath = workspace)
-        // Права — до промпта, и без запасного пути: не удалось — сессия не запускается. Иначе автоматизация
-        // «только читать» в фоне, без пользователя, работала бы с правами сессии по умолчанию (вплоть до полного доступа).
-        val preset = presetFor(a.perm)
-        if (com.dsh.core.model.runSuspendCatching { repo.selectPermissionPreset(LOCAL_HOST, sid, preset) }.getOrDefault(false) != true) {
-            return@withContext Outcome(false, app.getString(R.string.au_run_no_perm), sid, false)
-        }
-        repo.hostSettings.refreshModelCatalog(LOCAL_HOST)
-        val selection = modelFor(app, a) ?: return@withContext Outcome(false, app.getString(R.string.au_run_no_model), sid, false)
-        if (repo.selectModel(LOCAL_HOST, sid, selection.first, selection.second, selection.third).isFailure) {
-            return@withContext Outcome(false, app.getString(R.string.au_run_no_model), sid, false)
-        }
-
-        val prompt = buildString {
-            append(a.prompt.trim())
-            if (a.perm == "read") append("\n\n").append(app.getString(R.string.au_run_read_only))
-        }
-        repo.sendMessage(LOCAL_HOST, sid, prompt).onFailure {
-            return@withContext Outcome(false, app.getString(R.string.au_run_send_failed, it.message.orEmpty()), sid, false)
-        }
-        val key = com.dsh.core.data.SessionKey(LOCAL_HOST, sid)
-        val settled = withTimeoutOrNull(TURN_TIMEOUT_MS) {
-            repo.runStatesFlow.first { it[key]?.terminal == true }[key]
-        }
-        val done = settled != null
-        if (!done || settled?.status != com.dsh.core.model.RunStatus.SUCCEEDED) {
-            com.dsh.core.model.runSuspendCatching { repo.cancelSession(LOCAL_HOST, sid) }
-        }
-        if (settled != null && settled.status != com.dsh.core.model.RunStatus.SUCCEEDED) {
-            return@withContext Outcome(false, settled.message ?: app.getString(R.string.au_run_failed), sid, false)
-        }
-        val messages = withTimeoutOrNull(10_000) { repo.getMessages(LOCAL_HOST, sid).first { list -> list.any { it.role == MessageRole.ASSISTANT } } }.orEmpty()
-        val answer = messages.lastOrNull { it.role == MessageRole.ASSISTANT }
-            ?.let { com.dsh.core.model.MessageBlocksCodec.visibleText(it.blocks.ifEmpty { com.dsh.core.model.MessageBlocksCodec.decode(it.content, it.role) }) }
-            .orEmpty()
-        val changed = messages.any { m ->
-            if (m.role != MessageRole.TOOL) return@any false
-            val blocks = m.blocks.ifEmpty { com.dsh.core.model.MessageBlocksCodec.decode(m.content, m.role) }
-            blocks.filterIsInstance<com.dsh.core.model.MessageBlock.ToolResult>().any { tr ->
-                !tr.isError && WRITE_TOOL_NAME.containsMatchIn(tr.name)
+        val port = status.port ?: return@withContext Outcome(false, app.getString(R.string.au_run_no_host), null, false)
+        val runScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
+        val (dedicatedClient, repo) = app.openDedicatedLocalRepository(port, status.token, runScope)
+            ?: run {
+                runScope.cancel()
+                return@withContext Outcome(false, app.getString(R.string.au_run_no_host), null, false)
             }
-        }
-        val summary = answer.lineSequence().map { it.trim().trimStart('#', '-', '*', ' ') }.firstOrNull { it.isNotBlank() }?.take(140)
-        when {
-            !done -> Outcome(false, app.getString(R.string.au_run_timeout), sid, changed)
-            answer.startsWith("⚠️") -> Outcome(false, answer.removePrefix("⚠️").trim().take(140), sid, changed)
-            summary == null -> Outcome(false, app.getString(R.string.au_run_empty), sid, changed)
-            else -> Outcome(true, summary, sid, changed)
+        activeRunRepos[a.id] = repo
+        try {
+            repo.subscribeRemoteEvents(LOCAL_HOST)
+
+            val session = repo.createSession(LOCAL_HOST, a.name, workspace).getOrElse {
+                return@withContext Outcome(false, app.getString(R.string.au_run_no_session, it.message ?: ""), null, false)
+            }
+            val sid = session.sessionId
+            activeSessions[a.id] = ActiveRun(LOCAL_HOST, sid, a.perm, projectDir = projectDir, guestWorkspacePath = workspace)
+            repo.watchSession(LOCAL_HOST, sid)
+            // Права — до промпта, и без запасного пути: не удалось — сессия не запускается. Иначе автоматизация
+            // «только читать» в фоне, без пользователя, работала бы с правами сессии по умолчанию (вплоть до полного доступа).
+            val preset = presetFor(a.perm)
+            if (com.dsh.core.model.runSuspendCatching { repo.selectPermissionPreset(LOCAL_HOST, sid, preset) }.getOrDefault(false) != true) {
+                return@withContext Outcome(false, app.getString(R.string.au_run_no_perm), sid, false)
+            }
+            repo.hostSettings.refreshModelCatalog(LOCAL_HOST)
+            val selection = modelFor(app, a, repo.hostSettings.modelCatalogFlow.value)
+                ?: return@withContext Outcome(false, app.getString(R.string.au_run_no_model), sid, false)
+            if (repo.selectModel(LOCAL_HOST, sid, selection.first, selection.second, selection.third).isFailure) {
+                return@withContext Outcome(false, app.getString(R.string.au_run_no_model), sid, false)
+            }
+
+            val prompt = buildString {
+                append(a.prompt.trim())
+                if (a.perm == "read") append("\n\n").append(app.getString(R.string.au_run_read_only))
+            }
+            repo.sendMessage(LOCAL_HOST, sid, prompt).onFailure {
+                return@withContext Outcome(false, app.getString(R.string.au_run_send_failed, it.message.orEmpty()), sid, false)
+            }
+            val key = com.dsh.core.data.SessionKey(LOCAL_HOST, sid)
+            val settled = withTimeoutOrNull(TURN_TIMEOUT_MS) {
+                repo.runStatesFlow.first { it[key]?.terminal == true }[key]
+            }
+            val done = settled != null
+            if (!done || settled?.status != com.dsh.core.model.RunStatus.SUCCEEDED) {
+                com.dsh.core.model.runSuspendCatching { repo.cancelSession(LOCAL_HOST, sid) }
+            }
+            if (settled != null && settled.status != com.dsh.core.model.RunStatus.SUCCEEDED) {
+                return@withContext Outcome(false, settled.message ?: app.getString(R.string.au_run_failed), sid, false)
+            }
+            val messages = withTimeoutOrNull(10_000) { repo.getMessages(LOCAL_HOST, sid).first { list -> list.any { it.role == MessageRole.ASSISTANT } } }.orEmpty()
+            val answer = messages.lastOrNull { it.role == MessageRole.ASSISTANT }
+                ?.let { com.dsh.core.model.MessageBlocksCodec.visibleText(it.blocks.ifEmpty { com.dsh.core.model.MessageBlocksCodec.decode(it.content, it.role) }) }
+                .orEmpty()
+            val changed = messages.any { m ->
+                if (m.role != MessageRole.TOOL) return@any false
+                val blocks = m.blocks.ifEmpty { com.dsh.core.model.MessageBlocksCodec.decode(m.content, m.role) }
+                blocks.filterIsInstance<com.dsh.core.model.MessageBlock.ToolResult>().any { tr ->
+                    !tr.isError && WRITE_TOOL_NAME.containsMatchIn(tr.name)
+                }
+            }
+            val summary = answer.lineSequence().map { it.trim().trimStart('#', '-', '*', ' ') }.firstOrNull { it.isNotBlank() }?.take(140)
+            when {
+                !done -> Outcome(false, app.getString(R.string.au_run_timeout), sid, changed)
+                answer.startsWith("⚠️") -> Outcome(false, answer.removePrefix("⚠️").trim().take(140), sid, changed)
+                summary == null -> Outcome(false, app.getString(R.string.au_run_empty), sid, changed)
+                else -> Outcome(true, summary, sid, changed)
+            }
+        } finally {
+            activeRunRepos.remove(a.id, repo)
+            runScope.cancel()
+            runCatching { dedicatedClient.close() }
         }
     }
 
@@ -449,8 +466,11 @@ object AutomationRunner {
     }
 
     /** Модель по названию из каталога Host: (id, провайдер, уровень рассуждения). */
-    private fun modelFor(app: DshApplication, a: Automation): Triple<String, String?, String?>? {
-        val catalog = app.dshRepository.hostSettings.modelCatalogFlow.value
+    private fun modelFor(
+        app: DshApplication,
+        a: Automation,
+        catalog: com.dsh.core.model.ModelCatalogInfo = app.dshRepository.hostSettings.modelCatalogFlow.value,
+    ): Triple<String, String?, String?>? {
         val resolved = resolveAutomationModel(a, catalog, automationDefault(AutomationStore.defaultModel, app.settingsRepository.settingsFlow.value, catalog)) ?: return null
         if (resolved != a) AutomationStore.upsert(resolved)
         return Triple(resolved.modelId!!, resolved.providerId, resolved.reasoningEffort)
@@ -599,6 +619,7 @@ object HostSchedules {
         hostId: String,
         scope: kotlinx.coroutines.CoroutineScope,
     ) {
+        repository.tasks.setActiveHost(hostId)
         flow = repository.tasks.scheduleCatalogFlow
         refresh = { runSuspendCatching { repository.tasks.refreshScheduleCatalog(hostId) } }
         scope.launch { refresh?.invoke() }

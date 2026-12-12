@@ -38,14 +38,50 @@ internal fun SessionsClient.recordRawFrameImpl(hostId: String, sessionId: String
     val key = SessionKey(hostId, sessionId)
     val counter = rawFrameCounters.getOrCreate(key) { AtomicInteger(0) }
     val index = counter.incrementAndGet()
-    val queue = rawFrames.getOrCreate(key) { ConcurrentLinkedDeque() }
-    queue.addLast(SessionRawFrame(index, type, text, System.currentTimeMillis()))
-    while (queue.size > 500) queue.pollFirst()
+    val boundedText = if (text.length > SessionsClient.MAX_RAW_FRAME_BYTES) {
+        text.take(SessionsClient.MAX_RAW_FRAME_BYTES) + "…(truncated)"
+    } else {
+        text
+    }
+    val frameBytes = boundedText.length.toLong() * 2L
+    synchronized(rawFramesBudgetLock) {
+        val queue = rawFrames.getOrCreate(key) { ConcurrentLinkedDeque() }
+        queue.addLast(SessionRawFrame(index, type, boundedText, System.currentTimeMillis()))
+        totalRawFrameBytes.addAndGet(frameBytes)
+        while (queue.size > 500) {
+            val evicted = queue.pollFirst() ?: break
+            totalRawFrameBytes.addAndGet(-(evicted.text.length.toLong() * 2L))
+        }
+        // Глобальный байтовый бюджет диагностического кэша rawFrames (DSH-045).
+        while (totalRawFrameBytes.get() > SessionsClient.MAX_TOTAL_RAW_FRAME_BYTES) {
+            val evicted = queue.pollFirst()
+            if (evicted != null) {
+                totalRawFrameBytes.addAndGet(-(evicted.text.length.toLong() * 2L))
+                if (queue.size <= 1) break
+            } else {
+                break
+            }
+        }
+        if (totalRawFrameBytes.get() < 0L) totalRawFrameBytes.set(0L)
+    }
+}
+
+internal fun SessionsClient.stopSessionFollowImpl(sessionId: String, hostId: String) {
+    val key = SessionKey(hostId, sessionId)
+    removeDesiredFollow(key)
+    followReconnectJobs.remove(key)?.cancel()
+    followHandles.remove(key)?.cancel()
+    followRetries.remove(key)
 }
 
 internal fun SessionsClient.startSessionFollowImpl(sessionId: String, hostId: String) {
     val key = SessionKey(hostId, sessionId)
-    desiredFollows.add(key)
+    val evicted = recordDesiredFollow(key)
+    evicted.forEach { oldKey ->
+        followReconnectJobs.remove(oldKey)?.cancel()
+        followHandles.remove(oldKey)?.cancel()
+        followRetries.remove(oldKey)
+    }
     if (followHandles[key] != null) return
     followReconnectJobs.remove(key)?.cancel()
 
@@ -157,7 +193,7 @@ internal fun SessionsClient.handleFollowValueImpl(sessionId: String, hostId: Str
 }
 
 internal fun SessionsClient.scheduleFollowReconnectImpl(key: SessionKey) {
-    if (!desiredFollows.contains(key)) return
+    if (!isDesiredFollow(key)) return
     if (key.hostId != conn.currentActiveHostId()) return
     if (conn.stateMachine.state.value is ConnectionState.FatalAuth) return
     val attempt = followRetries.merge(key, 1, Int::plus) ?: 1
@@ -169,7 +205,7 @@ internal fun SessionsClient.scheduleFollowReconnectImpl(key: SessionKey) {
     val job = followScope.launch {
         delay(delayMs)
         followReconnectJobs.remove(key)
-        if (followHandles[key] == null && baseUrl.isNotBlank() && desiredFollows.contains(key) && key.hostId == conn.currentActiveHostId()) {
+        if (followHandles[key] == null && baseUrl.isNotBlank() && isDesiredFollow(key) && key.hostId == conn.currentActiveHostId()) {
             runCatching { startSessionFollowImpl(key.sessionId, key.hostId) }
         }
     }
@@ -284,6 +320,7 @@ internal fun SessionsClient.handleDurableEventImpl(
     hostId: String,
     event: JsonObject,
     batchSink: MutableList<ChatMessage>?,
+    isHistoryPage: Boolean = false,
 ) {
     val eventType = event.optString("type") ?: return
     val data = event["data"] as? JsonObject ?: return
@@ -303,12 +340,18 @@ internal fun SessionsClient.handleDurableEventImpl(
 
     val usageKey = sessionKey to "${data["turn"]}/${data["step"]}"
     fun reportUsage() {
-        val report = JsonObject(data + ("_attempt" to JsonPrimitive(usageAttempts.get(usageKey) ?: 0L)))
+        // Выбираем наибольший seq попытки <= текущего seq, чтобы догрузка старой истории не затирала свежие попытки (DSH-152).
+        val attemptSeq = usageAttempts.get(usageKey)
+            ?.filter { it <= seq }
+            ?.maxOrNull() ?: 0L
+        val report = JsonObject(data + ("_attempt" to JsonPrimitive(attemptSeq)))
         eventBus.tryEmit(RemoteEvent.UsageReported(sessionId, seq, event.optLong("time") ?: 0L, report))
     }
 
     when (eventType) {
-        "llm/retry-started" -> { usageAttempts.put(usageKey, seq) }
+        "llm/retry-started" -> {
+            usageAttempts.getOrCreate(usageKey) { ConcurrentHashMap.newKeySet() }.add(seq)
+        }
         "tool-workflow/run-start", "tool-workflow/agent-start",
         "tool-workflow/agent-end", "tool-workflow/run-end",
         -> applyWorkflowEvent(hostId, sessionId, eventType, data)
@@ -356,37 +399,41 @@ internal fun SessionsClient.handleDurableEventImpl(
         }
 
         "workspace/changes" -> {
+            if (isHistoryPage) return
             val turn = data.optInt("turn") ?: return
             eventBus.tryEmit(RemoteEvent.ChangesAnnounced(sessionId, seq, turn))
         }
 
         "turn/start" -> {
+            if (isHistoryPage) return
             val reqId = data.optString("requestId") ?: event.optString("requestId")
             emitCritical(RemoteEvent.SessionRunning(sessionId, true, seq, event.optLong("time") ?: 0L, reqId))
         }
 
         "turn/end" -> {
             val reqId = data.optString("requestId") ?: event.optString("requestId")
-            emitCritical(RemoteEvent.SessionRunning(sessionId, false, seq, event.optLong("time") ?: 0L, reqId))
             val reason = data["reason"] as? JsonObject
             val error = reason?.get("error") as? JsonObject
             val message = error?.optString("message")
             val code = error?.optString("code")
             val kind = reason?.optString("kind")
-            val status = when {
-                error != null || kind in setOf("error", "blocked", "max-tokens") -> RunStatus.FAILED
-                kind == "interrupted" -> RunStatus.INTERRUPTED
-                kind in setOf("cancelled", "canceled", "aborted", "forked") -> RunStatus.CANCELLED
-                kind == "completed" -> RunStatus.SUCCEEDED
-                else -> RunStatus.FAILED
+            if (!isHistoryPage) {
+                emitCritical(RemoteEvent.SessionRunning(sessionId, false, seq, event.optLong("time") ?: 0L, reqId))
+                val status = when {
+                    error != null || kind in setOf("error", "blocked", "max-tokens") -> RunStatus.FAILED
+                    kind == "interrupted" -> RunStatus.INTERRUPTED
+                    kind in setOf("cancelled", "canceled", "aborted", "forked") -> RunStatus.CANCELLED
+                    kind == "completed" -> RunStatus.SUCCEEDED
+                    else -> RunStatus.FAILED
+                }
+                emitCritical(
+                    RemoteEvent.TurnCompleted(
+                        sessionId,
+                        RunState(status, seq, event.optLong("time") ?: 0L, code, message?.let { friendlyRunError(code, it) }),
+                        reqId,
+                    ),
+                )
             }
-            emitCritical(
-                RemoteEvent.TurnCompleted(
-                    sessionId,
-                    RunState(status, seq, event.optLong("time") ?: 0L, code, message?.let { friendlyRunError(code, it) }),
-                    reqId,
-                ),
-            )
             if (!message.isNullOrBlank()) {
                 val full = "⚠️ ${friendlyRunError(code, message)}"
                 emitMsg("error_turn_$seq", MessageRole.ASSISTANT, full, listOf(MessageBlock.Text(full)))
@@ -444,7 +491,7 @@ internal fun SessionsClient.handleDurableEventImpl(
             val unavailableSandbox = failureDetail.contains("no read-only sandbox backend", true) ||
                 failureDetail.contains("read-only-unavailable", true)
             val consentDenied = failureDetail.contains("[android-consent-required]")
-            if (failed && (unavailableSandbox || consentDenied)) {
+            if (!isHistoryPage && failed && (unavailableSandbox || consentDenied)) {
                 emitCritical(
                     RemoteEvent.TurnCompleted(
                         sessionId,
@@ -487,24 +534,36 @@ private data class HistoryPage(
 internal suspend fun SessionsClient.loadOlderHistoryImpl(
     hostId: String,
     sessionId: String,
+    persistBatch: (suspend (List<ChatMessage>) -> Unit)? = null,
 ): RemoteResult<Boolean> {
     val key = SessionKey(hostId, sessionId)
     if (historyHasMore.get(key) != true) return RemoteResult.Success(false)
     val through = historyCursors.get(key) ?: return RemoteResult.Success(false)
     val page = fetchSessionPage(sessionId, through, through)
-        ?: return RemoteResult.Success(false)
+        ?: return RemoteResult.Failure("dsh/session/page-failed", "Failed to fetch older history page")
     if (page.records.isEmpty()) {
         historyHasMore.put(key, false)
         return RemoteResult.Success(false)
     }
     val batch = mutableListOf<ChatMessage>()
-    page.records.forEach { entry ->
-        if (entry.optString("type") != "event") return@forEach
-        val event = entry["event"] as? JsonObject ?: return@forEach
-        handleDurableEventImpl(sessionId, hostId, event, batchSink = batch)
+    // Разбираем исторические события по возрастанию seq с isHistoryPage = true,
+    // чтобы не публиковать live-события SessionRunning/TurnCompleted/ChangesAnnounced (DSH-044, DSH-056, DSH-152).
+    val sortedEvents = page.records.mapNotNull { entry ->
+        if (entry.optString("type") != "event") null
+        else entry["event"] as? JsonObject
+    }.sortedBy { it.optLong("seq") ?: 0L }
+    sortedEvents.forEach { event ->
+        handleDurableEventImpl(sessionId, hostId, event, batchSink = batch, isHistoryPage = true)
     }
     if (batch.isNotEmpty()) {
-        emitCritical(RemoteEvent.HistoryBatch(sessionId, batch))
+        if (persistBatch != null) {
+            // Сдвигаем historyCursors строго ПОСЛЕ успешной фиксации пакета в Room (DSH-043, DSH-048).
+            runSuspendCatching { persistBatch(batch) }.onFailure { err ->
+                return RemoteResult.Failure("dsh/session/page-persist-failed", err.message ?: "Failed to persist history page")
+            }
+        } else {
+            emitCritical(RemoteEvent.HistoryBatch(sessionId, batch))
+        }
     }
     if (page.minSeq > 1L) historyCursors.put(key, page.minSeq)
     val more = page.hasMore && page.minSeq > 1L

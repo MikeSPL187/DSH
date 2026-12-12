@@ -89,6 +89,11 @@ interface DshDao {
             "SELECT MAX(IFNULL(x.seq, -1)) FROM messages x " +
             "WHERE x.hostId = :hostId AND x.role = 'ASSISTANT' " +
             "AND x.sessionId = m.sessionId AND x.createdAt = m.createdAt" +
+            ") AND m.messageId = (" +
+            "SELECT MAX(y.messageId) FROM messages y " +
+            "WHERE y.hostId = :hostId AND y.role = 'ASSISTANT' " +
+            "AND y.sessionId = m.sessionId AND y.createdAt = m.createdAt " +
+            "AND IFNULL(y.seq, -1) = IFNULL(m.seq, -1)" +
             ") GROUP BY m.sessionId",
     )
     fun lastAssistantMessages(hostId: String): Flow<List<SessionPreviewRow>>
@@ -107,10 +112,10 @@ interface DshDao {
     @Query("DELETE FROM messages WHERE NOT EXISTS (SELECT 1 FROM sessions s WHERE s.hostId = messages.hostId AND s.sessionId = messages.sessionId)")
     suspend fun deleteOrphanMessages(): Int
 
-    /** Всё, кроме последних [keep] сообщений сессии: локальный кэш, история остаётся у Host. */
+    /** Всё, кроме последних [keep] сообщений сессии: локальный кэш, история остаётся у Host (DSH-130: tie-breaker messageId DESC). */
     @Query(
         "DELETE FROM messages WHERE hostId = :hostId AND sessionId = :sessionId AND messageId NOT IN " +
-            "(SELECT messageId FROM messages WHERE hostId = :hostId AND sessionId = :sessionId ORDER BY createdAt DESC, seq DESC LIMIT :keep)",
+            "(SELECT messageId FROM messages WHERE hostId = :hostId AND sessionId = :sessionId ORDER BY createdAt DESC, seq DESC, messageId DESC LIMIT :keep)",
     )
     suspend fun trimSessionMessages(hostId: String, sessionId: String, keep: Int): Int
 
