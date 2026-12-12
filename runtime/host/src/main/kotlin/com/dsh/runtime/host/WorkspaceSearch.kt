@@ -180,7 +180,8 @@ class WorkspaceSearch(
                 maxLines.coerceAtLeast(1).toString(),
             )
             parseGlobs(globSpec).forEach { pattern ->
-                args.add("--glob=$pattern")
+                // Регистронезависимая маска `--iglob`, синхронно с fallback globMatches (DSH-114).
+                args.add("--iglob=$pattern")
             }
             args.add("--")
             args.add(query)

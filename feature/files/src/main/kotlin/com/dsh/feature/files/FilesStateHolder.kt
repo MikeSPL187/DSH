@@ -33,6 +33,15 @@ internal sealed interface Entry {
     data class CommitDiff(val info: CommitInfo, val file: CommitFile) : Entry
 }
 
+/** Черновик формы PR, сохраняемый при переходе на экран входа GitHub и обратно (DSH-166). */
+internal data class PullDraft(
+    val branch: String,
+    val base: String,
+    val title: String,
+    val body: String,
+    val draft: Boolean,
+)
+
 /** Открытый лист. */
 internal sealed interface Sheet {
     data class Actions(val path: String) : Sheet
@@ -100,6 +109,8 @@ internal class FilesStateHolder(
     var pushing by mutableStateOf(false)
     var loginTick by mutableIntStateOf(0)
     var afterLogin by mutableStateOf<(() -> Unit)?>(null)
+    /** Сохранённый черновик формы PR при переходе в Sheet.GitHubLogin и обратно (DSH-166). */
+    var pullDraft by mutableStateOf<PullDraft?>(null)
 
     private var openLspDocPath: String? = null
 
@@ -136,7 +147,14 @@ internal class FilesStateHolder(
         }
         if (stack.size <= 1) onClose() else {
             forward = false
-            stack = stack.dropLast(1)
+            val nextStack = stack.dropLast(1)
+            stack = nextStack
+            // При возврате по стеку на предыдущий Entry.Edit (например A -> B -> pop -> A) синхронизируем editor с A (DSH-021).
+            val nextTop = nextStack.lastOrNull()
+            if (nextTop is Entry.Edit && editor.path != nextTop.path) {
+                editor.reset(nextTop.path)
+                openLspDocPath = nextTop.path
+            }
         }
     }
 
@@ -204,24 +222,41 @@ internal class FilesStateHolder(
         val doc = editor.doc ?: return
         val target = file(path) ?: return
         if (editor.saving) return
+        val gen = editor.docGeneration
         editor.saving = true
         val text = editor.value.text
         val savedText = resources.getString(R.string.fe_saved)
         scope.launch {
-            val r = withContext(Dispatchers.IO) { saveEdit(target, text, doc.crlf, doc.stamp, root = root, force = force) }
+            val r = withContext(Dispatchers.IO) {
+                saveEdit(target, text, doc.crlf, doc.stamp, root = root, force = force, originalRaw = doc.originalRaw)
+            }
+            // Запоздалый ответ от уже закрытого/переоткрытого документа не должен трогать текущий редактор (DSH-102).
+            if (editor.path != path || editor.docGeneration != gen) {
+                if (r.isSuccess) refresh()
+                return@launch
+            }
             editor.saving = false
             r.onSuccess { res ->
                 when (res) {
                     is SaveResult.Saved -> {
-                        editor.doc = doc.copy(text = text, stamp = res.stamp)
+                        val savedRaw = formatLineEndingsForSave(text, doc.crlf, doc.originalRaw)
+                        editor.doc = doc.copy(text = text, stamp = res.stamp, originalRaw = savedRaw)
                         onToast(savedText)
                         refresh()
-                        then()
+                        // Переходим/выходим только если текст документа не изменился за время записи (DSH-103).
+                        if (editor.value.text == text && !editor.dirty) {
+                            then()
+                        }
                     }
                     SaveResult.Conflict -> sheet = Sheet.EditConflict
                 }
-            }.onFailure {
-                onToast(resources.getString(R.string.fe_save_failed, it.message.orEmpty()))
+            }.onFailure { err ->
+                val msg = if ((err as? EditException)?.problem == EditProblem.TOO_BIG) {
+                    resources.getString(R.string.fe_too_big)
+                } else {
+                    resources.getString(R.string.fe_save_failed, err.message.orEmpty())
+                }
+                onToast(msg)
             }
         }
     }

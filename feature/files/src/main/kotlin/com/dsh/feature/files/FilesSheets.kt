@@ -79,6 +79,8 @@ internal fun ColumnScope.SheetBody(
     onPullCreated: (PullInfo) -> Unit,
     onPullLogin: (auth: Boolean) -> Unit,
     onPullExists: () -> Unit,
+    pullDraft: PullDraft? = null,
+    onPullDraftChange: (PullDraft?) -> Unit = {},
     onEditDrop: () -> Unit,
     onEditKeep: () -> Unit,
     onEditReload: () -> Unit,
@@ -103,7 +105,16 @@ internal fun ColumnScope.SheetBody(
         Sheet.BranchesWorktrees -> if (git != null) BranchesAndWorktreesSheet(git, onChanged = refresh, onToast = onToast, onDismiss = onDone)
         is Sheet.Branch -> if (git != null) BranchSheetBody(sheet.suggested, sheet.base, git, onCancel = onDone, onMoved = { onDone(); onMoved() })
         is Sheet.Pull -> if (git != null) PullSheetBody(
-            sheet.state, git, pullText, onCancel = onDone, onCreated = onPullCreated, onNeedLogin = onPullLogin, onExists = onPullExists, onToast = onToast,
+            state = sheet.state,
+            git = git,
+            writeText = pullText,
+            initialDraft = pullDraft?.takeIf { it.branch == sheet.state.branch && it.base == sheet.state.base },
+            onDraftChange = onPullDraftChange,
+            onCancel = { onPullDraftChange(null); onDone() },
+            onCreated = onPullCreated,
+            onNeedLogin = onPullLogin,
+            onExists = onPullExists,
+            onToast = onToast,
         )
         Sheet.GitHubLogin -> if (gitHub != null) {
             DeviceSignInSheetBody(

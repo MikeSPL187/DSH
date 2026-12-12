@@ -122,8 +122,19 @@ fun FilesScreen(
         onDispose { state.closeActiveDocument(codeIntel, detached = true) }
     }
 
-    val gitInfo by produceState<GitInfo?>(null, git, version) {
-        value = runSuspendCatching { git?.status() }.getOrNull()
+    val gitStatusResult by produceState<GitStatusResult?>(null, git, version) {
+        value = if (git == null) GitStatusResult.Unavailable
+        else runSuspendCatching {
+            git.statusResult() ?: when (val info = git.status()) {
+                null -> GitStatusResult.Unavailable
+                else -> if (info.changes.isEmpty()) GitStatusResult.Clean(info) else GitStatusResult.Dirty(info)
+            }
+        }.getOrDefault(GitStatusResult.Unavailable)
+    }
+    val gitInfo: GitInfo? = when (val st = gitStatusResult) {
+        is GitStatusResult.Clean -> st.info
+        is GitStatusResult.Dirty -> st.info
+        else -> null
     }
     val changes = gitInfo?.changes.orEmpty()
     val changedPaths = remember(changes) { changes.associateBy { it.path } }
@@ -179,6 +190,7 @@ fun FilesScreen(
                         state.doPush(git, gitHub, pushMsgs, thenPull = true)
                     },
                     onPullCreated = { p ->
+                        state.pullDraft = null
                         state.sheet = null
                         state.refresh()
                         onToast(res.getString(R.string.fs_pr_done, p.number))
@@ -189,10 +201,13 @@ fun FilesScreen(
                         state.needLogin { st?.let { state.sheet = Sheet.Pull(it) } }
                     },
                     onPullExists = {
+                        state.pullDraft = null
                         state.sheet = null
                         state.refresh()
                         onToast(pullExists)
                     },
+                    pullDraft = state.pullDraft,
+                    onPullDraftChange = { state.pullDraft = it },
                     onEditDrop = {
                         state.sheet = null
                         state.resolvePendingAfterDiscardOrSave(codeIntel)
@@ -206,9 +221,10 @@ fun FilesScreen(
                         state.editor.path?.let { p ->
                             state.file(p)?.let { target ->
                                 state.editor.reset(p)
+                                val gen = state.editor.docGeneration
                                 scope.launch {
-                                    state.editor.loadAsync(target, root)
-                                    onToast(reloadedText)
+                                    val applied = state.editor.loadAsync(target, root, expectedPath = p, expectedGeneration = gen)
+                                    if (applied) onToast(reloadedText)
                                 }
                             }
                         }
@@ -333,29 +349,41 @@ fun FilesScreen(
                                 codeIntel = codeIntel,
                                 onOpenDiagnostics = { state.sheet = Sheet.EditDiagnostics },
                                 onOpenOutline = {
+                                    val reqPath = e.path
+                                    val reqGen = state.editor.docGeneration
                                     val textSnapshot = state.editor.value.text
                                     state.outlineSymbols = emptyList()
                                     state.outlineBusy = true
                                     state.sheet = Sheet.EditOutline
                                     scope.launch {
                                         val resolved = runSuspendCatching {
-                                            withContext(Dispatchers.IO) { codeIntel?.outline(e.path, textSnapshot).orEmpty() }
+                                            withContext(Dispatchers.IO) { codeIntel?.outline(reqPath, textSnapshot).orEmpty() }
                                         }.getOrElse { emptyList() }.ifEmpty {
-                                            withContext(Dispatchers.Default) { FallbackOutline.parse(e.path, textSnapshot) }
+                                            withContext(Dispatchers.Default) { FallbackOutline.parse(reqPath, textSnapshot) }
                                         }
-                                        state.outlineSymbols = resolved
-                                        state.outlineBusy = false
+                                        // Отбрасываем запоздалый ответ outline от уже закрытого документа (DSH-150).
+                                        val stillSame = (state.stack.lastOrNull() as? Entry.Edit)?.path == reqPath &&
+                                            state.editor.docGeneration == reqGen
+                                        if (stillSame) {
+                                            state.outlineSymbols = resolved
+                                            state.outlineBusy = false
+                                        }
                                     }
                                 },
                                 onGoToDefinition = { ln, cl ->
                                     if (codeIntel != null && !state.defBusy) {
+                                        val reqPath = e.path
+                                        val reqGen = state.editor.docGeneration
                                         val textSnapshot = state.editor.value.text
                                         state.defBusy = true
                                         scope.launch {
                                             val targets = runSuspendCatching {
-                                                withContext(Dispatchers.IO) { codeIntel.definition(e.path, textSnapshot, ln, cl) }
+                                                withContext(Dispatchers.IO) { codeIntel.definition(reqPath, textSnapshot, ln, cl) }
                                             }.getOrElse { emptyList() }
+                                            val stillSame = (state.stack.lastOrNull() as? Entry.Edit)?.path == reqPath &&
+                                                state.editor.docGeneration == reqGen
                                             state.defBusy = false
+                                            if (!stillSame) return@launch
                                             when {
                                                 targets.isEmpty() -> onToast(defNotFoundMsg)
                                                 targets.size == 1 -> state.jumpToTarget(targets.first(), codeIntel)
@@ -388,6 +416,7 @@ fun FilesScreen(
                     )
                     Entry.Changes -> ChangesView(
                         info = gitInfo,
+                        statusResult = gitStatusResult,
                         git = git,
                         version = version,
                         onReview = onReview,

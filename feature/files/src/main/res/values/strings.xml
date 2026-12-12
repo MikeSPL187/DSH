@@ -31,6 +31,7 @@
     <string name="fs_text_more">%1$d more in this file</string>
     <string name="fs_text_searching">Searching inside files…</string>
     <string name="fs_text_capped">Showing the first %1$d lines — refine the query</string>
+    <string name="fs_walk_capped">Project scan reached the file limit — results may be incomplete</string>
     <string name="fs_text_line">Line %1$d</string>
     <string name="fs_empty_dir">This folder is empty</string>
     <string name="fs_empty_dir_hint">Add a file with “+” or ask the agent</string>
@@ -42,6 +43,8 @@
     <string name="fs_files">Files</string>
     <string name="fs_no_changes">No changes — everything is committed</string>
     <string name="fs_no_git">Changes will appear once Linux is ready</string>
+    <string name="fs_git_not_repo">This folder is not a Git repository</string>
+    <string name="fs_git_unsafe">Git is disabled for this folder due to unsafe .git/config</string>
     <string name="fs_changed_list">Changed: %1$s</string>
     <string name="fs_revert">Revert change</string>
     <string name="fs_reverted">Change reverted</string>
@@ -274,6 +277,9 @@
     <string name="fs_stage">Stage</string>
     <string name="fs_unstage">Unstage</string>
     <string name="fs_stage_hunk">Stage hunk</string>
+    <string name="fs_unstage_hunk">Unstage hunk</string>
+    <string name="fs_diff_unstaged">Unstaged</string>
+    <string name="fs_diff_staged">Staged</string>
     <string name="fs_staged_badge">staged</string>
     <string name="fs_staged_toast">Staged for commit</string>
     <string name="fs_unstaged_toast">Removed from staging</string>

@@ -140,25 +140,49 @@ object GitHubPush {
             }
             check(created == RefUpdate.Result.NEW) { "cannot create branch: $created" }
             val linked = repo.updateRef(Constants.HEAD).link(Constants.R_HEADS + name)
-            check(linked == RefUpdate.Result.FORCED || linked == RefUpdate.Result.NEW || linked == RefUpdate.Result.NO_CHANGE) { "cannot switch: $linked" }
+            if (linked != RefUpdate.Result.FORCED && linked != RefUpdate.Result.NEW && linked != RefUpdate.Result.NO_CHANGE) {
+                // При сбое переключения HEAD удаляем только что созданную ветку, чтобы не блокировать повтор (DSH-158).
+                runCatching {
+                    repo.updateRef(Constants.R_HEADS + name).apply { isForceUpdate = true }.delete()
+                }
+                error("cannot switch: $linked")
+            }
             val upstream = repo.resolve("refs/remotes/origin/$old") ?: return@use
             val merged = RevWalk(repo).use { w -> w.isMergedInto(w.parseCommit(upstream), w.parseCommit(head)) }
-            if (merged) repo.updateRef(Constants.R_HEADS + old).run {
-                setNewObjectId(upstream); setExpectedOldObjectId(head); setRefLogMessage("reset: commits moved to $name by DSH", false); forceUpdate()
+            if (merged) {
+                val resetRes = repo.updateRef(Constants.R_HEADS + old).run {
+                    setNewObjectId(upstream)
+                    setExpectedOldObjectId(head)
+                    setRefLogMessage("reset: commits moved to $name by DSH", false)
+                    forceUpdate()
+                }
+                // Проверяем результат сброса исходной ветки к базе (DSH-157).
+                check(
+                    resetRes == RefUpdate.Result.FORCED ||
+                        resetRes == RefUpdate.Result.FAST_FORWARD ||
+                        resetRes == RefUpdate.Result.NO_CHANGE,
+                ) { "cannot reset $old to origin/$old: $resetRes" }
             }
         }
     }
 
-    /** Сообщения коммитов ветки, которых нет в `origin/<base>` (новые первыми, не больше [limit]). */
+    /**
+     * Сообщения коммитов ветки, которых нет в `origin/<base>` (новые первыми, не больше [limit]).
+     * Если локальная база `origin/<base>` (и `refs/heads/<base>`) отсутствует, не включаем всю общую историю (DSH-159).
+     */
     fun commitsSince(dir: File, base: String, limit: Int = 30): List<String> = runCatching {
         isolate()
         if (!GitConfigGuard.isDirectRepoSafe(dir)) return@runCatching emptyList()
         Git.open(dir).use { git ->
             val repo = git.repository
             val head = repo.resolve(Constants.HEAD) ?: return@use emptyList()
+            val currentBranch = repo.fullBranch?.removePrefix(Constants.R_HEADS).orEmpty()
+            val baseOid = repo.resolve("refs/remotes/origin/$base")
+                ?: if (base != currentBranch) repo.resolve("refs/heads/$base") else null
+                ?: return@use emptyList()
             RevWalk(repo).use { w ->
                 w.markStart(w.parseCommit(head))
-                repo.resolve("refs/remotes/origin/$base")?.let { w.markUninteresting(w.parseCommit(it)) }
+                w.markUninteresting(w.parseCommit(baseOid))
                 w.take(limit).map { it.fullMessage.trim() }
             }
         }
@@ -189,6 +213,7 @@ object GitHubPush {
                 val branch = full.removePrefix(Constants.R_HEADS)
                 val target = Target("https://github.com/$owner/$name.git", owner, name, branch)
                 val ref = "refs/heads/$branch"
+                val prePushHead = repo.resolve(ref)
 
                 // Очищаем url.*.insteadOf / pushInsteadOf и подменяем hooksPath только в памяти.
                 scrubInMemoryConfig(cfg, dir)
@@ -211,9 +236,10 @@ object GitHubPush {
                     else -> throw PushException(Failure.Other(update.message ?: update.status.name))
                 }
 
-                val head = repo.resolve(ref)
-                if (head != null) {
-                    repo.updateRef("refs/remotes/origin/${target.branch}").apply { setNewObjectId(head); forceUpdate() }
+                // Записываем фактический отправленный OID (update.newObjectId), а не повторный resolve(ref) (DSH-161).
+                val pushedOid = update.newObjectId?.takeIf { !it.equals(ObjectId.zeroId()) } ?: prePushHead
+                if (pushedOid != null) {
+                    repo.updateRef("refs/remotes/origin/${target.branch}").apply { setNewObjectId(pushedOid); forceUpdate() }
                 }
                 if (cfg.getString("branch", target.branch, "remote") == null) {
                     // Убираем временный hooksPath перед сохранением на диск.
@@ -261,10 +287,14 @@ object GitHubPush {
                 val branch = full.removePrefix(Constants.R_HEADS)
 
                 scrubInMemoryConfig(cfg, dir)
+                // Явно отключаем rebase даже при branch.<name>.rebase=true / pull.rebase=true (DSH-160).
+                cfg.unset("branch", branch, "rebase")
+                cfg.unset("pull", null, "rebase")
                 val before = repo.resolve(Constants.HEAD)?.name
                 val cmd = git.pull()
                     .setRemote("origin")
                     .setRemoteBranchName(branch)
+                    .setRebase(false)
                     .setFastForward(MergeCommand.FastForwardMode.FF_ONLY)
                     .setTimeout(60)
                 if (!token.isNullOrBlank()) {

@@ -10,11 +10,25 @@ import com.dsh.runtime.host.WorkspaceGit
 /** Git проекта [project] для экрана «Файлы» поверх [WorkspaceGit]. */
 internal class WorkspaceFilesGit(private val git: WorkspaceGit, private val project: String, private val dir: java.io.File) : FilesGit {
 
-    override suspend fun status(): GitInfo? = git.status(project)?.let { s ->
-        GitInfo(s.branch, s.changes.map { GitChange(it.path, it.kind.toUi(), it.added, it.deleted, staged = it.staged) })
+    private fun WorkspaceGit.Status.toUiInfo(): GitInfo = GitInfo(
+        branch,
+        changes.map { GitChange(it.path, it.kind.toUi(), it.added, it.deleted, staged = it.staged, oldPath = it.oldPath) },
+    )
+
+    override suspend fun status(): GitInfo? = git.status(project)?.toUiInfo()
+
+    override suspend fun statusResult(): com.dsh.feature.files.GitStatusResult = when (val res = git.statusDetailed(project)) {
+        is WorkspaceGit.StatusResult.Ready -> {
+            val info = res.status.toUiInfo()
+            if (info.changes.isEmpty()) com.dsh.feature.files.GitStatusResult.Clean(info)
+            else com.dsh.feature.files.GitStatusResult.Dirty(info)
+        }
+        WorkspaceGit.StatusResult.NotARepo -> com.dsh.feature.files.GitStatusResult.NotARepo
+        WorkspaceGit.StatusResult.Unavailable -> com.dsh.feature.files.GitStatusResult.Unavailable
+        WorkspaceGit.StatusResult.UnsafeConfig -> com.dsh.feature.files.GitStatusResult.UnsafeConfig
     }
 
-    override suspend fun diff(path: String): List<DiffRow> = git.diff(project, path).map {
+    private fun List<WorkspaceGit.DiffLine>.toUiRows(): List<DiffRow> = map {
         when (it) {
             is WorkspaceGit.DiffLine.Hunk -> DiffRow.Hunk(it.text)
             is WorkspaceGit.DiffLine.Line -> DiffRow.Line(it.sign, it.number, it.text)
@@ -22,8 +36,16 @@ internal class WorkspaceFilesGit(private val git: WorkspaceGit, private val proj
         }
     }
 
+    override suspend fun diff(path: String): List<DiffRow> = git.diff(project, path).toUiRows()
+
+    override suspend fun diffUnstaged(path: String): List<DiffRow> =
+        git.diff(project, path, WorkspaceGit.DiffScope.INDEX_TO_WORKTREE).toUiRows()
+
+    override suspend fun diffStaged(path: String): List<DiffRow> =
+        git.diff(project, path, WorkspaceGit.DiffScope.HEAD_TO_INDEX).toUiRows()
+
     override suspend fun revert(change: GitChange): Boolean =
-        git.revert(project, WorkspaceGit.Change(change.path, change.kind.toHost(), change.added, change.deleted))
+        git.revert(project, WorkspaceGit.Change(change.path, change.kind.toHost(), change.added, change.deleted, staged = change.staged, oldPath = change.oldPath))
 
     override suspend fun clone(url: String, intoDir: String): Result<Unit> = git.clone(project, url, intoDir)
 
@@ -82,12 +104,30 @@ internal class WorkspaceFilesGit(private val git: WorkspaceGit, private val proj
         com.dsh.runtime.host.GitHubPush.commitsSince(dir, baseOf(target, info))
     }
 
-    override suspend fun createPull(title: String, body: String, draft: Boolean): Result<com.dsh.feature.files.PullInfo> {
+    override suspend fun createPull(
+        title: String,
+        body: String,
+        draft: Boolean,
+        expectedHead: String?,
+        expectedBase: String?,
+    ): Result<com.dsh.feature.files.PullInfo> {
         val target = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.dsh.runtime.host.GitHubPush.target(dir).getOrNull() }
             ?: return Result.failure(com.dsh.feature.files.PullException(com.dsh.feature.files.PullProblem.NOT_GITHUB))
         val info = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.dsh.runtime.host.GitHubPush.branchInfo(dir).getOrNull() }
             ?: return Result.failure(com.dsh.feature.files.PullException(com.dsh.feature.files.PullProblem.OTHER))
-        return GitHubAccount.createPull(target.owner, target.repo, info.branch, baseOf(target, info), title, body, draft).fold(
+        val liveBase = baseOf(target, info)
+        // Сверяем ветки, показанные в форме, с актуальными ветками на диске (DSH-162).
+        if ((!expectedHead.isNullOrBlank() && info.branch != expectedHead) ||
+            (!expectedBase.isNullOrBlank() && liveBase != expectedBase)
+        ) {
+            return Result.failure(
+                com.dsh.feature.files.PullException(
+                    com.dsh.feature.files.PullProblem.OTHER,
+                    "Branch changed (${expectedHead ?: info.branch} -> ${expectedBase ?: liveBase} vs ${info.branch} -> $liveBase)",
+                )
+            )
+        }
+        return GitHubAccount.createPull(target.owner, target.repo, expectedHead ?: info.branch, expectedBase ?: liveBase, title, body, draft).fold(
             onSuccess = { Result.success(com.dsh.feature.files.PullInfo(it.number, it.url, it.title, it.draft)) },
             onFailure = { e ->
                 val problem = when {
@@ -126,9 +166,19 @@ internal class WorkspaceFilesGit(private val git: WorkspaceGit, private val proj
 
     override suspend fun stage(path: String): Boolean = git.stage(project, path)
 
-    override suspend fun unstage(path: String): Boolean = git.unstage(project, path)
+    override suspend fun unstage(path: String, oldPath: String?): Boolean = git.unstage(project, path, oldPath)
 
     override suspend fun stageHunk(path: String, hunk: List<DiffRow>): Boolean {
+        val patch = buildHunkPatch(path, hunk)
+        return patch.isNotBlank() && git.stageHunk(project, patch)
+    }
+
+    override suspend fun unstageHunk(path: String, hunk: List<DiffRow>): Boolean {
+        val patch = buildHunkPatch(path, hunk)
+        return patch.isNotBlank() && git.unstageHunk(project, patch)
+    }
+
+    private fun buildHunkPatch(path: String, hunk: List<DiffRow>): String {
         val hostLines = hunk.map {
             when (it) {
                 is DiffRow.Hunk -> WorkspaceGit.DiffLine.Hunk(it.text)
@@ -136,8 +186,7 @@ internal class WorkspaceFilesGit(private val git: WorkspaceGit, private val proj
                 is DiffRow.NoNewline -> WorkspaceGit.DiffLine.NoNewline(it.side)
             }
         }
-        val patch = WorkspaceGit.buildHunkPatch(path, hostLines)
-        return patch.isNotBlank() && git.stageHunk(project, patch)
+        return WorkspaceGit.buildHunkPatch(path, hostLines)
     }
 
     override suspend fun commitStaged(message: String): Result<String> = git.commit(project, message, stagedOnly = true)
