@@ -16,6 +16,7 @@ import com.dsh.core.model.ChatMessage
 import com.dsh.core.model.MessageBlock
 import com.dsh.core.model.MessageBlocksCodec
 import com.dsh.core.model.MessageRole
+import com.dsh.core.model.resolvedBlocks
 import com.dsh.core.model.runSuspendCatching
 import com.dsh.core.model.visibleText
 import com.dsh.core.protocol.ChangesDiffInfo

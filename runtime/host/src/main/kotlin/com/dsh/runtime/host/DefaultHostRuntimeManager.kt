@@ -2,6 +2,7 @@ package com.dsh.runtime.host
 
 import android.content.Context
 import android.content.Intent
+import com.dsh.core.model.runSuspendCatching
 import com.dsh.runtime.bridge.BridgeServer
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers

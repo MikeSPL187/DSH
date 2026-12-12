@@ -143,7 +143,7 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
     val effectiveAvailableModels = remember(d.availableModels, directModelNames) {
         if (d.availableModels.isNotEmpty()) d.availableModels else directModelNames
     }
-    val modelCatalog by d.repository.modelCatalogFlow.collectAsState()
+    val modelCatalog by d.repository.hostSettings.modelCatalogFlow.collectAsState()
     val subagentModelIds = remember(modelCatalog, providers, tick) {
         (modelCatalog.groups.flatMap { grp -> grp.models.map { it.id } } +
             providers.flatMap { it.models } +

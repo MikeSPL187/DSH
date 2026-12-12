@@ -6,7 +6,10 @@ import com.dsh.core.model.RemoteHostTransport
 import com.dsh.core.model.SecretTokenStore
 import com.dsh.core.protocol.LanCleartextBridge
 import com.dsh.core.protocol.SafePublicDns
+import com.dsh.feature.settings.logic.ConfigScope
 import com.dsh.feature.settings.logic.McpOAuthClient
+import com.dsh.feature.settings.logic.SubagentSpec
+import com.dsh.feature.settings.logic.SubagentsStore
 import com.dsh.runtime.host.HooksProjectTrust
 import com.dsh.runtime.host.HooksRuntime
 import com.dsh.runtime.host.LspServerInstaller
@@ -370,7 +373,7 @@ class Wave6WorkerBSettingsTest {
         SubagentsStore.save(
             dshHome,
             projDir,
-            SubagentsStore.SubagentSpec(
+            SubagentSpec(
                 id = "architect",
                 scope = ConfigScope.PROJECT,
                 name = "Architect",
