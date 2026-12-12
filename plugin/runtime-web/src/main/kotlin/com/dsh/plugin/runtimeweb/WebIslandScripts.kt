@@ -64,7 +64,7 @@ internal object WebIslandScripts {
         })();
     """
 
-    private val TOKEN_QUERY = Regex("""([?&](?:token|auth|access_token)=)[^&#\s]*""", RegexOption.IGNORE_CASE)
+    internal val TOKEN_QUERY = Regex("""([?&](?:token|auth|access_token)=)[^&#\s]*""", RegexOption.IGNORE_CASE)
 
     /** Стереть значения `token=` и подобных параметров в URL и тексте: пропуск запуска в журнал не попадает. */
     fun redactToken(text: String?): String = text?.let { TOKEN_QUERY.replace(it, "$1***") }.orEmpty()

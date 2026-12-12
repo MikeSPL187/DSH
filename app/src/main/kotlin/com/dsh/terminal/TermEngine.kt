@@ -139,31 +139,52 @@ class TermModel(
     }
 
     /**
-     * Загрузить содержимое кадра `snapshot` при подключении к уже работающему терминалу (DSH-195).
-     * Если терминал занят (`!idle`), открывает живой блок, чтобы последующие кадры `output` не терялись.
+     * Загрузить содержимое кадра `snapshot` при подключении к терминалу (DSH-195).
+     * - При `exited == true` рендерит экран как `Plain` и закрывает активный блок (никогда не `Live`).
+     * - При `!idle && !exited` всегда гарантирует наличие открытого `Live`-блока (даже при пустом `screen`),
+     *   чтобы последующие кадры `output` не терялись.
      */
-    fun applySnapshot(screen: String, idle: Boolean) {
-        if (blocks.isNotEmpty() || screen.isBlank()) return
+    fun applySnapshot(screen: String, idle: Boolean, exited: Boolean = false) {
         val stripped = screen.trimEnd('\r', '\n')
-        if (stripped.isBlank()) return
-        val lines = stripped.split('\n')
-        val displayText = if (idle) {
-            // При простое убираем последнюю строку приглашения, чтобы оставить только предыдущий вывод.
-            val nonBlankIdx = lines.indexOfLast { it.isNotBlank() }
-            if (nonBlankIdx <= 0) return
-            lines.take(nonBlankIdx).joinToString("\n")
-        } else {
-            stripped
+        if (exited) {
+            if (blocks.isEmpty() && stripped.isNotBlank()) {
+                val b = TermBlock(nextId++, cmd = "", startedAt = clock())
+                b.state = BlockState.Plain
+                blocks.add(b)
+                feedSnapshotIntoBlock(stripped)
+            }
+            closed()
+            return
         }
-        if (displayText.isBlank() && idle) return
+        if (!idle) {
+            if (live == null) {
+                val b = TermBlock(nextId++, cmd = "", startedAt = clock())
+                b.state = BlockState.Live
+                blocks.add(b)
+                if (blocks.size == 1 && stripped.isNotBlank()) {
+                    feedSnapshotIntoBlock(stripped)
+                }
+            }
+            return
+        }
+        if (blocks.isNotEmpty() || stripped.isBlank()) return
+        val lines = stripped.split('\n')
+        val nonBlankIdx = lines.indexOfLast { it.isNotBlank() }
+        if (nonBlankIdx <= 0) return
+        val displayText = lines.take(nonBlankIdx).joinToString("\n")
+        if (displayText.isBlank()) return
         val b = TermBlock(nextId++, cmd = "", startedAt = clock())
-        b.state = if (idle) BlockState.Plain else BlockState.Live
+        b.state = BlockState.Plain
         blocks.add(b)
+        feedSnapshotIntoBlock(displayText)
+    }
+
+    private fun feedSnapshotIntoBlock(text: String) {
         val prevDiscarding = discarding
         val prevEcho = echoPending
         discarding = false
         echoPending = false
-        feed(displayText)
+        feed(text)
         discarding = prevDiscarding
         echoPending = prevEcho
     }

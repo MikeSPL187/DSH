@@ -143,7 +143,7 @@ class WebIslandContainer(
                     // Убираем ?token= из URL/истории через history.replaceState и ставим no-referrer,
                     // чтобы токен не утекал в Referer и стек навигации WebView.
                     view?.evaluateJavascript(SCRUB_TOKEN_SCRIPT, null)
-                    if (url != null && TOKEN_QUERY.containsMatchIn(url)) {
+                    if (url != null && WebIslandScripts.TOKEN_QUERY.containsMatchIn(url)) {
                         runCatching { view?.clearHistory() }
                     }
                     installWebMessageBridge(url)

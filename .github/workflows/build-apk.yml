@@ -116,15 +116,20 @@ jobs:
             exit 1
           fi
           CURRENT_CODE=$(grep -oP 'versionCode\s*=\s*\K\d+' app/build.gradle.kts | head -n1)
-          PREV_TAG=$(git tag --list 'app-v*' 'android-v*' --sort=-v:refname | grep -Fxv "$GITHUB_REF_NAME" | head -n1 || true)
-          if [ -n "$PREV_TAG" ]; then
-            PREV_CODE=$(git show "${PREV_TAG}:app/build.gradle.kts" 2>/dev/null | grep -oP 'versionCode\s*=\s*\K\d+' | head -n1 || true)
-            if [ -n "$PREV_CODE" ] && [ "$CURRENT_CODE" -le "$PREV_CODE" ]; then
-              echo "::error::versionCode $CURRENT_CODE must be strictly greater than $PREV_TAG ($PREV_CODE)"
-              exit 1
+          MAX_PREV_CODE=0
+          MAX_PREV_TAG=""
+          for tag in $(git tag --list 'app-v*' 'android-v*' | grep -Fxv "$GITHUB_REF_NAME" || true); do
+            TAG_CODE=$(git show "${tag}:app/build.gradle.kts" 2>/dev/null | grep -oP 'versionCode\s*=\s*\K\d+' | head -n1 || true)
+            if [ -n "$TAG_CODE" ] && [ "$TAG_CODE" -gt "$MAX_PREV_CODE" ]; then
+              MAX_PREV_CODE="$TAG_CODE"
+              MAX_PREV_TAG="$tag"
             fi
+          done
+          if [ "$MAX_PREV_CODE" -gt 0 ] && [ "$CURRENT_CODE" -le "$MAX_PREV_CODE" ]; then
+            echo "::error::versionCode $CURRENT_CODE must be strictly greater than $MAX_PREV_TAG ($MAX_PREV_CODE)"
+            exit 1
           fi
-          echo "Verified monotonic versionCode=$CURRENT_CODE (prev=${PREV_TAG:-none})"
+          echo "Verified monotonic versionCode=$CURRENT_CODE (max_prev=${MAX_PREV_TAG:-none}:${MAX_PREV_CODE})"
 
       - name: Verify rootfs and bridge against APK hashes
         if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'

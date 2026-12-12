@@ -75,27 +75,48 @@ internal class TerminalClient(private val conn: HostConnection) : TerminalApi {
         }
         if (createError != null) return@withContext createError
 
-        // Канал с большим буфером и гарантированной доставкой сигнала закрытия и завершением потока (DSH-068, DSH-071).
-        val channel = Channel<String>(capacity = 2048)
+        // Коалесирующая очередь: последовательные `output`-чанки сливаются с сохранением хвоста (включая OSC 133;D),
+        // а управляющие кадры (`snapshot`/`state`/`error`/`closed`) не отбрасываются никогда (DSH-068, DSH-071).
+        val queueLock = Any()
+        val pendingFrames = ArrayDeque<Any>() // String (raw control frame) | StringBuilder (coalesced output data)
+        val wakeSignal = Channel<Unit>(capacity = Channel.CONFLATED)
+        val maxCoalescedOutputChars = 512 * 1024
         val sequence = AtomicInteger(1)
         val closed = AtomicBoolean(false)
         val streamClosed = AtomicBoolean(false)
-        val terminalError = java.util.concurrent.atomic.AtomicReference<String?>(null)
         val opened = CompletableDeferred<Unit>()
         lateinit var streamHandle: MuxStreamHandle
+
+        fun enqueueControl(raw: String) {
+            synchronized(queueLock) { pendingFrames.addLast(raw) }
+            wakeSignal.trySend(Unit)
+        }
+
+        fun enqueueOutput(data: String) {
+            if (data.isEmpty()) return
+            synchronized(queueLock) {
+                val tail = pendingFrames.lastOrNull() as? StringBuilder
+                val target = tail ?: StringBuilder(minOf(data.length, 4096)).also { pendingFrames.addLast(it) }
+                target.append(data)
+                if (target.length > maxCoalescedOutputChars) {
+                    target.delete(0, target.length - maxCoalescedOutputChars)
+                }
+            }
+            wakeSignal.trySend(Unit)
+        }
 
         fun finishStream(errorMessage: String? = null) {
             if (!streamClosed.compareAndSet(false, true)) return
             if (errorMessage != null) {
-                val errorFrame = buildJsonObject {
-                    put("type", "error")
-                    put("message", errorMessage)
-                }.toString()
-                terminalError.set(errorFrame)
-                channel.trySend(errorFrame)
+                enqueueControl(
+                    buildJsonObject {
+                        put("type", "error")
+                        put("message", errorMessage)
+                    }.toString(),
+                )
             }
-            channel.trySend("{\"type\":\"closed\"}")
-            channel.close()
+            enqueueControl("{\"type\":\"closed\"}")
+            wakeSignal.close()
         }
 
         streamHandle = conn.mux.openStream(
@@ -112,7 +133,12 @@ internal class TerminalClient(private val conn: HostConnection) : TerminalApi {
                     opened.complete(Unit)
                 },
                 onItem = { value ->
-                    value?.let { channel.trySend(it.toString()) }
+                    val obj = value as? JsonObject
+                    if (obj?.optString("type") == "output") {
+                        enqueueOutput(obj.optString("data").orEmpty())
+                    } else if (value != null) {
+                        enqueueControl(value.toString())
+                    }
                 },
                 onError = { _, message ->
                     if (!opened.isCompleted) {
@@ -136,19 +162,27 @@ internal class TerminalClient(private val conn: HostConnection) : TerminalApi {
         )
 
         val framesFlow: Flow<String> = flow {
-            var sawClosed = false
-            var sawTerminalError = false
-            for (frame in channel) {
-                if (frame == "{\"type\":\"closed\"}") sawClosed = true
-                if (frame == terminalError.get()) sawTerminalError = true
-                emit(frame)
-            }
-            val missedError = terminalError.get()
-            if (!sawTerminalError && missedError != null) {
-                emit(missedError)
-            }
-            if (!sawClosed && streamClosed.get()) {
-                emit("{\"type\":\"closed\"}")
+            while (true) {
+                val next: String? = synchronized(queueLock) {
+                    val item = pendingFrames.removeFirstOrNull()
+                    when (item) {
+                        is String -> item
+                        is StringBuilder -> buildJsonObject {
+                            put("type", "output")
+                            put("data", item.toString())
+                        }.toString()
+                        else -> null
+                    }
+                }
+                if (next != null) {
+                    emit(next)
+                    continue
+                }
+                if (streamClosed.get()) break
+                if (wakeSignal.receiveCatching().isClosed) {
+                    val hasMore = synchronized(queueLock) { pendingFrames.isNotEmpty() }
+                    if (!hasMore) break
+                }
             }
         }
 

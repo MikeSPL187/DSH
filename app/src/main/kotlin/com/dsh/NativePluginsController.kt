@@ -63,6 +63,10 @@ class NativePluginsController internal constructor(
 
     /** Ожидаемая очистка ScopedPluginStorage после подтверждённого удаления APK: `packageName -> pluginId` (DSH-197). */
     private val pendingStorageCleanup = ConcurrentHashMap<String, String>()
+    /** Постоянная карта известных компаньонов `packageName -> pluginId`, чтобы асинхронный `ACTION_PACKAGE_REMOVED` не терял очистку (DSH-197). */
+    private val knownPkgToPluginId = ConcurrentHashMap<String, String>()
+    /** Кандидаты в процессе установки парного JS-плагина: скрыты от повторных промптов и IPC до коммита доверия (DSH-199). */
+    private val installingTrustIds = ConcurrentHashMap.newKeySet<String>()
 
     internal var scanTick by mutableIntStateOf(0)
         private set
@@ -77,6 +81,11 @@ class NativePluginsController internal constructor(
 
     fun requestApkUninstall(packageName: String?): Boolean {
         val target = packageName?.takeIf { it.isNotBlank() } ?: return false
+        val mappedId = knownPkgToPluginId[target]
+            ?: runtimeUi.nativePluginItems.firstOrNull { it.packageName == target }?.pluginId
+        if (mappedId != null) {
+            pendingStorageCleanup[target] = mappedId
+        }
         if (target !in pendingApkUninstalls) pendingApkUninstalls.add(target)
         return true
     }
@@ -96,10 +105,12 @@ class NativePluginsController internal constructor(
             }
     }
 
-    /** Вызывается после подтверждённого удаления APK системой (DSH-197, DSH-198). */
+    /** Вызывается после подтверждённого удаления APK системой или по `ACTION_PACKAGE_REMOVED` (DSH-197, DSH-198). */
     internal fun onApkUninstallConfirmed(packageName: String) {
         val pluginId = pendingStorageCleanup.remove(packageName)
+            ?: knownPkgToPluginId.remove(packageName)
             ?: runtimeUi.nativePluginItems.firstOrNull { it.packageName == packageName }?.pluginId
+        knownPkgToPluginId.remove(packageName)
         if (pluginId != null) {
             loader.unbind(pluginId)
             activeCapabilities.remove(pluginId)
@@ -131,50 +142,63 @@ class NativePluginsController internal constructor(
         rescan()
     }
 
-    /** Довериться: запомнить подпись, поставить парный JS-плагин (если его нет) с уведомлением и откатом при сбое (DSH-199). */
+    /** Довериться: сначала поставить парный JS-плагин, и только после успеха сохранить TOFU-подпись (DSH-199). */
     fun trust(candidate: InstalledNativePlugin) {
+        val cid = candidateId(candidate)
+        if (!installingTrustIds.add(cid)) return
         val jsPackage = NativePluginPairing.resolveJsPackage(candidate, storeLookup = null)
-        trustStore.trust(candidate)
         pendingApprovals.remove(candidate)
         scope.launch(Dispatchers.IO) {
             var installError: String? = null
-            if (jsPackage != null) {
-                try {
-                    val pkgName = canonicalNpmPackageName(jsPackage).ifBlank { jsPackage }
-                    val inProfile = java.io.File(layout.rootfsDir, "root/.dsh/profiles/web/node_modules/$pkgName/package.json").isFile
-                    val managed = runtimeUi.managedPluginPackages.any { canonicalNpmPackageName(it) == pkgName }
-                    if (!inProfile && !managed) {
-                        val installRes = installer.install(jsPackage) { _, _ -> }
-                        if (installRes.isSuccess) {
-                            com.dsh.runtime.host.HostRuntimeHolder.restartHost?.invoke()
-                        } else {
-                            installError = installRes.exceptionOrNull()?.message
-                                ?: com.dsh.core.model.Tr.t("Companion JS package install failed", "Не удалось установить парный JS-плагин")
+            var installedNewPackage = false
+            try {
+                if (jsPackage != null) {
+                    try {
+                        val pkgName = canonicalNpmPackageName(jsPackage).ifBlank { jsPackage }
+                        val inProfile = java.io.File(layout.rootfsDir, "root/.dsh/profiles/web/node_modules/$pkgName/package.json").isFile
+                        val managed = runtimeUi.managedPluginPackages.any { canonicalNpmPackageName(it) == pkgName }
+                        if (!inProfile && !managed) {
+                            val installRes = installer.install(jsPackage) { _, _ -> }
+                            if (installRes.isSuccess) {
+                                installedNewPackage = true
+                            } else {
+                                installError = installRes.exceptionOrNull()?.message
+                                    ?: com.dsh.core.model.Tr.t("Companion JS package install failed", "Не удалось установить парный JS-плагин")
+                            }
                         }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        installError = e.message ?: com.dsh.core.model.Tr.t("Companion JS package install failed", "Не удалось установить парный JS-плагин")
                     }
-                } catch (e: kotlinx.coroutines.CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    installError = e.message ?: com.dsh.core.model.Tr.t("Companion JS package install failed", "Не удалось установить парный JS-плагин")
                 }
-            }
-            if (installError != null) {
-                // Откатываем доверие, чтобы пользователь мог повторить подключение после исправления проблемы (DSH-199).
-                trustStore.revoke(candidate.pluginId)
-                withContext(Dispatchers.Main) {
-                    android.widget.Toast.makeText(
-                        context,
-                        com.dsh.core.model.Tr.t(
-                            "Couldn't install companion plugin ($jsPackage): $installError",
-                            "Не удалось установить парный плагин ($jsPackage): $installError",
-                        ),
-                        android.widget.Toast.LENGTH_LONG,
-                    ).show()
-                    rescan()
+                if (installError != null) {
+                    // Прежний pin в trustStore (в т.ч. SIGNATURE_MISMATCH) не затирался до успеха установки (DSH-199).
+                    withContext(Dispatchers.Main) {
+                        android.widget.Toast.makeText(
+                            context,
+                            com.dsh.core.model.Tr.t(
+                                "Couldn't install companion plugin ($jsPackage): $installError",
+                                "Не удалось установить парный плагин ($jsPackage): $installError",
+                            ),
+                            android.widget.Toast.LENGTH_LONG,
+                        ).show()
+                        rescan()
+                    }
+                } else {
+                    trustStore.trust(candidate)
+                    com.dsh.feature.settings.logic.NativePluginPrefs.markTrusted(context, candidate.pluginId)
+                    val refreshedManaged = if (installedNewPackage) runCatching { installer.managedPackages() }.getOrNull() else null
+                    if (installedNewPackage) {
+                        com.dsh.runtime.host.HostRuntimeHolder.restartHost?.invoke()
+                    }
+                    withContext(Dispatchers.Main) {
+                        if (refreshedManaged != null) runtimeUi.managedPluginPackages = refreshedManaged
+                        rescan()
+                    }
                 }
-            } else {
-                com.dsh.feature.settings.logic.NativePluginPrefs.markTrusted(context, candidate.pluginId)
-                withContext(Dispatchers.Main) { rescan() }
+            } finally {
+                installingTrustIds.remove(cid)
             }
         }
     }
@@ -191,8 +215,9 @@ class NativePluginsController internal constructor(
             }
         } ?: return
         val (discovered, awaiting) = result
+        discovered.forEach { d -> knownPkgToPluginId[d.packageName] = d.pluginId }
         pendingApprovals.clear()
-        pendingApprovals.addAll(awaiting.filter { candidateId(it) !in dismissed })
+        pendingApprovals.addAll(awaiting.filter { candidateId(it) !in dismissed && candidateId(it) !in installingTrustIds })
         runtimeUi.nativeDiscovered = discovered
         runtimeUi.nativePluginItems = discovered.map(::itemOf)
     }
@@ -320,6 +345,11 @@ internal fun rememberNativePlugins(
     }
     val signal by rescanSignal.collectAsState()
     LaunchedEffect(signal, controller.scanTick) { controller.scan() }
+    LaunchedEffect(controller) {
+        NativePackageEvents.removed.collect { removedPkg ->
+            controller.onApkUninstallConfirmed(removedPkg)
+        }
+    }
     // Запускаем системные диалоги ACTION_DELETE строго последовательно, дожидаясь результата предыдущего (DSH-197, DSH-198).
     var activeUninstallPkg by remember { androidx.compose.runtime.mutableStateOf<String?>(null) }
     val uninstallLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
@@ -379,3 +409,12 @@ private fun isPackageInstalled(context: Context, packageName: String): Boolean =
     context.packageManager.getPackageInfo(packageName, 0)
     true
 }.getOrDefault(false)
+
+/** Шина событий `ACTION_PACKAGE_REMOVED` для гарантированной очистки ScopedPluginStorage (DSH-197). */
+internal object NativePackageEvents {
+    private val _removed = kotlinx.coroutines.flow.MutableSharedFlow<String>(extraBufferCapacity = 32)
+    val removed: kotlinx.coroutines.flow.SharedFlow<String> = _removed
+    fun notifyPackageRemoved(packageName: String) {
+        if (packageName.isNotBlank()) _removed.tryEmit(packageName)
+    }
+}

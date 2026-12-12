@@ -542,6 +542,18 @@ private fun PluginDetail(p: PluginUi, a: PluginsActions, toast: ToastState, onLo
     val updatedMsg = stringResource(R.string.pl_updated, p.name, p.update ?: "")
     val restartedMsg = stringResource(R.string.pl_restarted)
     val failedMsg = stringResource(R.string.pl_failed)
+    val pendingDialogMsg = com.dsh.core.model.Tr.t("Confirm uninstall in the Android dialog", "Подтвердите удаление в системном окне Android")
+    fun launchUninstall() {
+        scope.launch {
+            toast.show(
+                when (a.uninstallOutcome(p.id)) {
+                    UninstallOutcome.REMOVED -> removed
+                    UninstallOutcome.PENDING_SYSTEM_DIALOG -> pendingDialogMsg
+                    UninstallOutcome.FAILED -> failedMsg
+                },
+            )
+        }
+    }
     FsView {
         Row(Modifier.fillMaxWidth().padding(start = 2.dp, end = 2.dp, top = 6.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             PlIc(p.letter, p.hue, big = true, off = !p.on || p.blocked)
@@ -559,7 +571,7 @@ private fun PluginDetail(p: PluginUi, a: PluginsActions, toast: ToastState, onLo
                 Modifier.padding(top = 14.dp), top = true, subColor = c.t2,
                 extra = {
                     Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        KBtn(stringResource(R.string.pl_delete_short), { scope.launch { if (a.uninstall(p.id)) toast.show(removed) } }, Modifier.weight(1f), kind = BtnKind.Surface, height = 42.dp, radius = 12.dp, fontSize = 14.sp, ink = c.danger, horizontal = 4.dp)
+                        KBtn(stringResource(R.string.pl_delete_short), ::launchUninstall, Modifier.weight(1f), kind = BtnKind.Surface, height = 42.dp, radius = 12.dp, fontSize = 14.sp, ink = c.danger, horizontal = 4.dp)
                         KBtn(stringResource(R.string.pl_reinstall), onReinstall, Modifier.weight(1f), kind = BtnKind.Surface, height = 42.dp, radius = 12.dp, fontSize = 14.sp, horizontal = 4.dp)
                     }
                 },
@@ -669,23 +681,9 @@ private fun PluginDetail(p: PluginUi, a: PluginsActions, toast: ToastState, onLo
             }
         }
         if (p.removable) {
-            val pendingDialogMsg = com.dsh.core.model.Tr.t(
-                "Confirm uninstall in the Android dialog",
-                "Подтвердите удаление в системном окне Android",
-            )
             KBtn(
                 stringResource(if (arm.armed) R.string.pl_delete_arm else R.string.pl_delete),
-                {
-                    arm.tap {
-                        scope.launch {
-                            when (a.uninstallOutcome(p.id)) {
-                                UninstallOutcome.REMOVED -> toast.show(removed)
-                                UninstallOutcome.PENDING_SYSTEM_DIALOG -> toast.show(pendingDialogMsg)
-                                UninstallOutcome.FAILED -> toast.show(failedMsg)
-                            }
-                        }
-                    }
-                },
+                { arm.tap(::launchUninstall) },
                 Modifier.fillMaxWidth().padding(top = if (!p.native && !p.blocked && p.hasSource) 8.dp else 20.dp),
                 kind = BtnKind.Surface, icon = DshGlyphs.Trash, height = 48.dp, radius = 15.dp, ink = c.danger,
             )
