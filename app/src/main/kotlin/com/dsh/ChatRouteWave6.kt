@@ -32,8 +32,11 @@ import com.dsh.core.model.visibleText
 import com.dsh.feature.chat.ChatAttachment
 import com.dsh.feature.chat.ChatWave6Actions
 import com.dsh.feature.chat.ChatWave6State
+import com.dsh.feature.chat.resolveQuickPromptChips
+import com.dsh.feature.settings.logic.DshUserPrefs
 import com.dsh.runtime.host.HostRuntimeManager
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import java.io.File
@@ -70,6 +73,10 @@ internal fun rememberWave6ChatPresentation(
     currentModelLabel: String?,
     sessionTitle: String?,
     lastUserPrompt: String?,
+    voice: VoiceInput,
+    lspErrorCount: Int,
+    onSendLspErrors: () -> Unit,
+    onCaptureClipboardMention: (String) -> Unit,
     scope: CoroutineScope,
 ): Wave6ChatPresentation {
     val context = LocalContext.current
@@ -284,6 +291,12 @@ internal fun rememberWave6ChatPresentation(
         }
     }
 
+    val quickPromptsEnabled = DshUserPrefs.quickPromptsEnabled
+    val quickPromptsJson = DshUserPrefs.quickPromptsJson
+    val quickPromptChips = remember(context, quickPromptsJson) {
+        resolveQuickPromptChips(context, quickPromptsJson)
+    }
+
     val wave6State = ChatWave6State(
         chatMode = chatMode,
         isCodingMode = ui.effectiveCodingMode,
@@ -305,6 +318,13 @@ internal fun rememberWave6ChatPresentation(
         outlineOpenTick = ui.chatOutlineOpenTick,
         scrollToMessageId = ui.pendingScrollToMessageId,
         incognitoHasData = chatMode == ChatMode.INCOGNITO && (IncognitoStore.isActiveWithData() || attachments.isNotEmpty()),
+        voiceDuplexActive = runtimeUi.voiceDuplexActive,
+        voiceDuplexSpeaking = runtimeUi.voiceDuplexSpeaking,
+        voiceLevel = runtimeUi.voiceLevel,
+        voiceTranscribing = runtimeUi.voiceBusy,
+        quickPromptsEnabled = quickPromptsEnabled,
+        quickPromptChips = quickPromptChips,
+        lspErrorCount = lspErrorCount,
     )
 
     val wave6Actions = ChatWave6Actions(
@@ -468,6 +488,25 @@ internal fun rememberWave6ChatPresentation(
             }
         },
         onQuoteSelection = { quote -> ui.activeDirectQuote = quote },
+        onToggleVoiceDuplex = {
+            if (runtimeUi.voiceDuplexActive) voice.stopDuplex() else voice.startDuplex()
+        },
+        onUpdateQuickPrompts = { enabled, chips ->
+            DshUserPrefs.quickPromptsEnabled = enabled
+            DshUserPrefs.quickPromptsJson = Wave6CardCodec.encodeQuickPrompts(chips)
+        },
+        onCaptureClipboardMention = onCaptureClipboardMention,
+        onOpenDiffReview = if (ui.effectiveCodingMode) {
+            {
+                if (ui.ideSplitActive) {
+                    ui.ideRightTab = IdeRightTab.DIFF_REVIEW
+                } else {
+                    ui.filesOpenDiffReviewTick += 1
+                    ui.activePage = ActivePage.FILES
+                }
+            }
+        } else null,
+        onSendLspErrors = onSendLspErrors,
     )
 
     return Wave6ChatPresentation(
@@ -478,6 +517,92 @@ internal fun rememberWave6ChatPresentation(
         wave6State = wave6State,
         wave6Actions = wave6Actions,
     )
+}
+
+/**
+ * Запуск эфемерного побочного вопроса `/btw` (через `session/btw` Host RPC с fallback на [com.dsh.ai.QuickLlm]
+ * и передачей активной выбранной пользователем модели [preferredProviderId] / [preferredModelId]).
+ */
+internal fun launchBtwSideThread(
+    context: android.content.Context,
+    scope: CoroutineScope,
+    repository: DshRepository,
+    hostId: String,
+    sessionId: String?,
+    question: String,
+    preferredProviderId: String?,
+    preferredModelId: String?,
+    onStateChanged: (com.dsh.feature.chat.BtwState) -> Unit,
+): Job {
+    onStateChanged(com.dsh.feature.chat.BtwState(prompt = question, streaming = true))
+    return scope.launch {
+        val acc = StringBuilder()
+        var rpcSucceeded = false
+        if (!sessionId.isNullOrBlank()) {
+            com.dsh.core.model.runSuspendCatching {
+                repository.streamBtw(hostId, sessionId, question).collect { chunk ->
+                    when (chunk) {
+                        is com.dsh.core.protocol.SessionBtwChunk.Delta -> {
+                            acc.append(chunk.text)
+                            onStateChanged(
+                                com.dsh.feature.chat.BtwState(
+                                    prompt = question,
+                                    answer = acc.toString(),
+                                    streaming = true,
+                                    source = "session/btw",
+                                ),
+                            )
+                        }
+                        is com.dsh.core.protocol.SessionBtwChunk.Done -> {
+                            rpcSucceeded = acc.isNotEmpty()
+                        }
+                        is com.dsh.core.protocol.SessionBtwChunk.Error -> Unit
+                        is com.dsh.core.protocol.SessionBtwChunk.Reasoning -> Unit
+                    }
+                }
+            }
+        }
+        if (rpcSucceeded || acc.isNotEmpty()) {
+            onStateChanged(
+                com.dsh.feature.chat.BtwState(
+                    prompt = question,
+                    answer = acc.toString(),
+                    streaming = false,
+                    source = "session/btw",
+                ),
+            )
+            return@launch
+        }
+        val fallback = com.dsh.ai.QuickLlm.ask(
+            system = "Answer concisely in the user's language. Ephemeral side question (/btw).",
+            user = question,
+            maxTokens = 1024,
+            preferredProviderId = preferredProviderId,
+            preferredModelId = preferredModelId,
+        ) { partial ->
+            onStateChanged(
+                com.dsh.feature.chat.BtwState(
+                    prompt = question,
+                    answer = partial,
+                    streaming = true,
+                    source = "quick-llm",
+                ),
+            )
+        }
+        val finalState = when (fallback) {
+            is com.dsh.ai.DeepSeekQuick.Outcome.Ok ->
+                com.dsh.feature.chat.BtwState(prompt = question, answer = fallback.text, streaming = false, source = "quick-llm")
+            com.dsh.ai.DeepSeekQuick.Outcome.NoKey ->
+                com.dsh.feature.chat.BtwState(prompt = question, streaming = false, error = context.getString(R.string.btw_no_key))
+            com.dsh.ai.DeepSeekQuick.Outcome.BadKey ->
+                com.dsh.feature.chat.BtwState(prompt = question, streaming = false, error = context.getString(R.string.btw_bad_key))
+            com.dsh.ai.DeepSeekQuick.Outcome.NoBalance ->
+                com.dsh.feature.chat.BtwState(prompt = question, streaming = false, error = context.getString(R.string.btw_no_balance))
+            com.dsh.ai.DeepSeekQuick.Outcome.Offline ->
+                com.dsh.feature.chat.BtwState(prompt = question, streaming = false, error = context.getString(R.string.btw_offline))
+        }
+        onStateChanged(finalState)
+    }
 }
 
 private val ACTIVE_DEEP_RESEARCH_PHASES = setOf(

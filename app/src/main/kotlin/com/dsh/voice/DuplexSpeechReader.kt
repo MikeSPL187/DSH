@@ -20,9 +20,13 @@ import java.util.concurrent.atomic.AtomicReference
  */
 class DuplexSpeechReader(private val context: Context) : DefaultLifecycleObserver {
     private val speakingFlag = AtomicBoolean(false)
+    private val lastNotifiedSpeaking = AtomicBoolean(false)
     private val utteranceSeq = AtomicLong(0L)
     private val activeLastUtteranceId = AtomicReference<String?>(null)
     private val mainHandler by lazy { runCatching { Looper.getMainLooper()?.let(::Handler) }.getOrNull() }
+
+    @Volatile
+    var onSpeakingChanged: ((Boolean) -> Unit)? = null
 
     @Volatile
     private var tts: TextToSpeech? = null
@@ -55,6 +59,7 @@ class DuplexSpeechReader(private val context: Context) : DefaultLifecycleObserve
                         activeLastUtteranceId.set(null)
                         pendingParts = null
                         tts = null
+                        notifySpeakingMain(false)
                         onUnavailable()
                         return@postMain
                     }
@@ -62,7 +67,9 @@ class DuplexSpeechReader(private val context: Context) : DefaultLifecycleObserve
                     tts?.let { e ->
                         e.language = Locale.getDefault()
                         e.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                            override fun onStart(utteranceId: String?) = Unit
+                            override fun onStart(utteranceId: String?) {
+                                handleUtteranceStarted(utteranceId)
+                            }
                             override fun onDone(utteranceId: String?) {
                                 handleUtteranceFinished(utteranceId)
                             }
@@ -86,10 +93,21 @@ class DuplexSpeechReader(private val context: Context) : DefaultLifecycleObserve
         }
     }
 
+    internal fun handleUtteranceStarted(utteranceId: String?) {
+        if (utteranceId == null) return
+        val expectedLast = activeLastUtteranceId.get() ?: return
+        val prefix = expectedLast.substringBeforeLast('-') + "-"
+        if (utteranceId.startsWith(prefix)) {
+            speakingFlag.set(true)
+            notifySpeakingMain(true)
+        }
+    }
+
     internal fun handleUtteranceFinished(utteranceId: String?) {
         if (utteranceId == null) return
         if (activeLastUtteranceId.compareAndSet(utteranceId, null)) {
             speakingFlag.set(false)
+            notifySpeakingMain(false)
         }
     }
 
@@ -102,6 +120,7 @@ class DuplexSpeechReader(private val context: Context) : DefaultLifecycleObserve
         val ids = nextUtteranceIds(parts.size)
         activeLastUtteranceId.set(ids.last())
         speakingFlag.set(true)
+        notifySpeakingMain(true)
         parts.forEachIndexed { i, chunk ->
             val mode = if (i == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
             engine.speak(chunk, mode, null, ids[i])
@@ -111,8 +130,11 @@ class DuplexSpeechReader(private val context: Context) : DefaultLifecycleObserve
     fun stop() {
         pendingParts = null
         activeLastUtteranceId.set(null)
-        speakingFlag.set(false)
+        val wasSpeaking = speakingFlag.getAndSet(false)
         runCatching { tts?.stop() }
+        if (wasSpeaking || lastNotifiedSpeaking.get()) {
+            notifySpeakingMain(false)
+        }
     }
 
     fun shutdown() {
@@ -127,9 +149,19 @@ class DuplexSpeechReader(private val context: Context) : DefaultLifecycleObserve
         stop()
     }
 
+    private fun notifySpeakingMain(active: Boolean) {
+        if (lastNotifiedSpeaking.getAndSet(active) != active) {
+            postMain { onSpeakingChanged?.invoke(speakingFlag.get()) }
+        }
+    }
+
     private fun postMain(block: () -> Unit) {
         val handler = mainHandler
-        if (handler != null) handler.post(block) else block()
+        if (handler != null && Looper.myLooper() != Looper.getMainLooper()) {
+            handler.post(block)
+        } else {
+            block()
+        }
     }
 
     private fun splitChunks(text: String, maxChars: Int = 3_500): List<String> {

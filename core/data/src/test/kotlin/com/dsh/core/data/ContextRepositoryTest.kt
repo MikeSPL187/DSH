@@ -83,4 +83,35 @@ class LocalFileCandidatesTest {
         assertTrue(localFileCandidates(root, "app/../../").isEmpty())
         assertEquals("@app/", localFileCandidates(root, "app").first().mention)
     }
+
+    @Test
+    fun `richContextBaseCandidates and localDocCandidates cover all 7 sources and block symlink escapes`() {
+        val allSeven = richContextBaseCandidates(query = "")
+        assertEquals(
+            listOf(Kind.DIFF, Kind.COMMIT, Kind.TERMINAL, Kind.PROBLEMS, Kind.WEB, Kind.DOCS, Kind.CLIPBOARD),
+            allSeven.map { it.kind },
+        )
+        val webDrill = allSeven.first { it.kind == Kind.WEB }
+        assertEquals("@web:", webDrill.mention)
+        assertEquals("drill", webDrill.payload)
+
+        val webResolved = richContextBaseCandidates(query = "web:https://example.com/docs").single()
+        assertEquals(Kind.WEB, webResolved.kind)
+        assertEquals("@web:https://example.com/docs", webResolved.mention)
+
+        val root = tmp.newFolder("docs-ws")
+        java.io.File(root, "README.md").writeText("# Demo")
+        java.io.File(root, "docs").mkdirs()
+        java.io.File(root, "docs/ARCHITECTURE.md").writeText("# Arch")
+        val outside = tmp.newFile("outside-secret.md").apply { writeText("secret") }
+        runCatching {
+            java.nio.file.Files.createSymbolicLink(
+                java.io.File(root, "docs/evil.md").toPath(),
+                outside.toPath(),
+            )
+        }
+        val docs = localDocCandidates(root, "docs:")
+        assertEquals(listOf("@docs:docs/ARCHITECTURE.md", "@docs:README.md").sorted(), docs.map { it.mention }.sorted())
+        assertFalse(docs.any { it.mention.contains("evil.md") })
+    }
 }

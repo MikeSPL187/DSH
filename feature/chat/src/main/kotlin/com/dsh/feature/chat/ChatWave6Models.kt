@@ -9,6 +9,7 @@ import com.dsh.core.model.CitationSource
 import com.dsh.core.model.DataTablePayload
 import com.dsh.core.model.DeepResearchProgress
 import com.dsh.core.model.GeneratedImageArtifact
+import com.dsh.core.model.QuickPromptChip
 import com.dsh.core.model.QuotedReply
 
 /**
@@ -37,6 +38,13 @@ data class ChatWave6State(
     val outlineOpenTick: Int = 0,
     val scrollToMessageId: String? = null,
     val incognitoHasData: Boolean = false,
+    val voiceDuplexActive: Boolean = false,
+    val voiceDuplexSpeaking: Boolean = false,
+    val voiceLevel: Float = 0f,
+    val voiceTranscribing: Boolean = false,
+    val quickPromptsEnabled: Boolean = true,
+    val quickPromptChips: List<QuickPromptChip> = emptyList(),
+    val lspErrorCount: Int = 0,
 ) {
     val isIncognito: Boolean get() = chatMode == ChatMode.INCOGNITO
 }
@@ -75,4 +83,9 @@ data class ChatWave6Actions(
     val onToggleBookmark: (ChatMessage) -> Unit = {},
     val onQuoteSelection: (QuotedReply?) -> Unit = {},
     val onConsumedScrollToMessage: () -> Unit = {},
+    val onToggleVoiceDuplex: () -> Unit = {},
+    val onUpdateQuickPrompts: (enabled: Boolean, chips: List<QuickPromptChip>) -> Unit = { _, _ -> },
+    val onCaptureClipboardMention: (String) -> Unit = {},
+    val onOpenDiffReview: (() -> Unit)? = null,
+    val onSendLspErrors: () -> Unit = {},
 )

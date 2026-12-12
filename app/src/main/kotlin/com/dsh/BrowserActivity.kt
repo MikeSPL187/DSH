@@ -66,6 +66,11 @@ class BrowserActivity : ComponentActivity() {
             return
         }
 
+        val staged = if (validCanvasTarget && canvasId != null) {
+            CanvasStage.load(cacheDir, canvasId)
+        } else {
+            null
+        }
         val target = BrowserTarget(url = url, workspaceRoot = workspaceRoot, canvasId = canvasId)
         setContent {
             val effectiveDark = when (HostTheme.preference) {
@@ -94,6 +99,12 @@ class BrowserActivity : ComponentActivity() {
                     target = target,
                     blockedPorts = blockedPorts,
                     onClose = { finish() },
+                    isolatedProcess = true,
+                    skipDevToolsJs = (staged?.kind == "svg"),
+                    onSendToChat = { md ->
+                        BrowserDevTools.sendToMainActivity(this@BrowserActivity, md)
+                        finish()
+                    },
                 )
             }
         }

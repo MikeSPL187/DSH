@@ -224,7 +224,10 @@ private fun ProcessTextCard(
         runJob?.cancel()
         answer = ""
         errorText = null
-        val resolved = DirectProfileResolver.resolveProfile()
+        val resolved = DirectProfileResolver.resolveProfile(
+            preferredProviderId = DirectProfileResolver.currentActiveProviderId,
+            preferredModelId = DirectProfileResolver.currentActiveModelId,
+        )
         if (resolved == null) {
             streaming = false
             errorText = context.getString(R.string.process_text_no_key)

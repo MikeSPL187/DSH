@@ -14,7 +14,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -28,12 +30,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dsh.core.designsystem.Dsh
+import com.dsh.core.designsystem.DshFonts
 import com.dsh.core.designsystem.DshGlyphs
 import com.dsh.core.designsystem.kit.BtnKind
 import com.dsh.core.designsystem.kit.FsEmpty
@@ -71,6 +78,8 @@ data class HookRow(
 data class HooksUi(
     val projectName: String = "",
     val rules: List<HookRow> = emptyList(),
+    val projectTrust: ProjectHooksTrustUi? = null,
+    val restartNeeded: Boolean = false,
 )
 
 @Composable
@@ -83,10 +92,142 @@ internal fun HooksPage(
     ui: HooksUi,
     onEdit: (HookRow) -> Unit,
     onAdd: () -> Unit,
+    a: SettingsActions = NoActions,
+    toast: ToastState? = null,
 ) {
+    val c = Dsh.colors
+    val scope = rememberCoroutineScope()
+    var restarting by remember { mutableStateOf(false) }
+    val restartedMsg = stringResource(R.string.st_mcp_restarted)
+    val restartFailedMsg = stringResource(R.string.st_mcp_restart_failed)
     val projectRules = ui.rules.filter { it.scope == ConfigScope.PROJECT }
     val globalRules = ui.rules.filter { it.scope == ConfigScope.GLOBAL }
     FsView {
+        if (ui.restartNeeded || restarting) {
+            Row(
+                Modifier
+                    .padding(bottom = 8.dp)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(c.warnSoft)
+                    .padding(start = 14.dp, end = 12.dp, top = 12.dp, bottom = 12.dp)
+                    .semantics { liveRegion = LiveRegionMode.Polite },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    stringResource(R.string.st_mcp_restart_note),
+                    style = body(14.sp, 19.6.sp),
+                    color = c.warn,
+                    modifier = Modifier.weight(1f),
+                )
+                KBtn(
+                    stringResource(if (restarting) R.string.st_mcp_restarting else R.string.st_mcp_restart),
+                    {
+                        restarting = true
+                        scope.launch {
+                            val ok = a.restartHost()
+                            restarting = false
+                            toast?.show(if (ok) restartedMsg else restartFailedMsg)
+                        }
+                    },
+                    kind = BtnKind.Primary,
+                    height = 40.dp,
+                    radius = 12.dp,
+                    fontSize = 14.sp,
+                    horizontal = 14.dp,
+                    enabled = !restarting,
+                    busy = restarting,
+                )
+            }
+        }
+        ui.projectTrust?.takeIf { it.commandCount > 0 || it.trusted }?.let { proj ->
+            val trustedToast = stringResource(R.string.w6_st_hooks_trusted_toast)
+            val revokedToast = stringResource(R.string.w6_st_hooks_revoked_toast)
+            val failedSave = stringResource(R.string.st_hooks_save_failed)
+            var projBusy by remember(proj.sha256, proj.trusted) { mutableStateOf(false) }
+            GLabel(stringResource(R.string.w6_st_hooks_project_title), top = 4.dp)
+            Column(
+                Modifier
+                    .padding(bottom = 8.dp)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(c.s1)
+                    .border(1.dp, c.line, RoundedCornerShape(18.dp))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(DshGlyphs.Shield, null, tint = if (proj.trusted) c.ok else c.warn, modifier = Modifier.size(18.dp))
+                    Text(
+                        text = stringResource(
+                            if (proj.trusted) R.string.w6_st_hooks_project_trusted else R.string.w6_st_hooks_project_untrusted,
+                            proj.commandCount,
+                        ),
+                        style = body(14.sp, 18.sp, FontWeight.SemiBold),
+                        color = if (proj.trusted) c.ok else c.warn,
+                    )
+                }
+                Text(
+                    text = "SHA-256: ${proj.sha256.take(16)}…",
+                    style = TextStyle(fontFamily = DshFonts.mono, fontSize = 12.sp, lineHeight = 16.sp),
+                    color = c.t3,
+                )
+                proj.previewCommands.forEach { preview ->
+                    Text(
+                        text = "• $preview",
+                        style = TextStyle(fontFamily = DshFonts.mono, fontSize = 12.sp, lineHeight = 16.5.sp),
+                        color = c.t2,
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (!proj.trusted) {
+                        KBtn(
+                            stringResource(R.string.w6_st_hooks_trust_btn),
+                            {
+                                projBusy = true
+                                scope.launch {
+                                    val ok = try {
+                                        a.hooksTrustProject(proj.sha256)
+                                    } finally {
+                                        projBusy = false
+                                    }
+                                    toast?.show(if (ok) trustedToast else failedSave)
+                                }
+                            },
+                            Modifier.weight(1f),
+                            kind = BtnKind.Primary,
+                            height = 42.dp,
+                            radius = 12.dp,
+                            enabled = !projBusy,
+                            busy = projBusy,
+                        )
+                    } else {
+                        KBtn(
+                            stringResource(R.string.w6_st_hooks_revoke_btn),
+                            {
+                                projBusy = true
+                                scope.launch {
+                                    val ok = try {
+                                        a.hooksRevokeProject()
+                                    } finally {
+                                        projBusy = false
+                                    }
+                                    toast?.show(if (ok) revokedToast else failedSave)
+                                }
+                            },
+                            Modifier.weight(1f),
+                            kind = BtnKind.Ghost,
+                            ink = c.danger,
+                            height = 42.dp,
+                            radius = 12.dp,
+                            enabled = !projBusy,
+                            busy = projBusy,
+                        )
+                    }
+                }
+            }
+        }
         GLabel(stringResource(R.string.st_scope_project_named, ui.projectName.ifBlank { "project" }), top = 4.dp)
         if (projectRules.isEmpty()) {
             FsEmpty(stringResource(R.string.st_hooks_empty_project))

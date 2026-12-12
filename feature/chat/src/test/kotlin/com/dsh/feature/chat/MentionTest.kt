@@ -41,4 +41,18 @@ class MentionTest {
         assertEquals(t.text.text.length, t.offsetMapping.originalToTransformed(raw.length))
         assertEquals(4, t.offsetMapping.originalToTransformed(4))
     }
+
+    @Test
+    fun `rich context mentions append space except prefix drill mentions like web colon`() {
+        val qWeb = trailingMention("fetch @we")!!
+        val webDrill = ReferenceCandidate(ReferenceCandidate.Kind.WEB, "@web:", "@web:", payload = "drill")
+        assertEquals("fetch @web:", applyMention("fetch @we", qWeb, webDrill))
+
+        val qDiff = trailingMention("review @di")!!
+        val diffItem = ReferenceCandidate(ReferenceCandidate.Kind.DIFF, "@diff", "@diff")
+        assertEquals("review @diff ", applyMention("review @di", qDiff, diffItem))
+        assertTrue(ReferenceCandidate.Kind.DIFF.isRichContextKind())
+        assertTrue(ReferenceCandidate.Kind.CLIPBOARD.isRichContextKind())
+        assertTrue(ReferenceCandidate.Kind.PROBLEMS.isRichContextKind())
+    }
 }

@@ -69,7 +69,7 @@ class WorkspaceCodeIntel(
         runSuspendCatching {
             val epoch = syncOpenOrChange(client, uri, relativePath, text)
             val list = client.awaitDiagnosticsAfter(uri, epoch)
-            list.map { d ->
+            val mapped = list.map { d ->
                 Diagnostic(
                     line = d.startLine + 1,
                     col = d.startCharacter + 1,
@@ -80,6 +80,8 @@ class WorkspaceCodeIntel(
                     source = d.source,
                 )
             }
+            WorkspaceDiagnosticsTracker.recordFileDiagnostics(project, relativePath, mapped)
+            mapped
         }.onFailure { err ->
             if (err !is CancellationException) invalidateClient(relativePath)
         }.getOrElse { emptyList() }

@@ -18,6 +18,7 @@ data class DirectLlmProfile(
     val modelId: String,
     val vaultRef: String,
     val isLocalOllama: Boolean = false,
+    val allowLan: Boolean = false,
 )
 
 data class DirectTurnMessage(
@@ -45,6 +46,7 @@ object DirectChatDefaults {
         "gemini" to "https://generativelanguage.googleapis.com/v1beta",
         "openrouter" to "https://openrouter.ai/api/v1",
         "ollama" to "http://127.0.0.1:11434/v1",
+        "lmstudio" to "http://127.0.0.1:1234/v1",
     )
 
     fun defaultBaseUrl(providerId: String): String =

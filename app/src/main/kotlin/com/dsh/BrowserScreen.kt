@@ -85,11 +85,21 @@ fun BrowserScreen(
     target: BrowserTarget,
     onClose: () -> Unit,
     blockedPorts: Set<Int> = emptySet(),
+    isolatedProcess: Boolean = true,
+    skipDevToolsJs: Boolean = false,
+    onSendToChat: ((String) -> Unit)? = null,
 ) {
     val c = Dsh.colors
     val ctx = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val focus = LocalFocusManager.current
+    val devTools = remember(target) { DevToolsState() }
+    val activePortRef = remember { AtomicReference<android.webkit.WebMessagePort?>(null) }
+    fun closeActivePort() {
+        val port = activePortRef.getAndSet(null) ?: return
+        runCatching { port.postMessage(android.webkit.WebMessage("""{"cmd":"teardown"}""")) }
+        runCatching { port.close() }
+    }
     var url by remember(target) { mutableStateOf(target.url) }
     var field by remember(target) { mutableStateOf(shownAddress(target.url)) }
     var title by remember(target) { mutableStateOf("") }
@@ -117,8 +127,19 @@ fun BrowserScreen(
         workspaceRootRef.set(null)
     }
 
-    BackHandler { if (webView?.canGoBack() == true) webView?.goBack() else onClose() }
-    DisposableEffect(Unit) { onDispose { webView = null } }
+    BackHandler {
+        when {
+            devTools.panelOpen -> devTools.panelOpen = false
+            webView?.canGoBack() == true -> webView?.goBack()
+            else -> onClose()
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            closeActivePort()
+            webView = null
+        }
+    }
 
     fun go(input: String) {
         val currentRoot = activeWorkspaceRoot
@@ -229,7 +250,9 @@ fun BrowserScreen(
                                 if (android.os.Build.VERSION.SDK_INT >= 26) settings.safeBrowsingEnabled = true
                                 val cookies = android.webkit.CookieManager.getInstance()
                                 cookies.setAcceptThirdPartyCookies(this, false)
-                                cookies.setAcceptCookie(!canvasMode)
+                                if (isolatedProcess) {
+                                    cookies.setAcceptCookie(!canvasMode)
+                                }
                                 setDownloadListener { _, _, _, _, _ ->
                                     // Загрузки в изолированном WebView заблокированы, чтобы страницы не сохраняли
                                     // произвольные файлы и не уводили данные через внешние обработчики.
@@ -329,14 +352,81 @@ fun BrowserScreen(
                                     }
 
                                     override fun onPageStarted(view: WebView, pageUrl: String, favicon: Bitmap?) {
+                                        closeActivePort()
+                                        devTools.resetForNavigation()
                                         if (!pageUrl.startsWith(BrowserUrls.WORKSPACE_ORIGIN)) {
                                             revokeWorkspaceAccess()
                                         }
                                         url = pageUrl; field = shownAddress(pageUrl); failed = null
                                     }
 
+                                    override fun onPageFinished(view: WebView, pageUrl: String) {
+                                        closeActivePort()
+                                        val isSvgCanvas = canvasIdRef.get()?.let { cid ->
+                                            CanvasStage.load(context.cacheDir, cid)?.kind == "svg"
+                                        } == true
+                                        val origin = if (!skipDevToolsJs && !isSvgCanvas) {
+                                            BrowserDevTools.trustedTargetOrigin(pageUrl)
+                                        } else {
+                                            null
+                                        }
+                                        if (origin != null) {
+                                            runCatching {
+                                                val nonce = BrowserDevTools.generateNonce()
+                                                val ports = view.createWebMessageChannel()
+                                                val hostPort = ports[0]
+                                                val pagePort = ports[1]
+                                                activePortRef.set(hostPort)
+                                                hostPort.setWebMessageCallback(object : android.webkit.WebMessagePort.WebMessageCallback() {
+                                                    override fun onMessage(
+                                                        port: android.webkit.WebMessagePort?,
+                                                        message: android.webkit.WebMessage?,
+                                                    ) {
+                                                        val payload = message?.data ?: return
+                                                        BrowserDevTools.handlePortMessage(payload, devTools)
+                                                    }
+                                                })
+                                                view.evaluateJavascript(BrowserDevTools.bootstrapScript(nonce)) {
+                                                    if (activePortRef.get() === hostPort) {
+                                                        runCatching {
+                                                            view.postWebMessage(
+                                                                android.webkit.WebMessage("dsh-devtools-init:$nonce", arrayOf(pagePort)),
+                                                                origin,
+                                                            )
+                                                        }.onFailure {
+                                                            runCatching { pagePort.close() }
+                                                            if (activePortRef.compareAndSet(hostPort, null)) {
+                                                                runCatching { hostPort.close() }
+                                                            }
+                                                        }
+                                                    } else {
+                                                        runCatching { pagePort.close() }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
                                     override fun doUpdateVisitedHistory(view: WebView, pageUrl: String, isReload: Boolean) {
                                         canBack = view.canGoBack(); canForward = view.canGoForward()
+                                    }
+
+                                    override fun onReceivedHttpError(
+                                        view: WebView,
+                                        request: WebResourceRequest,
+                                        errorResponse: WebResourceResponse,
+                                    ) {
+                                        val status = errorResponse.statusCode
+                                        if (status >= 400) {
+                                            val method = request.method.orEmpty().ifBlank { "GET" }
+                                            val reqUrl = request.url?.toString().orEmpty()
+                                            val reason = errorResponse.reasonPhrase.orEmpty()
+                                            devTools.record(
+                                                level = DevToolsLevel.NETWORK,
+                                                message = "$method $reqUrl -> HTTP $status $reason".trim(),
+                                                source = reqUrl,
+                                            )
+                                        }
                                     }
 
                                     override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
@@ -347,6 +437,7 @@ fun BrowserScreen(
                                         view: WebView?,
                                         detail: android.webkit.RenderProcessGoneDetail?,
                                     ): Boolean {
+                                        closeActivePort()
                                         rendererCrashed = true
                                         webView = null
                                         progress = 0
@@ -359,12 +450,24 @@ fun BrowserScreen(
                                 webChromeClient = object : android.webkit.WebChromeClient() {
                                     override fun onProgressChanged(view: WebView, newProgress: Int) { progress = newProgress }
                                     override fun onReceivedTitle(view: WebView, t: String?) { title = t.orEmpty() }
+                                    override fun onConsoleMessage(consoleMessage: android.webkit.ConsoleMessage?): Boolean {
+                                        val cm = consoleMessage ?: return false
+                                        when (cm.messageLevel()) {
+                                            android.webkit.ConsoleMessage.MessageLevel.ERROR ->
+                                                devTools.record(DevToolsLevel.ERROR, cm.message().orEmpty(), cm.sourceId().orEmpty(), cm.lineNumber())
+                                            android.webkit.ConsoleMessage.MessageLevel.WARNING ->
+                                                devTools.record(DevToolsLevel.WARN, cm.message().orEmpty(), cm.sourceId().orEmpty(), cm.lineNumber())
+                                            else -> Unit
+                                        }
+                                        return false
+                                    }
                                 }
                                 webView = this
                                 loadUrl(url)
                             }
                         },
                         onRelease = { view ->
+                            closeActivePort()
                             runCatching {
                                 view.stopLoading()
                                 view.loadUrl("about:blank")
@@ -372,6 +475,25 @@ fun BrowserScreen(
                             }
                         },
                         modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+            devTools.inspectedElement?.let { elem ->
+                BrowserInspectHighlightOverlay(element = elem)
+            }
+            if (devTools.inspectMode) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 8.dp, start = 16.dp, end = 16.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(c.accent)
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.dt_inspect_hint),
+                        style = TextStyle(fontFamily = DshFonts.body, fontWeight = FontWeight.Medium, fontSize = 12.5.sp, lineHeight = 16.sp),
+                        color = c.onAccent,
                     )
                 }
             }
@@ -402,10 +524,20 @@ fun BrowserScreen(
                 }
             }
         }
+        if (devTools.panelOpen) {
+            DevToolsMiniPanel(
+                pageUrl = url,
+                state = devTools,
+                onSendToChat = onSendToChat,
+                onClose = { devTools.panelOpen = false },
+            )
+        }
+        val canInspect = !skipDevToolsJs && BrowserDevTools.trustedTargetOriginString(url) != null
         Row(
             Modifier.fillMaxWidth().background(c.bg).drawBehind { drawRect(c.line, size = Size(size.width, 1.dp.toPx())) }
                 .navigationBarsPadding().padding(horizontal = 8.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.SpaceAround,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             DshIconButton(DshGlyphs.Left, stringResource(R.string.br_back), tint = c.t2, enabled = canBack) { webView?.goBack() }
             DshIconButton(DshGlyphs.Right, stringResource(R.string.br_forward), tint = c.t2, enabled = canForward) { webView?.goForward() }
@@ -414,6 +546,24 @@ fun BrowserScreen(
                 clipboard.setText(AnnotatedString(url))
                 android.widget.Toast.makeText(ctx, copied, android.widget.Toast.LENGTH_SHORT).show()
             }
+            DshIconButton(
+                icon = DshGlyphs.Eye,
+                contentDescription = stringResource(R.string.dt_inspect),
+                tint = if (devTools.inspectMode) c.accent else c.t2,
+                enabled = canInspect,
+            ) {
+                val next = !devTools.inspectMode
+                devTools.inspectMode = next
+                val port = activePortRef.get()
+                if (port != null) {
+                    runCatching { port.postMessage(android.webkit.WebMessage("""{"cmd":"inspect","on":$next}""")) }
+                }
+            }
+            DevToolsToolbarButton(
+                active = devTools.panelOpen,
+                errorCount = devTools.badgeCount,
+                onClick = { devTools.panelOpen = !devTools.panelOpen },
+            )
         }
     }
 }

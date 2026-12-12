@@ -76,19 +76,22 @@ internal class VoiceRecorder {
                     break
                 }
                 if (read > 0) {
-                    output.write(buffer, 0, read)
-                    // Уровень RMS: корень из среднего квадрата отсчётов PCM16, в диапазоне 0..1.
-                    var sum = 0.0
-                    var index = 0
-                    val samplePairs = read / 2
-                    while (index + 1 < read) {
-                        val sample = ((buffer[index + 1].toInt() shl 8) or (buffer[index].toInt() and 0xFF)).toShort()
-                        val value = sample / 32768.0
-                        sum += value * value
-                        index += 2
+                    val evenBytes = read and 1.inv()
+                    if (evenBytes > 0) {
+                        output.write(buffer, 0, evenBytes)
+                        // Уровень RMS: корень из среднего квадрата отсчётов PCM16, в диапазоне 0..1.
+                        var sum = 0.0
+                        var index = 0
+                        val samplePairs = evenBytes / 2
+                        while (index + 1 < evenBytes) {
+                            val sample = ((buffer[index + 1].toInt() shl 8) or (buffer[index].toInt() and 0xFF)).toShort()
+                            val value = sample / 32768.0
+                            sum += value * value
+                            index += 2
+                        }
+                        val rms = if (samplePairs > 0) kotlin.math.sqrt(sum / samplePairs) else 0.0
+                        onLevel?.invoke((rms * 4).coerceIn(0.0, 1.0).toFloat())
                     }
-                    val rms = if (samplePairs > 0) kotlin.math.sqrt(sum / samplePairs) else 0.0
-                    onLevel?.invoke((rms * 4).coerceIn(0.0, 1.0).toFloat())
                 }
             }
         }, "dsh-voice-recorder").apply {

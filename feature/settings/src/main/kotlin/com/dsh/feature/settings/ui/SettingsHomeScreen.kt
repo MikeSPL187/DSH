@@ -55,6 +55,7 @@ internal const val MEM_SHEET = "mem:"
 internal const val SUBAGENT_SHEET = "subagent_edit"
 internal const val HOOK_SHEET = "hook_edit"
 internal const val SKILL_SHEET = "skill_edit"
+internal const val MCP_OAUTH_SHEET = "mcp_oauth"
 
 private val PageIcon = mapOf(
     StPage.Models to ("key" to Si.c1),
@@ -172,6 +173,7 @@ fun SettingsHomeScreen(
     val signedOutMsg = stringResource(R.string.st_gh_signed_out)
     var sheet by rememberSaveable { mutableStateOf(initialSheet) }
     var editingMcp by remember { mutableStateOf<McpRow?>(null) }
+    var oauthMcpTarget by remember { mutableStateOf<Triple<String, String, Boolean>?>(null) }
     var editingSubagent by remember { mutableStateOf<SubagentRow?>(null) }
     var editingHook by remember { mutableStateOf<HookRow?>(null) }
     var editingSkill by remember { mutableStateOf<SkillRow?>(null) }
@@ -194,10 +196,16 @@ fun SettingsHomeScreen(
         },
         overlay = {
             ToastHost(toast)
+            val effectiveAllowLan = ui.allowLanLocalModels || com.dsh.feature.settings.logic.DshUserPrefs.allowLanLocalModels
             KSheet(sheet == "key", onDismiss = { sheet = null }) { KeySheet(custom = false, actions, toast) { sheet = null } }
-            KSheet(sheet == "provider", onDismiss = { sheet = null }) { KeySheet(custom = true, actions, toast) { sheet = null } }
+            KSheet(sheet == "provider", onDismiss = { sheet = null }) {
+                KeySheet(custom = true, actions, toast, allowLan = effectiveAllowLan) { sheet = null }
+            }
             KSheet(sheet == "ollama", onDismiss = { sheet = null }) {
-                KeySheet(custom = true, actions, toast, initialName = "Ollama", initialUrl = "http://127.0.0.1:11434") { sheet = null }
+                KeySheet(custom = true, actions, toast, initialName = "Ollama", initialUrl = "http://127.0.0.1:11434", allowLan = effectiveAllowLan) { sheet = null }
+            }
+            KSheet(sheet == "lmstudio", onDismiss = { sheet = null }) {
+                KeySheet(custom = true, actions, toast, initialName = "LM Studio", initialUrl = "http://127.0.0.1:1234/v1", allowLan = effectiveAllowLan) { sheet = null }
             }
             KSheet(sheet == "model", onDismiss = { sheet = null }) {
                 ModelSheet(stringResource(R.string.st_model_default), ui.models, ui.defaultModel, ui.reasoningLevels, ui.reasoningIndex) { m, r -> actions.setDefaultModel(m, r); sheet = null }
@@ -225,11 +233,43 @@ fun SettingsHomeScreen(
             ui.mcp.servers.firstOrNull { it.name == mcpName }?.let { lastMcp = it }
             KSheet(mcpName != null, onDismiss = { sheet = null }) {
                 lastMcp?.let { r ->
-                    McpSheet(row = r, a = actions, toast = toast, onEdit = { target -> editingMcp = target; stack.push(StPage.McpAdd) }) { sheet = null }
+                    McpSheet(
+                        row = r,
+                        a = actions,
+                        toast = toast,
+                        onEdit = { target -> editingMcp = target; stack.push(StPage.McpAdd) },
+                        onOAuth = { target ->
+                            oauthMcpTarget = Triple(target.name, target.where, true)
+                            sheet = MCP_OAUTH_SHEET
+                        },
+                    ) { sheet = null }
+                }
+            }
+            KSheet(sheet == MCP_OAUTH_SHEET, onDismiss = { sheet = null }) {
+                oauthMcpTarget?.let { (oName, oUrl, oEdit) ->
+                    McpOAuthSheet(
+                        initialServerName = oName,
+                        initialServerUrl = oUrl,
+                        existingEditing = oEdit,
+                        a = actions,
+                        toast = toast,
+                        onSignedIn = {
+                            if (stack.top == StPage.McpAdd) {
+                                editingMcp = null
+                                stack.pop()
+                            }
+                        },
+                    ) { sheet = null }
                 }
             }
             KSheet(sheet == SUBAGENT_SHEET, onDismiss = { sheet = null }) {
-                SubagentEditorSheet(editingSubagent, actions, toast, ui.subagents.items) { sheet = null }
+                SubagentEditorSheet(
+                    editing = editingSubagent,
+                    a = actions,
+                    toast = toast,
+                    existingItems = ui.subagents.items,
+                    availableModels = ui.subagents.availableModels.ifEmpty { ui.models },
+                ) { sheet = null }
             }
             KSheet(sheet == HOOK_SHEET, onDismiss = { sheet = null }) {
                 HookEditorSheet(editingHook, actions, toast) { sheet = null }
@@ -241,7 +281,7 @@ fun SettingsHomeScreen(
             var lastLsp by remember { mutableStateOf<LspRow?>(null) }
             ui.lsp.servers.firstOrNull { it.id == lspId }?.let { lastLsp = it }
             KSheet(lspId != null, onDismiss = { sheet = null }) {
-                lastLsp?.let { r -> LspSheet(r, actions, toast) { sheet = null } }
+                lastLsp?.let { r -> LspSheet(r, actions, toast, rootfsReady = ui.lsp.rootfsReady) { sheet = null } }
             }
             val provId = sheet?.removePrefix(PROV_SHEET)?.takeIf { sheet?.startsWith(PROV_SHEET) == true }
             var lastProv by remember { mutableStateOf<ProviderRow?>(null) }
@@ -281,7 +321,14 @@ fun SettingsHomeScreen(
             when (p) {
                 StPage.Root -> RootPage(ui, actions, stack::push)
                 StPage.Models -> ModelsPage(ui, actions, toast, onSheet = { sheet = it }, onDeleted = { stack.pop() }, onAddProvider = { stack.push(StPage.ProvAdd) })
-                StPage.ProvAdd -> ProviderAddPage(ui, onPick = { provSel = it; stack.push(StPage.ProvKey) }, onCustom = { sheet = "provider" }, onOllama = { sheet = "ollama" })
+                StPage.ProvAdd -> ProviderAddPage(
+                    ui = ui,
+                    onPick = { provSel = it; stack.push(StPage.ProvKey) },
+                    onCustom = { sheet = "provider" },
+                    onOllama = { sheet = "ollama" },
+                    onLmStudio = { sheet = "lmstudio" },
+                    onToggleAllowLan = { actions.setAllowLanLocalModels(it) },
+                )
                 StPage.ProvKey -> ProviderKeyPage(provSel, actions, toast, initialProviderKey) { while (stack.top != StPage.Models && stack.top != StPage.Root) stack.pop() }
                 StPage.Look -> LookPage(ui, actions, toast)
                 StPage.Agent -> AgentPage(ui, actions, toast, stack::push, onInstruction = { editor.open(it); stack.push(StPage.Instructions) }) { sheet = LIMIT_SHEET + it.name }
@@ -292,9 +339,18 @@ fun SettingsHomeScreen(
                 StPage.Notif -> NotifPage(ui, actions)
                 StPage.About -> AboutPage(ui, actions, toast)
                 StPage.Mcp -> McpPage(ui.mcp, actions, toast, onOpen = { sheet = MCP_SHEET + it }) { editingMcp = null; stack.push(StPage.McpAdd) }
-                StPage.McpAdd -> McpAddPage(ui.mcp, actions, toast, editing = editingMcp) { editingMcp = null; stack.pop() }
+                StPage.McpAdd -> McpAddPage(
+                    ui = ui.mcp,
+                    a = actions,
+                    toast = toast,
+                    editing = editingMcp,
+                    onOpenOAuth = { oName, oUrl, oEdit ->
+                        oauthMcpTarget = Triple(oName, oUrl, oEdit)
+                        sheet = MCP_OAUTH_SHEET
+                    },
+                ) { editingMcp = null; stack.pop() }
                 StPage.Subagents -> SubagentsPage(ui = ui.subagents, onEdit = { editingSubagent = it; sheet = SUBAGENT_SHEET }, onAdd = { editingSubagent = null; sheet = SUBAGENT_SHEET })
-                StPage.Hooks -> HooksPage(ui = ui.hooks, onEdit = { editingHook = it; sheet = HOOK_SHEET }, onAdd = { editingHook = null; sheet = HOOK_SHEET })
+                StPage.Hooks -> HooksPage(ui = ui.hooks, onEdit = { editingHook = it; sheet = HOOK_SHEET }, onAdd = { editingHook = null; sheet = HOOK_SHEET }, a = actions, toast = toast)
                 StPage.Skills -> SkillsPage(ui = ui.skills, onEdit = { editingSkill = it; sheet = SKILL_SHEET }, onAdd = { editingSkill = null; sheet = SKILL_SHEET })
                 StPage.Lsp -> LspPage(ui.lsp, actions, toast, onOpen = { sheet = LSP_SHEET + it }) { stack.push(StPage.LspAdd) }
                 StPage.LspAdd -> LspAddPage(ui.lsp, actions, toast) { stack.pop() }

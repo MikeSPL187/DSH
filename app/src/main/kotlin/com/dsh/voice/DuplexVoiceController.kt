@@ -92,8 +92,11 @@ class DuplexVoiceController(
                     runCatching { onBargeInStopTts() }
                 }
                 if (decision.speechActive && utterancePcm.size() < maxUtteranceBytes) {
-                    val remain = maxUtteranceBytes - utterancePcm.size()
-                    utterancePcm.write(frame, 0, minOf(read, remain))
+                    val remain = (maxUtteranceBytes - utterancePcm.size()) and 1.inv()
+                    val evenBytes = minOf(read, remain) and 1.inv()
+                    if (evenBytes > 0) {
+                        utterancePcm.write(frame, 0, evenBytes)
+                    }
                 }
                 if ((decision.utteranceEnded || utterancePcm.size() >= maxUtteranceBytes) &&
                     utterancePcm.size() >= vad.frameBytes * 5

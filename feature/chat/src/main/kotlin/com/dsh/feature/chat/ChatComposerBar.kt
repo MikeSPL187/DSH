@@ -36,11 +36,24 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -55,8 +68,11 @@ import com.dsh.core.data.ClaudeCodeBandSnapshot
 import com.dsh.core.designsystem.Dsh
 import com.dsh.core.designsystem.DshGlyphs
 import com.dsh.core.designsystem.DshMotion
+import com.dsh.core.designsystem.LocalScreenLocked
+import com.dsh.core.designsystem.ScreenLockState
 import com.dsh.core.model.GoalInfo
 import com.dsh.core.model.QueuedMessageInfo
+import com.dsh.core.model.ReferenceCandidate
 import com.dsh.core.model.SubagentInfo
 import com.dsh.core.model.TodoEntryInfo
 import com.dsh.plugin.nativehost.NativeSlotInline
@@ -165,6 +181,12 @@ internal fun ChatComposerArea(
     val activeCommandLabel = activeCommandToken?.let { token -> commandLabelRes(token)?.let { stringResource(it) } }
     val activeCommandHint = activeCommandToken?.let { token -> commandHintRes(token)?.let { stringResource(it) } }
     val c = Dsh.colors
+    val localContext = LocalContext.current
+    val isScreenLocked = LocalScreenLocked.current
+    val defaultQuickChips = remember(localContext) { defaultQuickPromptChips(localContext) }
+    val resolvedQuickChips = if (wave6State.quickPromptChips.isNotEmpty()) wave6State.quickPromptChips else defaultQuickChips
+    var quickPromptsDialogOpen by remember { mutableStateOf(false) }
+    var localFocusTick by remember { mutableIntStateOf(0) }
     val mentionStyles = remember(c) {
         MentionTransformation(
             fileStyle = SpanStyle(color = c.accent),
@@ -273,8 +295,40 @@ internal fun ChatComposerArea(
                         actions = wave6Actions,
                         onOpenArenaPicker = onOpenArenaPicker,
                         onOpenImageGen = onOpenImageGen,
-                        modifier = Modifier.padding(bottom = 6.dp),
+                        modifier = Modifier.padding(bottom = 4.dp),
+                        voiceEnabled = voiceEnabled,
                     )
+                    if (mention == null) {
+                        QuickPromptChipsBar(
+                            enabled = wave6State.quickPromptsEnabled,
+                            chips = resolvedQuickChips,
+                            onInsertPrompt = { chipPrompt ->
+                                onUpdateInputValue(insertTextAtSelection(inputValue, chipPrompt))
+                                onComposerFocusChange(true)
+                                localFocusTick++
+                            },
+                            onOpenCustomize = { quickPromptsDialogOpen = true },
+                            modifier = Modifier.padding(bottom = 4.dp),
+                        )
+                    }
+                    if (quickPromptsDialogOpen) {
+                        QuickPromptChipsDialog(
+                            enabled = wave6State.quickPromptsEnabled,
+                            chips = resolvedQuickChips,
+                            defaultChips = defaultQuickChips,
+                            onDismiss = { quickPromptsDialogOpen = false },
+                            onSave = { nextEnabled, nextChips ->
+                                wave6Actions.onUpdateQuickPrompts(nextEnabled && nextChips.isNotEmpty(), nextChips)
+                            },
+                        )
+                    }
+                    if (wave6State.voiceDuplexActive) {
+                        DuplexVoiceBar(
+                            state = wave6State,
+                            fallbackLevel = voiceLevel,
+                            onStop = wave6Actions.onToggleVoiceDuplex,
+                        )
+                    }
                     if (voiceRecording) VoiceBar(voiceSeconds, voiceLevel, voiceBusy, onVoiceCancel, onVoiceStop)
                     if (voiceEnabled && voiceError != null) {
                         Text(voiceError, style = ckBody(12.sp), color = c.danger, modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp))
@@ -285,6 +339,14 @@ internal fun ChatComposerArea(
                             onText = onUpdateInputText,
                             textFieldValue = inputValue,
                             onTextFieldValueChange = onUpdateInputValue,
+                            modifier = Modifier.onPreviewKeyEvent { keyEvent ->
+                                if (isCtrlOrCmdEnterSend(keyEvent, isScreenLocked, canSend)) {
+                                    onSend()
+                                    true
+                                } else {
+                                    false
+                                }
+                            },
                             placeholder = activeCommandHint
                                 ?: if (subagentView != null) stringResource(R.string.subagents_placeholder)
                                 else if (planMode) stringResource(R.string.chat_input_placeholder_plan)
@@ -305,7 +367,7 @@ internal fun ChatComposerArea(
                             },
                             chipsOpen = (composerFocused || canSend) && mention == null,
                             visualTransformation = mentionStyles,
-                            focusRequest = composerFocusTick,
+                            focusRequest = composerFocusTick + localFocusTick,
                             onFocus = onComposerFocusChange,
                             chips = {
                                 OfficialSlot(slot = NativeSlot.COMPOSER_MODEL) {
@@ -348,7 +410,13 @@ internal fun ChatComposerArea(
                                         MentionPanel(
                                             query = q,
                                             state = mentionUi,
-                                            onPick = { onUpdateInputValue(applyMention(inputValue, q, it)) },
+                                            onPick = { candidate ->
+                                                if (candidate.kind == ReferenceCandidate.Kind.CLIPBOARD) {
+                                                    val clipText = readClipboardMentionOnce(localContext)
+                                                    wave6Actions.onCaptureClipboardMention(clipText)
+                                                }
+                                                onUpdateInputValue(applyMention(inputValue, q, candidate))
+                                            },
                                             onDrill = { dir -> onUpdateInputValue(drillMention(inputValue, q, dir)) },
                                             onRetry = onRetryMention,
                                         )
@@ -430,4 +498,29 @@ internal fun VoiceBar(seconds: Int, level: Float, busy: Boolean, onCancel: () ->
             )
         }
     }
+}
+
+private const val MAX_CLIPBOARD_MENTION_CHARS = 8_000
+
+internal fun isCtrlOrCmdEnterSend(
+    event: KeyEvent,
+    screenLocked: Boolean,
+    canSend: Boolean,
+): Boolean {
+    if (screenLocked || ScreenLockState.locked || !canSend) return false
+    if (event.type != KeyEventType.KeyDown) return false
+    if (event.key != Key.Enter && event.key != Key.NumPadEnter) return false
+    return (event.isCtrlPressed || event.isMetaPressed) && !event.isShiftPressed && !event.isAltPressed
+}
+
+private fun readClipboardMentionOnce(context: android.content.Context): String {
+    val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+    return runCatching {
+        val clip = cm?.primaryClip
+        if (clip != null && clip.itemCount > 0) {
+            clip.getItemAt(0)?.coerceToText(context)?.toString().orEmpty().take(MAX_CLIPBOARD_MENTION_CHARS)
+        } else {
+            ""
+        }
+    }.getOrDefault("")
 }

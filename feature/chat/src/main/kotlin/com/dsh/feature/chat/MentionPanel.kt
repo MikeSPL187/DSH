@@ -77,11 +77,28 @@ internal fun mentionAt(text: String, cursor: Int): MentionQuery? {
 /** Ссылка «@», которую человек сейчас набирает в конце [text]; null — её нет. */
 internal fun trailingMention(text: String): MentionQuery? = mentionAt(text, text.length)
 
+internal fun ReferenceCandidate.isPrefixMention(): Boolean =
+    payload == "drill" || mention.endsWith(":")
+
+internal fun ReferenceCandidate.Kind.isRichContextKind(): Boolean = when (this) {
+    ReferenceCandidate.Kind.FILE,
+    ReferenceCandidate.Kind.DIRECTORY,
+    ReferenceCandidate.Kind.SESSION -> false
+    ReferenceCandidate.Kind.SYMBOL,
+    ReferenceCandidate.Kind.DIFF,
+    ReferenceCandidate.Kind.COMMIT,
+    ReferenceCandidate.Kind.TERMINAL,
+    ReferenceCandidate.Kind.PROBLEMS,
+    ReferenceCandidate.Kind.WEB,
+    ReferenceCandidate.Kind.DOCS,
+    ReferenceCandidate.Kind.CLIPBOARD -> true
+}
+
 /** Черновик после выбора [candidate]: ссылка заменяет отрезок `[query.start, query.end)`, сохраняя хвост. */
 internal fun applyMention(text: String, query: MentionQuery, candidate: ReferenceCandidate): String {
     val safeEnd = query.end.coerceIn(query.start, text.length)
     val tail = text.substring(safeEnd)
-    val sep = if (tail.isNotEmpty() && tail[0].isWhitespace()) "" else " "
+    val sep = if (candidate.isPrefixMention() || (tail.isNotEmpty() && tail[0].isWhitespace())) "" else " "
     return text.substring(0, query.start) + candidate.mention + sep + tail
 }
 
@@ -89,7 +106,7 @@ internal fun applyMention(text: String, query: MentionQuery, candidate: Referenc
 internal fun applyMention(value: TextFieldValue, query: MentionQuery, candidate: ReferenceCandidate): TextFieldValue {
     val safeEnd = query.end.coerceIn(query.start, value.text.length)
     val tail = value.text.substring(safeEnd)
-    val sep = if (tail.isNotEmpty() && tail[0].isWhitespace()) "" else " "
+    val sep = if (candidate.isPrefixMention() || (tail.isNotEmpty() && tail[0].isWhitespace())) "" else " "
     val inserted = candidate.mention + sep
     val nextText = value.text.substring(0, query.start) + inserted + tail
     val nextCursor = (query.start + inserted.length).coerceAtMost(nextText.length)
@@ -211,11 +228,18 @@ internal fun MentionPanel(
                 ) { Text(stringResource(R.string.action_retry), style = ckBody(14.sp), color = c.t1) }
             }
             is MentionUi.Ready -> {
-                val files = state.items.filter { it.kind != ReferenceCandidate.Kind.SESSION }
+                val contextItems = state.items.filter { it.kind.isRichContextKind() }
+                val files = state.items.filter {
+                    it.kind == ReferenceCandidate.Kind.FILE || it.kind == ReferenceCandidate.Kind.DIRECTORY
+                }
                 val sessions = state.items.filter { it.kind == ReferenceCandidate.Kind.SESSION }
-                if (files.isEmpty() && sessions.isEmpty()) {
+                if (contextItems.isEmpty() && files.isEmpty() && sessions.isEmpty()) {
                     val shown = if (query.quoted) "\"${query.query}" else query.query
                     StateRow(DshGlyphs.Search, c.t3, stringResource(R.string.mention_empty, shown)) {}
+                }
+                if (contextItems.isNotEmpty()) {
+                    GroupLabel(stringResource(R.string.mention_sources_group))
+                    contextItems.forEach { ctx -> CandidateRow(ctx, query, onPick, onDrill) }
                 }
                 if (files.isNotEmpty()) {
                     GroupLabel(stringResource(R.string.mention_files))
@@ -281,19 +305,35 @@ private fun CandidateRow(item: ReferenceCandidate, query: MentionQuery, onPick: 
     val c = Dsh.colors
     val dir = item.kind == ReferenceCandidate.Kind.DIRECTORY
     val session = item.kind == ReferenceCandidate.Kind.SESSION
+    val richContext = item.kind.isRichContextKind()
     // Внутри папки показывается имя относительно неё, как в прототипе.
-    val name = if (!session && item.title.startsWith(query.dir)) item.title.removePrefix(query.dir) else item.title
-    val needle = query.query.substring(query.dir.length)
-    val detail = when {
-        session -> listOfNotNull(
+    val name = if (!session && !richContext && item.title.startsWith(query.dir)) item.title.removePrefix(query.dir) else item.title
+    val needle = if (richContext) query.query else query.query.substring(query.dir.length)
+    val detail = when (item.kind) {
+        ReferenceCandidate.Kind.SESSION -> listOfNotNull(
             item.createdAt.takeIf { it > 0 }?.let {
                 android.text.format.DateUtils.getRelativeTimeSpanString(it, System.currentTimeMillis(), android.text.format.DateUtils.MINUTE_IN_MILLIS).toString()
             },
             item.detail.takeIf { it.isNotEmpty() },
         ).joinToString(" · ")
-        query.dir.isNotEmpty() -> ""
-        dir -> stringResource(R.string.mention_folder)
-        else -> stringResource(R.string.mention_file)
+        ReferenceCandidate.Kind.DIFF -> item.detail.ifBlank { stringResource(R.string.mention_src_diff) }
+        ReferenceCandidate.Kind.COMMIT -> item.detail.ifBlank { stringResource(R.string.mention_src_commit) }
+        ReferenceCandidate.Kind.TERMINAL -> item.detail.ifBlank { stringResource(R.string.mention_src_terminal) }
+        ReferenceCandidate.Kind.PROBLEMS -> item.detail.ifBlank { stringResource(R.string.mention_src_problems) }
+        ReferenceCandidate.Kind.WEB -> item.detail.ifBlank { stringResource(R.string.mention_src_web) }
+        ReferenceCandidate.Kind.DOCS -> item.detail.ifBlank { stringResource(R.string.mention_src_docs) }
+        ReferenceCandidate.Kind.CLIPBOARD -> item.detail.ifBlank { stringResource(R.string.mention_src_clipboard) }
+        ReferenceCandidate.Kind.SYMBOL -> item.detail.ifBlank { stringResource(R.string.mention_src_symbol) }
+        ReferenceCandidate.Kind.DIRECTORY -> when {
+            item.detail.isNotBlank() -> item.detail
+            query.dir.isNotEmpty() -> ""
+            else -> stringResource(R.string.mention_folder)
+        }
+        ReferenceCandidate.Kind.FILE -> when {
+            item.detail.isNotBlank() -> item.detail
+            query.dir.isNotEmpty() -> ""
+            else -> stringResource(R.string.mention_file)
+        }
     }
     Row(
         Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(14.dp)).clickable(role = Role.Button) { onPick(item) }
@@ -301,18 +341,21 @@ private fun CandidateRow(item: ReferenceCandidate, query: MentionQuery, onPick: 
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        val tile = when {
-            session -> c.ok.copy(alpha = 0.14f)
-            dir -> c.accentSoft
-            else -> c.s2
-        }
-        val tint = when {
-            session -> c.ok
-            dir -> c.accent
-            else -> c.t2
+        val (icon, tile, tint) = when (item.kind) {
+            ReferenceCandidate.Kind.SESSION -> Triple(DshGlyphs.Msg, c.ok.copy(alpha = 0.14f), c.ok)
+            ReferenceCandidate.Kind.DIRECTORY -> Triple(DshGlyphs.Folder, c.accentSoft, c.accent)
+            ReferenceCandidate.Kind.FILE -> Triple(DshGlyphs.File, c.s2, c.t2)
+            ReferenceCandidate.Kind.DIFF -> Triple(DshGlyphs.Git, c.accentSoft, c.accent)
+            ReferenceCandidate.Kind.COMMIT -> Triple(DshGlyphs.Flow, c.accentSoft, c.accent)
+            ReferenceCandidate.Kind.TERMINAL -> Triple(DshGlyphs.Term, c.s2, c.t1)
+            ReferenceCandidate.Kind.PROBLEMS -> Triple(DshGlyphs.Bug, c.dangerSoft, c.danger)
+            ReferenceCandidate.Kind.WEB -> Triple(DshGlyphs.Globe, c.accentSoft, c.accent)
+            ReferenceCandidate.Kind.DOCS -> Triple(DshGlyphs.Book, c.s2, c.t1)
+            ReferenceCandidate.Kind.CLIPBOARD -> Triple(DshGlyphs.Copy, c.s2, c.t1)
+            ReferenceCandidate.Kind.SYMBOL -> Triple(DshGlyphs.Code, c.accentSoft, c.accent)
         }
         Box(Modifier.size(32.dp).clip(RoundedCornerShape(10.dp)).background(tile), contentAlignment = Alignment.Center) {
-            Icon(if (session) DshGlyphs.Msg else if (dir) DshGlyphs.Folder else DshGlyphs.File, null, tint = tint, modifier = Modifier.size(18.dp))
+            Icon(icon, null, tint = tint, modifier = Modifier.size(18.dp))
         }
         Column(Modifier.weight(1f)) {
             Text(highlight(name, needle, c.accent), style = ckBody(14.5.sp, 19.sp, FontWeight.Medium), color = c.t1, maxLines = 1, overflow = TextOverflow.Ellipsis)

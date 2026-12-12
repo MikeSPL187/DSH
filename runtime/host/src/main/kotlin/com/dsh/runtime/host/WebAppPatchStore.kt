@@ -28,6 +28,7 @@ object WebAppPatchStore {
     const val KIND_BRIDGE = "bridge"
     const val KIND_SSH = "ssh"
     const val KIND_LSP = "lsp"
+    const val KIND_HOOKS = "hooks"
 
     private val lock = ReentrantLock()
 

@@ -363,20 +363,34 @@ data class SubagentInfo(
     enum class Mode { CONTINUABLE, ONE_SHOT, EXTERNAL, UNKNOWN }
 }
 
-/** Кандидат для ссылки «@» в поле ввода: файл, папка или другая сессия. */
+/** Кандидат для ссылки «@» в поле ввода: файл, папка, сессия или богатый источник контекста. */
 @Serializable
 data class ReferenceCandidate(
     val kind: Kind,
-    /** Путь от рабочей папки (файл, папка) или название сессии. */
+    /** Путь от рабочей папки (файл, папка), название сессии или заголовок контекста. */
     val title: String,
-    /** Текст, который уходит агенту: `@путь`, `@"путь с пробелами"` или `@[название](dsh-session:id)`. */
+    /** Текст, который вставляется в поле ввода: `@путь`, `@diff`, `@commit`, `@web:` и т.д. */
     val mention: String,
-    /** Пояснение строки: рабочая папка другой сессии; пусто — не нужно. */
+    /** Пояснение строки: рабочая папка другой сессии или сводка контекста; пусто — не нужно. */
     val detail: String = "",
     /** Время создания сессии (мс); 0 — не известно. */
     val createdAt: Long = 0,
+    /** Предвычисленная полезная нагрузка или уточняющий аргумент (необязательно). */
+    val payload: String = "",
 ) {
-    enum class Kind { FILE, DIRECTORY, SESSION }
+    enum class Kind {
+        FILE,
+        DIRECTORY,
+        SESSION,
+        SYMBOL,
+        DIFF,
+        COMMIT,
+        TERMINAL,
+        PROBLEMS,
+        WEB,
+        DOCS,
+        CLIPBOARD,
+    }
 }
 
 /** Слэш-команда из `commands/list`. */

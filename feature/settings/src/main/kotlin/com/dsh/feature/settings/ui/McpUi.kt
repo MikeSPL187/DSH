@@ -83,12 +83,7 @@ import kotlinx.coroutines.launch
 /** Состояние MCP-сервера в Host: подключён, не запустился, ждёт перезапуска Host. */
 enum class McpStatus { OK, ERROR, PENDING, STARTING, STOPPED }
 
-/**
- * Строка списка MCP-серверов.
- *
- * @param where адрес (`http`) или команда целиком (`stdio`).
- * @param hasToken токен сохранён в хранилище Host; его значение интерфейс не получает.
- */
+/** Строка списка MCP-серверов (`http` или `stdio`). */
 @Immutable
 data class McpRow(
     val name: String,
@@ -139,10 +134,7 @@ private fun statusColor(s: McpStatus) = when (s) {
     McpStatus.STOPPED -> Dsh.colors.t3
 }
 
-/**
- * Страница `mcp`: баннер `.mcp-note` «Изменения вступят в силу после перезапуска Host» с кнопкой, группа «Серверы»
- * (адрес или команда одной строкой моноширинным, состояние справа), «Добавить сервер» и пояснение про токены.
- */
+/** Страница `mcp`: баннер перезапуска Host, список серверов, доверие `.mcp.json` и добавление сервера. */
 @Composable
 internal fun McpPage(ui: McpUi, a: SettingsActions, toast: ToastState, onOpen: (String) -> Unit, onAdd: () -> Unit) {
     val c = Dsh.colors
@@ -287,6 +279,7 @@ internal fun ColumnScope.McpSheet(
     a: SettingsActions,
     toast: ToastState,
     onEdit: ((McpRow) -> Unit)? = null,
+    onOAuth: ((McpRow) -> Unit)? = null,
     close: () -> Unit,
 ) {
     val c = Dsh.colors
@@ -412,6 +405,18 @@ internal fun ColumnScope.McpSheet(
                 enabled = !busy,
             )
         }
+        if (row.http && onOAuth != null) {
+            KBtn(
+                stringResource(R.string.w6_st_mcp_oauth_btn),
+                { close(); onOAuth(row) },
+                Modifier.weight(1.15f),
+                kind = BtnKind.Ghost,
+                height = 44.dp,
+                radius = 14.dp,
+                fontSize = 13.5.sp,
+                enabled = !busy,
+            )
+        }
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         KBtn(
@@ -446,16 +451,14 @@ internal fun KvRow(label: String, value: String, error: Boolean = false) {
     }
 }
 
-/**
- * Страница добавления или редактирования MCP-сервера (`mcpadd`):
- * HTTP с токеном или stdio с POSIX-кавычками и секретными переменными окружения (`credentialEnv`).
- */
+/** Страница добавления/редактирования MCP-сервера (`mcpadd`). */
 @Composable
 internal fun McpAddPage(
     ui: McpUi,
     a: SettingsActions,
     toast: ToastState,
     editing: McpRow? = null,
+    onOpenOAuth: ((name: String, url: String, editing: Boolean) -> Unit)? = null,
     onDone: () -> Unit,
 ) {
     val c = Dsh.colors
@@ -504,6 +507,18 @@ internal fun McpAddPage(
                     ) { Icon(DshGlyphs.Eye, null, tint = if (shown) c.accent else c.t3, modifier = Modifier.size(18.dp)) }
                 }
                 Hint(stringResource(R.string.st_mcp_token_hint))
+                if (onOpenOAuth != null) {
+                    KBtn(
+                        stringResource(R.string.w6_st_mcp_oauth_signin),
+                        { onOpenOAuth(n, w, editing != null) },
+                        Modifier.fillMaxWidth(),
+                        kind = BtnKind.Ghost,
+                        height = 44.dp,
+                        radius = 14.dp,
+                        fontSize = 14.sp,
+                        enabled = !busy,
+                    )
+                }
             } else {
                 ObField(stringResource(R.string.st_mcp_cmd), where, { where = it }, "npx -y @modelcontextprotocol/server-filesystem \"/workspace/my dir\"", mono = true)
                 Hint(stringResource(R.string.st_mcp_cmd_hint))
@@ -584,10 +599,7 @@ private fun Modifier.layoutUp(dp: Int): Modifier = this.then(
     },
 )
 
-/**
- * `.ob-field`: подпись 13 t2 над полем `.ob-in` 54 dp (фон s1, рамка 1,5 line; в фокусе — акцент и кольцо 4 dp).
- * [secret] прячет текст точками; [trailing] — кнопка «Показать».
- */
+/** Поле ввода `.ob-field` (54 dp, рамка и кольцо фокуса, опциональный `secret` и `trailing`). */
 @Composable
 internal fun ObField(
     label: String,

@@ -16,7 +16,10 @@ import java.security.MessageDigest
  * Когда выбран SSH-хост, Host запускается локально на телефоне, но все файловые/процессные операции
  * маршрутизируются поверх OpenSSH ControlMaster + SHA-256 верифицированного удалённого хелпера.
  */
-class SshWorkspaces(private val layout: RuntimeLayout) {
+class SshWorkspaces(
+    private val layout: RuntimeLayout,
+    private val keyManager: SshKeyManager? = null,
+) {
 
     fun sshBinaryAvailable(): Boolean {
         val sshPath = File(layout.rootfsDir, "usr/bin/ssh").toPath()
@@ -56,11 +59,26 @@ class SshWorkspaces(private val layout: RuntimeLayout) {
         WebAppPatchStore.atomicWrite(applied, fp)
     }
 
+    /** Подготовить или затереть временный `0600` SSH-ключ сессии при переключении транспорта. */
+    suspend fun prepareIdentityIfPresent(record: RemoteHostRecord?) {
+        val mgr = keyManager ?: return
+        if (record == null || record.transport != RemoteHostTransport.SSH) {
+            mgr.wipeAllMaterializedKeys()
+            return
+        }
+        if (mgr.hasKey(record.id)) {
+            mgr.materializeForSession(record.id, record.sshHost.trim()).getOrThrow()
+        } else {
+            mgr.wipeMaterializedKey(record.id)
+        }
+    }
+
     /** Применить (или снять при `record == null`) блок `KIND_SSH` в `cordis.patch.yml`. */
     fun applyActiveSsh(record: RemoteHostRecord?): String {
         val patch = webAppPatchFile(layout)
         val fp = fingerprint(record)
         if (record == null || record.transport != RemoteHostTransport.SSH) {
+            keyManager?.wipeAllMaterializedKeys()
             if (patch.isFile) {
                 WebAppPatchStore.replaceKind(patch, WebAppPatchStore.KIND_SSH, emptyList())
             }
@@ -69,6 +87,11 @@ class SshWorkspaces(private val layout: RuntimeLayout) {
         val error = validate(record)
         require(error == null) { error ?: "invalid SSH workspace config" }
         require(patch.isFile) { "dsh-web-app patch layer is missing" }
+        if (keyManager != null) {
+            kotlinx.coroutines.runBlocking {
+                prepareIdentityIfPresent(record)
+            }
+        }
         WebAppPatchStore.replaceKind(
             patch,
             WebAppPatchStore.KIND_SSH,

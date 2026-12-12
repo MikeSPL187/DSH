@@ -157,4 +157,37 @@ class CanvasStageTest {
         assertEquals(CanvasStage.MAX_STAGED_FILES, remaining.size)
         assertNotNull(CanvasStage.load(pruneCache, lastId))
     }
+
+    @Test
+    fun `CanvasHtmlBuilder emits Mermaid zoom toolbar classDiagram stateDiagram and extended MathML pmatrix sum int lim`() {
+        val classMermaid = CanvasHtmlBuilder.buildDocument(
+            CanvasStage.StagedCanvas(
+                id = "00000000-0000-0000-0000-000000000010",
+                kind = "mermaid",
+                code = "classDiagram\nclass Animal {\n+String name\n+speak()\n}\nAnimal <|-- Dog",
+                title = "Classes",
+                dark = false,
+                createdAt = 0L,
+            ),
+        )
+        assertTrue(classMermaid.contains("zoomIn"))
+        assertTrue(classMermaid.contains("zoomOut"))
+        assertTrue(classMermaid.contains("zoomReset"))
+        assertTrue(classMermaid.contains("classdiagram"))
+        assertTrue(classMermaid.contains("statediagram"))
+
+        val matrixLatex = CanvasHtmlBuilder.buildDocument(
+            CanvasStage.StagedCanvas(
+                id = "00000000-0000-0000-0000-000000000011",
+                kind = "latex",
+                code = "\\lim_{n \\to \\infty} \\sum_{i=1}^{n} \\int_{0}^{1} \\begin{pmatrix} a & b \\\\ c & d \\end{pmatrix}",
+                title = "Matrix & Calculus",
+                dark = true,
+                createdAt = 0L,
+            ),
+        )
+        assertTrue(matrixLatex.contains("<mtable"))
+        assertTrue(matrixLatex.contains("<munderover") || matrixLatex.contains("<munder"))
+        assertTrue(matrixLatex.contains("<msubsup") || matrixLatex.contains("<msub"))
+    }
 }

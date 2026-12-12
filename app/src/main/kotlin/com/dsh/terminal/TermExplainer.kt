@@ -12,7 +12,13 @@ import kotlinx.coroutines.withContext
  * Последняя строка `FIX: <команда>` становится кнопкой, которая подставляет команду в ввод.
  */
 object TermExplainer {
-    suspend fun explain(context: Context, block: TermBlock, into: Explain) {
+    suspend fun explain(
+        context: Context,
+        block: TermBlock,
+        into: Explain,
+        preferredProviderId: String? = null,
+        preferredModelId: String? = null,
+    ) {
         withContext(Dispatchers.Main.immediate) {
             into.text = ""
             into.fix = null
@@ -27,7 +33,13 @@ object TermExplainer {
             android.os.Looper.getMainLooper()?.let { android.os.Handler(it) }
         }.getOrNull()
         val res = withContext(Dispatchers.IO) {
-            DeepSeekQuick.ask(prompt, user, maxTokens = 300) { partial ->
+            DeepSeekQuick.ask(
+                system = prompt,
+                user = user,
+                maxTokens = 300,
+                preferredProviderId = preferredProviderId,
+                preferredModelId = preferredModelId,
+            ) { partial ->
                 val text = split(partial).first
                 if (mainHandler != null) {
                     mainHandler.post { if (!into.done) into.text = text }

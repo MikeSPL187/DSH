@@ -17,6 +17,8 @@ import com.dsh.feature.settings.logic.ProviderCatalog
 import com.dsh.feature.settings.logic.StorageScanner
 import com.dsh.feature.settings.ui.KeyState
 import com.dsh.feature.settings.ui.SettingsActions
+import com.dsh.feature.settings.ui.SshKeyUi
+import com.dsh.feature.settings.ui.SshTunnelUi
 import com.dsh.runtime.bridge.BridgePolicy
 import com.dsh.runtime.host.AgentNetworkPolicy
 import com.dsh.runtime.host.HostRuntimeHolder
@@ -48,6 +50,7 @@ internal class SettingsHostActions(
     private val onClipboardChanged: (Boolean) -> Unit,
     private val onThirdPartyPluginsChanged: (Boolean) -> Unit,
     private val currentUpdateUrl: () -> String?,
+    private val onSshChanged: () -> Unit = {},
 ) {
     fun setClipboard(on: Boolean) {
         BridgePolicy.setClipboardReadAllowed(context, on)
@@ -143,12 +146,63 @@ internal class SettingsHostActions(
 
     suspend fun removeHost(hostId: String) {
         val wasActive = d.ui.activeHostId == hostId
+        runSuspendCatching { app.sshPortForwarder.stopForHost(hostId) }
+        withContext(Dispatchers.IO) { runCatching { app.sshKeyManager.deleteKey(hostId) } }
         app.remoteHostRegistry.remove(hostId)
+        onSshChanged()
         if (wasActive) {
             val localId = HostDescriptor.Local().id
             d.ui.activeHostId = localId
             d.ui.selectedSessionId = null
             app.switchToHost(localId, d.workspace.absolutePath)
+        }
+    }
+
+    suspend fun sshGenerateKey(hostId: String, comment: String): Result<SshKeyUi> {
+        val res = app.sshKeyManager.generateEd25519(hostId, comment).map {
+            SshKeyUi(it.publicKey, it.fingerprintSha256, it.comment, it.createdAt)
+        }
+        onSshChanged()
+        return res
+    }
+
+    suspend fun sshImportKey(hostId: String, pem: String): Result<SshKeyUi> {
+        val res = withContext(Dispatchers.IO) { app.sshKeyManager.importPrivateKey(hostId, pem) }.map {
+            SshKeyUi(it.publicKey, it.fingerprintSha256, it.comment, it.createdAt)
+        }
+        onSshChanged()
+        return res
+    }
+
+    suspend fun sshDeleteKey(hostId: String): Boolean {
+        runSuspendCatching { app.sshPortForwarder.stopForHost(hostId) }
+        val ok = withContext(Dispatchers.IO) { app.sshKeyManager.deleteKey(hostId) }
+        onSshChanged()
+        return ok
+    }
+
+    suspend fun sshAddKnownHost(entry: String): Boolean =
+        withContext(Dispatchers.IO) { app.sshKeyManager.addKnownHostEntry(entry) }
+
+    suspend fun sshStartForward(hostId: String, localPort: Int, remotePort: Int): Result<SshTunnelUi> {
+        val record = app.remoteHostRegistry.find(hostId)
+            ?: return Result.failure(IllegalArgumentException("SSH host not found"))
+        val res = app.sshPortForwarder.startForward(hostId, record.sshHost, localPort, remotePort).map {
+            SshTunnelUi(id = it.id, hostId = it.hostId, localPort = it.localPort, remotePort = it.remotePort)
+        }
+        onSshChanged()
+        return res
+    }
+
+    suspend fun sshStopForward(tunnelId: String): Boolean {
+        val ok = app.sshPortForwarder.stopForward(tunnelId)
+        onSshChanged()
+        return ok
+    }
+
+    fun openLocalPortInBrowser(localPort: Int) {
+        if (localPort in 1024..65535) {
+            d.ui.browser = BrowserTarget("http://127.0.0.1:$localPort/")
         }
     }
 
@@ -285,12 +339,25 @@ internal fun buildSettingsActions(
     override suspend fun deleteSubagent(id: String, scope: com.dsh.feature.settings.logic.ConfigScope) = agent.deleteSubagent(id, scope)
     override suspend fun saveHook(editIndex: Int?, rule: com.dsh.feature.settings.logic.HookRule) = agent.saveHook(editIndex, rule)
     override suspend fun deleteHook(index: Int, scope: com.dsh.feature.settings.logic.ConfigScope) = agent.deleteHook(index, scope)
+    override suspend fun hooksTrustProject(sha256: String) = agent.hooksTrustProject(sha256)
+    override suspend fun hooksRevokeProject() = agent.hooksRevokeProject()
     override suspend fun saveSkill(spec: com.dsh.feature.settings.logic.SkillSpec) = agent.saveSkill(spec)
     override suspend fun deleteSkill(id: String, scope: com.dsh.feature.settings.logic.ConfigScope) = agent.deleteSkill(id, scope)
     override suspend fun lspSetEnabled(id: String, enabled: Boolean) = mcp.lspSetEnabled(id, enabled)
     override suspend fun lspAdd(id: String, name: String, command: String, args: List<String>, extensionToLanguage: Map<String, String>) =
         mcp.lspAdd(id, name, command, args, extensionToLanguage)
     override suspend fun lspRemove(id: String) = mcp.lspRemove(id)
+    override fun setLspAutoFeedErrors(on: Boolean) { DshUserPrefs.lspAutoFeedErrors = on }
+    override suspend fun lspInstall(id: String) = mcp.lspInstall(id)
+    override fun setAllowLanLocalModels(on: Boolean) { DshUserPrefs.allowLanLocalModels = on }
+    override suspend fun sshGenerateKey(hostId: String, comment: String) = host.sshGenerateKey(hostId, comment)
+    override suspend fun sshImportKey(hostId: String, privateKeyPem: String) = host.sshImportKey(hostId, privateKeyPem)
+    override suspend fun sshDeleteKey(hostId: String) = host.sshDeleteKey(hostId)
+    override suspend fun sshAddKnownHost(entry: String) = host.sshAddKnownHost(entry)
+    override suspend fun sshStartForward(hostId: String, localPort: Int, remotePort: Int) =
+        host.sshStartForward(hostId, localPort, remotePort)
+    override suspend fun sshStopForward(tunnelId: String) = host.sshStopForward(tunnelId)
+    override fun openLocalPortInBrowser(localPort: Int) = host.openLocalPortInBrowser(localPort)
     override suspend fun restartHost() = host.restartHost()
     override suspend fun setHostRunning(run: Boolean) = host.setHostRunning(run)
     override fun setSleep(minutes: Int) = host.setSleep(minutes)

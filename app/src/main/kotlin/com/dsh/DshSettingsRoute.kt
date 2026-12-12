@@ -177,36 +177,80 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
     val mcpServers = remember { com.dsh.runtime.host.McpServers(d.layout) }
     val mcpSyncQueue = remember { com.dsh.runtime.host.McpSecretSyncQueue(d.layout) }
     val mcpProjectTrust = remember { com.dsh.runtime.host.McpProjectTrust(d.layout) }
+    val oauthSavedTick by app.mcpOAuthSavedTick.collectAsState()
     var mcpTick by remember { mutableIntStateOf(0) }
-    val mcpList by androidx.compose.runtime.produceState<List<com.dsh.runtime.host.McpServers.Server>>(emptyList(), mcpTick) {
+    val mcpList by androidx.compose.runtime.produceState<List<com.dsh.runtime.host.McpServers.Server>>(emptyList(), mcpTick, oauthSavedTick) {
         value = withContext(Dispatchers.IO) { mcpServers.list() }
     }
-    val mcpRestartNeeded by androidx.compose.runtime.produceState(false, mcpTick, status?.phase, status?.pid) {
+    val mcpRestartNeeded by androidx.compose.runtime.produceState(false, mcpTick, oauthSavedTick, status?.phase, status?.pid) {
         value = withContext(Dispatchers.IO) { mcpServers.restartNeeded() }
     }
     val projectMcp by androidx.compose.runtime.produceState<com.dsh.core.model.McpProjectReloadInfo?>(null, mcpTick, d.activeProjectDir) {
         value = withContext(Dispatchers.IO) { mcpProjectTrust.inspectProject(d.activeProjectDir) }
     }
-    val pendingSecretSyncs by androidx.compose.runtime.produceState(0, mcpTick, status?.phase, status?.pid) {
+    val pendingSecretSyncs by androidx.compose.runtime.produceState(0, mcpTick, oauthSavedTick, status?.phase, status?.pid) {
         value = withContext(Dispatchers.IO) { mcpSyncQueue.list().size }
     }
     var subagentsTick by remember { mutableIntStateOf(0) }
-    val subagentsUi by androidx.compose.runtime.produceState(com.dsh.feature.settings.ui.SubagentsUi(projectName = d.activeProjectDir.name), subagentsTick, d.activeProjectDir) {
+    val subagentsUi by androidx.compose.runtime.produceState(
+        com.dsh.feature.settings.ui.SubagentsUi(projectName = d.activeProjectDir.name, availableModels = effectiveAvailableModels),
+        subagentsTick,
+        d.activeProjectDir,
+        effectiveAvailableModels,
+    ) {
         value = withContext(Dispatchers.IO) {
             val rows = com.dsh.feature.settings.logic.SubagentsStore.list(d.layout.dshHomeDir, d.activeProjectDir).map {
-                com.dsh.feature.settings.ui.SubagentRow(it.id, it.scope, it.name, it.description, it.tools, it.disallowedTools, it.prompt)
+                com.dsh.feature.settings.ui.SubagentRow(
+                    id = it.id,
+                    scope = it.scope,
+                    name = it.name,
+                    description = it.description,
+                    tools = it.tools,
+                    disallowedTools = it.disallowedTools,
+                    prompt = it.prompt,
+                    fileName = it.fileName,
+                    extraFrontmatter = it.extraFrontmatter,
+                    model = it.model,
+                )
             }
-            com.dsh.feature.settings.ui.SubagentsUi(projectName = d.activeProjectDir.name, items = rows)
+            com.dsh.feature.settings.ui.SubagentsUi(
+                projectName = d.activeProjectDir.name,
+                items = rows,
+                availableModels = effectiveAvailableModels,
+            )
         }
     }
+    val hooksProjectTrust = remember { com.dsh.runtime.host.HooksProjectTrust(d.layout) }
+    val hooksRuntime = remember { com.dsh.runtime.host.HooksRuntime(d.layout, hooksProjectTrust) }
     var hooksTick by remember { mutableIntStateOf(0) }
-    val hooksUi by androidx.compose.runtime.produceState(com.dsh.feature.settings.ui.HooksUi(projectName = d.activeProjectDir.name), hooksTick, d.activeProjectDir) {
+    val hooksUi by androidx.compose.runtime.produceState(
+        com.dsh.feature.settings.ui.HooksUi(projectName = d.activeProjectDir.name),
+        hooksTick,
+        d.activeProjectDir,
+        status?.phase,
+        status?.pid,
+    ) {
         value = withContext(Dispatchers.IO) {
             val globalRules = com.dsh.feature.settings.logic.HooksStore.readScope(d.layout.dshHomeDir, d.activeProjectDir, com.dsh.feature.settings.logic.ConfigScope.GLOBAL)
             val projRules = com.dsh.feature.settings.logic.HooksStore.readScope(d.layout.dshHomeDir, d.activeProjectDir, com.dsh.feature.settings.logic.ConfigScope.PROJECT)
             val rows = projRules.mapIndexed { idx, r -> com.dsh.feature.settings.ui.HookRow(idx, r.event, r.scope, r.matcher, r.command, r.timeoutSeconds) } +
                 globalRules.mapIndexed { idx, r -> com.dsh.feature.settings.ui.HookRow(idx, r.event, r.scope, r.matcher, r.command, r.timeoutSeconds) }
-            com.dsh.feature.settings.ui.HooksUi(projectName = d.activeProjectDir.name, rules = rows)
+            val projTrust = hooksProjectTrust.inspectProject(d.activeProjectDir)
+                ?.takeIf { it.commandCount > 0 }
+                ?.let {
+                    com.dsh.feature.settings.ui.ProjectHooksTrustUi(
+                        sha256 = it.sha256,
+                        trusted = it.trusted,
+                        commandCount = it.commandCount,
+                        previewCommands = it.previewCommands,
+                    )
+                }
+            com.dsh.feature.settings.ui.HooksUi(
+                projectName = d.activeProjectDir.name,
+                rules = rows,
+                projectTrust = projTrust,
+                restartNeeded = hooksRuntime.restartNeeded(d.activeProjectDir),
+            )
         }
     }
     var skillsTick by remember { mutableIntStateOf(0) }
@@ -219,17 +263,47 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
         }
     }
     val lspServers = remember { com.dsh.runtime.host.LspServers(d.layout) }
+    val installingLspIds by app.lspServerInstaller.installingIdsFlow.collectAsState()
     var lspTick by remember { mutableIntStateOf(0) }
-    val lspUi by androidx.compose.runtime.produceState(com.dsh.feature.settings.ui.LspUi(), lspTick, status?.phase, status?.pid) {
+    val lspBaseUi by androidx.compose.runtime.produceState(com.dsh.feature.settings.ui.LspUi(), lspTick, status?.phase, status?.pid) {
         value = withContext(Dispatchers.IO) {
             val rows = lspServers.list().map { s ->
                 com.dsh.feature.settings.ui.LspRow(
                     id = s.id, name = s.name, command = s.command, args = s.args,
                     extensions = s.extensions, enabled = s.enabled,
                     installed = lspServers.isCommandInstalled(s.command), builtin = s.builtin,
+                    installable = com.dsh.runtime.host.LspServerInstaller.isInstallable(s.id),
                 )
             }
-            com.dsh.feature.settings.ui.LspUi(servers = rows, restartNeeded = lspServers.restartNeeded())
+            com.dsh.feature.settings.ui.LspUi(
+                servers = rows,
+                restartNeeded = lspServers.restartNeeded(),
+                rootfsReady = app.lspServerInstaller.isRootfsReady(),
+            )
+        }
+    }
+    val lspUi = remember(lspBaseUi, installingLspIds, DshUserPrefs.lspAutoFeedErrors) {
+        lspBaseUi.copy(
+            servers = lspBaseUi.servers.map { it.copy(installing = it.id in installingLspIds) },
+            autoFeedErrors = DshUserPrefs.lspAutoFeedErrors,
+        )
+    }
+    var sshTick by remember { mutableIntStateOf(0) }
+    val sshTunnels by app.sshPortForwarder.tunnelsFlow.collectAsState()
+    val sshKeysByHost by androidx.compose.runtime.produceState<Map<String, com.dsh.feature.settings.ui.SshKeyUi>>(
+        emptyMap(),
+        sshTick,
+        hostRegistryState.hosts,
+    ) {
+        value = withContext(Dispatchers.IO) {
+            app.sshKeyManager.listKeys().associate { meta ->
+                meta.hostId to com.dsh.feature.settings.ui.SshKeyUi(
+                    publicKey = meta.publicKey,
+                    fingerprintSha256 = meta.fingerprintSha256,
+                    comment = meta.comment,
+                    createdAt = meta.createdAt,
+                )
+            }
         }
     }
     val pluginRows by d.repository.plugins.pluginRowsFlow.collectAsState()
@@ -451,6 +525,9 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
         remotes = hostRegistryState.hosts.map { rec ->
             val active = rec.id == hostId
             val fpText = rec.tlsFingerprint?.let(::shortFingerprint) ?: rec.baseUrl.removePrefix("https://").ifBlank { rec.sshHost }
+            val hostTunnels = sshTunnels.filter { it.hostId == rec.id }.map {
+                com.dsh.feature.settings.ui.SshTunnelUi(id = it.id, hostId = it.hostId, localPort = it.localPort, remotePort = it.remotePort)
+            }
             RemoteHostRow(
                 id = rec.id, name = rec.name, fingerprint = fpText, online = active && !d.runtimeUi.hostAuthFailed,
                 transport = rec.transport, active = active, authRequired = active && d.runtimeUi.hostAuthFailed,
@@ -461,9 +538,12 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
                     com.dsh.core.model.RemoteHostTransport.GATEWAY_HTTPS -> "HTTPS · $fpText"
                 },
                 sshHost = rec.sshHost, sshWorkspace = rec.sshWorkspace,
+                sshKey = sshKeysByHost[rec.id],
+                sshTunnels = hostTunnels,
             )
         },
         remoteHostsSupported = true,
+        allowLanLocalModels = DshUserPrefs.allowLanLocalModels,
         rootfsUpdated = rootfsUpdated,
         storage = storage,
         biometricAvailable = BiometricLock.isAvailable,
@@ -498,7 +578,7 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
         ),
         mcp = SettingsMcpActions(
             d = d, hostId = hostId, mcpServers = mcpServers, mcpSyncQueue = mcpSyncQueue,
-            mcpProjectTrust = mcpProjectTrust, lspServers = lspServers,
+            mcpProjectTrust = mcpProjectTrust, lspServers = lspServers, lspInstaller = app.lspServerInstaller,
             currentMcpList = { mcpList }, onMcpChanged = { mcpTick++ }, onLspChanged = { lspTick++ },
         ),
         host = SettingsHostActions(
@@ -511,6 +591,7 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
             onClipboardChanged = { clipboard = it },
             onThirdPartyPluginsChanged = { thirdPartyPlugins = it },
             currentUpdateUrl = { update?.htmlUrl },
+            onSshChanged = { sshTick++ },
         ),
     )
 
@@ -547,6 +628,18 @@ private fun buildDirectOnlyProviderRows(
                 id = "ollama-local",
                 name = "Ollama",
                 sub = DshUserPrefs.ollamaBaseUrl.removePrefix("http://"),
+                ok = true,
+                last4 = null,
+                catalog = false,
+            ),
+        )
+    }
+    if (DshUserPrefs.lmStudioEnabled || ApiKeyVault.has("LMSTUDIO_API_KEY")) {
+        add(
+            ProviderRow(
+                id = "lmstudio-local",
+                name = "LM Studio",
+                sub = DshUserPrefs.lmStudioBaseUrl.removePrefix("http://"),
                 ok = true,
                 last4 = null,
                 catalog = false,

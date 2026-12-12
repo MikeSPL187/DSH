@@ -63,8 +63,10 @@ import com.dsh.core.designsystem.Dsh
 import com.dsh.core.designsystem.DshGlyphs
 import com.dsh.core.designsystem.ProtectedTextField
 import com.dsh.core.designsystem.kit.*
+import com.dsh.core.model.PublicNetGuard
 import com.dsh.core.model.runSuspendCatching
 import com.dsh.feature.settings.R
+import com.dsh.feature.settings.logic.DshUserPrefs
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -114,6 +116,20 @@ internal fun ModelsPage(
             }
             ui.customProviders.forEach { p -> row { ProviderListRow(p) { onSheet(PROV_SHEET + p.id) } } }
             row { StRow(stringResource(R.string.st_pv_add), icon = DshGlyphs.Plus, tile = Si.c6, sub = stringResource(R.string.st_pv_add_sub), chevron = true, onClick = onAddProvider) }
+            row {
+                val lanChecked = ui.allowLanLocalModels || DshUserPrefs.allowLanLocalModels
+                StToggle(
+                    title = stringResource(R.string.w6_st_pv_allow_lan),
+                    checked = lanChecked,
+                    onChange = { on ->
+                        DshUserPrefs.allowLanLocalModels = on
+                        a.setAllowLanLocalModels(on)
+                    },
+                    icon = DshGlyphs.Globe,
+                    tile = Si.c7,
+                    sub = stringResource(R.string.w6_st_pv_allow_lan_sub),
+                )
+            }
         }
         GLabel(stringResource(R.string.st_defaults))
         Gl {
@@ -144,6 +160,15 @@ internal fun isLoopbackOllamaUrl(url: String): Boolean {
         clean.startsWith("http://localhost:") || clean == "http://localhost"
 }
 
+internal fun isAllowedLocalOrLanModelUrl(url: String, allowLan: Boolean): Boolean {
+    val clean = url.trim()
+    if (isLoopbackOllamaUrl(clean)) return true
+    if (!allowLan) return false
+    val validated = PublicNetGuard.validateLanOrRemoteHttpUrl(clean, allowLoopback = true, allowLan = true) ?: return false
+    val host = runCatching { java.net.URI(validated).host }.getOrNull() ?: return false
+    return PublicNetGuard.isExplicitLanIpv4Host(host)
+}
+
 /** Лист «Заменить ключ» / «Свой провайдер»: поле скрыто точками, «Показать», «Вставить», проверка у провайдера. */
 @Composable
 internal fun KeySheet(
@@ -152,6 +177,7 @@ internal fun KeySheet(
     toast: ToastState,
     initialName: String = "",
     initialUrl: String = "https://",
+    allowLan: Boolean = DshUserPrefs.allowLanLocalModels,
     close: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -166,16 +192,16 @@ internal fun KeySheet(
     var busy by remember { mutableStateOf(false) }
     var checked by remember { mutableStateOf<Pair<String?, String>?>(null) }
     var committedUrl by rememberSaveable(initialUrl) { mutableStateOf(if (initialUrl != "https://") initialUrl.trim() else "") }
-    val isLoopback = custom && isLoopbackOllamaUrl(url)
-    LaunchedEffect(key, url, committedUrl) {
+    val isLocalOrLan = custom && isAllowedLocalOrLanModelUrl(url, allowLan)
+    LaunchedEffect(key, url, committedUrl, allowLan) {
         state = null
         checked = null
         busy = false
-        if (key.isBlank() && !isLoopback) return@LaunchedEffect
+        if (key.isBlank() && !isLocalOrLan) return@LaunchedEffect
         if (custom && url.trim() != committedUrl) return@LaunchedEffect
         delay(400)
         busy = true
-        val effectiveKey = key.trim().ifEmpty { if (isLoopback) "ollama" else "" }
+        val effectiveKey = key.trim().ifEmpty { if (isLocalOrLan) "ollama" else "" }
         val input = (if (custom) committedUrl else null) to effectiveKey
         val result = try {
             runSuspendCatching { a.checkKey(input.first, input.second) }.getOrDefault(KeyState.Offline)
@@ -196,7 +222,7 @@ internal fun KeySheet(
     }
     Field(
         key, { key = it },
-        stringResource(if (isLoopback) R.string.w6_st_pv_ollama_hint else R.string.st_key_field),
+        stringResource(if (isLocalOrLan) R.string.w6_st_pv_ollama_hint else R.string.st_key_field),
         secret = !shown, keyboard = KeyboardType.Password,
         onCommit = { keyboard?.hide() },
         trailing = {
@@ -219,9 +245,9 @@ internal fun KeySheet(
     }
     fun accepted(): Boolean {
         val urlTrimmed = url.trim()
-        val effectiveKey = key.trim().ifEmpty { if (isLoopback) "ollama" else "" }
-        val urlValid = !custom || (name.isNotBlank() && committedUrl == urlTrimmed && ((urlTrimmed.startsWith("https://") && urlTrimmed.length > 9) || isLoopbackOllamaUrl(urlTrimmed)))
-        val keyValid = isLoopback || (!busy && checked == ((if (custom) urlTrimmed else null) to effectiveKey) &&
+        val effectiveKey = key.trim().ifEmpty { if (isLocalOrLan) "ollama" else "" }
+        val urlValid = !custom || (name.isNotBlank() && committedUrl == urlTrimmed && ((urlTrimmed.startsWith("https://") && urlTrimmed.length > 9) || isAllowedLocalOrLanModelUrl(urlTrimmed, allowLan)))
+        val keyValid = isLocalOrLan || (!busy && checked == ((if (custom) urlTrimmed else null) to effectiveKey) &&
             (state == KeyState.Ok || (state == KeyState.Offline && effectiveKey.length >= 16)))
         return !busy && urlValid && keyValid
     }
@@ -235,7 +261,7 @@ internal fun KeySheet(
                 focus.clearFocus()
                 keyboard?.hide()
                 if (saving || !accepted()) return@KBtn
-                val savedKey = key.trim().ifEmpty { if (isLoopback) "ollama" else "" }
+                val savedKey = key.trim().ifEmpty { if (isLocalOrLan) "ollama" else "" }
                 val savedUrl = url.trim()
                 val savedName = name.trim()
                 saving = true

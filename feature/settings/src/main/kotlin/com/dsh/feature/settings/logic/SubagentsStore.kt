@@ -21,6 +21,7 @@ data class SubagentSpec(
     val prompt: String = "",
     val fileName: String = "$id.md",
     val extraFrontmatter: List<String> = emptyList(),
+    val model: String = "",
 )
 
 /**
@@ -32,7 +33,12 @@ object SubagentsStore {
     val STANDARD_TOOLS: List<String> = listOf("bash", "fs", "search", "jobs", "skill", "todo", "web")
     private val ID_REGEX = Regex("^[a-z0-9][a-z0-9_-]{0,31}$")
     private val SAFE_FILENAME_REGEX = Regex("^[A-Za-z0-9][A-Za-z0-9_-]{0,63}\\.md$")
-    private val KNOWN_KEYS = setOf("id", "name", "description", "tools", "disallowedTools", "disallowed_tools")
+    private val KNOWN_KEYS = setOf("id", "name", "description", "model", "tools", "disallowedTools", "disallowed_tools")
+
+    fun normalizeModel(raw: String): String {
+        val clean = unquote(raw.trim()).filter { !it.isISOControl() }.trim()
+        return if (clean.equals("inherit", ignoreCase = true)) "" else clean
+    }
 
     fun validId(id: String): Boolean = ID_REGEX.matches(id)
 
@@ -139,12 +145,21 @@ object SubagentsStore {
         val target = WorkspacePathGuard.resolveInside(baseDir, "$relRoot/$resolvedFileName", allowRoot = false) ?: return false
         if (WorkspacePathGuard.isSymlink(target)) return false
 
-        val mergedExtra = if (spec.extraFrontmatter.isNotEmpty()) {
-            spec.extraFrontmatter
-        } else {
-            existingMatch?.extraFrontmatter.orEmpty()
-        }
-        val content = renderMarkdown(spec.copy(id = id, fileName = resolvedFileName, extraFrontmatter = mergedExtra))
+        val mergedExtra = stripLegacyModelLines(
+            if (spec.extraFrontmatter.isNotEmpty()) {
+                spec.extraFrontmatter
+            } else {
+                existingMatch?.extraFrontmatter.orEmpty()
+            },
+        )
+        val content = renderMarkdown(
+            spec.copy(
+                id = id,
+                fileName = resolvedFileName,
+                extraFrontmatter = mergedExtra,
+                model = normalizeModel(spec.model),
+            ),
+        )
         if (content.toByteArray(Charsets.UTF_8).size > MAX_FILE_BYTES) return false
         return atomicWrite(target, content)
     }
@@ -198,6 +213,7 @@ object SubagentsStore {
         var id = fallbackId
         var name = ""
         var description = ""
+        var model = ""
         val tools = mutableListOf<String>()
         val disallowed = mutableListOf<String>()
         val extraFrontmatter = mutableListOf<String>()
@@ -247,6 +263,7 @@ object SubagentsStore {
                 }
                 "name" -> name = unquote(value)
                 "description" -> description = unquote(value)
+                "model" -> model = normalizeModel(value)
                 "tools" -> {
                     if (value.isEmpty()) currentListKey = "tools"
                     else tools += parseInlineList(value)
@@ -266,7 +283,8 @@ object SubagentsStore {
             disallowedTools = disallowed.distinct(),
             prompt = prompt,
             fileName = fileName,
-            extraFrontmatter = extraFrontmatter.dropLastWhile { it.isBlank() },
+            extraFrontmatter = stripLegacyModelLines(extraFrontmatter),
+            model = model,
         )
     }
 
@@ -278,6 +296,10 @@ object SubagentsStore {
         if (spec.description.isNotBlank()) {
             append("description: ").append(yamlScalar(spec.description.trim())).append('\n')
         }
+        val cleanModel = normalizeModel(spec.model)
+        if (cleanModel.isNotEmpty()) {
+            append("model: ").append(yamlScalar(cleanModel)).append('\n')
+        }
         if (spec.tools.isNotEmpty()) {
             append("tools:\n")
             spec.tools.distinct().forEach { append("  - ").append(yamlScalar(it)).append('\n') }
@@ -286,13 +308,33 @@ object SubagentsStore {
             append("disallowedTools:\n")
             spec.disallowedTools.distinct().forEach { append("  - ").append(yamlScalar(it)).append('\n') }
         }
-        spec.extraFrontmatter.forEach { extraLine ->
+        stripLegacyModelLines(spec.extraFrontmatter).forEach { extraLine ->
             append(extraLine.replace("\r", "")).append('\n')
         }
         append("---\n")
         if (spec.prompt.isNotBlank()) {
             append('\n').append(spec.prompt.trim()).append('\n')
         }
+    }
+
+    private fun stripLegacyModelLines(lines: List<String>): List<String> {
+        if (lines.isEmpty()) return emptyList()
+        val out = ArrayList<String>(lines.size)
+        var skippingContinuation = false
+        for (line in lines) {
+            val trimmed = line.trim()
+            val isIndented = line.isNotEmpty() && (line[0] == ' ' || line[0] == '\t')
+            if (skippingContinuation) {
+                if (trimmed.isEmpty() || isIndented || trimmed.startsWith("- ")) continue
+                skippingContinuation = false
+            }
+            if (!isIndented && ':' in trimmed && trimmed.substringBefore(':').trim() == "model") {
+                skippingContinuation = true
+                continue
+            }
+            out += line
+        }
+        return out.dropLastWhile { it.isBlank() }
     }
 
     private fun parseInlineList(raw: String): List<String> {

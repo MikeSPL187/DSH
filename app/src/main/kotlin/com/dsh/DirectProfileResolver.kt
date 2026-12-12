@@ -105,20 +105,76 @@ object DirectProfileResolver {
         isLocalOllama = true,
     )
 
+    val lmStudioDefault = DirectLlmProfile(
+        id = "lmstudio-local",
+        providerId = "lmstudio",
+        displayName = "LM Studio (Local)",
+        protocol = DirectLlmProtocol.OPENAI_COMPAT,
+        baseUrl = "http://127.0.0.1:1234/v1",
+        modelId = "local-model",
+        vaultRef = "LMSTUDIO_API_KEY",
+        isLocalOllama = true,
+    )
+
+    @Volatile
+    var currentActiveProviderId: String? = null
+        private set
+
+    @Volatile
+    var currentActiveModelId: String? = null
+        private set
+
+    /** Обновить текущую выбранную пользователем модель из чата (для `QuickLlm`, `/btw`, коммитов, терминала и `ProcessText`). */
+    fun setActiveSelection(providerId: String?, modelId: String?) {
+        currentActiveProviderId = providerId?.trim()?.takeIf { it.isNotEmpty() }
+        currentActiveModelId = modelId?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
     /** Выбрать активный профиль по выбранным `providerId` / `modelId` и доступным ключам в [ApiKeyVault]. */
     fun resolveProfile(
         preferredProviderId: String? = null,
         preferredModelId: String? = null,
         customOllamaBaseUrl: String? = DshUserPrefs.ollamaBaseUrl,
         customOllamaEnabled: Boolean = DshUserPrefs.ollamaEnabled,
+        customLmStudioBaseUrl: String? = DshUserPrefs.lmStudioBaseUrl,
+        customLmStudioEnabled: Boolean = DshUserPrefs.lmStudioEnabled,
+        allowLan: Boolean = DshUserPrefs.allowLanLocalModels,
     ): Pair<DirectLlmProfile, List<String>>? {
         val prov = preferredProviderId?.trim().orEmpty().lowercase()
         val model = preferredModelId?.trim().orEmpty()
 
+        if (prov.contains("lmstudio") || prov.contains("lm-studio") || model.startsWith("lmstudio/", ignoreCase = true)) {
+            val defaultModel = DshUserPrefs.lmStudioModels.split(',').firstOrNull { it.isNotBlank() }?.trim()
+                ?: lmStudioDefault.modelId
+            val cleanModel = model.removePrefix("lmstudio/").removePrefix("LMStudio/").ifBlank { defaultModel }
+            val url = customLmStudioBaseUrl?.takeIf { it.isNotBlank() } ?: lmStudioDefault.baseUrl
+            return lmStudioDefault.copy(baseUrl = url, modelId = cleanModel, displayName = cleanModel, allowLan = allowLan) to
+                listOf("LMSTUDIO_API_KEY")
+        }
+
         if (prov.contains("ollama") || model.startsWith("ollama/", ignoreCase = true)) {
-            val cleanModel = model.removePrefix("ollama/").ifBlank { ollamaDefault.modelId }
+            val defaultModel = DshUserPrefs.ollamaModels.split(',').firstOrNull { it.isNotBlank() }?.trim()
+                ?: ollamaDefault.modelId
+            val cleanModel = model.removePrefix("ollama/").removePrefix("Ollama/").ifBlank { defaultModel }
             val url = customOllamaBaseUrl?.takeIf { it.isNotBlank() } ?: ollamaDefault.baseUrl
-            return ollamaDefault.copy(baseUrl = url, modelId = cleanModel) to listOf("OLLAMA_API_KEY")
+            return ollamaDefault.copy(baseUrl = url, modelId = cleanModel, displayName = cleanModel, allowLan = allowLan) to
+                listOf("OLLAMA_API_KEY")
+        }
+
+        if (prov.contains("openrouter") || (prov.isBlank() && model.contains('/') && (ApiKeyVault.has("OPENROUTER_API_KEY") || ApiKeyVault.has("llm_openrouter")))) {
+            val orRefs = listOf("OPENROUTER_API_KEY", "llm_openrouter")
+            if (orRefs.any { ApiKeyVault.has(it) }) {
+                val orModel = model.ifBlank { "deepseek/deepseek-chat" }
+                return DirectLlmProfile(
+                    id = "openrouter/$orModel",
+                    providerId = "openrouter",
+                    displayName = orModel,
+                    protocol = DirectLlmProtocol.OPENAI_COMPAT,
+                    baseUrl = "https://openrouter.ai/api/v1",
+                    modelId = orModel,
+                    vaultRef = "OPENROUTER_API_KEY",
+                ) to orRefs
+            }
         }
 
         if (prov.contains("custom") && DshUserPrefs.customDirectBaseUrl.isNotBlank() && ApiKeyVault.has("CUSTOM_API_API_KEY")) {
@@ -133,6 +189,7 @@ object DirectProfileResolver {
                 baseUrl = DshUserPrefs.customDirectBaseUrl,
                 modelId = customModel,
                 vaultRef = "CUSTOM_API_API_KEY",
+                allowLan = allowLan,
             ) to listOf("CUSTOM_API_API_KEY")
         }
 
@@ -177,7 +234,13 @@ object DirectProfileResolver {
 
         if (customOllamaEnabled || ApiKeyVault.has("OLLAMA_API_KEY")) {
             val url = customOllamaBaseUrl?.takeIf { it.isNotBlank() } ?: ollamaDefault.baseUrl
-            return ollamaDefault.copy(baseUrl = url) to listOf("OLLAMA_API_KEY")
+            val firstModel = DshUserPrefs.ollamaModels.split(',').firstOrNull { it.isNotBlank() }?.trim() ?: ollamaDefault.modelId
+            return ollamaDefault.copy(baseUrl = url, modelId = firstModel, allowLan = allowLan) to listOf("OLLAMA_API_KEY")
+        }
+        if (customLmStudioEnabled || ApiKeyVault.has("LMSTUDIO_API_KEY")) {
+            val url = customLmStudioBaseUrl?.takeIf { it.isNotBlank() } ?: lmStudioDefault.baseUrl
+            val firstModel = DshUserPrefs.lmStudioModels.split(',').firstOrNull { it.isNotBlank() }?.trim() ?: lmStudioDefault.modelId
+            return lmStudioDefault.copy(baseUrl = url, modelId = firstModel, allowLan = allowLan) to listOf("LMSTUDIO_API_KEY")
         }
         if (DshUserPrefs.customDirectBaseUrl.isNotBlank() && ApiKeyVault.has("CUSTOM_API_API_KEY")) {
             val customModel = DshUserPrefs.customDirectModels.split(',').firstOrNull { it.isNotBlank() }?.trim() ?: "gpt-4o-mini"
@@ -189,6 +252,7 @@ object DirectProfileResolver {
                 baseUrl = DshUserPrefs.customDirectBaseUrl,
                 modelId = customModel,
                 vaultRef = "CUSTOM_API_API_KEY",
+                allowLan = allowLan,
             ) to listOf("CUSTOM_API_API_KEY")
         }
         return null
@@ -196,6 +260,7 @@ object DirectProfileResolver {
 
     /** Все доступные на устройстве прямые модели (для Arena и быстрого переключения без Linux). */
     fun availableDirectModels(): List<DirectLlmProfile> = buildList {
+        val allowLan = DshUserPrefs.allowLanLocalModels
         for (entry in defaultEntries) {
             if (entry.vaultRefs.any { ApiKeyVault.has(it) }) {
                 add(entry.profile)
@@ -214,13 +279,32 @@ object DirectProfileResolver {
                         baseUrl = DshUserPrefs.customDirectBaseUrl,
                         modelId = m,
                         vaultRef = "CUSTOM_API_API_KEY",
+                        allowLan = allowLan,
                     ),
                 )
             }
         }
         if (DshUserPrefs.ollamaEnabled || ApiKeyVault.has("OLLAMA_API_KEY")) {
             val url = DshUserPrefs.ollamaBaseUrl.takeIf { it.isNotBlank() } ?: ollamaDefault.baseUrl
-            add(ollamaDefault.copy(baseUrl = url))
+            val models = DshUserPrefs.ollamaModels.split(',').map { it.trim() }.filter { it.isNotBlank() }
+            if (models.isEmpty()) {
+                add(ollamaDefault.copy(baseUrl = url, allowLan = allowLan))
+            } else {
+                models.forEach { m ->
+                    add(ollamaDefault.copy(id = "ollama/$m", displayName = "Ollama · $m", baseUrl = url, modelId = m, allowLan = allowLan))
+                }
+            }
+        }
+        if (DshUserPrefs.lmStudioEnabled || ApiKeyVault.has("LMSTUDIO_API_KEY")) {
+            val url = DshUserPrefs.lmStudioBaseUrl.takeIf { it.isNotBlank() } ?: lmStudioDefault.baseUrl
+            val models = DshUserPrefs.lmStudioModels.split(',').map { it.trim() }.filter { it.isNotBlank() }
+            if (models.isEmpty()) {
+                add(lmStudioDefault.copy(baseUrl = url, allowLan = allowLan))
+            } else {
+                models.forEach { m ->
+                    add(lmStudioDefault.copy(id = "lmstudio/$m", displayName = "LM Studio · $m", baseUrl = url, modelId = m, allowLan = allowLan))
+                }
+            }
         }
     }
 

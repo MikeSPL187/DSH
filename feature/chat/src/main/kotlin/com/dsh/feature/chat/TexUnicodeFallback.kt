@@ -77,8 +77,18 @@ object TexUnicodeFallback {
         's' to 'ₛ', 't' to 'ₜ', 'u' to 'ᵤ', 'v' to 'ᵥ', 'x' to 'ₓ',
     )
 
-    private val stripCommands = setOf("left", "right", "big", "Big", "bigg", "Bigg", "displaystyle", "textstyle", "limits")
-    private val unwrapCommands = setOf("text", "textrm", "mathrm", "mathbf", "mathit", "mathsf", "mathtt", "operatorname", "mathcal")
+    private val stripCommands = setOf("left", "right", "big", "Big", "bigg", "Bigg", "displaystyle", "textstyle", "limits", "nolimits")
+    private val unwrapCommands = setOf("text", "textrm", "mathrm", "mathbf", "mathit", "mathsf", "mathtt", "operatorname", "mathcal", "boldsymbol")
+    private val namedOperators: Map<String, String> = mapOf(
+        "lim" to "lim", "limsup" to "lim sup", "liminf" to "lim inf",
+        "sin" to "sin", "cos" to "cos", "tan" to "tan", "cot" to "cot", "sec" to "sec", "csc" to "csc",
+        "arcsin" to "arcsin", "arccos" to "arccos", "arctan" to "arctan",
+        "sinh" to "sinh", "cosh" to "cosh", "tanh" to "tanh",
+        "log" to "log", "ln" to "ln", "lg" to "lg", "exp" to "exp",
+        "det" to "det", "max" to "max", "min" to "min", "sup" to "sup", "inf" to "inf",
+        "arg" to "arg", "ker" to "ker", "dim" to "dim", "deg" to "deg", "gcd" to "gcd", "hom" to "hom", "Pr" to "Pr",
+    )
+    private val matrixEnvironments = setOf("pmatrix", "bmatrix", "Bmatrix", "vmatrix", "Vmatrix", "matrix", "smallmatrix", "cases")
 
     /** Убрать внешние разделители `$...$`, `$$...$$`, `\(...\)`, `\[...\]`. */
     fun stripDelimiters(raw: String): String {
@@ -126,6 +136,7 @@ object TexUnicodeFallback {
                     if (!next.isLetter()) {
                         when (next) {
                             '{', '}', '%', '$', '&', '#', '_' -> out.append(next)
+                            '|' -> out.append('‖')
                             ',', ';', ':', ' ' -> out.append(' ')
                             '!' -> Unit // negative thin space
                             '\\' -> out.append('\n')
@@ -139,6 +150,22 @@ object TexUnicodeFallback {
                     val cmd = input.substring(i + 1, end)
                     i = end
                     when {
+                        cmd == "begin" -> {
+                            val (envRaw, afterEnv) = readGroup(input, i)
+                            val env = envRaw.trim()
+                            val matched = if (env in matrixEnvironments) findMatchingEnd(input, afterEnv, env) else null
+                            if (matched != null) {
+                                val (body, afterEnd) = matched
+                                i = afterEnd
+                                out.append(renderEnvironment(env, body, depth + 1))
+                            } else {
+                                i = afterEnv
+                            }
+                        }
+                        cmd == "end" -> {
+                            val (_, afterEnv) = readGroup(input, i)
+                            i = afterEnv
+                        }
                         cmd == "frac" || cmd == "dfrac" || cmd == "tfrac" -> {
                             val (num, afterNum) = readGroup(input, i)
                             val (den, afterDen) = readGroup(input, afterNum)
@@ -183,6 +210,26 @@ object TexUnicodeFallback {
                             out.append(if (cmd == "text" || cmd == "textrm") arg else renderSegment(arg, depth + 1))
                         }
                         cmd in stripCommands -> Unit
+                        cmd in namedOperators -> {
+                            if (out.isNotEmpty() && (out.last().isLetterOrDigit() || out.last() == ')')) {
+                                out.append(' ')
+                            }
+                            out.append(namedOperators.getValue(cmd))
+                            val afterSpaces = skipSpaces(input, i)
+                            if (afterSpaces < input.length && (input[afterSpaces] == '_' || input[afterSpaces] == '^')) {
+                                i = afterSpaces
+                            } else if (i < input.length) {
+                                val nextCh = input[i]
+                                if (nextCh == '{') {
+                                    val innerStart = skipSpaces(input, i + 1)
+                                    if (innerStart < input.length && input[innerStart] != '(' && input[innerStart] != '[') {
+                                        out.append(' ')
+                                    }
+                                } else if (nextCh == '\\' && !input.startsWith("\\left", i) && !input.startsWith("\\right", i) && !input.startsWith("\\\\", i)) {
+                                    out.append(' ')
+                                }
+                            }
+                        }
                         else -> {
                             val sym = greekAndSymbols[cmd]
                             if (sym != null) {
@@ -282,5 +329,140 @@ object TexUnicodeFallback {
             mapped.append(sub)
         }
         return mapped.toString()
+    }
+
+    private fun findMatchingEnd(s: String, start: Int, env: String): Pair<String, Int>? {
+        var cursor = start
+        var nest = 1
+        while (cursor < s.length) {
+            val slash = s.indexOf('\\', cursor)
+            if (slash < 0) return null
+            if (s.startsWith("\\begin", slash) && (slash + 6 >= s.length || !s[slash + 6].isLetter())) {
+                val (innerEnv, after) = readGroup(s, slash + 6)
+                if (innerEnv.trim() == env) nest++
+                cursor = after
+            } else if (s.startsWith("\\end", slash) && (slash + 4 >= s.length || !s[slash + 4].isLetter())) {
+                val (innerEnv, after) = readGroup(s, slash + 4)
+                if (innerEnv.trim() == env) {
+                    nest--
+                    if (nest == 0) return s.substring(start, slash) to after
+                }
+                cursor = after
+            } else {
+                cursor = slash + 2
+            }
+        }
+        return null
+    }
+
+    private fun renderEnvironment(env: String, body: String, depth: Int): String {
+        val rawRows = splitTopLevelRows(body)
+        val renderedRows = rawRows.map { row ->
+            splitTopLevelCells(row).map { cell -> renderSegment(cell.trim(), depth).trim() }
+        }.filter { row -> row.any { it.isNotEmpty() } }
+        if (renderedRows.isEmpty()) return ""
+        if (env == "cases") {
+            return "{ " + renderedRows.joinToString("; ") { cells -> cells.filter { it.isNotEmpty() }.joinToString(", ") } + " }"
+        }
+        val (open, close) = when (env) {
+            "pmatrix", "smallmatrix" -> "(" to ")"
+            "bmatrix" -> "[" to "]"
+            "Bmatrix" -> "{" to "}"
+            "vmatrix" -> "|" to "|"
+            "Vmatrix" -> "‖" to "‖"
+            else -> "" to ""
+        }
+        val content = renderedRows.joinToString("; ") { cells -> cells.joinToString(", ") }
+        return "$open$content$close"
+    }
+
+    private fun splitTopLevelRows(body: String): List<String> {
+        val rows = ArrayList<String>()
+        var start = 0
+        var i = 0
+        var braceDepth = 0
+        var envDepth = 0
+        while (i < body.length) {
+            when (body[i]) {
+                '{' -> {
+                    braceDepth++
+                    i++
+                }
+                '}' -> {
+                    if (braceDepth > 0) braceDepth--
+                    i++
+                }
+                '\\' -> {
+                    if (braceDepth == 0 && envDepth == 0 && i + 1 < body.length && body[i + 1] == '\\') {
+                        rows.add(body.substring(start, i))
+                        i += 2
+                        val optPos = skipSpaces(body, i)
+                        if (optPos < body.length && body[optPos] == '[') {
+                            val closeBracket = body.indexOf(']', optPos + 1)
+                            if (closeBracket > optPos) i = closeBracket + 1
+                        }
+                        start = i
+                    } else if (body.startsWith("\\begin", i) && (i + 6 >= body.length || !body[i + 6].isLetter())) {
+                        envDepth++
+                        val (_, after) = readGroup(body, i + 6)
+                        i = after
+                    } else if (body.startsWith("\\end", i) && (i + 4 >= body.length || !body[i + 4].isLetter())) {
+                        if (envDepth > 0) envDepth--
+                        val (_, after) = readGroup(body, i + 4)
+                        i = after
+                    } else {
+                        i += 2
+                    }
+                }
+                else -> i++
+            }
+        }
+        if (start < body.length) rows.add(body.substring(start))
+        return rows
+    }
+
+    private fun splitTopLevelCells(row: String): List<String> {
+        val cells = ArrayList<String>()
+        var start = 0
+        var i = 0
+        var braceDepth = 0
+        var envDepth = 0
+        while (i < row.length) {
+            when (row[i]) {
+                '{' -> {
+                    braceDepth++
+                    i++
+                }
+                '}' -> {
+                    if (braceDepth > 0) braceDepth--
+                    i++
+                }
+                '\\' -> {
+                    if (row.startsWith("\\begin", i) && (i + 6 >= row.length || !row[i + 6].isLetter())) {
+                        envDepth++
+                        val (_, after) = readGroup(row, i + 6)
+                        i = after
+                    } else if (row.startsWith("\\end", i) && (i + 4 >= row.length || !row[i + 4].isLetter())) {
+                        if (envDepth > 0) envDepth--
+                        val (_, after) = readGroup(row, i + 4)
+                        i = after
+                    } else {
+                        i += 2
+                    }
+                }
+                '&' -> {
+                    if (braceDepth == 0 && envDepth == 0) {
+                        cells.add(row.substring(start, i))
+                        i++
+                        start = i
+                    } else {
+                        i++
+                    }
+                }
+                else -> i++
+            }
+        }
+        cells.add(row.substring(start))
+        return cells
     }
 }

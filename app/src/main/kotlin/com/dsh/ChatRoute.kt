@@ -28,9 +28,6 @@ import com.dsh.feature.chat.ModernChatScreen
 import com.dsh.feature.chat.PermissionPreset
 import com.dsh.feature.chat.ReasoningLevel
 import com.dsh.feature.chat.agentPresetLabel
-import com.dsh.feature.chat.asMessageReference
-import com.dsh.feature.chat.isImageAttachment
-import com.dsh.feature.chat.parseBtwCommand
 import com.dsh.terminal.TerminalHub
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -140,6 +137,10 @@ internal fun ChatRoute(d: ChatDeps) {
     } else {
         model.providerGroup?.id ?: defaultProvider
     }
+    LaunchedEffect(activeProviderId, activeSelectedModelId) {
+        DirectProfileResolver.setActiveSelection(activeProviderId, activeSelectedModelId)
+    }
+    val app = remember(context) { context.applicationContext as DshApplication }
     val workspaceDir = remember(d.workspace, runtimeUi.activeWorkspaceName) {
         File(d.workspace, runtimeUi.activeWorkspaceName).takeIf { it.isDirectory } ?: d.workspace
     }
@@ -147,6 +148,20 @@ internal fun ChatRoute(d: ChatDeps) {
     val lastUserPrompt = remember(d.messages, ui.chatMode) {
         if (ui.chatMode == ChatMode.AGENT) d.messages.lastOrNull { it.role == MessageRole.USER }?.visibleText() else null
     }
+    val agentRunningNow = sessionId != null && sessionId in d.runningSessionIds
+    var capturedClipboardText by remember { mutableStateOf("") }
+    var sendTrigger by remember { mutableStateOf<(String) -> Unit>({}) }
+    val diagnostics = rememberChatDiagnosticsController(
+        layout = app.runtimeLayout,
+        workspaceRoot = d.workspace,
+        projectName = runtimeUi.activeWorkspaceName,
+        projectDir = workspaceDir,
+        chatMode = ui.chatMode,
+        sessionId = sessionId,
+        agentRunning = agentRunningNow,
+        changes = changes,
+        onSendPrompt = { errPrompt -> sendTrigger(errPrompt) },
+    )
     val wave6 = rememberWave6ChatPresentation(
         ui = ui,
         runtimeUi = runtimeUi,
@@ -155,7 +170,7 @@ internal fun ChatRoute(d: ChatDeps) {
         directCoordinator = d.directCoordinator,
         arenaCoordinator = d.arenaCoordinator,
         agentMessages = d.messages,
-        agentRunning = sessionId != null && sessionId in d.runningSessionIds,
+        agentRunning = agentRunningNow,
         workspaceDir = workspaceDir,
         attachments = d.attachments,
         currentProviderId = activeProviderId,
@@ -163,6 +178,10 @@ internal fun ChatRoute(d: ChatDeps) {
         currentModelLabel = activeSelectedModel,
         sessionTitle = activeSessionTitle,
         lastUserPrompt = lastUserPrompt,
+        voice = d.voice,
+        lspErrorCount = diagnostics.errorCount,
+        onSendLspErrors = diagnostics.onSendErrorsToAgent,
+        onCaptureClipboardMention = { clip -> capturedClipboardText = clip },
         scope = scope,
     )
     var reasoningLevel by remember {
@@ -195,53 +214,17 @@ internal fun ChatRoute(d: ChatDeps) {
 
     fun launchBtw(question: String) {
         btwJob?.cancel()
-        btwState = com.dsh.feature.chat.BtwState(prompt = question, streaming = true)
-        btwJob = scope.launch {
-            val sid = if (ui.chatMode == ChatMode.AGENT) ui.selectedSessionId else null
-            val acc = StringBuilder()
-            var rpcSucceeded = false
-            if (!sid.isNullOrBlank()) {
-                com.dsh.core.model.runSuspendCatching {
-                    repository.streamBtw(hostId, sid, question).collect { chunk ->
-                        when (chunk) {
-                            is com.dsh.core.protocol.SessionBtwChunk.Delta -> {
-                                acc.append(chunk.text)
-                                btwState = com.dsh.feature.chat.BtwState(prompt = question, answer = acc.toString(), streaming = true, source = "session/btw")
-                            }
-                            is com.dsh.core.protocol.SessionBtwChunk.Done -> {
-                                rpcSucceeded = acc.isNotEmpty()
-                            }
-                            is com.dsh.core.protocol.SessionBtwChunk.Error -> Unit
-                            is com.dsh.core.protocol.SessionBtwChunk.Reasoning -> Unit
-                        }
-                    }
-                }
-            }
-            if (rpcSucceeded || acc.isNotEmpty()) {
-                btwState = com.dsh.feature.chat.BtwState(prompt = question, answer = acc.toString(), streaming = false, source = "session/btw")
-                return@launch
-            }
-            // Fallback на модельно-независимый QuickLlm (0 записей в Session).
-            val fallback = com.dsh.ai.QuickLlm.ask(
-                system = "Answer concisely in the user's language. Ephemeral side question (/btw).",
-                user = question,
-                maxTokens = 1024,
-            ) { partial ->
-                btwState = com.dsh.feature.chat.BtwState(prompt = question, answer = partial, streaming = true, source = "quick-llm")
-            }
-            btwState = when (fallback) {
-                is com.dsh.ai.DeepSeekQuick.Outcome.Ok ->
-                    com.dsh.feature.chat.BtwState(prompt = question, answer = fallback.text, streaming = false, source = "quick-llm")
-                com.dsh.ai.DeepSeekQuick.Outcome.NoKey ->
-                    com.dsh.feature.chat.BtwState(prompt = question, streaming = false, error = context.getString(R.string.btw_no_key))
-                com.dsh.ai.DeepSeekQuick.Outcome.BadKey ->
-                    com.dsh.feature.chat.BtwState(prompt = question, streaming = false, error = context.getString(R.string.btw_bad_key))
-                com.dsh.ai.DeepSeekQuick.Outcome.NoBalance ->
-                    com.dsh.feature.chat.BtwState(prompt = question, streaming = false, error = context.getString(R.string.btw_no_balance))
-                com.dsh.ai.DeepSeekQuick.Outcome.Offline ->
-                    com.dsh.feature.chat.BtwState(prompt = question, streaming = false, error = context.getString(R.string.btw_offline))
-            }
-        }
+        btwJob = launchBtwSideThread(
+            context = context,
+            scope = scope,
+            repository = repository,
+            hostId = hostId,
+            sessionId = if (ui.chatMode == ChatMode.AGENT) ui.selectedSessionId else null,
+            question = question,
+            preferredProviderId = activeProviderId,
+            preferredModelId = activeSelectedModelId,
+            onStateChanged = { btwState = it },
+        )
     }
 
     val subagents by repository.subagentsFlow.collectAsState()
@@ -250,21 +233,18 @@ internal fun ChatRoute(d: ChatDeps) {
         val view = ui.subagentView
         if (view != null && ui.selectedSessionId != view.childSessionId) ui.subagentView = null
     }
-    val send: (String) -> Unit = { text ->
-        // Перехватываем `/btw` ДО прикрепления/очистки вложений основной сессии.
-        val btwPrompt = extractBtwPrompt(text, d.attachments)
-        if (btwPrompt != null) {
-            launchBtw(btwPrompt)
-        } else if (ui.chatMode != ChatMode.AGENT) {
-            val quote = ui.activeDirectQuote
-            ui.activeDirectQuote = null
-            val snapshot = d.attachments.toList()
-            d.attachments.clear()
+    fun dispatchResolvedSend(
+        finalText: String,
+        directMode: Boolean,
+        quote: com.dsh.core.model.QuotedReply?,
+        directAttachments: List<ChatAttachment>,
+    ) {
+        if (directMode) {
             d.directCoordinator.send(
-                text = text,
+                text = finalText,
                 preferredProviderId = activeProviderId,
                 preferredModelId = activeSelectedModelId,
-                attachments = snapshot,
+                attachments = directAttachments,
                 workspaceDir = workspaceDir,
                 quote = quote,
             )
@@ -272,12 +252,72 @@ internal fun ChatRoute(d: ChatDeps) {
             val view = ui.subagentView
             if (view != null && view.mode == com.dsh.core.model.SubagentInfo.Mode.CONTINUABLE) {
                 scope.launch {
-                    repository.context.promptSubagent(hostId, view.parentSessionId, view.childSessionId, text)
+                    repository.context.promptSubagent(hostId, view.parentSessionId, view.childSessionId, finalText)
                         .onFailure { toast(context.getString(R.string.send_failed_toast, it.message.orEmpty()).trimEnd(' ', ':'), long = true) }
                 }
-            } else d.sender.send(text, ModelChoice(model.id, model.providerGroup?.id ?: defaultProvider, model.reasoningId))
+            } else {
+                d.sender.send(finalText, ModelChoice(model.id, model.providerGroup?.id ?: defaultProvider, model.reasoningId))
+            }
         }
     }
+
+    val sendWithOrigin: (String, Boolean) -> Unit = { text, isManual ->
+        if (isManual) diagnostics.onManualUserSend()
+        // Перехватываем `/btw` ДО прикрепления/очистки вложений основной сессии.
+        val btwPrompt = extractBtwPrompt(text, d.attachments)
+        if (btwPrompt != null) {
+            launchBtw(btwPrompt)
+        } else {
+            val isDirect = ui.chatMode != ChatMode.AGENT
+            val quote = if (isDirect) ui.activeDirectQuote.also { ui.activeDirectQuote = null } else null
+            val directAttachments = if (isDirect) d.attachments.toList().also { d.attachments.clear() } else emptyList()
+            val clipText = if (text.contains("@clipboard", ignoreCase = true)) {
+                val captured = capturedClipboardText
+                capturedClipboardText = ""
+                captured.ifBlank { if (isManual) readClipboardOnceOnUserAction(context) else "" }
+            } else {
+                capturedClipboardText = ""
+                ""
+            }
+            if (!containsRichMentions(text)) {
+                dispatchResolvedSend(text, isDirect, quote, directAttachments)
+            } else {
+                val blockedPorts = setOf(
+                    app.localHostPort,
+                    app.hostRunner.statusFlow.value.port ?: 0,
+                    d.runtimeManager.bridgePort,
+                    d.runtimeManager.proxyPort,
+                ).filter { it in 1..65535 }.toSet()
+                scope.launch {
+                    val expanded = expandOutgoingRichMentions(
+                        text = text,
+                        layout = app.runtimeLayout,
+                        workspaceRoot = d.workspace,
+                        projectName = runtimeUi.activeWorkspaceName,
+                        projectDir = workspaceDir,
+                        hostId = hostId,
+                        sessionId = ui.selectedSessionId,
+                        changes = changes,
+                        trackedErrorsText = diagnostics.formattedErrors,
+                        capturedClipboardText = clipText,
+                        blockedPorts = blockedPorts,
+                        okHttpClient = app.okHttpClient,
+                    )
+                    dispatchResolvedSend(expanded, isDirect, quote, directAttachments)
+                }
+            }
+        }
+    }
+    val send: (String) -> Unit = { text -> sendWithOrigin(text, true) }
+    sendTrigger = { autoPrompt -> sendWithOrigin(autoPrompt, false) }
+
+    ChatRouteDuplexVoiceEffect(
+        runtimeUi = runtimeUi,
+        voice = d.voice,
+        messages = wave6.messages,
+        isThinking = wave6.isThinking,
+        onSendUtterance = send,
+    )
     // «Проверить с агентом» и подобные действия отправляют запрос сразу, как в прототипе.
     LaunchedEffect(ui.pendingAutoSend) {
         val text = ui.pendingAutoSend ?: return@LaunchedEffect
@@ -324,13 +364,20 @@ internal fun ChatRoute(d: ChatDeps) {
             }
         },
         loadReferences = { query, filesOnly ->
-            val sid = ui.selectedSessionId
-            if (sid != null) repository.context.candidates(hostId, sid, query, filesOnly)
-            else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                // Новый чат: у Host ещё нет сессии — файлы берутся из рабочей папки на устройстве.
-                val root = java.io.File(StorageAccess.workspaceRoot(context), runtimeUi.activeWorkspaceName)
-                com.dsh.core.data.ContextRepository.Candidates(com.dsh.core.data.localFileCandidates(root, query), failed = false)
-            }
+            loadRichReferenceCandidates(
+                repository = repository,
+                layout = app.runtimeLayout,
+                workspaceRoot = d.workspace,
+                projectName = runtimeUi.activeWorkspaceName,
+                projectDir = workspaceDir,
+                hostId = hostId,
+                sessionId = ui.selectedSessionId,
+                chatMode = ui.chatMode,
+                query = query,
+                filesOnly = filesOnly,
+                changes = changes,
+                lspErrorCount = diagnostics.errorCount,
+            )
         },
         subagents = subagents,
         runningSessionIds = d.runningSessionIds,
@@ -587,57 +634,4 @@ internal fun ChatRoute(d: ChatDeps) {
         wave6State = wave6.wave6State,
         wave6Actions = wave6.wave6Actions,
     )
-}
-
-/**
- * Извлечь эфемерный запрос `/btw <вопрос>` ДО прикрепления вложений (даже если экран чата
- * уже добавил префикс `@файл` для не-графических вложений основной сессии).
- */
-internal fun extractBtwPrompt(text: String, attachments: List<ChatAttachment>): String? {
-    parseBtwCommand(text)?.let { return it }
-    val nonImagePrefix = attachments
-        .filterNot { it.isImageAttachment() }
-        .joinToString(" ") { it.asMessageReference() }
-    if (nonImagePrefix.isNotBlank() && text.startsWith(nonImagePrefix)) {
-        val remainder = text.removePrefix(nonImagePrefix).trimStart()
-        parseBtwCommand(remainder)?.let { return it }
-    }
-    return null
-}
-
-/** Корень рабочих папок внутри Host. */
-private const val HOST_WORKSPACE = "/workspace/"
-
-/**
- * Файл телефона для пути из ответа агента: `/workspace/<x>` — это `<рабочая папка>/<x>`.
- * Путь вне рабочей папки (в том числе через `..` или ссылку) — null: агент не открывает другие папки телефона.
- */
-internal fun workspaceFileOf(path: String, workspace: File): File? {
-    val candidate = when {
-        path.startsWith(HOST_WORKSPACE) -> File(workspace, path.removePrefix(HOST_WORKSPACE))
-        path.startsWith(workspace.absolutePath + File.separator) -> File(path)
-        else -> return null
-    }
-    val root = workspace.canonicalFile.toPath()
-    val real = runCatching { candidate.canonicalFile }.getOrNull() ?: return null
-    return real.takeIf { it.toPath().startsWith(root) }
-}
-
-/**
- * Пресет Host → вариант меню. Имена Host пишутся через дефис (`read-only`); вариант с подчёркиванием
- * принимается для строк, сохранённых прежними версиями приложения.
- */
-private fun permissionPresetOf(hostId: String?): PermissionPreset = when (hostId?.replace('_', '-')) {
-    "read-only" -> PermissionPreset.READ_ONLY
-    "danger-full-access" -> PermissionPreset.FULL_ACCESS
-    "auto", "auto-review" -> PermissionPreset.AUTO_REVIEW
-    else -> PermissionPreset.WORKSPACE_WRITE
-}
-
-/** Имя пресета для команды Host `/permission` — как в каталоге Host (`permissionPresets/catalog`). */
-private fun PermissionPreset.hostId(): String = when (this) {
-    PermissionPreset.READ_ONLY -> READ_ONLY_PRESET
-    PermissionPreset.FULL_ACCESS -> "danger-full-access"
-    PermissionPreset.AUTO_REVIEW -> "auto"
-    else -> "workspace-write"
 }

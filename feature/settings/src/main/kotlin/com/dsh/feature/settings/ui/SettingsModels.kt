@@ -26,6 +26,30 @@ data class ProviderRow(
 )
 
 @Immutable
+data class ProjectHooksTrustUi(
+    val sha256: String,
+    val trusted: Boolean,
+    val commandCount: Int,
+    val previewCommands: List<String> = emptyList(),
+)
+
+@Immutable
+data class SshKeyUi(
+    val publicKey: String,
+    val fingerprintSha256: String,
+    val comment: String = "",
+    val createdAt: Long = 0L,
+)
+
+@Immutable
+data class SshTunnelUi(
+    val id: String,
+    val hostId: String,
+    val localPort: Int,
+    val remotePort: Int,
+)
+
+@Immutable
 data class RemoteHostRow(
     val id: String,
     val name: String,
@@ -38,6 +62,8 @@ data class RemoteHostRow(
     val subtitle: String = "",
     val sshHost: String = "",
     val sshWorkspace: String = "",
+    val sshKey: SshKeyUi? = null,
+    val sshTunnels: List<SshTunnelUi> = emptyList(),
 )
 
 @Immutable
@@ -145,6 +171,7 @@ data class SettingsUi(
     val notifAuto: String = "err",
     // О приложении
     val updateAvailable: String? = null,
+    val allowLanLocalModels: Boolean = false,
 )
 
 /** Действия «Настроек». Пустые реализации — для снимков и предпросмотра. */
@@ -210,11 +237,23 @@ interface SettingsActions {
     suspend fun deleteSubagent(id: String, scope: com.dsh.feature.settings.logic.ConfigScope): Boolean = false
     suspend fun saveHook(editIndex: Int?, rule: com.dsh.feature.settings.logic.HookRule): Boolean = false
     suspend fun deleteHook(index: Int, scope: com.dsh.feature.settings.logic.ConfigScope): Boolean = false
+    suspend fun hooksTrustProject(sha256: String): Boolean = false
+    suspend fun hooksRevokeProject(): Boolean = false
     suspend fun saveSkill(spec: com.dsh.feature.settings.logic.SkillSpec): Boolean = false
     suspend fun deleteSkill(id: String, scope: com.dsh.feature.settings.logic.ConfigScope): Boolean = false
     suspend fun lspSetEnabled(id: String, enabled: Boolean): Boolean = false
     suspend fun lspAdd(id: String, name: String, command: String, args: List<String>, extensionToLanguage: Map<String, String>): Boolean = false
     suspend fun lspRemove(id: String): Boolean = false
+    fun setLspAutoFeedErrors(on: Boolean) {}
+    suspend fun lspInstall(id: String): Result<Unit> = Result.success(Unit)
+    fun setAllowLanLocalModels(on: Boolean) {}
+    suspend fun sshGenerateKey(hostId: String, comment: String = ""): Result<SshKeyUi> = Result.failure(UnsupportedOperationException())
+    suspend fun sshImportKey(hostId: String, privateKeyPem: String): Result<SshKeyUi> = Result.failure(UnsupportedOperationException())
+    suspend fun sshDeleteKey(hostId: String): Boolean = false
+    suspend fun sshAddKnownHost(entry: String): Boolean = false
+    suspend fun sshStartForward(hostId: String, localPort: Int, remotePort: Int): Result<SshTunnelUi> = Result.failure(UnsupportedOperationException())
+    suspend fun sshStopForward(tunnelId: String): Boolean = false
+    fun openLocalPortInBrowser(localPort: Int) {}
     suspend fun restartHost(): Boolean = true
     suspend fun setHostRunning(run: Boolean): Boolean = true
     fun setSleep(minutes: Int) {}
