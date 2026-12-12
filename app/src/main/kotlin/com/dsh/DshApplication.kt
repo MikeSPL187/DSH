@@ -180,10 +180,10 @@ class DshApplication : Application() {
         port: Int,
         token: String?,
         hostId: String = com.dsh.core.model.HostDescriptor.Local().id,
-    ): Boolean {
+    ): Boolean = hostBindMutex.withLock {
         // Порт 1 — заглушка, Host ещё не готов: не привязываем, иначе все запросы и потоки
         // ушли бы на адрес, который заведомо отклонит соединение.
-        if (port <= 1) return false
+        if (port <= 1) return@withLock false
         val baseUrl = com.dsh.core.protocol.HostUrls.loopbackUrl(port).toString().trimEnd('/')
         val prevUrl = defaultClient.currentBaseUrl()
         val prevHttp = defaultClient.currentHttpClient()
@@ -192,6 +192,16 @@ class DshApplication : Application() {
         val prevLocalPort = localHostPort
         val prevLocalToken = localHostToken
 
+        fun rollbackLocalBind() {
+            localHostPort = prevLocalPort
+            localHostToken = prevLocalToken
+            boundRemoteKey = prevRemoteKey
+            if (prevUrl.isNotBlank()) {
+                defaultClient.rebind(prevUrl, prevHttp, prevHostId)
+                dshRepository.plugins.bindBridge(com.dsh.core.bridge.BridgeRegistry(prevUrl, prevHttp))
+            }
+        }
+
         localHostPort = port
         localHostToken = token
         boundRemoteKey = null
@@ -199,25 +209,24 @@ class DshApplication : Application() {
         // Мост и Remote API делят один адрес loopback и CookieJar сессии: сначала адрес,
         // потом обмен токена — так первый запрос моста уже идёт с сессией.
         dshRepository.plugins.bindBridge(com.dsh.core.bridge.BridgeRegistry(baseUrl, okHttpClient))
-        if (token.isNullOrBlank()) return true
-        // Сразу после запуска Host может ещё не принимать вход: две повторные попытки с паузой.
-        repeat(3) { attempt ->
-            if (defaultClient.authenticate(baseUrl, token) is com.dsh.core.protocol.RemoteResult.Success) {
-                // Состояние входа — в системный CookieManager для WebView и WebIslandContainer.
-                runCatching { android.webkit.CookieManager.getInstance().setAcceptCookie(true) }
-                return true
+        if (token.isNullOrBlank()) return@withLock true
+        try {
+            // Сразу после запуска Host может ещё не принимать вход: две повторные попытки с паузой.
+            repeat(3) { attempt ->
+                if (defaultClient.authenticate(baseUrl, token) is com.dsh.core.protocol.RemoteResult.Success) {
+                    // Состояние входа — в системный CookieManager для WebView и WebIslandContainer.
+                    runCatching { android.webkit.CookieManager.getInstance().setAcceptCookie(true) }
+                    return@withLock true
+                }
+                if (attempt < 2) kotlinx.coroutines.delay(700L * (attempt + 1))
             }
-            if (attempt < 2) kotlinx.coroutines.delay(700L * (attempt + 1))
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            rollbackLocalBind()
+            throw ce
         }
-        // Транзакционный откат при сбое локальной аутентификации (DSH-039).
-        localHostPort = prevLocalPort
-        localHostToken = prevLocalToken
-        boundRemoteKey = prevRemoteKey
-        if (prevUrl.isNotBlank()) {
-            defaultClient.rebind(prevUrl, prevHttp, prevHostId)
-            dshRepository.plugins.bindBridge(com.dsh.core.bridge.BridgeRegistry(prevUrl, prevHttp))
-        }
-        return false
+        // Транзакционный откат при сбое локальной аутентификации (DSH-039, P1-4).
+        rollbackLocalBind()
+        false
     }
 
     /**
@@ -407,6 +416,7 @@ class DshApplication : Application() {
                     }
                 }
                 suspend fun rollbackSshRuntime() {
+                    var reboundFreshLocal = false
                     kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
                         val rollbackFp = com.dsh.core.model.runSuspendCatching { sshWorkspaces.applyActiveSsh(previousSsh) }.getOrNull()
                         if (rollbackFp != null) sshWorkspaces.markApplied(rollbackFp)
@@ -414,10 +424,15 @@ class DshApplication : Application() {
                             com.dsh.core.model.runSuspendCatching { runtimeManager.stop() }
                             val restarted = com.dsh.core.model.runSuspendCatching { runtimeManager.start(workspacePath).getOrNull() }.getOrNull()
                             val p = restarted?.port ?: localHostPort
-                            if (p > 1) bindLocalHost(p, restarted?.token ?: localHostToken, previousActiveId)
+                            if (p > 1) {
+                                reboundFreshLocal = bindLocalHost(p, restarted?.token ?: localHostToken, previousActiveId)
+                            }
                         }
                     }
-                    restorePreviousClient()
+                    // Не перетираем свежеперезапущенный локальный/SSH Host старым мёртвым портом prevUrl (P0-4).
+                    if (!reboundFreshLocal) {
+                        restorePreviousClient()
+                    }
                 }
                 if (sshStart.isFailure) {
                     rollbackSshRuntime()

@@ -128,13 +128,16 @@ object TermHistory {
                     items.clear()
                     val merged = (restored + existing.filter { it !in restored }).takeLast(MAX)
                     items.addAll(merged)
+                    val ver = addVersion.get()
                     if (existing.isNotEmpty()) {
-                        needResave = merged to addVersion.get()
+                        // Обновляем pendingSnapshot сразу на Main.immediate до выхода в IO, чтобы отмена не затёрла историю (P1-2).
+                        pendingSnapshot.set(merged)
+                        needResave = merged to ver
                     }
                 }
             }
             needResave?.let { (merged, capturedVer) ->
-                withContext(Dispatchers.IO) {
+                withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
                     synchronized(writeLock) {
                         // Не затираем более свежую команду, добавленную через add() после loaded = true (C-32, DSH-154).
                         if (addVersion.get() == capturedVer) {

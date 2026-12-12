@@ -52,23 +52,18 @@ internal fun SessionsClient.recordRawFrameImpl(hostId: String, sessionId: String
             val evicted = queue.pollFirst() ?: break
             totalRawFrameBytes.addAndGet(-(evicted.text.length.toLong() * 2L))
         }
-        // Глобальный байтовый бюджет диагностического кэша rawFrames: сначала вытесняем самые старые LRU-сессии (DSH-045).
-        while (totalRawFrameBytes.get() > SessionsClient.MAX_TOTAL_RAW_FRAME_BYTES) {
-            var freedAny = false
+        // Глобальный байтовый бюджет диагностического кэша rawFrames: сначала вытесняем самые старые LRU-сессии (DSH-045, P2-4).
+        if (totalRawFrameBytes.get() > SessionsClient.MAX_TOTAL_RAW_FRAME_BYTES) {
             for ((otherKey, otherQueue) in rawFrames.entriesSnapshot()) {
                 if (otherKey == key) continue
-                val evicted = otherQueue.pollFirst()
-                if (evicted != null) {
+                while (totalRawFrameBytes.get() > SessionsClient.MAX_TOTAL_RAW_FRAME_BYTES) {
+                    val evicted = otherQueue.pollFirst() ?: break
                     totalRawFrameBytes.addAndGet(-(evicted.text.length.toLong() * 2L))
-                    if (otherQueue.isEmpty()) rawFrames.remove(otherKey)
-                    freedAny = true
-                    break
-                } else {
-                    rawFrames.remove(otherKey)
                 }
+                if (otherQueue.isEmpty()) rawFrames.remove(otherKey)
+                if (totalRawFrameBytes.get() <= SessionsClient.MAX_TOTAL_RAW_FRAME_BYTES) break
             }
-            if (!freedAny) {
-                if (queue.size <= 1) break
+            while (totalRawFrameBytes.get() > SessionsClient.MAX_TOTAL_RAW_FRAME_BYTES && queue.size > 1) {
                 val evicted = queue.pollFirst() ?: break
                 totalRawFrameBytes.addAndGet(-(evicted.text.length.toLong() * 2L))
             }

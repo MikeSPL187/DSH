@@ -81,52 +81,74 @@ internal class ModelProviders(
         } else emptyList()
 
         // Для уже настроенного провайдера сначала проверяем setSettings ДО мутации ключа/allowlist (DSH-172).
-        if (provider.configured && values.isNotEmpty()) {
-            if (!repository.hostSettings.setSettings(hostId, provider.settingsNs, values, null)) {
-                refresh(hostId)
-                repository.hostSettings.refreshModelCatalog(hostId)
-                return false
+        var preAppliedSettings = false
+        var stagedRemoteCred = false
+        try {
+            if (provider.configured && values.isNotEmpty()) {
+                if (!repository.hostSettings.setSettings(hostId, provider.settingsNs, values, null)) {
+                    refresh(hostId)
+                    repository.hostSettings.refreshModelCatalog(hostId)
+                    return false
+                }
+                preAppliedSettings = true
             }
-        }
 
-        if (key.isNotBlank()) {
-            val credOk = repository.plugins.setCredential(hostId, provider.keyRef, key)
-            val localOk = credOk && saveLocalKey(vaultRef, key)
-            if (!credOk || !localOk) {
-                if (credOk) {
+            if (key.isNotBlank()) {
+                val credOk = repository.plugins.setCredential(hostId, provider.keyRef, key)
+                stagedRemoteCred = credOk
+                val localOk = credOk && saveLocalKey(vaultRef, key)
+                if (!credOk || !localOk) {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                        if (credOk) {
+                            if (previousKey != null) {
+                                repository.plugins.setCredential(hostId, provider.keyRef, previousKey)
+                            } else if (!provider.configured) {
+                                repository.plugins.unsetCredential(hostId, provider.keyRef)
+                            }
+                        }
+                        if (preAppliedSettings) rollbackProviderSettings(hostId, provider, baseUrl, models)
+                    }
+                    return false
+                }
+            }
+            var saved = true
+            if (!provider.configured && values.isNotEmpty()) {
+                saved = repository.hostSettings.setSettings(hostId, provider.settingsNs, values, null)
+            }
+            // При отказе setSettings откатываем ключ под NonCancellable; saveLocalKey — только после успешного отката в Host (DSH-172, P1-4).
+            if (!saved && key.isNotBlank()) {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
                     if (previousKey != null) {
-                        repository.plugins.setCredential(hostId, provider.keyRef, previousKey)
+                        if (repository.plugins.setCredential(hostId, provider.keyRef, previousKey)) {
+                            saveLocalKey(vaultRef, previousKey)
+                        }
                     } else if (!provider.configured) {
-                        repository.plugins.unsetCredential(hostId, provider.keyRef)
+                        if (repository.plugins.unsetCredential(hostId, provider.keyRef)) ApiKeyVault.delete(vaultRef)
                     }
                 }
-                if (provider.configured && values.isNotEmpty()) {
-                    rollbackProviderSettings(hostId, provider, baseUrl, models)
-                }
-                return false
             }
-        }
-        var saved = true
-        if (!provider.configured && values.isNotEmpty()) {
-            saved = repository.hostSettings.setSettings(hostId, provider.settingsNs, values, null)
-        }
-        // При отказе setSettings откатываем ключ; saveLocalKey вызываем только после успешного отката в Host (DSH-172).
-        if (!saved && key.isNotBlank()) {
-            if (previousKey != null) {
-                if (repository.plugins.setCredential(hostId, provider.keyRef, previousKey)) {
-                    saveLocalKey(vaultRef, previousKey)
-                }
-            } else if (!provider.configured) {
-                if (repository.plugins.unsetCredential(hostId, provider.keyRef)) ApiKeyVault.delete(vaultRef)
+            if (saved && baseUrl.isNotBlank()) {
+                // Свой адрес API — разрешён сети агента только после подтверждённого сохранения (G-50, DSH-172).
+                hostOf(baseUrl)?.let { AgentNetworkPolicy.allowHost(it) }
             }
+            refresh(hostId)
+            repository.hostSettings.refreshModelCatalog(hostId)
+            return saved
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                if (stagedRemoteCred && key.isNotBlank()) {
+                    if (previousKey != null) {
+                        if (repository.plugins.setCredential(hostId, provider.keyRef, previousKey)) {
+                            saveLocalKey(vaultRef, previousKey)
+                        }
+                    } else if (!provider.configured) {
+                        if (repository.plugins.unsetCredential(hostId, provider.keyRef)) ApiKeyVault.delete(vaultRef)
+                    }
+                }
+                if (preAppliedSettings) rollbackProviderSettings(hostId, provider, baseUrl, models)
+            }
+            throw ce
         }
-        if (saved && baseUrl.isNotBlank()) {
-            // Свой адрес API — разрешён сети агента только после подтверждённого сохранения (G-50, DSH-172).
-            hostOf(baseUrl)?.let { AgentNetworkPolicy.allowHost(it) }
-        }
-        refresh(hostId)
-        repository.hostSettings.refreshModelCatalog(hostId)
-        return saved
     }
 
     private suspend fun rollbackProviderSettings(

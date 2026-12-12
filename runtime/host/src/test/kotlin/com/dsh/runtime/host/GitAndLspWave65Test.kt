@@ -47,7 +47,7 @@ class GitAndLspWave65Test {
         // Дать readLoop обработать EOF
         kotlinx.coroutines.delay(150L)
         assertTrue("DSH-118: client must transition to closed on EOF", client.isClosed)
-        val failed = runCatching { client.request("textDocument/definition", kotlinx.serialization.json.buildJsonObject {}) }.isFailure
+        val failed = com.dsh.core.model.runSuspendCatching { client.request("textDocument/definition", kotlinx.serialization.json.buildJsonObject {}) }.isFailure
         assertTrue(failed)
     }
 

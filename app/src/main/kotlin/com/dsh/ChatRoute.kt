@@ -28,6 +28,8 @@ import com.dsh.feature.chat.ModernChatScreen
 import com.dsh.feature.chat.PermissionPreset
 import com.dsh.feature.chat.ReasoningLevel
 import com.dsh.feature.chat.agentPresetLabel
+import com.dsh.feature.chat.asMessageReference
+import com.dsh.feature.chat.isImageAttachment
 import com.dsh.terminal.TerminalHub
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch

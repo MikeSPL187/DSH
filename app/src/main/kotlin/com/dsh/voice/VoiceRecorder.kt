@@ -96,16 +96,21 @@ internal class VoiceRecorder {
                 val read = runCatching { recorder.read(buffer, 0, buffer.size) }.getOrDefault(-1)
                 if (read < 0) {
                     val shouldNotify = running.getAndSet(false)
-                    // Немедленно освобождаем сломанный AudioRecord, чтобы исключить утечку аппаратного ресурса (DSH-120).
-                    synchronized(lock) {
+                    // Освобождаем AudioRecord только если владение не забрал stop()/cancel() (DSH-120, P1-3).
+                    val owned = synchronized(lock) {
                         if (record === recorder) {
                             record = null
                             worker = null
                             pcm = null
+                            true
+                        } else {
+                            false
                         }
                     }
-                    runCatching { recorder.stop() }
-                    runCatching { recorder.release() }
+                    if (owned) {
+                        runCatching { recorder.stop() }
+                        runCatching { recorder.release() }
+                    }
                     if (shouldNotify) {
                         onError?.invoke()
                     }

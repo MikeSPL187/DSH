@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -106,17 +107,24 @@ internal class TerminalClient(private val conn: HostConnection) : TerminalApi {
         }
 
         fun finishStream(errorMessage: String? = null) {
-            if (!streamClosed.compareAndSet(false, true)) return
-            if (errorMessage != null) {
-                enqueueControl(
-                    buildJsonObject {
-                        put("type", "error")
-                        put("message", errorMessage)
-                    }.toString(),
-                )
+            // Атомарно кладём финальные error/closed и ставим streamClosed=true под queueLock, чтобы читатель не вышел раньше (P1-1).
+            val shouldClose = synchronized(queueLock) {
+                if (!streamClosed.compareAndSet(false, true)) return@synchronized false
+                if (errorMessage != null) {
+                    pendingFrames.addLast(
+                        buildJsonObject {
+                            put("type", "error")
+                            put("message", errorMessage)
+                        }.toString(),
+                    )
+                }
+                pendingFrames.addLast("{\"type\":\"closed\"}")
+                true
             }
-            enqueueControl("{\"type\":\"closed\"}")
-            wakeSignal.close()
+            if (shouldClose) {
+                wakeSignal.trySend(Unit)
+                wakeSignal.close()
+            }
         }
 
         streamHandle = conn.mux.openStream(
@@ -178,7 +186,8 @@ internal class TerminalClient(private val conn: HostConnection) : TerminalApi {
                     emit(next)
                     continue
                 }
-                if (streamClosed.get()) break
+                val done = synchronized(queueLock) { streamClosed.get() && pendingFrames.isEmpty() }
+                if (done) break
                 if (wakeSignal.receiveCatching().isClosed) {
                     val hasMore = synchronized(queueLock) { pendingFrames.isNotEmpty() }
                     if (!hasMore) break

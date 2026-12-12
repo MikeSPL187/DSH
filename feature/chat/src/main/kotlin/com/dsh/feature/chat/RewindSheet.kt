@@ -122,9 +122,11 @@ fun ColumnScope.RewindSheetBody(message: ChatMessage, services: ChatServices, on
                         if (talkOk) {
                             onDone(res.getQuantityString(R.plurals.rw_done_both, n, n))
                         } else {
-                            // Откатываем файлы обратно, если развилка разговора не удалась (DSH-176).
-                            services.undoRewind()
-                            onDone(branchFailed)
+                            // Откатываем файлы обратно под NonCancellable, если развилка разговора не удалась (DSH-176, P2-1).
+                            val undoRes = kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                                services.undoRewind()
+                            }
+                            onDone(if (undoRes.isSuccess) branchFailed else failed)
                         }
                     } else {
                         onDone(res.getQuantityString(R.plurals.rw_done, n, n))

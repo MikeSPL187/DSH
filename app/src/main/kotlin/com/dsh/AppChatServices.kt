@@ -263,7 +263,7 @@ class AppChatServices(
         val capturedHost = host
         val draft = draftOf(message)
         scope.launch {
-            val cp = checkpoints() ?: return@launch
+            val cp = withContext(Dispatchers.IO) { checkpoints() } ?: return@launch
             val hash = message.content.trim().hashCode()
             // 1. Сначала определяем точку origin БЕЗ модификации файлов (DSH-174, DSH-177).
             val prepared = withContext(Dispatchers.IO) {
@@ -401,7 +401,7 @@ class AppChatServices(
         val sid = ui.selectedSessionId ?: return
         val capturedHost = host
         scope.launch {
-            val cp = checkpoints() ?: return@launch
+            val cp = withContext(Dispatchers.IO) { checkpoints() } ?: return@launch
             val outcome = withContext(Dispatchers.IO) {
                 runCatching {
                     val g = cp.groupOf(sid) ?: return@runCatching KeepOutcome.Failed

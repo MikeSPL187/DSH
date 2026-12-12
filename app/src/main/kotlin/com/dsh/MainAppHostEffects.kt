@@ -152,7 +152,9 @@ internal fun MainAppHostPreGateEffects(
     var previousSessionIds by remember(ui.activeHostId) { mutableStateOf<Set<String>>(emptySet()) }
     LaunchedEffect(ui.activeHostId, sessions) {
         val currentIds = sessions.mapTo(HashSet()) { it.sessionId }
-        application.chatRunJournal.onLiveSessions(ui.activeHostId, currentIds)
+        if (currentIds.isNotEmpty()) {
+            application.chatRunJournal.onLiveSessions(ui.activeHostId, currentIds)
+        }
         if (previousSessionIds.isNotEmpty() && currentIds.isNotEmpty()) {
             (previousSessionIds - currentIds).forEach { removedSid ->
                 TerminalHub.dropSession(ui.activeHostId, removedSid)

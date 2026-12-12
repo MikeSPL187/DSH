@@ -299,7 +299,8 @@ class ChatRunJournal(private val file: File, private val checkpointScope: Corout
         val canReconcile = mutable.value.any { request ->
             val missingFromLive = request.sessionId != null &&
                 request.hostId in catalogs &&
-                liveSessionsByHost[request.hostId]?.let { request.sessionId !in it } == true
+                request.sessionId !in catalogs.getValue(request.hostId) &&
+                liveSessionsByHost[request.hostId]?.let { it.isNotEmpty() && request.sessionId !in it } == true
             request.id in recovering && (request.sessionId == null || missingFromLive ||
                 ((request.hostId to request.sessionId) in snapshots && request.hostId in catalogs))
         }
@@ -322,7 +323,8 @@ class ChatRunJournal(private val file: File, private val checkpointScope: Corout
         val replacements = current.map { request ->
             val missingFromLive = request.sessionId != null &&
                 request.hostId in catalogs &&
-                liveSessionsByHost[request.hostId]?.let { request.sessionId !in it } == true
+                request.sessionId !in catalogs.getValue(request.hostId) &&
+                liveSessionsByHost[request.hostId]?.let { it.isNotEmpty() && request.sessionId !in it } == true
             if (request.id !in recovering) request
             else if (request.sessionId == null || missingFromLive) {
                 resolved += request.id
