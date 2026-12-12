@@ -488,7 +488,16 @@ internal fun AboutPage(ui: SettingsUi, a: SettingsActions, toast: ToastState) {
                     stringResource(R.string.st_check_updates), icon = DshGlyphs.Redo, tile = Si.c3,
                     value = if (checking) null else update?.let { stringResource(R.string.st_update_to, it) } ?: stringResource(R.string.st_up_to_date),
                     valueColor = if (update != null) Dsh.colors.accent else Dsh.colors.t3,
-                    onClick = { checking = true; scope.launch { update = a.checkUpdates(); checking = false; if (update == null) toast.show(latest) } },
+                    onClick = {
+                        checking = true
+                        scope.launch {
+                            update = a.checkUpdates()
+                            checking = false
+                            val err = com.dsh.feature.settings.UpdateCenter.error.value
+                            if (err != null) toast.show(err)
+                            else if (update == null) toast.show(latest)
+                        }
+                    },
                 ) { if (checking) Spinner(Dsh.colors.t3) }
             }
             row { StRow(stringResource(R.string.st_report), icon = DshGlyphs.Bug, tile = Si.c5, sub = stringResource(R.string.st_report_sub), chevron = true, onClick = a::reportProblem) }

@@ -6,17 +6,27 @@ import java.io.File
 /** Вид изменения файла в git. */
 enum class ChangeKind { MODIFIED, ADDED, DELETED, RENAMED }
 
-/** Незакоммиченное изменение: путь от корня проекта, строки и флаг индексации (`staged`). */
+/** Незакоммиченное изменение: путь от корня проекта, строки, флаг индексации (`staged`) и `oldPath` для переименований (DSH-027). */
 data class GitChange(
     val path: String,
     val kind: ChangeKind,
     val added: Int,
     val deleted: Int,
     val staged: Boolean = false,
+    val oldPath: String? = null,
 )
 
 /** Ветка и незакоммиченные изменения проекта. */
 data class GitInfo(val branch: String, val changes: List<GitChange>)
+
+/** Типизированное состояние Git для UI (без маскировки ошибок под «Нет изменений», DSH-164). */
+sealed interface GitStatusResult {
+    data class Clean(val info: GitInfo) : GitStatusResult
+    data class Dirty(val info: GitInfo) : GitStatusResult
+    data object NotARepo : GitStatusResult
+    data object Unavailable : GitStatusResult
+    data object UnsafeConfig : GitStatusResult
+}
 
 /** Список локальных веток репозитория. */
 data class BranchesInfo(val current: String, val branches: List<String>)
@@ -39,7 +49,17 @@ sealed interface DiffRow {
 interface FilesGit {
     /** null — git ещё недоступен (Linux не установлен) или папка не репозиторий. */
     suspend fun status(): GitInfo?
+
+    /** Типизированный статус репозитория (`Clean`/`Dirty`/`NotARepo`/`Unavailable`/`UnsafeConfig`); null — использовать [status] (DSH-164). */
+    suspend fun statusResult(): GitStatusResult? = null
+
     suspend fun diff(path: String): List<DiffRow>
+
+    /** Дифф `index -> worktree` (непроиндексированные изменения) для корректного `stageHunk` (DSH-031). */
+    suspend fun diffUnstaged(path: String): List<DiffRow> = diff(path)
+
+    /** Дифф `HEAD -> index` (проиндексированные изменения) для корректного `unstageHunk` (DSH-031). */
+    suspend fun diffStaged(path: String): List<DiffRow> = emptyList()
     suspend fun revert(change: GitChange): Boolean
     suspend fun clone(url: String, intoDir: String): Result<Unit>
 
@@ -68,8 +88,14 @@ interface FilesGit {
     /** Сообщения коммитов ветки, которых нет в базе (новые первыми), — для названия и описания запроса. */
     suspend fun branchCommits(): List<String> = emptyList()
 
-    /** Открыть запрос на слияние из текущей ветки в базу; ошибка — [PullException]. */
-    suspend fun createPull(title: String, body: String, draft: Boolean): Result<PullInfo> = Result.failure(PullException(PullProblem.OTHER))
+    /** Открыть запрос на слияние из текущей ветки в базу с проверкой зафиксированных в форме веток (DSH-162). */
+    suspend fun createPull(
+        title: String,
+        body: String,
+        draft: Boolean,
+        expectedHead: String? = null,
+        expectedBase: String? = null,
+    ): Result<PullInfo> = Result.failure(PullException(PullProblem.OTHER))
 
     /** История текущей ветки, новые первыми: [limit] коммитов после [skip]; null — git недоступен. */
     suspend fun log(skip: Int, limit: Int): List<CommitInfo>? = null
@@ -83,11 +109,14 @@ interface FilesGit {
     /** Добавить файл в индекс (selective staging). */
     suspend fun stage(path: String): Boolean = false
 
-    /** Убрать файл из индекса. */
-    suspend fun unstage(path: String): Boolean = false
+    /** Убрать файл из индекса; для переименований передаётся также [oldPath] (DSH-027). */
+    suspend fun unstage(path: String, oldPath: String? = null): Boolean = false
 
-    /** Добавить один ханк в индекс. */
+    /** Добавить один ханк (`index -> worktree`) в индекс (DSH-031). */
     suspend fun stageHunk(path: String, hunk: List<DiffRow>): Boolean = false
+
+    /** Убрать один ханк (`HEAD -> index`) из индекса (DSH-031). */
+    suspend fun unstageHunk(path: String, hunk: List<DiffRow>): Boolean = false
 
     /** Закоммитить только проиндексированные изменения (`stagedOnly = true`). */
     suspend fun commitStaged(message: String): Result<String> = commit(message)
@@ -198,15 +227,24 @@ internal fun relPath(root: File, file: File): String =
 /** Папки, которые не показываем в недавних и в поиске: служебные и сборочные. */
 internal val SkipDirs = setOf(".git", "build", "node_modules", ".gradle", ".idea", ".cache", "__pycache__", ".venv")
 
+/** Итог обхода дерева проекта с признаком усечения при достижении лимита файлов или папок (DSH-115). */
+internal data class WalkFilesResult(val files: List<File>, val capped: Boolean)
+
 /**
  * Обход проекта (без служебных папок), не больше [limit] файлов и [maxDirs] папок. В ссылки на папки не заходит
- * (G-30): цикл `ln -s .. up` в папке без файлов раньше давал бесконечный обход — «Недавние» и поиск висли.
+ * (G-30). Возвращает [WalkFilesResult] с точным флагом усечения `capped` (DSH-115).
  */
-internal fun walkFiles(root: File, limit: Int = 4000, maxDirs: Int = 20_000): List<File> {
+internal fun walkFilesTracked(root: File, limit: Int = 4000, maxDirs: Int = 20_000): WalkFilesResult {
     val out = ArrayList<File>()
     val stack = ArrayDeque<File>().apply { add(root) }
     var dirs = 0
-    while (stack.isNotEmpty() && out.size < limit && dirs++ < maxDirs) {
+    var capped = false
+    while (stack.isNotEmpty()) {
+        if (out.size >= limit || dirs >= maxDirs) {
+            capped = true
+            break
+        }
+        dirs++
         val dir = stack.removeLast()
         val kids = dir.listFiles() ?: continue
         for (f in kids) {
@@ -214,13 +252,19 @@ internal fun walkFiles(root: File, limit: Int = 4000, maxDirs: Int = 20_000): Li
             if (f.isDirectory) {
                 if (f.name !in SkipDirs) stack.add(f)
             } else {
+                if (out.size >= limit) {
+                    capped = true
+                    break
+                }
                 out.add(f)
-                if (out.size >= limit) break
             }
         }
     }
-    return out
+    return WalkFilesResult(out, capped)
 }
+
+internal fun walkFiles(root: File, limit: Int = 4000, maxDirs: Int = 20_000): List<File> =
+    walkFilesTracked(root, limit, maxDirs).files
 
 /**
  * Удалить файл или папку целиком, не заходя в символические ссылки: ссылка удаляется как ссылка.
@@ -357,28 +401,44 @@ internal fun previewSampleSize(width: Int, height: Int, maxSide: Int): Int {
 /** Больше — не правится в приложении (поле ввода на телефоне с таким не справится). */
 const val MAX_EDIT_BYTES = 1L shl 20
 
+/** Отпечаток файла: размер (`first`), mtime (`second`) и SHA-256 байтов для детекции равноразмерных правок с тем же mtime (DSH-022). */
+data class FileStamp(val first: Long, val second: Long, val sha256: String)
+
 /**
- * Файл, открытый для правки: текст (переводы строк — `\n`), были ли они `\r\n` и отпечаток (размер и время
- * изменения), по которому видно, что файл изменили извне.
+ * Файл, открытый для правки: текст (переводы строк — `\n`), признак CRLF, отпечаток (включая SHA-256)
+ * и исходный текст с оригинальными окончаниями строк для сохранения смешанных файлов (DSH-022, DSH-023).
  */
-data class EditDoc(val text: String, val crlf: Boolean, val stamp: Pair<Long, Long>)
+data class EditDoc(
+    val text: String,
+    val crlf: Boolean,
+    val stamp: FileStamp,
+    val originalRaw: String = "",
+)
 
 /** Почему файл нельзя править. */
 enum class EditProblem { TOO_BIG, NOT_TEXT, UNREADABLE }
 
 class EditException(val problem: EditProblem) : Exception(problem.name)
 
-internal fun stampOf(file: File): Pair<Long, Long> = file.length() to file.lastModified()
+private fun sha256Bytes(bytes: ByteArray): String =
+    java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+internal fun stampOf(file: File, preloadedBytes: ByteArray? = null): FileStamp {
+    val bytes = preloadedBytes ?: runCatching {
+        if (file.isFile && file.length() <= MAX_EDIT_BYTES) file.readBytes() else ByteArray(0)
+    }.getOrDefault(ByteArray(0))
+    return FileStamp(file.length(), file.lastModified(), sha256Bytes(bytes))
+}
 
 /** Открыть для правки: только обычный файл внутри [root], строгий UTF-8 до [MAX_EDIT_BYTES]. */
 internal fun openForEdit(file: File, root: File): Result<EditDoc> = runCatching {
     if (!WorkspacePathGuard.isSafeTarget(file, root) || !file.isFile) throw EditException(EditProblem.UNREADABLE)
     if (file.length() > MAX_EDIT_BYTES) throw EditException(EditProblem.TOO_BIG)
-    val stamp = stampOf(file)
     val bytes = runCatching { file.readBytes() }.getOrElse { throw EditException(EditProblem.UNREADABLE) }
+    val stamp = stampOf(file, bytes)
     val raw = strictText(bytes) ?: throw EditException(EditProblem.NOT_TEXT)
     val crlf = raw.contains("\r\n")
-    EditDoc(if (crlf) raw.replace("\r\n", "\n") else raw, crlf, stamp)
+    EditDoc(if (crlf) raw.replace("\r\n", "\n") else raw, crlf, stamp, originalRaw = raw)
 }
 
 /** Текст в строгом UTF-8 без нулевых байтов, иначе null (двоичный файл или другая кодировка). */
@@ -392,35 +452,81 @@ internal fun strictText(bytes: ByteArray): String? {
 
 /** Итог сохранения: записано (новый отпечаток) или файл изменили извне после открытия. */
 sealed interface SaveResult {
-    data class Saved(val stamp: Pair<Long, Long>) : SaveResult
+    data class Saved(val stamp: FileStamp) : SaveResult
     data object Conflict : SaveResult
 }
 
 /**
- * Записать [text] атомарно (временный файл рядом и переименование), с прежними переводами строк и правом на
- * запуск. [expected] — отпечаток при открытии: не совпал и не [force] — [SaveResult.Conflict], файл не тронут.
+ * Восстановить исходные окончания строк при сохранении:
+ * - в однородном CRLF-файле все строки получают `\r\n`;
+ * - в смешанном файле (есть и `\r\n`, и одиночные `\n`) сохраняется оригинальный стиль каждой строки,
+ *   чтобы правка одной строки не переписывала окончания в несвязанных строках (DSH-023).
+ */
+internal fun formatLineEndingsForSave(editedNormalized: String, crlf: Boolean, originalRaw: String?): String {
+    val norm = editedNormalized.replace("\r\n", "\n")
+    if (!crlf) return norm
+    if (originalRaw.isNullOrEmpty()) return norm.replace("\n", "\r\n")
+    val origEndings = ArrayList<Boolean>() // true = \r\n, false = \n
+    var idx = 0
+    while (idx < originalRaw.length) {
+        if (originalRaw[idx] == '\r' && idx + 1 < originalRaw.length && originalRaw[idx + 1] == '\n') {
+            origEndings += true
+            idx += 2
+        } else if (originalRaw[idx] == '\n') {
+            origEndings += false
+            idx++
+        } else {
+            idx++
+        }
+    }
+    val hasCrlf = origEndings.any { it }
+    val hasLf = origEndings.any { !it }
+    if (hasCrlf && !hasLf) return norm.replace("\n", "\r\n")
+    if (!hasCrlf) return norm
+    // Смешанный файл: сохраняем окончания строк по исходным позициям (для новых строк — преобладающий стиль).
+    val defaultCrlf = origEndings.count { it } >= origEndings.count { !it }
+    val sb = StringBuilder(norm.length + origEndings.size)
+    var nlIndex = 0
+    for (ch in norm) {
+        if (ch == '\n') {
+            val useCrlf = origEndings.getOrElse(nlIndex) { defaultCrlf }
+            if (useCrlf) sb.append("\r\n") else sb.append('\n')
+            nlIndex++
+        } else {
+            sb.append(ch)
+        }
+    }
+    return sb.toString()
+}
+
+/**
+ * Записать [text] атомарно (временный файл рядом и переименование), с прежними переводами строк,
+ * проверкой лимита [MAX_EDIT_BYTES] до записи (DSH-104) и проверкой SHA-256 отпечатка (DSH-022).
  */
 internal fun saveEdit(
     file: File,
     text: String,
     crlf: Boolean,
-    expected: Pair<Long, Long>?,
+    expected: FileStamp?,
     root: File,
     force: Boolean = false,
+    originalRaw: String? = null,
 ): Result<SaveResult> = runCatching {
     if (!WorkspacePathGuard.isSafeTarget(file, root)) throw EditException(EditProblem.UNREADABLE)
     if (!force && expected != null && (!file.exists() || stampOf(file) != expected)) return@runCatching SaveResult.Conflict
-    val out = if (crlf) text.replace("\r\n", "\n").replace("\n", "\r\n") else text
+    val out = formatLineEndingsForSave(text, crlf, originalRaw)
+    val outBytes = out.toByteArray(Charsets.UTF_8)
+    if (outBytes.size.toLong() > MAX_EDIT_BYTES) throw EditException(EditProblem.TOO_BIG)
     val exec = file.canExecute()
     val tmp = File(file.parentFile, ".${file.name}.dsh-edit-${System.nanoTime()}")
     try {
-        java.io.FileOutputStream(tmp).use { it.write(out.toByteArray(Charsets.UTF_8)); it.fd.sync() }
+        java.io.FileOutputStream(tmp).use { it.write(outBytes); it.fd.sync() }
         if (exec) tmp.setExecutable(true)
         if (!tmp.renameTo(file)) error("cannot replace ${file.name}")
     } finally {
         tmp.delete()
     }
-    SaveResult.Saved(stampOf(file))
+    SaveResult.Saved(stampOf(file, outBytes))
 }
 /** Совпадения [query] в [text] без учёта регистра (начала, не пересекаются). */
 internal fun findAll(text: String, query: String): List<Int> {
@@ -519,196 +625,3 @@ internal fun revertHunk(text: String, hunk: List<DiffRow>): String? {
     return logical.joinToString("\n") + if (resultTrailingNewline) "\n" else ""
 }
 
-// ── Поиск по тексту во всём проекте ──
-
-/**
- * Строка с найденным текстом: номер (с 1), где совпадение в тексте файла — как в правке (переводы строк `\n`) —
- * и отрезок строки для показа: без отступа, а если совпадение далеко — с «…» за [GREP_LEAD] знаков до него.
- * [start]..[end] — найденное внутри [snippet].
- */
-data class TextHit(
-    val line: Int,
-    val offset: Int,
-    val snippet: String,
-    val start: Int,
-    val end: Int,
-    val colStart: Int = -1,
-)
-
-/** Найденное в одном файле: путь от корня, первые строки (не больше [GREP_KEEP]) и сколько всего. */
-data class FileHits(val path: String, val hits: List<TextHit>, val total: Int)
-
-/** Итог поиска: файлы с совпадениями, всего строк и упёрся ли поиск в предел [GREP_MAX_LINES]. */
-data class TextSearch(val files: List<FileHits>, val lines: Int, val capped: Boolean)
-
-/**
- * Быстрый поиск по проекту (например, системный `rg` в PRoot с поддержкой `.gitignore` и glob-фильтров).
- * Если [available] возвращает `false` или [search] вернул `null`, UI падает на локальный [searchText].
- */
-interface FilesSearch {
-    fun available(): Boolean
-    suspend fun search(query: String, glob: String = "", maxLines: Int = GREP_MAX_LINES): TextSearch?
-}
-
-/**
- * Проверить, подходит ли относительный путь [relativePath] (через `/`) под список glob-масок [globSpec].
- * Маски разделяются запятой или пробелом; префикс `!` исключает совпадение; поддерживаются `**`, `*`, `?`.
- * Маска без `/` (например `*.kt`) проверяется и против имени файла, и против всего пути.
- */
-private data class CompiledGlobSpec(
-    val includes: List<Pair<Boolean, Regex>>,
-    val excludes: List<Pair<Boolean, Regex>>,
-)
-
-private val globSpecCache = object : LinkedHashMap<String, CompiledGlobSpec>(64, 0.75f, true) {
-    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CompiledGlobSpec>?): Boolean = size > 128
-}
-
-private fun compileGlobSpec(globSpec: String): CompiledGlobSpec = synchronized(globSpecCache) {
-    globSpecCache.getOrPut(globSpec) {
-        val tokens = globSpec.split(',', ' ', '\t', '\n')
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-        val includes = mutableListOf<Pair<Boolean, Regex>>()
-        val excludes = mutableListOf<Pair<Boolean, Regex>>()
-        for (token in tokens) {
-            val rawPattern = when {
-                token.startsWith('!') && token.length > 1 -> token.substring(1)
-                token == "!" -> continue
-                else -> token
-            }.replace('\\', '/').trimStart('/')
-            val entry = ('/' in rawPattern) to globToRegex(rawPattern)
-            if (token.startsWith('!')) excludes += entry else includes += entry
-        }
-        CompiledGlobSpec(includes, excludes)
-    }
-}
-
-fun globMatches(relativePath: String, globSpec: String): Boolean {
-    if (globSpec.isBlank()) return true
-    val compiled = compileGlobSpec(globSpec)
-    if (compiled.includes.isEmpty() && compiled.excludes.isEmpty()) return true
-    val norm = relativePath.replace('\\', '/').trimStart('/')
-    val base = norm.substringAfterLast('/')
-    fun matches(entry: Pair<Boolean, Regex>): Boolean =
-        if (entry.first) entry.second.matches(norm) else entry.second.matches(base) || entry.second.matches(norm)
-    if (compiled.includes.isNotEmpty() && compiled.includes.none(::matches)) return false
-    if (compiled.excludes.any(::matches)) return false
-    return true
-}
-
-private fun globToRegex(glob: String): Regex {
-    val sb = StringBuilder("^")
-    var i = 0
-    while (i < glob.length) {
-        when (val ch = glob[i]) {
-            '*' -> {
-                if (i + 1 < glob.length && glob[i + 1] == '*') {
-                    val hasSlash = i + 2 < glob.length && glob[i + 2] == '/'
-                    if (hasSlash) {
-                        sb.append("(?:.*/)?")
-                        i += 3
-                    } else {
-                        sb.append(".*")
-                        i += 2
-                    }
-                } else {
-                    sb.append("[^/]*")
-                    i++
-                }
-            }
-            '?' -> { sb.append("[^/]"); i++ }
-            '.', '+', '(', ')', '|', '^', '$', '{', '}', '[', ']', '\\' -> { sb.append('\\').append(ch); i++ }
-            else -> { sb.append(ch); i++ }
-        }
-    }
-    sb.append('$')
-    return Regex(sb.toString(), RegexOption.IGNORE_CASE)
-}
-
-/** Сколько знаков строки оставить перед совпадением. */
-const val GREP_LEAD = 18
-/** Сколько строк файла показать до «Ещё N в этом файле» (+1 — чтобы знать, куда ведёт «Ещё»). */
-const val GREP_SHOW = 5
-const val GREP_KEEP = GREP_SHOW + 1
-/** Больше строк не ищем — просим уточнить запрос. */
-const val GREP_MAX_LINES = 1000
-/** Длиннее строки (сжатый код) обрезаются после совпадения. */
-private const val GREP_TAIL = 160
-
-/** Строки [text] с [query] без учёта регистра: первые [keep] и сколько всего (не больше [limit]). */
-internal fun grepText(text: String, query: String, keep: Int = GREP_KEEP, limit: Int = Int.MAX_VALUE): Pair<List<TextHit>, Int> {
-    val cleanQuery = query.replace("\r", "").replace("\n", "")
-    if (cleanQuery.isEmpty()) return emptyList<TextHit>() to 0
-    val out = ArrayList<TextHit>()
-    var total = 0
-    var pos = 0
-    var no = 1
-    var counted = 0
-    while (total < limit && pos <= text.length) {
-        val k = text.indexOf(cleanQuery, pos, ignoreCase = true)
-        if (k < 0) break
-        for (x in counted until k) if (text[x] == '\n') no++
-        counted = k
-        val ls = text.lastIndexOf('\n', k - 1) + 1
-        val le = text.indexOf('\n', k).let { if (it < 0) text.length else it }
-        total++
-        if (out.size < keep) {
-            val line = text.substring(ls, le)
-            val col = k - ls
-            val lead = line.length - line.trimStart().length
-            val from = maxOf(minOf(lead, col), col - GREP_LEAD)
-            val cut = if (from > lead) "…" else ""
-            val tailEnd = minOf(line.length, col + cleanQuery.length + GREP_TAIL)
-            val snippet = cut + line.substring(from, tailEnd) + if (tailEnd < line.length) "…" else ""
-            val s = (cut.length + col - from).coerceIn(0, snippet.length)
-            val e = (s + cleanQuery.length).coerceIn(s, snippet.length)
-            out += TextHit(no, k, snippet, s, e, colStart = col)
-        }
-        // Одна строка — одна находка: дальше ищем со следующей.
-        pos = le + 1
-    }
-    return out to total
-}
-
-/**
- * Найти [query] в тексте файлов [files] проекта [root]: только то, что откроется в правке (строгий UTF-8 до
- * [MAX_EDIT_BYTES]), не больше [maxLines] строк. [active] = false — поиск устарел (запрос сменился), бросаем.
- */
-internal fun searchText(
-    root: File,
-    files: List<File>,
-    query: String,
-    maxLines: Int = GREP_MAX_LINES,
-    glob: String = "",
-    active: () -> Boolean = { true },
-): TextSearch {
-    val out = ArrayList<FileHits>()
-    var lines = 0
-    for (f in files) {
-        if (!active() || lines >= maxLines) break
-        val rel = relPath(root, f)
-        if (glob.isNotBlank() && !globMatches(rel, glob)) continue
-        if (f.length() > MAX_EDIT_BYTES || f.length() < query.length) continue
-        val raw = runCatching { f.readBytes() }.getOrNull()?.let(::strictText) ?: continue
-        val text = if ('\r' in raw) raw.replace("\r\n", "\n") else raw
-        val (hits, total) = grepText(text, query, limit = maxLines - lines)
-        if (total == 0) continue
-        lines += total
-        out += FileHits(rel, hits, total)
-    }
-    return TextSearch(out.sortedBy { it.path.lowercase() }, lines, lines >= maxLines)
-}
-
-/** Filesystem attributes captured off the UI thread for a directory listing. */
-internal data class DirectoryEntry(
-    val file: File,
-    val relativePath: String,
-    val directory: Boolean,
-    val size: Long,
-    val modified: Long,
-)
-
-internal fun directoryEntries(root: File, dir: File): List<DirectoryEntry> = listDir(dir, root).map { file ->
-    DirectoryEntry(file, relPath(root, file), file.isDirectory, file.length(), file.lastModified())
-}

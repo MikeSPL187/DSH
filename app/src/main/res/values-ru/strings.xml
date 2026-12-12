@@ -42,7 +42,12 @@
     <string name="inspector_close">Закрыть</string>
     <string name="inspector_raw_data">Сырые данные</string>
     <string name="inspector_filter_hint">Фильтр по типу событий, например delta</string>
-    <string name="inspector_total_count">Записей: %1$d</string>
+    <plurals name="inspector_total_count">
+        <item quantity="one">%1$d запись</item>
+        <item quantity="few">%1$d записи</item>
+        <item quantity="many">%1$d записей</item>
+        <item quantity="other">%1$d записей</item>
+    </plurals>
     <string name="inspector_no_session">Сначала откройте сессию.</string>
     <string name="inspector_no_records">Записей пока нет</string>
     <string name="inspector_no_match_filter">Нет строк, подходящих под фильтр типа.</string>
@@ -146,6 +151,7 @@
     <string name="workspace_err_outside">Папка вне рабочей папки</string>
     <string name="workspace_err_default">Проект Default нельзя переименовать или удалить</string>
     <string name="workspace_err_host">Host не принял изменение — ничего не изменено</string>
+    <string name="workspace_err_host_rollback">Host не принял переименование, но на диске папка осталась под новым именем</string>
     <string name="workspace_err_disk">Не удалось изменить папку на диске — проверьте место и доступ</string>
     <string name="time_just_now">Только что</string>
     <string name="time_minutes">%1$d мин</string>
@@ -229,8 +235,18 @@
     <string name="model_switch_failed">Не удалось сменить модель: %1$s</string>
     <string name="perm_switch_failed">Не удалось сменить права — у сессии остались прежние</string>
     <string name="header_agents_count">Агентов: %1$d</string>
-    <string name="header_jobs_running">Фоновых задач выполняется: %1$d</string>
-    <string name="header_jobs_idle">Фоновых задач: %1$d</string>
+    <plurals name="header_jobs_running">
+        <item quantity="one">%1$d фоновая задача выполняется</item>
+        <item quantity="few">%1$d фоновые задачи выполняются</item>
+        <item quantity="many">%1$d фоновых задач выполняется</item>
+        <item quantity="other">%1$d фоновых задач выполняется</item>
+    </plurals>
+    <plurals name="header_jobs_idle">
+        <item quantity="one">%1$d фоновая задача</item>
+        <item quantity="few">%1$d фоновые задачи</item>
+        <item quantity="many">%1$d фоновых задач</item>
+        <item quantity="other">%1$d фоновых задач</item>
+    </plurals>
     <string name="plugin_toggle_restarting">Перезапуск Host для применения плагина…</string>
     <string name="onboarding_key_failed">Не удалось сохранить API-ключ. Проверьте его и попробуйте ещё раз.</string>
     <string name="host_loading_data">Загрузка аккаунта и плагинов…</string>
@@ -241,4 +257,8 @@
     <string name="share_label">Спросить DSH</string>
     <plurals name="share_skipped"><item quantity="one">%d файл не добавлен: больше 100 МБ или не читается</item><item quantity="few">%d файла не добавлены: больше 100 МБ или не читаются</item><item quantity="many">%d файлов не добавлены: больше 100 МБ или не читаются</item><item quantity="other">%d файла не добавлены: больше 100 МБ или не читаются</item></plurals>
     <string name="send_attachment_missing">Вложение больше недоступно. Восстановите файл перед повторной отправкой.</string>
+    <string name="send_image_too_large">Изображение слишком большое для отправки. Уменьшите файл и повторите.</string>
+    <string name="send_image_invalid">Не удалось прочитать прикреплённое изображение. Выберите другой файл.</string>
+    <string name="subagent_images_as_path">Изображения переданы субагенту как ссылки на файлы в рабочей папке</string>
+    <string name="host_switch_failed">Не удалось переключить Host</string>
 </resources>

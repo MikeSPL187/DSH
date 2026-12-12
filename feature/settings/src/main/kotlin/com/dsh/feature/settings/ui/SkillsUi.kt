@@ -250,7 +250,7 @@ internal fun ColumnScope.SkillEditorSheet(
                         busy = true
                         scope.launch {
                             val ok = try {
-                                a.deleteSkill(editing.id, editing.scope)
+                                a.deleteSkill(editing.id, editing.scope, editing.fileName)
                             } finally {
                                 busy = false
                             }

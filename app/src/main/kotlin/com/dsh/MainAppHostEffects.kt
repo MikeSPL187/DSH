@@ -85,7 +85,8 @@ internal fun MainAppHostPreGateEffects(
         if (workspaceChoiceKey > 0) {
             ui.filesDir = activeWorkspace
             withContext(Dispatchers.IO) {
-                if (runner.statusFlow.value.phase == RuntimePhase.RUNNING) {
+                val phase = runner.statusFlow.value.phase
+                if (phase == RuntimePhase.RUNNING || phase == RuntimePhase.STARTING) {
                     runSuspendCatching { runtimeManager.stop() }
                     runSuspendCatching { runtimeManager.start(activeWorkspace.absolutePath) }
                 }
@@ -154,6 +155,7 @@ internal fun MainAppHostPreGateEffects(
         if (previousSessionIds.isNotEmpty() && currentIds.isNotEmpty()) {
             (previousSessionIds - currentIds).forEach { removedSid ->
                 TerminalHub.dropSession(ui.activeHostId, removedSid)
+                dshRepository.unwatchSession(ui.activeHostId, removedSid)
             }
         }
         if (currentIds.isNotEmpty()) {
@@ -215,47 +217,69 @@ internal fun MainAppHostPreGateEffects(
         }
     }
 
-    // Уведомление о завершении хода (строго для той же пары hostId, sessionId).
+    // Уведомление о завершении хода любой фоновой сессии по TurnCompleted/RunStatus строго при !UserActivity.isForeground (DSH-186, DSH-187, DSH-188).
     val activeSessionKey = ui.selectedSessionId?.let { com.dsh.core.model.SessionKey(ui.activeHostId, it) }
     val sessionRunningNow = ui.selectedSessionId != null && ui.selectedSessionId in runningSessionIds
-    val latestMessages by rememberUpdatedState(messages)
+    val latestSessions by rememberUpdatedState(sessions)
+    val latestSettings by rememberUpdatedState(ui.currentAppSettings)
     LaunchedEffect(activeSessionKey, sessionRunningNow) {
-        val sameSession = activeSessionKey != null && runtimeUi.wasSessionRunningKey == activeSessionKey
-        if (sameSession && runtimeUi.wasSessionRunning && !sessionRunningNow) {
-            val settings = ui.currentAppSettings
-            val title = sessions.find { it.sessionId == activeSessionKey.sessionId }?.title ?: context.getString(R.string.notify_session)
-            val failed = latestMessages.lastOrNull()?.let {
-                it.role == MessageRole.ASSISTANT && it.visibleText().trimStart().startsWith("⚠️")
-            } == true
-            if (settings.notificationsEnabled) {
-                if (failed && settings.notifyOnError) {
-                    DshNotifications.notify(context, context.getString(R.string.notify_error_title), context.getString(R.string.notify_error_body, title))
-                } else if (!failed && settings.notifyOnTurnComplete) {
-                    DshNotifications.notify(context, context.getString(R.string.notify_done_title), context.getString(R.string.notify_done_body, title))
-                }
-            }
-        }
         runtimeUi.wasSessionRunningKey = activeSessionKey
         runtimeUi.wasSessionRunning = sessionRunningNow
     }
+    LaunchedEffect(dshRepository) {
+        val lastNotifiedSeq = HashMap<com.dsh.core.model.SessionKey, Long>()
+        dshRepository.sessionEvents.collect { (eventHostId, event) ->
+            if (event !is com.dsh.core.protocol.RemoteEvent.TurnCompleted) return@collect
+            if (AutomationRunner.ownsSession(eventHostId, event.sessionId)) return@collect
+            val key = com.dsh.core.model.SessionKey(eventHostId, event.sessionId)
+            val seq = event.state.seq
+            if (seq > 0L && lastNotifiedSeq[key] == seq) return@collect
+            if (seq > 0L) lastNotifiedSeq[key] = seq
+            val settings = latestSettings
+            if (!settings.notificationsEnabled || UserActivity.isForeground) return@collect
+            val title = latestSessions.find { it.sessionId == event.sessionId }?.title
+                ?: context.getString(R.string.notify_session)
+            when (event.state.status) {
+                com.dsh.core.model.RunStatus.FAILED -> if (settings.notifyOnError) {
+                    DshNotifications.notify(
+                        context,
+                        context.getString(R.string.notify_error_title),
+                        context.getString(R.string.notify_error_body, title),
+                    )
+                }
+                com.dsh.core.model.RunStatus.SUCCEEDED -> if (settings.notifyOnTurnComplete) {
+                    DshNotifications.notify(
+                        context,
+                        context.getString(R.string.notify_done_title),
+                        context.getString(R.string.notify_done_body, title),
+                    )
+                }
+                com.dsh.core.model.RunStatus.CANCELLED,
+                com.dsh.core.model.RunStatus.INTERRUPTED,
+                com.dsh.core.model.RunStatus.QUEUED,
+                com.dsh.core.model.RunStatus.RUNNING,
+                -> Unit
+            }
+        }
+    }
 
-    // Кэш каталога моделей на Dispatchers.IO.
-    LaunchedEffect(Unit) {
-        val loaded = withContext(Dispatchers.IO) { readCachedModelCatalog(context) }
-        cachedModels.applyIfEmpty(loaded)
-    }
-    LaunchedEffect(catalogGroups) {
-        if (catalogGroups.isNotEmpty()) {
-            cachedModels.groups = catalogGroups
-            withContext(Dispatchers.IO) { writeCachedModelGroups(context, catalogGroups) }
+    // Кэш каталога моделей на Dispatchers.IO, изолированно по `ui.activeHostId` (DSH-086).
+    val catalogHostId by dshRepository.hostSettings.modelCatalogHostIdFlow.collectAsState()
+    LaunchedEffect(ui.activeHostId) {
+        val hostId = ui.activeHostId
+        cachedModels.replaceForHost(hostId, emptyCachedModelCatalog())
+        val loaded = withContext(Dispatchers.IO) { readCachedModelCatalog(context, hostId) }
+        if (ui.activeHostId == hostId) {
+            cachedModels.replaceForHost(hostId, loaded)
         }
     }
-    LaunchedEffect(hostModels) {
-        if (hostModels.isNotEmpty()) {
-            cachedModels.names = hostModels.map { it.name }
-            cachedModels.ids = hostModels.map { it.id }
-            withContext(Dispatchers.IO) { writeCachedModelNames(context, cachedModels.names, cachedModels.ids) }
-        }
+    LaunchedEffect(ui.activeHostId, catalogHostId, catalogGroups, hostModels) {
+        val hostId = ui.activeHostId
+        if (catalogHostId != hostId) return@LaunchedEffect
+        val names = hostModels.map { it.name }
+        val ids = hostModels.map { it.id }
+        cachedModels.replaceForHost(hostId, CachedModelCatalog(catalogGroups, names, ids))
+        withContext(Dispatchers.IO) { writeCachedModelCatalog(context, hostId, catalogGroups, names, ids) }
     }
 
     LaunchedEffect(ui.activeHostId, ui.selectedSessionId, claudeCodeModsEnabled) {
@@ -309,6 +333,7 @@ internal fun MainAppHostPreGateEffects(
     LaunchedEffect(ui.pendingComposerText, ui.activePage) {
         val text = ui.pendingComposerText
         if (text != null && ui.activePage == ActivePage.CHAT) {
+            runtimeUi.voiceTranscriptTarget = null
             runtimeUi.voiceTranscript = text
             ui.pendingComposerText = null
         }

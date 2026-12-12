@@ -48,7 +48,10 @@
     <string name="inspector_close">Close</string>
     <string name="inspector_raw_data">Raw data</string>
     <string name="inspector_filter_hint">Filter event types, e.g. delta</string>
-    <string name="inspector_total_count">%1$d records</string>
+    <plurals name="inspector_total_count">
+        <item quantity="one">%1$d record</item>
+        <item quantity="other">%1$d records</item>
+    </plurals>
     <string name="inspector_no_session">Open a session first.</string>
     <string name="inspector_no_records">No records yet</string>
     <string name="inspector_no_match_filter">No rows match the current type filter.</string>
@@ -152,6 +155,7 @@
     <string name="workspace_err_outside">The folder is outside the working folder</string>
     <string name="workspace_err_default">The Default project cannot be renamed or deleted</string>
     <string name="workspace_err_host">Host did not accept the change — nothing was changed</string>
+    <string name="workspace_err_host_rollback">Host rejected the rename, and the folder remained under the new name on disk</string>
     <string name="workspace_err_disk">Could not change the folder on disk — check free space and access</string>
     <string name="time_just_now">Just now</string>
     <string name="time_minutes">%1$d min</string>
@@ -237,8 +241,14 @@
     <string name="model_switch_failed">Model switch failed: %1$s</string>
     <string name="perm_switch_failed">Couldn\'t change permissions — the session keeps its current ones</string>
     <string name="header_agents_count">%1$d agents</string>
-    <string name="header_jobs_running">%1$d background jobs running</string>
-    <string name="header_jobs_idle">%1$d background jobs</string>
+    <plurals name="header_jobs_running">
+        <item quantity="one">%1$d background job running</item>
+        <item quantity="other">%1$d background jobs running</item>
+    </plurals>
+    <plurals name="header_jobs_idle">
+        <item quantity="one">%1$d background job</item>
+        <item quantity="other">%1$d background jobs</item>
+    </plurals>
     <string name="plugin_toggle_restarting">Restarting Host to apply the plugin…</string>
     <string name="onboarding_key_failed">Could not save the API key. Check it and try again.</string>
     <string name="host_loading_data">Loading account and plugins…</string>
@@ -249,4 +259,8 @@
     <string name="share_label">Ask DSH</string>
     <plurals name="share_skipped"><item quantity="one">%d file not added: over 100 MB or unreadable</item><item quantity="other">%d files not added: over 100 MB or unreadable</item></plurals>
     <string name="send_attachment_missing">An attachment is no longer available. Restore the file before retrying.</string>
+    <string name="send_image_too_large">Image is too large to send. Reduce its size and retry.</string>
+    <string name="send_image_invalid">Could not read the attached image. Choose another file.</string>
+    <string name="subagent_images_as_path">Images were attached as workspace file references for the subagent</string>
+    <string name="host_switch_failed">Could not switch Host</string>
 </resources>

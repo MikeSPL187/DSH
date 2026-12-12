@@ -121,9 +121,18 @@ internal fun buildWorkspaceOps(
             com.dsh.runtime.host.CreatedProjects.rename(layout, from, to)
             com.dsh.runtime.host.ClonedProjects.rename(layout, from, to)
         }
+        override fun remove(name: String) {
+            com.dsh.runtime.host.CreatedProjects.remove(layout, name)
+            com.dsh.runtime.host.ClonedProjects.trust(layout, name)
+        }
     },
     hostIdOf = { path -> dshRepository.hostWorkspacesFlow.value.forFolder(path, activeWorkspace)?.id },
     onRenamed = { oldName, newName, oldPath, newPath ->
+        // Переносим каталог контрольных точек (DSH-020) и факты памяти проекта (DSH-083) при переименовании.
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching { ProjectCheckpoints.onProjectRenamed(File(oldPath), File(newPath), layout) }
+            runCatching { com.dsh.core.data.AgentMemory.onProjectRenamed(oldPath, newPath) }
+        }
         runSuspendCatching { dshRepository.renameWorkspacePaths(ui.activeHostId, oldName, newName, oldPath, newPath) }
         runSuspendCatching { dshRepository.refreshSessions(ui.activeHostId) }
     },
@@ -212,7 +221,16 @@ internal fun MainAppHostChatTopBar(
             hostJobs = if (codingMode) hostJobs else emptyList(),
             onKillJob = { job ->
                 val sid = job.owner?.takeIf { it.isNotBlank() } ?: ui.selectedSessionId.orEmpty()
-                scope.launch { dshRepository.tasks.killJob(ui.activeHostId, sid, job.id) }
+                scope.launch {
+                    val result = dshRepository.tasks.killJobResult(ui.activeHostId, sid, job.id)
+                    if (result is com.dsh.core.protocol.RemoteResult.Failure) {
+                        val msg = com.dsh.core.model.Tr.t(
+                            "Couldn't stop task: ${result.message}",
+                            "Не удалось остановить задачу: ${result.message}",
+                        )
+                        android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_LONG).show()
+                    }
+                }
             },
             onOpenJobOutput = { job -> runtimeUi.jobOutputTarget = job },
             inspectorEnabled = codingMode && sessionInspectorEnabled,
@@ -316,6 +334,7 @@ internal fun MainAppHostFilesContent(
         onAttach = { f -> attachToChat(f); ui.activePage = ActivePage.CHAT },
         onAsk = { f ->
             attachToChat(f)
+            runtimeUi.voiceTranscriptTarget = null
             runtimeUi.voiceTranscript = askTemplate.format(f.name)
             ui.activePage = ActivePage.CHAT
         },
@@ -343,6 +362,7 @@ internal fun MainAppHostFilesContent(
             )
         },
         onAskText = { text ->
+            runtimeUi.voiceTranscriptTarget = null
             runtimeUi.voiceTranscript = text
             ui.activePage = ActivePage.CHAT
         },
@@ -499,20 +519,28 @@ internal fun MainAppHostPageSwitch(
                     )
                 },
                 uninstallBundle = { name ->
-                    nativePlugins.uninstallCompanionsOf(name)
-                    if (name in runtimeUi.managedPluginPackages) {
-                        appPluginInstaller.uninstall(name)
-                        runtimeUi.managedPluginPackages = withContext(Dispatchers.IO) {
-                            runSuspendCatching { appPluginInstaller.managedPackages() }.getOrDefault(runtimeUi.managedPluginPackages)
+                    // Сначала удаляем сам JS-пакет, и только при успехе ставим в очередь удаление компаньонов и перезапускаем Host (DSH-109, DSH-110, DSH-197).
+                    val removed = if (name in runtimeUi.managedPluginPackages) {
+                        val ok = appPluginInstaller.uninstall(name).isSuccess
+                        if (ok) {
+                            runtimeUi.managedPluginPackages = withContext(Dispatchers.IO) {
+                                runSuspendCatching { appPluginInstaller.managedPackages() }.getOrDefault(runtimeUi.managedPluginPackages)
+                            }
+                            HostRuntimeHolder.restartHost?.invoke()
                         }
-                        HostRuntimeHolder.restartHost?.invoke()
+                        ok
                     } else {
-                        dshRepository.plugins.uninstallPlugin(ui.activeHostId, name)
-                        appPluginInstaller.stripRowMountName(name)
+                        val ok = dshRepository.plugins.uninstallPlugin(ui.activeHostId, name)
+                        if (ok) appPluginInstaller.stripRowMountName(name)
+                        ok
                     }
-                    dshRepository.plugins.refreshPluginInventory(ui.activeHostId)
-                    dshRepository.plugins.refreshBridgePluginCatalog()
-                    dshRepository.plugins.refreshPluginSettingsPages()
+                    if (removed) {
+                        nativePlugins.uninstallCompanionsOf(name)
+                        dshRepository.plugins.refreshPluginInventory(ui.activeHostId)
+                        dshRepository.plugins.refreshBridgePluginCatalog()
+                        dshRepository.plugins.refreshPluginSettingsPages()
+                    }
+                    removed
                 },
                 uninstallApk = { pkg -> nativePlugins.requestApkUninstall(pkg) },
                 onNativeChanged = { nativePlugins.rescan() },

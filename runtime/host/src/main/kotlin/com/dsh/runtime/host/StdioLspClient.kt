@@ -121,6 +121,8 @@ class StdioLspClient(
     private val pending = ConcurrentHashMap<Int, CompletableDeferred<JsonElement>>()
     private val diagnosticsByUri = ConcurrentHashMap<String, List<LspDiagnostic>>()
     private val diagnosticsEpochByUri = ConcurrentHashMap<String, Int>()
+    private val diagnosticsVersionByUri = ConcurrentHashMap<String, Int>()
+    private val docVersionByUri = ConcurrentHashMap<String, Int>()
     private val _diagnosticsFlow = MutableStateFlow<Map<String, List<LspDiagnostic>>>(emptyMap())
     val diagnosticsFlow: StateFlow<Map<String, List<LspDiagnostic>>> = _diagnosticsFlow.asStateFlow()
 
@@ -129,6 +131,9 @@ class StdioLspClient(
 
     @Volatile
     private var closed = false
+
+    /** true, если клиент закрыт или транспорт уже завершился (DSH-118). */
+    val isClosed: Boolean get() = closed || !transport.isAlive
 
     private val writerJob = scope.launch { writeLoop() }
     private val readerJob = scope.launch { readLoop() }
@@ -179,6 +184,7 @@ class StdioLspClient(
     }
 
     suspend fun didOpen(uri: String, languageId: String, version: Int, text: String) {
+        docVersionByUri[uri] = version
         notify("textDocument/didOpen", buildJsonObject {
             put("textDocument", buildJsonObject {
                 put("uri", uri)
@@ -190,6 +196,7 @@ class StdioLspClient(
     }
 
     suspend fun didChange(uri: String, version: Int, text: String) {
+        docVersionByUri[uri] = version
         notify("textDocument/didChange", buildJsonObject {
             put("textDocument", buildJsonObject {
                 put("uri", uri)
@@ -204,6 +211,8 @@ class StdioLspClient(
     suspend fun didClose(uri: String) {
         diagnosticsByUri.remove(uri)
         diagnosticsEpochByUri.remove(uri)
+        diagnosticsVersionByUri.remove(uri)
+        docVersionByUri.remove(uri)
         _diagnosticsFlow.value = HashMap(diagnosticsByUri)
         notify("textDocument/didClose", buildJsonObject {
             put("textDocument", buildJsonObject { put("uri", uri) })
@@ -214,18 +223,29 @@ class StdioLspClient(
 
     fun currentDiagnostics(uri: String): List<LspDiagnostic> = diagnosticsByUri[uri].orEmpty()
 
-    /** Подождать нового `publishDiagnostics` после [previousEpoch] (или вернуть текущие по таймауту). */
+    /**
+     * Подождать нового `publishDiagnostics` после [previousEpoch], сверяя `params["version"]`
+     * с [expectedVersion], чтобы диагностики старой версии не принимались за актуальные (DSH-116).
+     */
     suspend fun awaitDiagnosticsAfter(
         uri: String,
         previousEpoch: Int,
         timeoutMs: Long = DEFAULT_DIAGNOSTICS_WAIT_MS,
+        expectedVersion: Int? = null,
     ): List<LspDiagnostic> {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline && !closed) {
-            if ((diagnosticsEpochByUri[uri] ?: 0) > previousEpoch) {
+            val epoch = diagnosticsEpochByUri[uri] ?: 0
+            val diagVer = diagnosticsVersionByUri[uri]
+            val versionOk = expectedVersion == null || diagVer == null || diagVer >= expectedVersion
+            if (epoch > previousEpoch && versionOk) {
                 return diagnosticsByUri[uri].orEmpty()
             }
             delay(40L)
+        }
+        val diagVer = diagnosticsVersionByUri[uri]
+        if (expectedVersion != null && diagVer != null && diagVer < expectedVersion) {
+            return emptyList()
         }
         return diagnosticsByUri[uri].orEmpty()
     }
@@ -325,6 +345,8 @@ class StdioLspClient(
                     frame.written?.completeExceptionally(t)
                     if (t is CancellationException) throw t
                     failAllPending(t)
+                    // Переводим клиент в closed при обрыве исходящего потока (DSH-118).
+                    close()
                     break
                 }
             }
@@ -347,7 +369,9 @@ class StdioLspClient(
         } catch (t: Throwable) {
             failAllPending(t)
         } finally {
+            // При EOF/обрыве потока переводим клиент в closed, чтобы новые запросы не зависали до таймаута (DSH-118).
             failAllPending(EOFException("LSP stream closed"))
+            close()
         }
     }
 
@@ -376,8 +400,15 @@ class StdioLspClient(
             if (method == "textDocument/publishDiagnostics") {
                 val params = msg["params"] as? JsonObject ?: return
                 val uri = params.str("uri") ?: return
+                val version = params.int("version")
+                val knownDocVersion = docVersionByUri[uri]
+                // Игнорируем диагностики для устаревшей версии документа (DSH-116).
+                if (version != null && knownDocVersion != null && version < knownDocVersion) {
+                    return
+                }
                 val parsed = parseDiagnostics(params["diagnostics"])
                 diagnosticsByUri[uri] = parsed
+                if (version != null) diagnosticsVersionByUri[uri] = version else diagnosticsVersionByUri.remove(uri)
                 diagnosticsEpochByUri[uri] = (diagnosticsEpochByUri[uri] ?: 0) + 1
                 _diagnosticsFlow.value = HashMap(diagnosticsByUri)
             }
@@ -422,6 +453,8 @@ class StdioLspClient(
         failAllPending(IOException("LSP client closed"))
         diagnosticsByUri.clear()
         diagnosticsEpochByUri.clear()
+        diagnosticsVersionByUri.clear()
+        docVersionByUri.clear()
         _diagnosticsFlow.value = emptyMap()
         writerJob.cancel()
         readerJob.cancel()
@@ -430,201 +463,30 @@ class StdioLspClient(
     }
 
     companion object {
-        const val MAX_MESSAGE_BYTES = 4 * 1024 * 1024
-        private const val MAX_HEADER_BYTES = 8 * 1024
+        const val MAX_MESSAGE_BYTES = StdioLspFraming.MAX_MESSAGE_BYTES
         private const val DEFAULT_REQUEST_TIMEOUT_MS = 15_000L
         private const val DEFAULT_DIAGNOSTICS_WAIT_MS = 650L
         private const val SHUTDOWN_TIMEOUT_MS = 1_500L
 
-        private val json = Json { ignoreUnknownKeys = true }
+        fun encodeFrame(payloadJson: String): ByteArray = StdioLspFraming.encodeFrame(payloadJson)
 
-        /** Закодировать JSON-полезную нагрузку в LSP-фрейм с заголовком `Content-Length`. */
-        fun encodeFrame(payloadJson: String): ByteArray {
-            val body = payloadJson.toByteArray(Charsets.UTF_8)
-            require(body.size <= MAX_MESSAGE_BYTES) { "LSP payload exceeds ${MAX_MESSAGE_BYTES} bytes" }
-            val header = "Content-Length: ${body.size}\r\n\r\n".toByteArray(Charsets.US_ASCII)
-            return header + body
-        }
+        fun readFrame(input: InputStream, maxMessageBytes: Int = MAX_MESSAGE_BYTES): JsonObject? =
+            StdioLspFraming.readFrame(input, maxMessageBytes)
 
-        /**
-         * Прочитать один LSP-фрейм из [input] с проверкой лимита [maxMessageBytes] (по умолчанию 4 MiB)
-         * и разбором через [parseBoundedJson] (глубина <= 256). Возвращает `null` при чистом EOF.
-         */
-        fun readFrame(input: InputStream, maxMessageBytes: Int = MAX_MESSAGE_BYTES): JsonObject? {
-            val headerText = readHeaderBlock(input) ?: return null
-            val contentLength = parseContentLength(headerText, maxMessageBytes)
-            val bodyBytes = ByteArray(contentLength)
-            var offset = 0
-            while (offset < contentLength) {
-                val read = input.read(bodyBytes, offset, contentLength - offset)
-                if (read < 0) throw EOFException("Unexpected EOF in LSP message body ($offset/$contentLength)")
-                offset += read
-            }
-            val text = bodyBytes.toString(Charsets.UTF_8)
-            val parsed = json.parseBoundedJson(text)
-            return parsed as? JsonObject ?: throw IOException("LSP frame must be a JSON object")
-        }
+        internal fun parseContentLength(headerBlock: String, maxMessageBytes: Int = MAX_MESSAGE_BYTES): Int =
+            StdioLspFraming.parseContentLength(headerBlock, maxMessageBytes)
 
-        internal fun parseContentLength(headerBlock: String, maxMessageBytes: Int = MAX_MESSAGE_BYTES): Int {
-            var length: Int? = null
-            for (rawLine in headerBlock.split('\n')) {
-                val line = rawLine.trimEnd('\r').trim()
-                if (line.isEmpty()) continue
-                val colon = line.indexOf(':')
-                if (colon <= 0) continue
-                val key = line.substring(0, colon).trim()
-                if (key.equals("Content-Length", ignoreCase = true)) {
-                    val value = line.substring(colon + 1).trim().toIntOrNull()
-                        ?: throw IOException("Malformed Content-Length header")
-                    if (value < 0 || value > maxMessageBytes) {
-                        throw IOException("LSP message Content-Length out of bounds: $value > $maxMessageBytes")
-                    }
-                    length = value
-                }
-            }
-            return length ?: throw IOException("Missing Content-Length header in LSP frame")
-        }
+        internal fun parseDiagnostics(elem: JsonElement?): List<LspDiagnostic> =
+            StdioLspFraming.parseDiagnostics(elem)
 
-        private fun readHeaderBlock(input: InputStream): String? {
-            val buf = ByteArrayOutputStream()
-            var crlfState = 0
-            var lfCount = 0
-            while (true) {
-                val b = input.read()
-                if (b < 0) {
-                    if (buf.size() == 0) return null
-                    throw EOFException("Unexpected EOF while reading LSP headers")
-                }
-                if (buf.size() >= MAX_HEADER_BYTES) {
-                    throw IOException("LSP header block exceeds $MAX_HEADER_BYTES bytes")
-                }
-                buf.write(b)
-                when (b) {
-                    '\r'.code -> {
-                        crlfState = if (crlfState == 0 || crlfState == 2) crlfState + 1 else 1
-                    }
-                    '\n'.code -> {
-                        lfCount++
-                        crlfState = if (crlfState == 1 || crlfState == 3) crlfState + 1 else 0
-                        if (crlfState == 4 || lfCount >= 2 && endsWithDoubleLf(buf)) {
-                            return buf.toString(Charsets.US_ASCII.name())
-                        }
-                    }
-                    else -> {
-                        crlfState = 0
-                        lfCount = 0
-                    }
-                }
-            }
-        }
+        internal fun parseDocumentSymbols(elem: JsonElement?): List<LspDocumentSymbol> =
+            StdioLspFraming.parseDocumentSymbols(elem)
 
-        private fun endsWithDoubleLf(buf: ByteArrayOutputStream): Boolean {
-            val bytes = buf.toByteArray()
-            val n = bytes.size
-            if (n >= 4 && bytes[n - 4] == '\r'.code.toByte() && bytes[n - 3] == '\n'.code.toByte() &&
-                bytes[n - 2] == '\r'.code.toByte() && bytes[n - 1] == '\n'.code.toByte()
-            ) return true
-            return n >= 2 && bytes[n - 2] == '\n'.code.toByte() && bytes[n - 1] == '\n'.code.toByte()
-        }
+        internal fun parseLocations(elem: JsonElement?): List<LspLocation> =
+            StdioLspFraming.parseLocations(elem)
 
-        internal fun parseDiagnostics(elem: JsonElement?): List<LspDiagnostic> {
-            val arr = elem as? JsonArray ?: return emptyList()
-            val out = ArrayList<LspDiagnostic>(arr.size.coerceAtMost(MAX_DIAGNOSTICS))
-            for (item in arr) {
-                if (out.size >= MAX_DIAGNOSTICS) break
-                val obj = item as? JsonObject ?: continue
-                val message = obj.str("message")?.takeIf { it.isNotBlank() } ?: continue
-                val range = obj["range"] as? JsonObject ?: continue
-                val start = range["start"] as? JsonObject ?: continue
-                val end = range["end"] as? JsonObject ?: start
-                val startLine = start.int("line")?.coerceAtLeast(0) ?: continue
-                val startChar = start.int("character")?.coerceAtLeast(0) ?: 0
-                val endLine = end.int("line")?.coerceAtLeast(startLine) ?: startLine
-                val endChar = end.int("character")?.coerceAtLeast(0) ?: startChar
-                val severity = obj.int("severity")?.coerceIn(1, 4) ?: 1
-                val source = obj.str("source").orEmpty()
-                out += LspDiagnostic(startLine, startChar, endLine, endChar, severity, message, source)
-            }
-            return out
-        }
-
-        internal fun parseDocumentSymbols(elem: JsonElement?): List<LspDocumentSymbol> {
-            val arr = elem as? JsonArray ?: return emptyList()
-            val out = ArrayList<LspDocumentSymbol>(arr.size.coerceAtMost(MAX_SYMBOLS))
-            for (item in arr) {
-                if (out.size >= MAX_SYMBOLS) break
-                val obj = item as? JsonObject ?: continue
-                val name = obj.str("name")?.takeIf { it.isNotBlank() } ?: continue
-                val kind = obj.int("kind") ?: 0
-                val detail = obj.str("detail") ?: obj.str("containerName").orEmpty()
-                val selectionRange = (obj["selectionRange"] as? JsonObject)
-                    ?: (obj["range"] as? JsonObject)
-                    ?: ((obj["location"] as? JsonObject)?.get("range") as? JsonObject)
-                val start = selectionRange?.get("start") as? JsonObject ?: continue
-                val line = start.int("line")?.coerceAtLeast(0) ?: continue
-                val ch = start.int("character")?.coerceAtLeast(0) ?: 0
-                val children = parseDocumentSymbols(obj["children"])
-                out += LspDocumentSymbol(name, kind, line, ch, detail, children)
-            }
-            return out
-        }
-
-        internal fun parseLocations(elem: JsonElement?): List<LspLocation> {
-            if (elem == null || elem is JsonNull) return emptyList()
-            val items = when (elem) {
-                is JsonArray -> elem
-                is JsonObject -> listOf(elem)
-                else -> return emptyList()
-            }
-            val out = ArrayList<LspLocation>()
-            for (item in items) {
-                val obj = item as? JsonObject ?: continue
-                val uri = obj.str("targetUri") ?: obj.str("uri") ?: continue
-                val range = (obj["targetSelectionRange"] as? JsonObject)
-                    ?: (obj["targetRange"] as? JsonObject)
-                    ?: (obj["range"] as? JsonObject)
-                    ?: continue
-                val start = range["start"] as? JsonObject ?: continue
-                val line = start.int("line")?.coerceAtLeast(0) ?: continue
-                val ch = start.int("character")?.coerceAtLeast(0) ?: 0
-                out += LspLocation(uri, line, ch)
-            }
-            return out
-        }
-
-        /**
-         * Проверить URI, возвращённый сервером, и свести к безопасному относительному пути внутри [projectDir].
-         * Отклоняет любую попытку выхода за [projectDir] (`..`, обратные слеши, симлинки, чужие хосты/схемы).
-         */
-        fun resolveWorkspaceFileUri(
-            projectDir: File,
-            guestProjectPrefix: String,
-            rawUri: String,
-        ): String? {
-            val parsed = runCatching { URI(rawUri.trim()) }.getOrNull() ?: return null
-            if (!parsed.scheme.equals("file", ignoreCase = true)) return null
-            if (!parsed.authority.isNullOrEmpty()) return null
-            val rawPath = parsed.path ?: return null
-            if ('\u0000' in rawPath || '\\' in rawPath) return null
-
-            val normGuest = "/" + guestProjectPrefix.trim('/').let { if (it.isEmpty()) "" else it }
-            val normHostCanonical = runCatching { projectDir.canonicalPath.replace('\\', '/').trimEnd('/') }.getOrNull()
-            val normHostAbs = projectDir.absolutePath.replace('\\', '/').trimEnd('/')
-
-            val rel = when {
-                normGuest.length > 1 && rawPath.startsWith("$normGuest/") -> rawPath.removePrefix("$normGuest/")
-                normHostCanonical != null && rawPath.startsWith("$normHostCanonical/") -> rawPath.removePrefix("$normHostCanonical/")
-                rawPath.startsWith("$normHostAbs/") -> rawPath.removePrefix("$normHostAbs/")
-                else -> return null
-            }
-
-            val resolved = WorkspacePathGuard.resolveInside(projectDir, rel, allowRoot = false) ?: return null
-            if (WorkspacePathGuard.isSymlink(resolved)) return null
-            val projectCanonical = runCatching { projectDir.canonicalFile.toPath() }.getOrNull() ?: return null
-            val resolvedCanonical = runCatching { resolved.canonicalFile.toPath() }.getOrNull() ?: return null
-            if (!resolvedCanonical.startsWith(projectCanonical) || resolvedCanonical == projectCanonical) return null
-            return projectCanonical.relativize(resolvedCanonical).toString().replace('\\', '/')
-        }
+        fun resolveWorkspaceFileUri(projectDir: File, guestProjectPrefix: String, rawUri: String): String? =
+            StdioLspFraming.resolveWorkspaceFileUri(projectDir, guestProjectPrefix, rawUri)
 
         /** Открыть [StdioLspClient] поверх `ProotCommandBuilder.buildExec` для указанного сервера. */
         fun openOverProot(
@@ -667,8 +529,5 @@ class StdioLspClient(
 
         private fun JsonObject.int(key: String): Int? =
             (this[key] as? JsonPrimitive)?.content?.toIntOrNull()
-
-        private const val MAX_DIAGNOSTICS = 200
-        private const val MAX_SYMBOLS = 500
     }
 }

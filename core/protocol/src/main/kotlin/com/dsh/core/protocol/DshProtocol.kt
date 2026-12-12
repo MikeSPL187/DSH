@@ -173,8 +173,8 @@ data class PromptImagePart(
 interface TerminalConnection {
     /** Кадры терминала (сырой JSON snapshot / output / state / ack). */
     val frames: Flow<String>
-    /** Отправить ввод (sequence растёт сам). */
-    fun write(data: String)
+    /** Отправить ввод (sequence растёт сам); возвращает `true`, если кадр принят транспортом (DSH-069). */
+    fun write(data: String): Boolean
     /** Изменить размер. */
     fun resize(cols: Int, rows: Int)
     /** Отключиться (процесс остаётся, можно вернуться). */
@@ -432,8 +432,20 @@ interface SessionsApi {
     /** Открыть `session/follow`: первый кадр snapshot проигрывает историю (с результатами). */
     fun followSession(hostId: String, sessionId: String)
 
+    /** Закрыть `session/follow` для сессии и освободить её ресурсы (DSH-045). */
+    fun unfollowSession(hostId: String, sessionId: String) {}
+
     /** `session/page`: страница ранней истории (при прокрутке к началу). */
     suspend fun loadOlderHistory(hostId: String, sessionId: String): RemoteResult<Boolean>
+
+    /**
+     * `session/page` с синхронной записью пакета сообщений в локальное хранилище до сдвига курсора (DSH-043, DSH-048).
+     */
+    suspend fun loadOlderHistoryPage(
+        hostId: String,
+        sessionId: String,
+        persistBatch: suspend (List<ChatMessage>) -> Unit,
+    ): RemoteResult<Boolean> = loadOlderHistory(hostId, sessionId)
 
     /** `session/search`: поиск сессий по содержимому (до 20). */
     suspend fun searchSessions(hostId: String, query: String): RemoteResult<List<SessionSearchHit>>

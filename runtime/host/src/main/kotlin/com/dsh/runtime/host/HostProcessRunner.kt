@@ -257,25 +257,31 @@ class HostProcessRunner(
                     kotlinx.coroutines.delay(200L)
                     waitedMs += 200L
                 }
-                if (proc.isAlive) {
-                    proc.destroyForcibly()
-                }
-            }
-
-            // Сначала остановить сторожа и чтение потоков, затем STOPPED — иначе сторож принял бы ручную остановку за ERROR.
-            cancelJobs()
-            synchronized(lock) {
-                if (process === proc) process = null
-                _statusFlow.value = RuntimeStatus(
-                    phase = RuntimePhase.STOPPED,
-                    stopReason = reason,
-                    logTail = logLines.toList(),
-                    updatedAtMillis = System.currentTimeMillis()
-                )
             }
             Result.success(Unit)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             Result.failure(e)
+        } finally {
+            // Гарантированное завершение процесса, сброс stopping/process и публикация STOPPED даже при отмене (DSH-067).
+            withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                if (proc != null && proc.isAlive) {
+                    runCatching { proc.destroyForcibly() }
+                    runCatching { proc.waitFor(2, java.util.concurrent.TimeUnit.SECONDS) }
+                }
+                cancelJobs()
+                synchronized(lock) {
+                    if (process === proc) process = null
+                    stopping = false
+                    _statusFlow.value = RuntimeStatus(
+                        phase = RuntimePhase.STOPPED,
+                        stopReason = reason,
+                        logTail = logLines.toList(),
+                        updatedAtMillis = System.currentTimeMillis(),
+                    )
+                }
+            }
         }
     }
 

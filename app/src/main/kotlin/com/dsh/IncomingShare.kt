@@ -19,7 +19,33 @@ data class Incoming(
 }
 
 object IncomingShare {
+    private val queueLock = Any()
+    val pendingQueue = kotlinx.coroutines.flow.MutableStateFlow<List<Incoming>>(emptyList())
     val pending = kotlinx.coroutines.flow.MutableStateFlow<Incoming?>(null)
+
+    /** Поставить входящую передачу в буферизованную очередь без потери параллельных «Поделиться» (DSH-139). */
+    fun enqueue(item: Incoming) = synchronized(queueLock) {
+        pendingQueue.value = pendingQueue.value + item
+        pending.value = item
+    }
+
+    /** Извлечь обработанный элемент из очереди, сохранив остальные ожидающие передачи (DSH-139). */
+    fun consume(item: Incoming) = synchronized(queueLock) {
+        val current = pendingQueue.value
+        val idx = current.indexOfFirst { it === item }.takeIf { it >= 0 } ?: current.indexOf(item)
+        val remaining = if (idx >= 0) current.toMutableList().apply { removeAt(idx) } else current
+        pendingQueue.value = remaining
+        pending.value = when {
+            remaining.isNotEmpty() -> remaining.first()
+            pending.value === item || pending.value == item -> null
+            else -> pending.value
+        }
+    }
+
+    fun clearAll() = synchronized(queueLock) {
+        pendingQueue.value = emptyList()
+        pending.value = null
+    }
 
     /** Действия ярлыков, виджета и QS Tile. */
     const val ACTION_NEW_CHAT = "app.dsh.action.NEW_CHAT"
@@ -68,7 +94,7 @@ object IncomingShare {
                 ?.take(MAX_INCOMING_TEXT_CHARS)
                 ?.takeIf { it.isNotBlank() }
             if (processText != null) {
-                pending.value = Incoming(Incoming.Target.NEW_CHAT, text = processText)
+                enqueue(Incoming(Incoming.Target.NEW_CHAT, text = processText))
                 return true
             }
             return false
@@ -97,7 +123,7 @@ object IncomingShare {
             ?.takeIf { it.isNotBlank() }
         val current = pending.value
         if (extraText != null || current == null || current.target != target || (current.text.isNullOrBlank() && current.files.isEmpty())) {
-            pending.value = Incoming(target, text = extraText)
+            enqueue(Incoming(target, text = extraText))
         }
         return true
     }
@@ -164,12 +190,22 @@ object IncomingShare {
         (if (android.os.Build.VERSION.SDK_INT >= 33) intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java) else intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)).orEmpty()
 
     private fun uniqueIn(dir: File, name: String): File {
-        var f = File(dir, name)
-        var i = 1
+        dir.mkdirs()
         val base = name.substringBeforeLast('.', name)
         val ext = name.substringAfterLast('.', "").let { if (it.isEmpty() || it == name) "" else ".$it" }
-        while (f.exists()) { f = File(dir, "$base-$i$ext"); i++ }
-        return f
+        var i = 0
+        while (i < 10_000) {
+            val candidate = File(dir, if (i == 0) name else "$base-$i$ext")
+            try {
+                java.nio.file.Files.createFile(candidate.toPath())
+                return candidate
+            } catch (_: java.nio.file.FileAlreadyExistsException) {
+                i++
+            }
+        }
+        val fallback = File(dir, "$base-${System.nanoTime()}$ext")
+        java.nio.file.Files.createFile(fallback.toPath())
+        return fallback
     }
 
     /** Ярлыки на иконке: новая сессия, терминал, файлы (динамические — работают и в debug-сборке). */
@@ -204,11 +240,16 @@ object IncomingShare {
 class ShareActivity : androidx.activity.ComponentActivity() {
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
         super.onCreate(savedInstanceState)
+        // Защита от повторного импорта файлов при пересоздании Activity (DSH-140).
+        if (savedInstanceState != null) {
+            finish()
+            return
+        }
         val intent = intent
         Thread {
             val incoming = runCatching { IncomingShare.fromSend(applicationContext, intent) }.getOrNull()
             runOnUiThread {
-                if (incoming != null) IncomingShare.pending.value = incoming
+                if (incoming != null) IncomingShare.enqueue(incoming)
                 startActivity(
                     Intent(this, MainActivity::class.java)
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),

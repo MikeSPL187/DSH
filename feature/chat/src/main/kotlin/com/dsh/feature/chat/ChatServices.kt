@@ -50,11 +50,14 @@ interface ChatServices {
     /** Что даст возврат к сообщению пользователя; null — возврат недоступен (пункта «Вернуться сюда» нет). */
     suspend fun rewindPlan(message: com.dsh.core.model.ChatMessage): RewindPlan? = null
 
-    /** Вернуть файлы проекта к моменту перед [message]; успех — сколько файлов изменилось. */
-    suspend fun rewindFiles(message: com.dsh.core.model.ChatMessage): Result<Int> = Result.failure(UnsupportedOperationException())
+    /** Вернуть файлы проекта к моменту перед [message]; при переданном [expectedPlan] проверяет актуальность diff (DSH-182). */
+    suspend fun rewindFiles(
+        message: com.dsh.core.model.ChatMessage,
+        expectedPlan: RewindPlan? = null,
+    ): Result<Int> = Result.failure(UnsupportedOperationException())
 
-    /** Новая ветка разговора до [message], его текст — в поле ввода. */
-    fun rewindConversation(message: com.dsh.core.model.ChatMessage) {}
+    /** Новая ветка разговора до [message], его текст — в поле ввода. Возвращает true при успехе (DSH-176). */
+    suspend fun rewindConversation(message: com.dsh.core.model.ChatMessage): Boolean = false
 
     /** Можно ли отменить последний возврат файлов в открытой сессии (читается в композиции — состояние Compose). */
     fun canUndoRewind(): Boolean = false
@@ -106,6 +109,9 @@ enum class RewindChange { MODIFIED, REMOVED, RESTORED }
  * @param files что изменится в файлах; пусто — с тех пор не менялись.
  */
 data class RewindPlan(val hasPoint: Boolean, val files: List<Pair<String, RewindChange>>)
+
+/** Сигнал UI, что список затрагиваемых файлов изменился после показа предпросмотра (DSH-182). */
+class RewindPreviewChangedException(val updatedPlan: RewindPlan) : IllegalStateException("Rewind preview changed")
 
 private val NoImages = MutableStateFlow<Map<String, List<AttachmentImageRef>>>(emptyMap())
 

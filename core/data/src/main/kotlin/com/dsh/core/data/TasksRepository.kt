@@ -43,9 +43,19 @@ class TasksRepository internal constructor(
     private val _agentTeamFlow = MutableStateFlow<AgentTeamSummary?>(null)
     val agentTeamFlow: StateFlow<AgentTeamSummary?> = _agentTeamFlow.asStateFlow()
 
-    /** Все расписания Host с привязкой к сессиям и состоянием (`schedule/catalog`). */
+    /** Все расписания Host с привязкой к сессиям и состоянием (`schedule/catalog`), изолированно по `hostId`. */
+    private val _scheduleCatalogByHostFlow = MutableStateFlow<Map<String, List<ScheduleInfo>>>(emptyMap())
     private val _scheduleCatalogFlow = MutableStateFlow<List<ScheduleInfo>>(emptyList())
     val scheduleCatalogFlow: StateFlow<List<ScheduleInfo>> = _scheduleCatalogFlow.asStateFlow()
+
+    @Volatile
+    private var activeScheduleHostId: String? = null
+
+    fun setActiveHost(hostId: String) {
+        if (activeScheduleHostId == hostId) return
+        activeScheduleHostId = hostId
+        _scheduleCatalogFlow.value = _scheduleCatalogByHostFlow.value[hostId].orEmpty()
+    }
 
     /** Фоновые процессы, видимые в текущей сессии (`job/list`). */
     private val _jobsFlow = MutableStateFlow<List<HostJobInfo>>(emptyList())
@@ -69,10 +79,17 @@ class TasksRepository internal constructor(
         (client.getTeamTasks(hostId) as? RemoteResult.Success)?.data?.let { _teamTasksFlow.value = it }
     }
 
-    /** Перечитать расписания (`schedule/catalog`; сессии не активируются). */
+    /** Перечитать расписания (`schedule/catalog`; сессии не активируются). При отказе очищает кэш хоста (DSH-127). */
     suspend fun refreshScheduleCatalog(hostId: String) {
-        val items = calls.value(hostId, "schedule/catalog") as? JsonArray ?: return
-        _scheduleCatalogFlow.value = items.mapNotNull { item ->
+        val items = calls.value(hostId, "schedule/catalog") as? JsonArray
+        if (items == null) {
+            _scheduleCatalogByHostFlow.value = _scheduleCatalogByHostFlow.value + (hostId to emptyList())
+            if (activeScheduleHostId == null || activeScheduleHostId == hostId) {
+                _scheduleCatalogFlow.value = emptyList()
+            }
+            return
+        }
+        val parsed = items.mapNotNull { item ->
             val obj = item as? JsonObject ?: return@mapNotNull null
             ScheduleInfo(
                 id = obj.str("id") ?: return@mapNotNull null,
@@ -89,6 +106,10 @@ class TasksRepository internal constructor(
                     ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.toIntOrNull() }.orEmpty(),
                 expression = obj.str("expression").orEmpty(),
             )
+        }
+        _scheduleCatalogByHostFlow.value = _scheduleCatalogByHostFlow.value + (hostId to parsed)
+        if (activeScheduleHostId == null || activeScheduleHostId == hostId) {
+            _scheduleCatalogFlow.value = parsed
         }
     }
 
@@ -142,6 +163,10 @@ class TasksRepository internal constructor(
     suspend fun killJob(hostId: String, sessionId: String, jobId: String): String? =
         (client.killJob(hostId, sessionId, jobId) as? RemoteResult.Success)?.data
 
+    /** Остановить фоновый процесс (`job/kill`) с сохранением причины ошибки для UI (DSH-135). */
+    suspend fun killJobResult(hostId: String, sessionId: String, jobId: String): RemoteResult<String> =
+        client.killJob(hostId, sessionId, jobId)
+
     /** Stop only this session's jobs started by the cancelled turn, then observe their exit. */
     suspend fun cancelRunJobs(hostId: String, sessionId: String, since: Long): Boolean =
         try { kotlinx.coroutines.withTimeoutOrNull(10_000) {
@@ -158,6 +183,7 @@ class TasksRepository internal constructor(
     internal suspend fun onSchedulesChanged(hostId: String) {
         refreshAutomationTasks(hostId)
         refreshTeamTasks(hostId)
+        refreshScheduleCatalog(hostId)
     }
 }
 

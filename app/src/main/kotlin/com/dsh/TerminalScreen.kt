@@ -46,6 +46,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -157,26 +158,37 @@ fun TerminalScreen(
     onPrefilled: () -> Unit = {},
 ) {
     val c = Dsh.colors
-    var input by remember { mutableStateOf(TextFieldValue("")) }
-    var recall by remember { mutableIntStateOf(-1) }
-    var ctrl by remember { mutableStateOf(false) }
-    var alt by remember { mutableStateOf(false) }
+    // Черновик, история recall, модификаторы Ctrl/Alt и pasteConfirm изолированы по вкладке activeId (DSH-190).
+    val tabKey = activeId.orEmpty()
+    val draftsByTab = remember { mutableStateMapOf<String, TabInputDraft>() }
+    LaunchedEffect(tabs) {
+        val validKeys = tabs.mapTo(HashSet()) { it.id } + ""
+        draftsByTab.keys.retainAll(validKeys)
+    }
+    val draft = draftsByTab[tabKey] ?: TabInputDraft()
+    fun updateDraft(transform: (TabInputDraft) -> TabInputDraft) {
+        draftsByTab[tabKey] = transform(draftsByTab[tabKey] ?: TabInputDraft())
+    }
+    val input = draft.input
+    val recall = draft.recall
+    val ctrl = draft.ctrl
+    val alt = draft.alt
+    val pasteConfirm = draft.pasteConfirm
     var tabMenu by remember { mutableStateOf<TermTab?>(null) }
-    /** Вставка из нескольких строк ждёт подтверждения (`TermPaste.needsConfirm`). */
-    var pasteConfirm by remember { mutableStateOf<String?>(null) }
     val busy = model?.live != null
     val secretInput = model?.maskInput == true
     val canType = writable && status == TermStatus.Ready
 
-    fun setInput(t: String) { input = TextFieldValue(t, TextRange(t.length)) }
+    fun setInput(t: String) { updateDraft { it.copy(input = TextFieldValue(t, TextRange(t.length))) } }
     val prefillHint = androidx.compose.ui.res.stringResource(R.string.tm_prefilled)
     androidx.compose.runtime.LaunchedEffect(prefill) {
         if (prefill != null) { setInput(prefill.trimEnd('\n')); toast.show(prefillHint); onPrefilled() }
     }
     fun recallBy(d: Int) {
         if (secretInput || history.isEmpty()) return
-        recall = (recall + d).coerceIn(-1, history.lastIndex)
-        setInput(if (recall < 0) "" else history[history.lastIndex - recall])
+        val nextRecall = (recall + d).coerceIn(-1, history.lastIndex)
+        val nextText = if (nextRecall < 0) "" else history[history.lastIndex - nextRecall]
+        updateDraft { it.copy(recall = nextRecall, input = TextFieldValue(nextText, TextRange(nextText.length))) }
     }
     fun send(t: String) {
         when {
@@ -185,11 +197,11 @@ fun TerminalScreen(
             t.isBlank() -> return
             else -> onRun(t)
         }
-        setInput(""); recall = -1
+        updateDraft { it.copy(input = TextFieldValue(""), recall = -1) }
     }
     fun submit() {
         val t = input.text
-        if (TermPaste.needsConfirm(t)) { pasteConfirm = t; return }
+        if (TermPaste.needsConfirm(t)) { updateDraft { it.copy(pasteConfirm = t) }; return }
         send(TermPaste.clean(t))
     }
     /** Залипшие Ctrl / Alt превращают следующую букву в управляющий код. */
@@ -205,13 +217,13 @@ fun TerminalScreen(
                         if (ch in 'a'..'z') onRaw(((ch - 'a') + 1).toChar().toString())
                     }
                 }
-                ctrl = false
+                updateDraft { it.copy(ctrl = false) }
             } else {
-                onRaw("\u001b$added"); alt = false
+                onRaw("\u001b$added"); updateDraft { it.copy(alt = false) }
             }
             return
         }
-        input = v
+        updateDraft { it.copy(input = v) }
     }
 
     Box(modifier.fillMaxSize().background(c.bg)) {
@@ -344,21 +356,25 @@ fun TerminalScreen(
                                 ?: if (busy) onRaw("\t") else Unit
                         }
                     }
-                    KeyCap("Ctrl", on = ctrl, enabled = canType) { ctrl = !ctrl; if (ctrl) alt = false }
-                    KeyCap("Alt", on = alt, enabled = canType) { alt = !alt; if (alt) ctrl = false }
+                    KeyCap("Ctrl", on = ctrl, enabled = canType) {
+                        updateDraft { d -> val next = !d.ctrl; d.copy(ctrl = next, alt = if (next) false else d.alt) }
+                    }
+                    KeyCap("Alt", on = alt, enabled = canType) {
+                        updateDraft { d -> val next = !d.alt; d.copy(alt = next, ctrl = if (next) false else d.ctrl) }
+                    }
                     KeyCap("↑", enabled = canType) { if (busy && (input.text.isEmpty() || secretInput)) onRaw("\u001b[A") else recallBy(1) }
                     KeyCap("↓", enabled = canType) { if (busy && (input.text.isEmpty() || secretInput)) onRaw("\u001b[B") else recallBy(-1) }
                     listOf("|", "~", "/", "-").forEach { k ->
                         KeyCap(k, enabled = canType) {
                             val t = input.text.substring(0, input.selection.min) + k + input.text.substring(input.selection.max)
-                            input = TextFieldValue(t, TextRange(input.selection.min + 1))
+                            updateDraft { it.copy(input = TextFieldValue(t, TextRange(input.selection.min + 1))) }
                         }
                     }
                 }
             }
         }
         ToastHost(toast)
-        KSheet(pasteConfirm != null, onDismiss = { pasteConfirm = null }) {
+        KSheet(pasteConfirm != null, onDismiss = { updateDraft { it.copy(pasteConfirm = null) } }) {
             val lines = remember(pasteConfirm) { pasteConfirm?.let(TermPaste::lines).orEmpty() }
             SheetTitle(stringResource(R.string.tm_paste_title, lines.size))
             Text(stringResource(R.string.tm_paste_desc), style = body(14.5.sp, 21.sp), color = c.t2, modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 12.dp))
@@ -381,10 +397,10 @@ fun TerminalScreen(
                 if (lines.size > shown.size) Text(stringResource(R.string.tm_paste_more, lines.size - shown.size), style = body(13.sp), color = c.termDim, modifier = Modifier.padding(top = 4.dp))
             }
             Row(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                KBtn(stringResource(R.string.tm_paste_cancel), onClick = { pasteConfirm = null }, modifier = Modifier.weight(1f), height = 48.dp)
+                KBtn(stringResource(R.string.tm_paste_cancel), onClick = { updateDraft { it.copy(pasteConfirm = null) } }, modifier = Modifier.weight(1f), height = 48.dp)
                 KBtn(stringResource(R.string.tm_paste_run), onClick = {
                     val t = pasteConfirm
-                    pasteConfirm = null
+                    updateDraft { it.copy(pasteConfirm = null) }
                     if (t != null) send(TermPaste.clean(t))
                 }, modifier = Modifier.weight(1f), kind = BtnKind.Primary, height = 48.dp)
             }
@@ -574,153 +590,13 @@ private fun BlockView(
     }
 }
 
-/** Справа в шапке блока: ✓ время · ✗ код · крутилка и секунды. */
-@Composable
-private fun BlockMeta(b: TermBlock) {
-    val c = Dsh.colors
-    val style = body(11.sp, 14.sp)
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-        when (b.state) {
-            BlockState.Live -> {
-                var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-                LaunchedEffect(b.id) { while (true) { delay(1000); now = System.currentTimeMillis() } }
-                Spinner(c.termPrompt, 10.dp, 1.75.dp)
-                Text(stringResource(R.string.tm_sec, ((now - b.startedAt) / 1000).coerceAtLeast(0).toString()), style = style, color = c.termPrompt)
-            }
-            BlockState.Ok -> {
-                Icon(DshGlyphs.Check, null, tint = c.termOk, modifier = Modifier.size(13.dp))
-                Text(duration(b.durationMs), style = style, color = c.termDim)
-            }
-            BlockState.Err -> {
-                Icon(DshGlyphs.X, null, tint = c.termErr, modifier = Modifier.size(13.dp))
-                Text(if (b.code == 130) stringResource(R.string.tm_interrupted) else stringResource(R.string.tm_code, b.code ?: 1), style = style, color = c.termDim)
-            }
-            BlockState.Plain -> Unit
-        }
-    }
-}
-
-@Composable
-private fun duration(ms: Long): String {
-    val s = ms / 1000.0
-    if (s >= 60) return stringResource(R.string.tm_min_sec, (ms / 60000).toInt(), ((ms / 1000) % 60).toInt())
-    val f = DecimalFormat(if (s < 10) "0.00" else "0.0", DecimalFormatSymbols.getInstance())
-    return stringResource(R.string.tm_sec, f.format(s))
-}
-
-/** Кнопка `.mini`: 36, радиус 10, 12,5; `ai` — акцентная. */
-@Composable
-private fun Mini(icon: ImageVector, text: String, ai: Boolean = false, iconOnly: Boolean = false, onClick: () -> Unit) {
-    val c = Dsh.colors
-    val ia = remember { MutableInteractionSource() }
-    val fg = if (ai) c.accent else c.t1
-    Row(
-        // `.mini.ic` — только значок 40 × 40 (подпись — для чтения с экрана): три кнопки в строку на 360.
-        Modifier.height(40.dp).then(if (iconOnly) Modifier.size(40.dp) else Modifier).pressScale(ia, 0.96f).clip(RoundedCornerShape(10.dp)).background(if (ai) c.accentSoft else c.s2)
-            .clickable(ia, ripple(), role = Role.Button, onClick = onClick).then(if (iconOnly) Modifier.semantics { contentDescription = text } else Modifier.padding(horizontal = 10.dp)),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = if (iconOnly) Arrangement.Center else Arrangement.spacedBy(5.dp),
-    ) {
-        Icon(icon, null, tint = fg, modifier = Modifier.size(14.dp))
-        if (!iconOnly) Text(text, style = body(12.5.sp, 16.sp), color = fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
-    }
-}
-
-/** Клавиша `.keys button`: 42 × ≥46, радиус 11, моно 13; залипшая — акцентом. */
-@Composable
-private fun KeyCap(label: String, on: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
-    val c = Dsh.colors
-    val ia = remember { MutableInteractionSource() }
-    val bg by animateColorAsState(if (on) c.accent else c.s2, tween(200), label = "key")
-    Box(
-        Modifier.height(42.dp).widthIn(min = 46.dp).pressScale(ia, 0.9f).clip(RoundedCornerShape(11.dp)).background(bg)
-            .clickable(ia, ripple(), enabled = enabled, role = Role.Button, onClick = onClick).padding(horizontal = 10.dp)
-            .alpha(if (enabled) 1f else 0.5f),
-        contentAlignment = Alignment.Center,
-    ) { Text(label, style = mono(13.sp, FontWeight.Normal), color = if (on) c.onAccent else c.t1) }
-}
-
-/** Вывод с цветами `.d/.g/.r/.y/.b`; пустые строки в конце убираются. */
-private fun styled(b: TermBlock, plain: Color, dim: Color, ok: Color, err: Color, warn: Color, pr: Color): AnnotatedString {
-    // H-3: у идущей команды — хвост вывода (на `npm install` блок перестраивался целиком на каждый кусок).
-    val hidden = if (b.state == BlockState.Live) maxOf(0, b.out.lineCount - TermModel.LIVE_TAIL_LINES) else 0
-    val source = if (hidden > 0) b.out.tail(TermModel.LIVE_TAIL_LINES) else b.out.lines
-    val lines = source.map { (t, tones) ->
-        val line = t.trimEnd()
-        // Сообщение самой оболочки об ошибке («bash: adb: команда не найдена») — красным, как `.r`.
-        if (b.state == BlockState.Err && SHELL_ERR.containsMatchIn(line) && tones.all { it == Tone.Plain }) line to List(line.length) { Tone.Err } else line to tones
-    }.dropLastWhile { it.first.isEmpty() }
-    return buildAnnotatedString {
-        if (hidden > 0) pushStyleAndAppend(SpanStyle(color = dim), "⋯\n")
-        lines.forEachIndexed { li, (t, tones) ->
-            if (li > 0) append('\n')
-            var i = 0
-            while (i < t.length) {
-                val tone = tones.getOrElse(i) { Tone.Plain }
-                var j = i + 1
-                while (j < t.length && tones.getOrElse(j) { Tone.Plain } == tone) j++
-                val color = when (tone) { Tone.Plain -> plain; Tone.Dim -> dim; Tone.Ok -> ok; Tone.Err -> err; Tone.Warn -> warn; Tone.Pr -> pr }
-                if (tone == Tone.Plain) append(t.substring(i, j)) else pushStyleAndAppend(SpanStyle(color = color), t.substring(i, j))
-                i = j
-            }
-        }
-    }
-}
-
-private val SHELL_ERR = Regex("""^-?(bash|sh|zsh|dash): """)
-
-/** Открыть адрес из вывода (dev-сервер `localhost:5173`, ссылка на документацию); null — ссылки не нажимаются. */
-val LocalOpenUrl = androidx.compose.runtime.staticCompositionLocalOf<((String) -> Unit)?> { null }
-
-private val OUTPUT_URL = Regex("""https?://[^\s'"<>()\[\]{}`]+""")
-
-/**
- * Адреса в выводе — нажимаемые, подчёркнутые акцентом. Только те, что встроенный браузер вправе открыть
- * (HTTPS и открытый HTTP на localhost): остальные остаются текстом. Хвостовая пунктуация в адрес не входит.
- */
-internal fun AnnotatedString.withLinks(accent: Color, open: ((String) -> Unit)?): AnnotatedString {
-    if (open == null || !text.contains("://")) return this
-    val found = OUTPUT_URL.findAll(text).map { m ->
-        val url = m.value.trimEnd('.', ',', ';', ':', '!', '?')
-        m.range.first to url
-    }.filter { (_, url) -> BrowserUrls.allowed(url) }.toList()
-    if (found.isEmpty()) return this
-    val b = AnnotatedString.Builder(this)
-    found.forEach { (start, url) ->
-        b.addLink(
-            androidx.compose.ui.text.LinkAnnotation.Clickable(
-                tag = url,
-                styles = androidx.compose.ui.text.TextLinkStyles(SpanStyle(color = accent, textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline)),
-            ) { open(url) },
-            start, start + url.length,
-        )
-    }
-    return b.toAnnotatedString()
-}
-
-private fun AnnotatedString.Builder.pushStyleAndAppend(style: SpanStyle, text: String) {
-    val start = length
-    append(text)
-    addStyle(style, start, length)
-}
-
-/** Поднять содержимое на [d] и укоротить на столько же (`margin-top` < 0 в прототипе). */
-private fun Modifier.pullUp(d: Dp) = layout { m, cs ->
-    val p = m.measure(cs)
-    val px = d.roundToPx()
-    layout(p.width, (p.height - px).coerceAtLeast(0)) { p.place(0, -px) }
-}
-
-/** Межстрочный интервал как в CSS: поровну сверху и снизу каждой строки, без обрезки у первой и последней. */
-private val CssLeading = androidx.compose.ui.text.style.LineHeightStyle(
-    androidx.compose.ui.text.style.LineHeightStyle.Alignment.Center, androidx.compose.ui.text.style.LineHeightStyle.Trim.None,
+private data class TabInputDraft(
+    val input: TextFieldValue = TextFieldValue(""),
+    val recall: Int = -1,
+    val ctrl: Boolean = false,
+    val alt: Boolean = false,
+    val pasteConfirm: String? = null,
 )
-
-private fun mono(size: TextUnit, weight: FontWeight = FontWeight.Normal, lh: TextUnit = size * 1.3f) =
-    TextStyle(fontFamily = DshFonts.mono, fontWeight = weight, fontSize = size, lineHeight = lh, lineHeightStyle = CssLeading)
-
-private fun body(size: TextUnit, lh: TextUnit = size * 1.3f, weight: FontWeight = FontWeight.Normal) =
-    TextStyle(fontFamily = DshFonts.body, fontWeight = weight, fontSize = size, lineHeight = lh, lineHeightStyle = CssLeading)
 
 /** Сколько строк вставки показать в подтверждении; остальные — «и ещё N». */
 private const val PASTE_PREVIEW_LINES = 8

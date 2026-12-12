@@ -36,13 +36,20 @@ class LspServers(
 
     private val json = Json { ignoreUnknownKeys = true; prettyPrint = true }
 
-    /** Список всех известных серверов (встроенные пресеты + пользовательские). */
-    fun list(): List<Server> {
-        val stored = if (registryFile.isFile) {
-            runCatching { json.decodeFromString<List<Server>>(registryFile.readText()) }.getOrNull()
-        } else {
-            null
+    private fun backupCorruptRegistry(raw: String) {
+        runCatching {
+            val digest = MessageDigest.getInstance("SHA-256")
+                .digest(raw.toByteArray(Charsets.UTF_8))
+                .take(4)
+                .joinToString("") { "%02x".format(it) }
+            val corruptFile = File(registryFile.parentFile, "${registryFile.name}.corrupt-$digest")
+            if (!corruptFile.exists()) {
+                WebAppPatchStore.atomicWrite(corruptFile, raw)
+            }
         }
+    }
+
+    private fun mergeStored(stored: List<Server>?): List<Server> {
         if (stored == null) return PRESETS
         val byId = stored.associateBy { it.id }
         val mergedPresets = PRESETS.map { preset ->
@@ -52,6 +59,22 @@ class LspServers(
         val custom = stored.filter { it.id !in presetIds }.map { it.copy(builtin = false) }
         return mergedPresets + custom
     }
+
+    /** Строгое чтение реестра: при битом JSON сохраняет `.corrupt`-копию и блокирует перезапись (DSH-085). */
+    private fun listStrict(): List<Server> {
+        if (!registryFile.isFile) return PRESETS
+        val raw = registryFile.readText()
+        val stored = try {
+            json.decodeFromString<List<Server>>(raw)
+        } catch (t: Exception) {
+            backupCorruptRegistry(raw)
+            throw IllegalStateException("Corrupted LSP registry: ${registryFile.name}", t)
+        }
+        return mergeStored(stored)
+    }
+
+    /** Список всех известных серверов (встроенные пресеты + пользовательские). */
+    fun list(): List<Server> = runCatching { listStrict() }.getOrDefault(PRESETS)
 
     /** Есть ли исполняемый файл [command] внутри rootfs (без выхода за [RuntimeLayout.rootfsDir]). */
     fun isCommandInstalled(command: String): Boolean = resolveCommandInRootfs(command) != null
@@ -66,7 +89,9 @@ class LspServers(
     }
 
     /** Серверы, которые реально можно смонтировать при старте Host (без конфликта расширений, с полным гостевым путём). */
-    fun activeMountableServers(): List<Server> = resolveMountable(list(), ::isCommandInstalled).map { server ->
+    fun activeMountableServers(): List<Server> = mountableOf(list())
+
+    private fun mountableOf(servers: List<Server>): List<Server> = resolveMountable(servers, ::isCommandInstalled).map { server ->
         val resolved = resolveGuestCommand(server.command)
         if (resolved != null) server.copy(command = resolved) else server
     }
@@ -113,10 +138,12 @@ class LspServers(
      * монтируются ТОЛЬКО серверы с `enabled && isCommandInstalled(command)`.
      * Если ни одного нет, блок `KIND_LSP` очищается.
      */
-    fun applyToProfile(): String {
-        val mountable = activeMountableServers()
+    fun applyToProfile(): String = applyServersToProfile(list())
+
+    private fun applyServersToProfile(servers: List<Server>): String {
+        val mountable = mountableOf(servers)
         val patch = webAppPatchFile(layout)
-        if (!patch.isFile && mountable.isEmpty()) return fingerprint()
+        if (!patch.isFile && mountable.isEmpty()) return fingerprintOf(mountable)
         require(patch.isFile) { "dsh-web-app patch layer is missing" }
         val entries = if (mountable.isEmpty()) {
             emptyList()
@@ -124,7 +151,15 @@ class LspServers(
             listOf("active" to renderBody(mountable, includeToolLsp = hasToolLspPackage()))
         }
         WebAppPatchStore.replaceKind(patch, WebAppPatchStore.KIND_LSP, entries)
-        return fingerprint()
+        return fingerprintOf(mountable)
+    }
+
+    private fun fingerprintOf(mountable: List<Server>): String {
+        if (mountable.isEmpty()) return EMPTY_FINGERPRINT
+        val payload = json.encodeToString(mountable) + "|toolLsp=" + hasToolLspPackage()
+        return MessageDigest.getInstance("SHA-256")
+            .digest(payload.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
     }
 
     /** Убрать блок `KIND_LSP` из `cordis.patch.yml` (например, на старом rootfs без пакета `dsh-lsp-stdio`). */
@@ -144,7 +179,7 @@ class LspServers(
     }
 
     fun setEnabled(id: String, enabled: Boolean): Boolean {
-        val current = list()
+        val current = listStrict()
         if (current.none { it.id == id }) return false
         val next = current.map { if (it.id == id) it.copy(enabled = enabled) else it }
         save(next)
@@ -154,7 +189,7 @@ class LspServers(
     fun put(server: Server) {
         val normalized = normalizeServer(server)
         validate(normalized)
-        val current = list()
+        val current = listStrict()
         val isPreset = PRESETS.any { it.id == normalized.id }
         val updated = current.filter { it.id != normalized.id } + normalized.copy(builtin = isPreset)
         save(updated)
@@ -162,7 +197,7 @@ class LspServers(
 
     fun remove(id: String): Boolean {
         if (PRESETS.any { it.id == id }) return false
-        val current = list()
+        val current = listStrict()
         val next = current.filter { it.id != id }
         if (next.size == current.size) return false
         save(next)
@@ -170,11 +205,18 @@ class LspServers(
     }
 
     private fun save(servers: List<Server>) {
-        registryFile.parentFile?.mkdirs()
-        WebAppPatchStore.atomicWrite(registryFile, json.encodeToString(servers))
+        // Сначала обновляем патч-слой (если он существует), затем фиксируем реестр с откатом патча при сбое (DSH-084).
         val patch = webAppPatchFile(layout)
+        val prevPatch = if (patch.isFile) patch.readText() else null
         if (patch.isFile) {
-            if (hasLspPackages()) applyToProfile() else clearFromProfile()
+            if (hasLspPackages()) applyServersToProfile(servers) else clearFromProfile()
+        }
+        try {
+            registryFile.parentFile?.mkdirs()
+            WebAppPatchStore.atomicWrite(registryFile, json.encodeToString(servers))
+        } catch (t: Throwable) {
+            if (prevPatch != null) runCatching { WebAppPatchStore.atomicWrite(patch, prevPatch) }
+            throw t
         }
     }
 

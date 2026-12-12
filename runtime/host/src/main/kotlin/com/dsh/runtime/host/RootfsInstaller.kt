@@ -6,16 +6,12 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
-import okhttp3.Request
-import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
-import org.apache.commons.compress.compressors.gzip.GzipCompressorInputStream
 import java.io.File
-import java.io.FileInputStream
-import java.io.FileOutputStream
 import java.nio.file.Files
 import java.nio.file.LinkOption
-import java.nio.file.Paths
-import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 /** Ход установки: 0..1 и подпись шага для пользователя. */
 data class InstallProgress(
@@ -65,13 +61,9 @@ data class RootfsManifest(
 }
 
 /**
- * Конвейер установки rootfs:
- * загрузка (можно пропустить) → проверка SHA-256 → проверка места → распаковка в staging (старый rootfs не трогаем) →
- * старая папка переименовывается в резерв → новая встаёт на место → слияние DSH_HOME → проверка инструментов → метка установки
- * → удаление резерва. Ошибка любого шага (и убийство процесса с продолжением при следующем запуске) возвращает старый rootfs (аудит F-02/N-08).
- *
- * При разработке образ можно положить в `cache/rootfs-local.tar.gz` (без сети); если в манифесте
- * `sha256` пуст, проверка пропускается, но в журнал пишется предупреждение.
+ * Транзакционный конвейер установки rootfs:
+ * единый мьютекс процесса (`INSTALL_LOCK`) сериализует загрузку (с уникальным `.part`),
+ * восстановление прерванной установки, распаковку и замену дерева `rootfsDir` (DSH-001/002/003).
  */
 class RootfsInstaller(
     private val layout: RuntimeLayout,
@@ -91,30 +83,44 @@ class RootfsInstaller(
     internal var limits: Limits = Limits()
     private val json = Json { ignoreUnknownKeys = true }
 
-    fun installedVersion(): String? {
-        val marker = markerFile()
-        if (!marker.isFile) return null
-        return runCatching { json.decodeFromString<InstallMarker>(marker.readText()).runtimeVersion }
-            .getOrNull()
-    }
+    fun installedVersion(): String? = readMarker()?.runtimeVersion
 
-    /** Прочитать метку установки; нет или повреждена — null. */
+    /**
+     * Прочитать метку установки; сначала проверяется встроенная метка внутри `rootfsDir` (переключается атомарно
+     * вместе с образом, DSH-001), затем legacy-файл `runtime/rootfs-installed.json`.
+     */
     internal fun readMarker(): InstallMarker? {
+        val embedded = embeddedMarkerFile()
+        if (embedded.isFile) {
+            runCatching { json.decodeFromString<InstallMarker>(embedded.readText()) }.getOrNull()?.let { return it }
+        }
         val marker = markerFile()
         if (!marker.isFile) return null
         return runCatching { json.decodeFromString<InstallMarker>(marker.readText()) }.getOrNull()
     }
+
+    /** Проверка состояния установленного rootfs под единым замком (DSH-003). */
+    internal fun <T> withIdleLock(defaultWhileInstalling: T, block: () -> T): T {
+        if (INSTALL_IN_PROGRESS.get()) return defaultWhileInstalling
+        return INSTALL_LOCK.withLock {
+            if (INSTALL_IN_PROGRESS.get()) defaultWhileInstalling else block()
+        }
+    }
+
+    internal fun isInstallActive(): Boolean = INSTALL_IN_PROGRESS.get()
 
     suspend fun verifyAndInstall(
         archiveFile: File,
         expectedSha256: String? = null,
         onProgress: (InstallProgress) -> Unit,
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        installArchive(
-            manifest = RootfsManifest(sha256 = expectedSha256.orEmpty()),
-            archive = archiveFile,
-            onProgress = onProgress,
-        )
+        runExclusiveInstall {
+            installArchiveUnderLock(
+                manifest = RootfsManifest(sha256 = expectedSha256.orEmpty()),
+                archive = archiveFile,
+                onProgress = onProgress,
+            )
+        }
     }
 
     /** Установить переданный архив (из assets или через SAF) по контракту манифеста. */
@@ -124,11 +130,13 @@ class RootfsInstaller(
         expectedSha256: String?,
         onProgress: (InstallProgress) -> Unit,
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        installArchive(
-            manifest = manifest.copy(sha256 = expectedSha256 ?: manifest.sha256),
-            archive = archiveFile,
-            onProgress = onProgress,
-        )
+        runExclusiveInstall {
+            installArchiveUnderLock(
+                manifest = manifest.copy(sha256 = expectedSha256 ?: manifest.sha256),
+                archive = archiveFile,
+                onProgress = onProgress,
+            )
+        }
     }
 
     /** Установить по манифесту; `cache/rootfs-local.tar.gz` — в первую очередь для отладки без сети. */
@@ -137,97 +145,236 @@ class RootfsInstaller(
         abi: String? = null,
         onProgress: (InstallProgress) -> Unit,
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        layout.ensureDirectories()
-        val archiveUrl = abi
-            ?.let { manifest.downloadUrls[it] }
-            ?.takeIf { it.isNotBlank() }
-            ?: manifest.downloadUrl
-        val expectedSha = abi
-            ?.let { manifest.downloadSha256[it] }
-            ?.takeIf { it.isNotBlank() }
-            ?: manifest.sha256
-        val effectiveManifest = manifest.copy(downloadUrl = archiveUrl, sha256 = expectedSha)
-        val localOverride = File(layout.cacheDir, "rootfs-local.tar.gz")
-        val archive = when {
-            localOverride.isFile -> localOverride
-            archiveUrl.isNotBlank() -> {
-                // Сетевой источник — только HTTPS и с SHA-256: удалённый манифест без контрольной суммы не ставится.
-                if (!archiveUrl.startsWith("https://", ignoreCase = true)) {
-                    return@withContext Result.failure(IllegalStateException(HostStrings.get(R.string.rt_https_required, "The rootfs download URL must use HTTPS: %1\$s", archiveUrl)))
-                }
-                if (!SHA256_HEX.matches(expectedSha.removePrefix("sha256:"))) {
-                    return@withContext Result.failure(IllegalStateException(HostStrings.get(R.string.rt_sha_missing, "The rootfs manifest has no valid SHA-256; installation refused")))
-                }
-                val target = RootfsNaming.archiveCacheFile(
-                    layout.cacheDir,
-                    manifest.runtimeVersion,
-                    abi ?: android.os.Build.SUPPORTED_ABIS?.firstOrNull().orEmpty().ifBlank { "unknown" }
-                )
-                if (!(target.isFile && digestMatches(target, expectedSha))) {
-                    onProgress(InstallProgress(HostStrings.get(R.string.rt_download, "Downloading rootfs (%1\$s)…", manifest.baseDistro.ifBlank { "Debian" }), 0.02f))
-                    val downloaded = download(effectiveManifest, target) { fraction ->
-                        onProgress(InstallProgress(HostStrings.get(R.string.rt_download_pct, "Downloading rootfs… %1\$d%%", (fraction * 100).toInt()), 0.02f + fraction * 0.48f))
+        runExclusiveInstall {
+            layout.ensureDirectories()
+            val archiveUrl = abi
+                ?.let { manifest.downloadUrls[it] }
+                ?.takeIf { it.isNotBlank() }
+                ?: manifest.downloadUrl
+            val expectedSha = abi
+                ?.let { manifest.downloadSha256[it] }
+                ?.takeIf { it.isNotBlank() }
+                ?: manifest.sha256
+            val effectiveManifest = manifest.copy(downloadUrl = archiveUrl, sha256 = expectedSha)
+            val localOverride = File(layout.cacheDir, "rootfs-local.tar.gz")
+            val archive = when {
+                localOverride.isFile -> localOverride
+                archiveUrl.isNotBlank() -> {
+                    if (!archiveUrl.startsWith("https://", ignoreCase = true)) {
+                        return@runExclusiveInstall Result.failure(
+                            IllegalStateException(
+                                HostStrings.get(R.string.rt_https_required, "The rootfs download URL must use HTTPS: %1\$s", archiveUrl)
+                            )
+                        )
                     }
-                    if (downloaded.isFailure) return@withContext downloaded
+                    if (!SHA256_HEX.matches(expectedSha.removePrefix("sha256:"))) {
+                        return@runExclusiveInstall Result.failure(
+                            IllegalStateException(
+                                HostStrings.get(R.string.rt_sha_missing, "The rootfs manifest has no valid SHA-256; installation refused")
+                            )
+                        )
+                    }
+                    val target = RootfsNaming.archiveCacheFile(
+                        layout.cacheDir,
+                        manifest.runtimeVersion,
+                        abi ?: android.os.Build.SUPPORTED_ABIS?.firstOrNull().orEmpty().ifBlank { "unknown" }
+                    )
+                    if (!(target.isFile && RootfsArchiveSupport.digestMatches(target, expectedSha))) {
+                        onProgress(
+                            InstallProgress(
+                                HostStrings.get(R.string.rt_download, "Downloading rootfs (%1\$s)…", manifest.baseDistro.ifBlank { "Debian" }),
+                                0.02f,
+                            )
+                        )
+                        val downloaded = RootfsArchiveSupport.downloadArchive(
+                            httpClient = httpClient,
+                            manifest = effectiveManifest,
+                            target = target,
+                            maxDownloadBytes = limits.maxDownloadBytes,
+                        ) { fraction ->
+                            onProgress(
+                                InstallProgress(
+                                    HostStrings.get(R.string.rt_download_pct, "Downloading rootfs… %1\$d%%", (fraction * 100).toInt()),
+                                    0.02f + fraction * 0.48f,
+                                )
+                            )
+                        }
+                        if (downloaded.isFailure) return@runExclusiveInstall downloaded
+                    }
+                    target
                 }
-                target
-            }
-            else -> return@withContext Result.failure(
-                IllegalStateException(
-                    HostStrings.get(R.string.rt_no_url, "No rootfs download URL configured")
+                else -> return@runExclusiveInstall Result.failure(
+                    IllegalStateException(
+                        HostStrings.get(R.string.rt_no_url, "No rootfs download URL configured")
+                    )
                 )
+            }
+
+            if (!archive.isFile || archive.length() == 0L) {
+                return@runExclusiveInstall Result.failure(
+                    IllegalStateException(
+                        HostStrings.get(R.string.rt_archive_missing, "The rootfs archive is missing or empty")
+                    )
+                )
+            }
+            installArchiveUnderLock(effectiveManifest, archive, onProgress)
+        }
+    }
+
+    private fun runExclusiveInstall(block: () -> Result<Unit>): Result<Unit> {
+        if (!INSTALL_LOCK.tryLock()) {
+            return Result.failure(
+                IllegalStateException(HostStrings.get(R.string.rt_busy, "Another rootfs installation is in progress"))
             )
         }
-
-        if (!archive.isFile || archive.length() == 0L) {
-            return@withContext Result.failure(IllegalStateException(HostStrings.get(R.string.rt_archive_missing, "The rootfs archive is missing or empty")))
+        INSTALL_IN_PROGRESS.set(true)
+        return try {
+            block()
+        } finally {
+            INSTALL_IN_PROGRESS.set(false)
+            INSTALL_LOCK.unlock()
         }
-        return@withContext installArchive(effectiveManifest, archive, onProgress)
     }
 
     /** Журнал незавершённой установки (есть файл — установка не закончена). */
     private fun journalFile(): File = File(layout.runtimeMetaDir, "rootfs-install.pending")
 
+    /** Резервная копия прежнего маркера на время замены rootfs (DSH-001). */
+    private fun previousMarkerFile(): File = File(layout.runtimeMetaDir, "rootfs-installed.previous.json")
+
     /** Старый rootfs, сохранённый на время замены. */
     private fun previousRootfsDir(): File = File(layout.baseDir, "${RootfsNaming.INSTALL_DIR}.previous")
 
     /**
-     * Если прошлая установка оборвалась на замене (kill, отключение питания), вернуть старый rootfs.
-     * Метка установки пишется последней, поэтому при наличии журнала текущий rootfs точно не полная новая версия.
+     * Если прошлая установка оборвалась на замене (kill, отключение питания), безопасно вернуть старый rootfs
+     * и его метку установки (DSH-001, DSH-002, DSH-003).
+     *
+     * @return true, если состояние чистое или восстановление прошло успешно; false, если откат не удался
+     *         (резервная копия `previous` и журнал при этом сохраняются нетронутыми).
      */
-    internal fun recoverInterruptedInstall() {
-        // Пока установка идёт в этом процессе, журнал и резерв — нормальное состояние «в процессе», откатывать нельзя.
-        if (INSTALL_IN_PROGRESS.get()) return
-        // Распаковка, прерванная до свапа (kill, выключение), оставляла staging на сотни МБ
-        // в cache. Повторная установка той же версии его чистила, другой — нет.
+    internal fun recoverInterruptedInstall(): Boolean {
+        if (INSTALL_IN_PROGRESS.get()) return true
+        return INSTALL_LOCK.withLock {
+            if (INSTALL_IN_PROGRESS.get()) true else recoverInterruptedInstallLocked().isSuccess
+        }
+    }
+
+    internal fun recoverInterruptedInstallLocked(): Result<Unit> {
         layout.cacheDir.listFiles { f -> f.isDirectory && f.name.startsWith(RootfsNaming.STAGING_PREFIX) }
             ?.forEach { SafeFiles.deleteTree(it) }
         val journal = journalFile()
-        if (!journal.isFile) return
+        if (!journal.isFile) {
+            previousMarkerFile().delete()
+            return Result.success(Unit)
+        }
+        val pendingVersion = runCatching { journal.readText().trim() }.getOrDefault("")
         val previous = previousRootfsDir()
         if (previous.exists()) {
-            SafeFiles.deleteTree(layout.rootfsDir)
-            if (!previous.renameTo(layout.rootfsDir)) return
-        } else if (layout.rootfsDir.exists()) {
-            SafeFiles.deleteTree(layout.rootfsDir)
+            val restored = restorePreviousRootfsSafely(previous)
+            if (restored.isFailure) return restored
+            restoreMarkerAfterRollback(pendingVersion)
+            journal.delete()
+            return Result.success(Unit)
         }
+        if (layout.rootfsDir.exists() && !SafeFiles.deleteTree(layout.rootfsDir)) {
+            return Result.failure(
+                IllegalStateException(
+                    com.dsh.core.model.Tr.t(
+                        "Failed to remove partial rootfs after interrupted install",
+                        "Не удалось удалить неполный rootfs после прерванной установки",
+                    )
+                )
+            )
+        }
+        restoreMarkerAfterRollback(pendingVersion)
         journal.delete()
+        return Result.success(Unit)
     }
 
-    private fun installArchive(
+    /**
+     * Переместить битый `rootfsDir` в сторону, вернуть `previous` (renameTo с fallback на копирование),
+     * и только после подтверждённого возврата удалить временный остаток (DSH-002).
+     */
+    private fun restorePreviousRootfsSafely(previous: File): Result<Unit> {
+        val broken = File(layout.baseDir, "${RootfsNaming.INSTALL_DIR}.broken-${System.nanoTime()}")
+        var movedBroken = false
+        if (layout.rootfsDir.exists()) {
+            if (layout.rootfsDir.renameTo(broken)) {
+                movedBroken = true
+            } else if (!SafeFiles.deleteTree(layout.rootfsDir)) {
+                return Result.failure(
+                    IllegalStateException(
+                        com.dsh.core.model.Tr.t(
+                            "Cannot clear interrupted rootfs before restoring backup",
+                            "Не удалось освободить каталог rootfs перед откатом резервной копии",
+                        )
+                    )
+                )
+            }
+        }
+        val restored = previous.renameTo(layout.rootfsDir) || runCatching {
+            SafeFiles.copyTree(previous, layout.rootfsDir, overwrite = true)
+            val prevHadRoot = File(previous, "etc/os-release").exists() || File(previous, "usr/bin/env").exists()
+            val newHasRoot = File(layout.rootfsDir, "etc/os-release").exists() || File(layout.rootfsDir, "usr/bin/env").exists()
+            if (prevHadRoot && !newHasRoot) {
+                throw java.io.IOException("Restored rootfs copy is incomplete")
+            }
+            SafeFiles.deleteTree(previous)
+            true
+        }.getOrDefault(false)
+
+        if (!restored) {
+            // Резервную копию `previous` и журнал не трогаем — нельзя уничтожать единственную рабочую копию.
+            if (!layout.rootfsDir.exists() && movedBroken && broken.exists()) {
+                broken.renameTo(layout.rootfsDir)
+            }
+            return Result.failure(
+                IllegalStateException(
+                    com.dsh.core.model.Tr.t(
+                        "Failed to restore previous rootfs; previous backup was preserved",
+                        "Не удалось восстановить прежний rootfs; резервная копия сохранена",
+                    )
+                )
+            )
+        }
+        if (movedBroken && broken.exists()) SafeFiles.deleteTree(broken)
+        return Result.success(Unit)
+    }
+
+    /** Восстановить или очистить внешний маркер `rootfs-installed.json` при откате (DSH-001). */
+    private fun restoreMarkerAfterRollback(pendingVersion: String) {
+        val marker = markerFile()
+        val prevMarker = previousMarkerFile()
+        val embedded = embeddedMarkerFile()
+        when {
+            prevMarker.isFile -> {
+                runCatching {
+                    SafeFiles.writeAtomically(marker, prevMarker.readText())
+                    prevMarker.delete()
+                }
+            }
+            embedded.isFile -> {
+                runCatching { SafeFiles.writeAtomically(marker, embedded.readText()) }
+            }
+            marker.isFile -> {
+                val currentVer = runCatching {
+                    json.decodeFromString<InstallMarker>(marker.readText()).runtimeVersion
+                }.getOrNull()
+                if (!layout.rootfsDir.exists() || (pendingVersion.isNotBlank() && currentVer == pendingVersion)) {
+                    marker.delete()
+                }
+            }
+        }
+    }
+
+    private fun installArchiveUnderLock(
         manifest: RootfsManifest,
         archive: File,
         onProgress: (InstallProgress) -> Unit,
     ): Result<Unit> {
-        recoverInterruptedInstall()
-        if (!INSTALL_IN_PROGRESS.compareAndSet(false, true)) {
-            return Result.failure(IllegalStateException(HostStrings.get(R.string.rt_busy, "Another rootfs installation is in progress")))
-        }
-        try {
-            return installArchiveLocked(manifest, archive, onProgress)
-        } finally {
-            INSTALL_IN_PROGRESS.set(false)
-        }
+        val recovery = recoverInterruptedInstallLocked()
+        if (recovery.isFailure) return recovery
+        return installArchiveLocked(manifest, archive, onProgress)
     }
 
     private fun installArchiveLocked(
@@ -239,8 +386,19 @@ class RootfsInstaller(
         val staging = RootfsNaming.stagingDir(layout.cacheDir, manifest.runtimeVersion)
         val previous = previousRootfsDir()
         val journal = journalFile()
+        val prevMarker = previousMarkerFile()
         var swapped = false
         try {
+            if (journal.isFile || previous.exists()) {
+                return Result.failure(
+                    IllegalStateException(
+                        com.dsh.core.model.Tr.t(
+                            "Unrecovered previous rootfs backup is present; refusing to overwrite it",
+                            "Обнаружен незавершённый откат прежнего rootfs; перезапись отменена",
+                        )
+                    )
+                )
+            }
             if (archive.length() > limits.maxDownloadBytes) {
                 return Result.failure(
                     IllegalStateException(
@@ -253,21 +411,27 @@ class RootfsInstaller(
             }
             if (manifest.sha256.isNotBlank()) {
                 onProgress(InstallProgress(HostStrings.get(R.string.rt_verify, "Verifying rootfs SHA-256…"), 0.52f))
-                val actual = calculateSha256(archive)
+                val actual = RootfsArchiveSupport.calculateSha256(archive)
                 if (!actual.equals(manifest.sha256.removePrefix("sha256:"), ignoreCase = true)) {
                     return Result.failure(
-                        IllegalStateException(HostStrings.get(R.string.rt_sha_mismatch, "Rootfs SHA-256 mismatch: expected %1\$s, got %2\$s", manifest.sha256, actual))
+                        IllegalStateException(
+                            HostStrings.get(R.string.rt_sha_mismatch, "Rootfs SHA-256 mismatch: expected %1\$s, got %2\$s", manifest.sha256, actual)
+                        )
                     )
                 }
             }
 
-            // Старый и новый rootfs какое-то время существуют вместе: если места мало — ошибка до того, как тронем старое окружение.
-            val required = estimatedUnpackedBytes(archive) + SPACE_MARGIN_BYTES
+            val required = RootfsArchiveSupport.estimatedUnpackedBytes(archive) + SPACE_MARGIN_BYTES
             val usable = layout.baseDir.usableSpace
             if (usable in 1 until required) {
                 return Result.failure(
                     IllegalStateException(
-                        HostStrings.get(R.string.rt_no_space, "Not enough storage: about %1\$d MB needed, %2\$d MB available. The current runtime was left unchanged.", required / MIB, usable / MIB)
+                        HostStrings.get(
+                            R.string.rt_no_space,
+                            "Not enough storage: about %1\$d MB needed, %2\$d MB available. The current runtime was left unchanged.",
+                            required / MIB,
+                            usable / MIB,
+                        )
                     )
                 )
             }
@@ -275,349 +439,104 @@ class RootfsInstaller(
             onProgress(InstallProgress(HostStrings.get(R.string.rt_extract, "Extracting rootfs…"), 0.55f))
             SafeFiles.deleteTree(staging)
             staging.mkdirs()
-            extractTarGz(archive, staging) { fraction ->
-                onProgress(InstallProgress(HostStrings.get(R.string.rt_extract_pct, "Extracting rootfs… %1\$d%%", (fraction * 100).toInt()), 0.55f + fraction * 0.3f))
+            RootfsArchiveSupport.extractTarGz(archive, staging, limits) { fraction ->
+                onProgress(
+                    InstallProgress(
+                        HostStrings.get(R.string.rt_extract_pct, "Extracting rootfs… %1\$d%%", (fraction * 100).toInt()),
+                        0.55f + fraction * 0.3f,
+                    )
+                )
             }
 
-            // Архив rootfs обычно содержит корень; если есть лишний уровень — спускаемся.
-            val source = unwrapSingleRoot(staging)
+            val source = RootfsArchiveSupport.unwrapSingleRoot(staging)
             if (!File(source, "etc/os-release").isFile && !File(source, "usr/bin/env").isFile) {
                 SafeFiles.deleteTree(staging)
-                return Result.failure(IllegalStateException(HostStrings.get(R.string.rt_incomplete, "The rootfs is incomplete: etc/os-release / usr/bin/env missing")))
+                return Result.failure(
+                    IllegalStateException(
+                        HostStrings.get(R.string.rt_incomplete, "The rootfs is incomplete: etc/os-release / usr/bin/env missing")
+                    )
+                )
             }
 
             onProgress(InstallProgress(HostStrings.get(R.string.rt_replace, "Replacing the rootfs directory…"), 0.9f))
-            SafeFiles.deleteTree(previous)
+            // Сохраняем прежний маркер до записи журнала и переключения дерева (DSH-001).
+            val currentMarker = markerFile()
+            if (currentMarker.isFile) {
+                SafeFiles.writeAtomically(prevMarker, currentMarker.readText())
+            } else {
+                prevMarker.delete()
+            }
             journal.parentFile?.mkdirs()
             SafeFiles.writeAtomically(journal, manifest.runtimeVersion)
             if (layout.rootfsDir.exists() && !layout.rootfsDir.renameTo(previous)) {
-                throw IllegalStateException(com.dsh.core.model.Tr.t("Cannot back up the old rootfs", "Не удалось сохранить старый rootfs"))
+                throw IllegalStateException(
+                    com.dsh.core.model.Tr.t("Cannot back up the old rootfs", "Не удалось сохранить старый rootfs")
+                )
             }
             swapped = true
             if (!source.renameTo(layout.rootfsDir)) {
-                // staging и rootfs оба в baseDir, rename обычно не падает; запасной путь — копирование.
                 SafeFiles.copyTree(source, layout.rootfsDir)
             }
             SafeFiles.deleteTree(staging)
             layout.optDshDir.mkdirs()
             layout.dshHomeDir.mkdirs()
 
-            val previousHome = File(previous, "root/.dsh")
-            if (previousHome.isDirectory) {
-                // Вернуть старый DSH_HOME (сессии, учётные данные, настройки), но node_modules слить отдельно:
-                // node_modules нового образа несёт новый мост и официальные зависимости, и возврат старой папки целиком
-                // потерял бы новый мост («строка есть, пакета нет»); но в старой папке есть и сторонние плагины пользователя,
-                // и полное исключение потеряло бы их. Поэтому: 1) при возврате node_modules пропускается; 2) затем из старой
-                // node_modules добавляются пакеты, **которых нет в новом образе** (плагины пользователя), при совпадении имён побеждает новый образ.
-                // Ошибка — исключение и откат: продолжать с потерянными данными пользователя нельзя.
-                val nodeModulesRel = "profiles/web/node_modules"
-                SafeFiles.copyTree(previousHome, layout.dshHomeDir, overwrite = true) { rel ->
-                    rel == nodeModulesRel || rel.startsWith("$nodeModulesRel/")
-                }
-                val oldModules = File(previousHome, nodeModulesRel)
-                val newModules = File(layout.dshHomeDir, nodeModulesRel)
-                oldModules.listFiles()?.filter { !it.name.startsWith(".") }?.forEach { pkg ->
-                    val target = File(newModules, pkg.name)
-                    if (!java.nio.file.Files.exists(target.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
-                        newModules.mkdirs()
-                        if (java.nio.file.Files.isSymbolicLink(pkg.toPath())) {
-                            java.nio.file.Files.createSymbolicLink(
-                                target.toPath(),
-                                java.nio.file.Files.readSymbolicLink(pkg.toPath()),
-                            )
-                        } else if (pkg.isDirectory) {
-                            SafeFiles.copyTree(pkg, target, overwrite = false)
-                        }
-                    }
-                }
-            }
-            // pnpm-lock старого профиля может зафиксировать старый DSH; удаляем, новый разберёт заново.
-            runCatching {
-                File(layout.dshHomeDir, "profiles/web/pnpm-lock.yaml").delete()
-            }
+            RootfsArchiveSupport.migrateUserHomeAndModules(previous, layout)
 
             onProgress(InstallProgress(HostStrings.get(R.string.rt_selfcheck, "Checking the runtime toolchain…"), 0.95f))
             val toolchain = verifyToolchainIntegrity()
-            if (toolchain.isFailure) throw toolchain.exceptionOrNull() ?: IllegalStateException(com.dsh.core.model.Tr.t("Toolchain self-check failed", "Самопроверка инструментов не прошла"))
+            if (toolchain.isFailure) {
+                throw toolchain.exceptionOrNull() ?: IllegalStateException(
+                    com.dsh.core.model.Tr.t("Toolchain self-check failed", "Самопроверка инструментов не прошла")
+                )
+            }
 
-            SafeFiles.writeAtomically(
-                markerFile(),
-                json.encodeToString(
-                    InstallMarker.serializer(),
-                    InstallMarker(
-                        runtimeVersion = manifest.runtimeVersion,
-                        baseDistro = manifest.baseDistro,
-                        installedAt = System.currentTimeMillis(),
-                        archiveBytes = archive.length(),
-                        abi = android.os.Build.SUPPORTED_ABIS?.firstOrNull().orEmpty(),
-                        rootfsName = RootfsNaming.ARCHIVE_PREFIX,
-                        releaseTag = RootfsNaming.releaseTag(manifest.runtimeVersion),
-                        androidPatched = manifest.androidPatched,
-                    )
+            val markerPayload = json.encodeToString(
+                InstallMarker.serializer(),
+                InstallMarker(
+                    runtimeVersion = manifest.runtimeVersion,
+                    baseDistro = manifest.baseDistro,
+                    installedAt = System.currentTimeMillis(),
+                    archiveBytes = archive.length(),
+                    abi = android.os.Build.SUPPORTED_ABIS?.firstOrNull().orEmpty(),
+                    rootfsName = manifest.rootfsName.ifBlank { RootfsNaming.ARCHIVE_PREFIX },
+                    // Реальный тег релиза из манифеста вместо синтетического (DSH-090).
+                    releaseTag = manifest.releaseTag.ifBlank { RootfsNaming.releaseTag(manifest.runtimeVersion) },
+                    androidPatched = manifest.androidPatched,
                 )
             )
-            // Точка фиксации: метка записана, журнал и старый rootfs удаляются.
+            // Пишем встроенную метку внутрь нового дерева rootfsDir и синхронизируем внешний маркер (DSH-001).
+            SafeFiles.writeAtomically(embeddedMarkerFile(), markerPayload)
+            SafeFiles.writeAtomically(markerFile(), markerPayload)
+            // Точка фиксации: метки записаны, журнал, резерв маркера и старый rootfs удаляются.
             journal.delete()
+            prevMarker.delete()
             SafeFiles.deleteTree(previous)
             onProgress(InstallProgress(HostStrings.get(R.string.rt_done, "Runtime installed"), 1.0f))
             return Result.success(Unit)
         } catch (e: Throwable) {
             SafeFiles.deleteTree(staging)
             if (swapped) {
-                SafeFiles.deleteTree(layout.rootfsDir)
-                if (previous.exists()) {
-                    if (!previous.renameTo(layout.rootfsDir)) {
-                        runCatching {
-                            SafeFiles.copyTree(previous, layout.rootfsDir, overwrite = true)
-                            SafeFiles.deleteTree(previous)
-                        }
-                    }
+                val restored = if (previous.exists()) {
+                    restorePreviousRootfsSafely(previous).isSuccess
+                } else {
+                    SafeFiles.deleteTree(layout.rootfsDir)
                 }
+                if (restored) {
+                    restoreMarkerAfterRollback(manifest.runtimeVersion)
+                    journal.delete()
+                    prevMarker.delete()
+                }
+            } else {
+                prevMarker.delete()
+                if (!previous.exists()) journal.delete()
             }
-            if (!previous.exists()) journal.delete()
             return Result.failure(if (e is Exception) e else IllegalStateException(e))
         }
     }
 
-    /**
-     * Оценка размера после распаковки: большее из хвоста gzip ISIZE (исходный размер mod 2^32) и тройного размера архива;
-     * только для проверки места — если места реально мало, распаковка упадёт и откатится.
-     */
-    private fun estimatedUnpackedBytes(archive: File): Long =
-        maxOf(gzipUncompressedSize(archive), archive.length() * 3)
-
-    /** gzip ISIZE: несжатый размер mod 2^32 (для rootfs < 4 ГБ — точный). */
-    private fun gzipUncompressedSize(archive: File): Long =
-        runCatching {
-            java.io.RandomAccessFile(archive, "r").use { raf ->
-                if (raf.length() < 4) return@use 0L
-                raf.seek(raf.length() - 4)
-                val b = ByteArray(4)
-                raf.readFully(b)
-                (b[0].toLong() and 0xff) or
-                    ((b[1].toLong() and 0xff) shl 8) or
-                    ((b[2].toLong() and 0xff) shl 16) or
-                    ((b[3].toLong() and 0xff) shl 24)
-            }
-        }.getOrDefault(0L)
-
-    private fun download(
-        manifest: RootfsManifest,
-        target: File,
-        onProgress: (Float) -> Unit,
-    ): Result<Unit> {
-        target.parentFile?.mkdirs()
-        val part = File(target.parentFile, "${target.name}.part")
-        return try {
-            val request = Request.Builder().url(manifest.downloadUrl).build()
-            httpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    return Result.failure(IllegalStateException(HostStrings.get(R.string.rt_http_failed, "rootfs download failed: HTTP %1\$d", response.code)))
-                }
-                val body = response.body ?: return Result.failure(IllegalStateException(com.dsh.core.model.Tr.t("rootfs download response is empty", "Пустой ответ при загрузке rootfs")))
-                val total = body.contentLength()
-                if (total > limits.maxDownloadBytes) {
-                    return Result.failure(
-                        IllegalStateException(
-                            com.dsh.core.model.Tr.t(
-                                "Rootfs download exceeds maximum allowed size (${limits.maxDownloadBytes} bytes)",
-                                "Размер загрузки rootfs превышает допустимый лимит (${limits.maxDownloadBytes} байт)",
-                            )
-                        )
-                    )
-                }
-                body.byteStream().use { input ->
-                    FileOutputStream(part).use { output ->
-                        val buffer = ByteArray(64 * 1024)
-                        var written = 0L
-                        var read: Int
-                        while (input.read(buffer).also { read = it } != -1) {
-                            written += read
-                            if (written > limits.maxDownloadBytes) {
-                                throw IllegalStateException(
-                                    com.dsh.core.model.Tr.t(
-                                        "Rootfs download exceeded maximum allowed size (${limits.maxDownloadBytes} bytes)",
-                                        "Загрузка rootfs превысила допустимый лимит (${limits.maxDownloadBytes} байт)",
-                                    )
-                                )
-                            }
-                            output.write(buffer, 0, read)
-                            if (total > 0) onProgress((written.toFloat() / total).coerceIn(0f, 1f))
-                        }
-                    }
-                }
-            }
-            if (part.renameTo(target)) Result.success(Unit)
-            else Result.failure(IllegalStateException(com.dsh.core.model.Tr.t("Failed to save the downloaded rootfs", "Не удалось сохранить загруженный rootfs")))
-        } catch (e: Exception) {
-            part.delete()
-            Result.failure(e)
-        }
-    }
-
-    private fun extractTarGz(archive: File, destination: File, onProgress: (Float) -> Unit) {
-        // Прогресс считаем от несжатого размера (gzip ISIZE): раньше делили на размер
-        // сжатого архива, и индикатор упирался в 100% задолго до конца распаковки.
-        val totalBytes = maxOf(gzipUncompressedSize(archive), archive.length()).coerceAtLeast(1)
-        val canonicalDest = destination.canonicalPath + File.separator
-        FileInputStream(archive).use { fileIn ->
-            GzipCompressorInputStream(fileIn).use { gzipIn ->
-                TarArchiveInputStream(gzipIn).use { tar ->
-                    var processed = 0L
-                    var entryCount = 0
-                    val buffer = ByteArray(64 * 1024)
-                    while (true) {
-                        val entry = tar.nextEntry ?: break
-                        entryCount++
-                        if (entryCount > limits.maxTarEntries) {
-                            throw IllegalStateException(
-                                com.dsh.core.model.Tr.t(
-                                    "Rootfs archive exceeds maximum entry count (${limits.maxTarEntries})",
-                                    "Архив rootfs превышает лимит числа записей (${limits.maxTarEntries})",
-                                )
-                            )
-                        }
-                        // В архивах часто префикс "./"; сначала нормализуем, затем проверяем выход за пределы.
-                        val name = entry.name.replace('\\', '/')
-                            .split('/')
-                            .filter { it.isNotEmpty() && it != "." }
-                            .joinToString("/")
-                        if (name.isEmpty()) continue
-                        val target = File(destination, name)
-                        if (!target.canonicalPath.startsWith(canonicalDest)) {
-                            throw IllegalStateException(com.dsh.core.model.Tr.t("rootfs archive contains an invalid path: $name", "Архив rootfs содержит недопустимый путь: $name"))
-                        }
-                        ensureNoSymlinkParents(destination, target)
-                        when {
-                            entry.isDirectory -> target.mkdirs()
-                            entry.isSymbolicLink -> {
-                                // Цель ссылки — в смысле гостя (proot отображает абсолютные пути внутрь rootfs).
-                                // Относительная цель не может выйти из rootfs через `..`; все операции с деревом на стороне приложения по ссылкам не ходят
-                                // (см. SafeFiles), поэтому абсолютная цель на стороне Android не используется по ошибке.
-                                if (!isSafeSymlinkTarget(name, entry.linkName)) {
-                                    throw IllegalStateException(com.dsh.core.model.Tr.t("rootfs archive contains an escaping symlink: $name -> ${entry.linkName}", "Архив rootfs содержит выходящую наружу ссылку: $name -> ${entry.linkName}"))
-                                }
-                                target.parentFile?.mkdirs()
-                                Files.deleteIfExists(target.toPath())
-                                Files.createSymbolicLink(target.toPath(), Paths.get(entry.linkName))
-                            }
-                            entry.isLink -> {
-                                val linkName = entry.linkName.replace('\\', '/')
-                                    .split('/')
-                                    .filter { it.isNotEmpty() && it != "." }
-                                    .joinToString("/")
-                                val linkSource = File(destination, linkName)
-                                if (!linkSource.canonicalPath.startsWith(canonicalDest) || Files.isSymbolicLink(linkSource.toPath())) {
-                                    throw IllegalStateException(com.dsh.core.model.Tr.t("rootfs archive contains an escaping hard link: $name -> ${entry.linkName}", "Архив rootfs содержит выходящую наружу жёсткую ссылку: $name -> ${entry.linkName}"))
-                                }
-                                if (linkSource.isFile) {
-                                    val srcLen = linkSource.length()
-                                    if (srcLen > limits.maxTarEntryBytes || processed + srcLen > limits.maxTarTotalBytes) {
-                                        throw IllegalStateException(
-                                            com.dsh.core.model.Tr.t(
-                                                "Rootfs archive exceeds extraction size limit",
-                                                "Распаковка архива rootfs превысила лимит размера",
-                                            )
-                                        )
-                                    }
-                                    target.parentFile?.mkdirs()
-                                    linkSource.copyTo(target, overwrite = true)
-                                    processed += srcLen
-                                    // Жёстким ссылкам тоже возвращается бит исполнения (от него зависят pnpm и другие программы).
-                                    applyMode(target, entry.mode)
-                                }
-                            }
-                            else -> {
-                                if (entry.size > limits.maxTarEntryBytes) {
-                                    throw IllegalStateException(
-                                        com.dsh.core.model.Tr.t(
-                                            "Rootfs archive entry exceeds maximum size: $name",
-                                            "Файл в архиве rootfs превышает максимальный размер: $name",
-                                        )
-                                    )
-                                }
-                                target.parentFile?.mkdirs()
-                                var entryBytes = 0L
-                                FileOutputStream(target).use { output ->
-                                    var read: Int
-                                    while (tar.read(buffer).also { read = it } != -1) {
-                                        entryBytes += read
-                                        processed += read
-                                        if (entryBytes > limits.maxTarEntryBytes) {
-                                            throw IllegalStateException(
-                                                com.dsh.core.model.Tr.t(
-                                                    "Rootfs archive entry exceeds maximum size: $name",
-                                                    "Файл в архиве rootfs превышает максимальный размер: $name",
-                                                )
-                                            )
-                                        }
-                                        if (processed > limits.maxTarTotalBytes) {
-                                            throw IllegalStateException(
-                                                com.dsh.core.model.Tr.t(
-                                                    "Rootfs archive exceeds total unpacked size limit (${limits.maxTarTotalBytes} bytes)",
-                                                    "Общий размер распаковки rootfs превысил лимит (${limits.maxTarTotalBytes} байт)",
-                                                )
-                                            )
-                                        }
-                                        output.write(buffer, 0, read)
-                                    }
-                                }
-                                applyMode(target, entry.mode)
-                            }
-                        }
-                        onProgress((processed.toFloat() / totalBytes).coerceIn(0f, 1f))
-                    }
-                }
-            }
-        }
-    }
-
-    private fun ensureNoSymlinkParents(destination: File, target: File) {
-        val rootPath = destination.toPath().normalize()
-        var current = target.parentFile?.toPath()?.normalize()
-        while (current != null && current != rootPath && current.startsWith(rootPath)) {
-            if (Files.isSymbolicLink(current)) {
-                throw IllegalStateException(
-                    com.dsh.core.model.Tr.t(
-                        "Rootfs archive traverses symlinked parent directory: $current",
-                        "Архив rootfs проходит через симлинк в родительской директории: $current",
-                    )
-                )
-            }
-            current = current.parent
-        }
-    }
-
-    /**
-     * Относительная ссылка разбирается от своей папки по сегментам, `..` не может выйти за корень rootfs;
-     * абсолютная внутри гостя всегда попадает в rootfs — разрешена. Байты NUL отклоняются всегда.
-     */
-    internal fun isSafeSymlinkTarget(entryName: String, linkName: String): Boolean {
-        if (linkName.isEmpty() || linkName.contains('\u0000')) return false
-        if (linkName.startsWith("/")) return true
-        val stack = ArrayDeque(entryName.split('/').filter { it.isNotEmpty() }.dropLast(1))
-        for (segment in linkName.split('/')) {
-            when (segment) {
-                "", "." -> Unit
-                ".." -> if (stack.isEmpty()) return false else stack.removeLast()
-                else -> stack.addLast(segment)
-            }
-        }
-        return true
-    }
-
-    private fun applyMode(file: File, mode: Int) {
-        if (!file.isFile) return
-        val executable = (mode and 0b001_001_001) != 0
-        file.setExecutable(executable, false)
-        file.setReadable(true, false)
-        file.setWritable((mode and 0b010_000_000) != 0, true)
-    }
-
-    private fun unwrapSingleRoot(staging: File): File {
-        val children = staging.listFiles().orEmpty().filterNot { it.name == "." || it.name == ".." }
-        return if (children.size == 1 && children[0].isDirectory) children[0] else staging
-    }
+    internal fun isSafeSymlinkTarget(entryName: String, linkName: String): Boolean =
+        RootfsArchiveSupport.isSafeSymlinkTarget(entryName, linkName)
 
     private fun verifyToolchainIntegrity(): Result<Unit> {
         val requiredDirs = listOf(
@@ -629,7 +548,11 @@ class RootfsInstaller(
         )
         for (dir in requiredDirs) {
             if (!dir.exists()) {
-                return Result.failure(IllegalStateException(com.dsh.core.model.Tr.t("Missing core runtime directory: ${dir.name}", "Нет основной папки среды: ${dir.name}")))
+                return Result.failure(
+                    IllegalStateException(
+                        com.dsh.core.model.Tr.t("Missing core runtime directory: ${dir.name}", "Нет основной папки среды: ${dir.name}")
+                    )
+                )
             }
         }
         for (relBinary in REQUIRED_ROOTFS_BINARIES) {
@@ -649,31 +572,16 @@ class RootfsInstaller(
         return Result.success(Unit)
     }
 
-    private fun digestMatches(file: File, expected: String): Boolean {
-        if (expected.isBlank()) return false
-        return calculateSha256(file).equals(expected.removePrefix("sha256:"), ignoreCase = true)
-    }
-
     private fun markerFile(): File = RootfsNaming.markerFile(layout.baseDir)
 
-    private fun calculateSha256(file: File): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-        FileInputStream(file).use { fis ->
-            val buffer = ByteArray(64 * 1024)
-            var bytesRead: Int
-            while (fis.read(buffer).also { bytesRead = it } != -1) {
-                digest.update(buffer, 0, bytesRead)
-            }
-        }
-        return digest.digest().joinToString("") { "%02x".format(it) }
-    }
+    private fun embeddedMarkerFile(): File = RootfsNaming.embeddedMarkerFile(layout.rootfsDir)
 
     private companion object {
-        /** Блокировка установки на процесс: RootfsInstaller создаётся в нескольких местах отдельно. */
-        val INSTALL_IN_PROGRESS = java.util.concurrent.atomic.AtomicBoolean(false)
+        /** Единый мьютекс процесса на загрузку, восстановление, проверку и замену rootfs (DSH-003). */
+        val INSTALL_LOCK = ReentrantLock()
+        val INSTALL_IN_PROGRESS = AtomicBoolean(false)
         val SHA256_HEX = Regex("^[0-9a-fA-F]{64}$")
         const val MIB = 1024L * 1024
-        /** Запас места сверх распаковки (слияние DSH_HOME, журналы, кэш npm). */
         const val SPACE_MARGIN_BYTES = 256L * MIB
         const val DEFAULT_MAX_DOWNLOAD_BYTES = 1536L * MIB
         const val DEFAULT_MAX_TAR_ENTRIES = 250_000
@@ -696,9 +604,3 @@ class RootfsInstaller(
         val androidPatched: Boolean = false,
     )
 }
-
-
-
-
-
-

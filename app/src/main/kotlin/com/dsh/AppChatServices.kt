@@ -66,7 +66,9 @@ class AppChatServices(
         ui.selectedSessionId?.let { repository.loadAttachmentImage(host, it, ref.attachmentId) }
 
     override val workflowRuns: Flow<List<WorkflowRunInfo>> =
-        repository.workflowRunsFlow.map { runs -> ui.selectedSessionId?.let { runs[it] }.orEmpty() }
+        repository.workflowRunsByKeyFlow.map { runs ->
+            ui.selectedSessionId?.let { sid -> runs[com.dsh.core.data.SessionKey(ui.activeHostId, sid)] }.orEmpty()
+        }
 
     override fun sessionFrames(): List<SessionRawFrame> = ui.selectedSessionId?.let(repository::rawSessionFrames).orEmpty()
 
@@ -90,25 +92,52 @@ class AppChatServices(
     private val undoPoints = androidx.compose.runtime.mutableStateMapOf<String, com.dsh.runtime.host.FileCheckpoints.Point>()
 
     private fun pointOf(message: ChatMessage): com.dsh.runtime.host.FileCheckpoints.Point? =
-        checkpoints()?.pointFor(message.sessionId, message.content, message.createdAt)
+        checkpoints()?.pointFor(
+            session = message.sessionId,
+            text = message.content,
+            sentAt = message.createdAt,
+            messageId = message.messageId,
+            seq = message.seq,
+        )
+
+    private fun toRewindPlan(preview: com.dsh.runtime.host.FileCheckpoints.Preview): RewindPlan = RewindPlan(
+        hasPoint = true,
+        files = preview.modified.map { it to RewindChange.MODIFIED } +
+            preview.removed.map { it to RewindChange.REMOVED } +
+            preview.restored.map { it to RewindChange.RESTORED },
+    )
+
+    private fun toCheckpointPreview(plan: RewindPlan): com.dsh.runtime.host.FileCheckpoints.Preview =
+        com.dsh.runtime.host.FileCheckpoints.Preview(
+            modified = plan.files.filter { it.second == RewindChange.MODIFIED }.map { it.first },
+            restored = plan.files.filter { it.second == RewindChange.RESTORED }.map { it.first },
+            removed = plan.files.filter { it.second == RewindChange.REMOVED }.map { it.first },
+        )
 
     override suspend fun rewindPlan(message: ChatMessage): RewindPlan? = withContext(Dispatchers.IO) {
         val cp = checkpoints() ?: return@withContext null
         val point = pointOf(message) ?: return@withContext RewindPlan(hasPoint = false, files = emptyList())
         val preview = cp.preview(point) ?: return@withContext RewindPlan(hasPoint = false, files = emptyList())
-        RewindPlan(
-            hasPoint = true,
-            files = preview.modified.map { it to RewindChange.MODIFIED } + preview.removed.map { it to RewindChange.REMOVED } + preview.restored.map { it to RewindChange.RESTORED },
-        )
+        toRewindPlan(preview)
     }
 
-    override suspend fun rewindFiles(message: ChatMessage): Result<Int> = withContext(Dispatchers.IO) {
+    override suspend fun rewindFiles(message: ChatMessage, expectedPlan: RewindPlan?): Result<Int> = withContext(Dispatchers.IO) {
         val cp = checkpoints() ?: return@withContext Result.failure(IllegalStateException("no checkpoints"))
         val point = pointOf(message) ?: return@withContext Result.failure(IllegalStateException("no checkpoint"))
-        cp.restore(point, message.sessionId).map { (change, before) ->
-            withContext(Dispatchers.Main) { undoPoints[message.sessionId] = before }
-            change.total
-        }
+        val expected = expectedPlan?.takeIf { it.hasPoint }?.let(::toCheckpointPreview)
+        cp.restore(point, message.sessionId, expectedPreview = expected).fold(
+            onSuccess = { (change, before) ->
+                withContext(Dispatchers.Main) { undoPoints[message.sessionId] = before }
+                Result.success(change.total)
+            },
+            onFailure = { err ->
+                if (err is com.dsh.runtime.host.FileCheckpoints.PreviewChangedException) {
+                    Result.failure(com.dsh.feature.chat.RewindPreviewChangedException(toRewindPlan(err.actual)))
+                } else {
+                    Result.failure(err)
+                }
+            },
+        )
     }
 
     override fun canUndoRewind(): Boolean = ui.selectedSessionId?.let { undoPoints.containsKey(it) } == true
@@ -146,6 +175,24 @@ class AppChatServices(
     /** Все файлы, которые меняет [p]. */
     private fun filesOf(p: com.dsh.runtime.host.FileCheckpoints.Preview) = p.modified + p.restored + p.removed
 
+    /** Найти группу вариантов строго для ЭТОГО сообщения по `messageId` / `seq` / `point.id` (DSH-177). */
+    private fun matchingGroupFor(
+        cp: com.dsh.runtime.host.FileCheckpoints,
+        message: ChatMessage,
+        msgPoint: com.dsh.runtime.host.FileCheckpoints.Point?,
+    ): com.dsh.runtime.host.FileCheckpoints.Group? {
+        val group = cp.groupOf(message.sessionId) ?: return null
+        return when {
+            group.originMessageId.isNotBlank() && message.messageId.isNotBlank() ->
+                group.takeIf { it.originMessageId == message.messageId }
+            group.originSeq > 0L && message.seq > 0L ->
+                group.takeIf { it.originSeq == message.seq }
+            msgPoint != null ->
+                group.takeIf { it.origin == msgPoint.id }
+            else -> null
+        }
+    }
+
     override fun variantsInfo(): com.dsh.feature.chat.VariantsInfo? {
         if (!isAgentMode) return null
         val cp = checkpoints()
@@ -157,61 +204,108 @@ class AppChatServices(
 
     override suspend fun variantPlan(message: ChatMessage): com.dsh.feature.chat.VariantPlan? = withContext(Dispatchers.IO) {
         val cp = checkpoints() ?: return@withContext null
-        val group = cp.groupOf(message.sessionId)?.takeIf { it.textHash == message.content.trim().hashCode() }
-        val origin = group?.let { cp.pointById(it.origin) } ?: pointOf(message)
+        val msgPoint = pointOf(message)
+        val group = matchingGroupFor(cp, message, msgPoint)
+        val origin = group?.let { cp.pointById(it.origin) } ?: msgPoint
         val number = group?.variants?.indexOfFirst { it.session == message.sessionId }?.plus(1) ?: 1
         com.dsh.feature.chat.VariantPlan(number, origin?.let { cp.preview(it) }?.let(::filesOf))
     }
 
     override fun startVariant(message: ChatMessage) {
         val sid = message.sessionId
+        val capturedHost = host
         val draft = draftOf(message)
         scope.launch {
             val cp = checkpoints() ?: return@launch
             val hash = message.content.trim().hashCode()
-            // Результат этого варианта — снимок; файлы — к точке, с которой начаты все варианты.
-            val origin = withContext(Dispatchers.IO) {
-                val existing = cp.groupOf(sid)?.takeIf { it.textHash == hash }
-                val origin = existing?.let { cp.pointById(it.origin) } ?: pointOf(message) ?: return@withContext null
-                val result = cp.snapshot(sid, com.dsh.runtime.host.FileCheckpoints.VARIANT_TEXT) ?: return@withContext null
-                val base = existing ?: com.dsh.runtime.host.FileCheckpoints.Group(origin.id, hash, listOf(com.dsh.runtime.host.FileCheckpoints.Variant(sid)))
-                cp.putGroup(base.copy(variants = base.variants.map { if (it.session == sid) it.copy(result = result.id) else it }))
-                origin.takeIf { cp.restore(it, sid).isSuccess }
+            // 1. Сначала определяем точку origin БЕЗ модификации файлов (DSH-174, DSH-177).
+            val prepared = withContext(Dispatchers.IO) {
+                runCatching {
+                    val msgPoint = pointOf(message)
+                    val existing = matchingGroupFor(cp, message, msgPoint)
+                    val origin = existing?.let { cp.pointById(it.origin) } ?: msgPoint ?: return@runCatching null
+                    existing to origin
+                }.getOrNull()
             }
-            if (origin == null) {
+            if (prepared == null) {
                 android.widget.Toast.makeText(context, context.getString(com.dsh.feature.chat.R.string.vr_failed), android.widget.Toast.LENGTH_LONG).show()
                 return@launch
             }
-            suspend fun register(newSid: String) {
-                withContext(Dispatchers.IO) {
-                    cp.groupOf(sid)?.let { g -> cp.putGroup(g.copy(variants = g.variants + com.dsh.runtime.host.FileCheckpoints.Variant(newSid))) }
-                }
-                reloadGroupsAsync(cp)
-            }
-            // Разговор — развилка до сообщения; первое сообщение — новая сессия, её id появится после отправки.
-            val forked = if (message.seq > 1) repository.forkSession(host, sid, (message.seq - 1).toInt()) else null
+            val (existing, origin) = prepared
+
+            // 2. Развилка сессии выполняется ДО любых изменений файлов на диске (DSH-174).
+            val forked = if (message.seq > 1) {
+                runSuspendCatching { repository.forkSession(capturedHost, sid, (message.seq - 1).toInt()) }.getOrNull()
+            } else null
             if (message.seq > 1 && forked == null) {
-                withContext(Dispatchers.Main) {
-                    android.widget.Toast.makeText(
-                        context,
-                        context.getString(com.dsh.feature.chat.R.string.vr_failed),
-                        android.widget.Toast.LENGTH_LONG,
-                    ).show()
-                }
+                android.widget.Toast.makeText(context, context.getString(com.dsh.feature.chat.R.string.vr_failed), android.widget.Toast.LENGTH_LONG).show()
                 return@launch
             }
-            ui.selectedSessionId = forked
+
+            // 3. Снимаем результат текущего варианта, откатываем файлы и фиксируем группу (DSH-179).
+            val variantNumber = withContext(Dispatchers.IO) {
+                runCatching {
+                    val result = cp.snapshot(sid, com.dsh.runtime.host.FileCheckpoints.VARIANT_TEXT) ?: return@runCatching null
+                    val restored = cp.restore(origin, sid)
+                    if (restored.isFailure) return@runCatching null
+                    val base = existing ?: com.dsh.runtime.host.FileCheckpoints.Group(
+                        origin = origin.id,
+                        textHash = hash,
+                        variants = listOf(com.dsh.runtime.host.FileCheckpoints.Variant(sid)),
+                        originMessageId = message.messageId,
+                        originSeq = message.seq,
+                    )
+                    val updatedVariants = base.variants.map { if (it.session == sid) it.copy(result = result.id) else it }
+                    val finalVariants = if (forked != null) updatedVariants + com.dsh.runtime.host.FileCheckpoints.Variant(forked) else updatedVariants
+                    cp.putGroup(base.copy(variants = finalVariants))
+                    finalVariants.size.coerceAtLeast(2)
+                }.getOrNull()
+            }
+            reloadGroupsAsync(cp)
+            if (variantNumber == null) {
+                android.widget.Toast.makeText(context, context.getString(com.dsh.feature.chat.R.string.vr_failed), android.widget.Toast.LENGTH_LONG).show()
+                return@launch
+            }
+
             if (forked != null) {
-                runSuspendCatching { repository.watchSession(host, forked) }
-                register(forked)
+                ui.selectedSessionId = forked
+                runSuspendCatching { repository.watchSession(capturedHost, forked) }
             } else {
-                scope.launch {
-                    kotlinx.coroutines.withTimeoutOrNull(120_000) {
-                        androidx.compose.runtime.snapshotFlow { ui.selectedSessionId }.first { it != null && it != sid }
-                    }?.let { register(it) }
+                // Для первого хода привязываем регистрацию строго к уникальному `conversationId`, а не к глобальному selectedSessionId (DSH-175).
+                val variantConvId = "variant-${java.util.UUID.randomUUID()}"
+                ui.pendingChatId = variantConvId
+                ui.selectedSessionId = null
+                val journal = (context.applicationContext as? DshApplication)?.chatRunJournal
+                if (journal != null) {
+                    scope.launch {
+                        val boundSid = kotlinx.coroutines.withTimeoutOrNull(120_000L) {
+                            journal.records.map { list ->
+                                list.firstOrNull {
+                                    it.hostId == capturedHost && it.conversationId == variantConvId && !it.sessionId.isNullOrBlank()
+                                }?.sessionId
+                            }.first { it != null }
+                        }
+                        if (boundSid != null && boundSid != sid) {
+                            withContext(Dispatchers.IO) {
+                                runCatching {
+                                    cp.groupOf(sid)?.let { g ->
+                                        if (g.variants.none { it.session == boundSid }) {
+                                            cp.putGroup(g.copy(variants = g.variants + com.dsh.runtime.host.FileCheckpoints.Variant(boundSid)))
+                                        }
+                                    }
+                                }
+                            }
+                            reloadGroupsAsync(cp)
+                        }
+                    }
                 }
             }
             ui.pendingAutoSend = draft
+            android.widget.Toast.makeText(
+                context,
+                context.getString(com.dsh.feature.chat.R.string.vr_started, variantNumber),
+                android.widget.Toast.LENGTH_SHORT,
+            ).show()
         }
     }
 
@@ -228,53 +322,64 @@ class AppChatServices(
 
     override fun keepVariant(index: Int) {
         val sid = ui.selectedSessionId ?: return
+        val capturedHost = host
         scope.launch {
             val cp = checkpoints() ?: return@launch
-            val target = withContext(Dispatchers.IO) {
-                val g = cp.groupOf(sid) ?: return@withContext null
-                val target = g.variants.getOrNull(index)?.takeIf { it.session != sid } ?: return@withContext null
-                val point = target.result?.let(cp::pointById) ?: return@withContext null
-                // Текущий вариант не теряется: его файлы — снимком в группу.
-                val result = cp.snapshot(sid, com.dsh.runtime.host.FileCheckpoints.VARIANT_TEXT) ?: return@withContext null
-                cp.putGroup(g.copy(variants = g.variants.map { if (it.session == sid) it.copy(result = result.id) else it }))
-                target.takeIf { cp.restore(point, sid).isSuccess }
+            val outcome = withContext(Dispatchers.IO) {
+                runCatching {
+                    val g = cp.groupOf(sid) ?: return@runCatching KeepOutcome.Failed
+                    val candidate = g.variants.getOrNull(index) ?: return@runCatching KeepOutcome.Failed
+                    // Повторный выбор уже открытого варианта — безопасный no-op без ошибки vr_failed (DSH-178).
+                    if (candidate.session == sid) return@runCatching KeepOutcome.AlreadyCurrent
+                    val point = candidate.result?.let(cp::pointById) ?: return@runCatching KeepOutcome.Failed
+                    val result = cp.snapshot(sid, com.dsh.runtime.host.FileCheckpoints.VARIANT_TEXT)
+                        ?: return@runCatching KeepOutcome.Failed
+                    if (cp.restore(point, sid).isFailure) return@runCatching KeepOutcome.Failed
+                    cp.putGroup(g.copy(variants = g.variants.map { if (it.session == sid) it.copy(result = result.id) else it }))
+                    KeepOutcome.Switched(candidate.session)
+                }.getOrDefault(KeepOutcome.Failed)
             }
             reloadGroupsAsync(cp)
-            if (target == null) {
-                android.widget.Toast.makeText(context, context.getString(com.dsh.feature.chat.R.string.vr_failed), android.widget.Toast.LENGTH_LONG).show()
-                return@launch
+            when (outcome) {
+                is KeepOutcome.AlreadyCurrent -> Unit
+                is KeepOutcome.Failed -> {
+                    android.widget.Toast.makeText(context, context.getString(com.dsh.feature.chat.R.string.vr_failed), android.widget.Toast.LENGTH_LONG).show()
+                }
+                is KeepOutcome.Switched -> {
+                    ui.selectedSessionId = outcome.sessionId
+                    runSuspendCatching { repository.watchSession(capturedHost, outcome.sessionId) }
+                    android.widget.Toast.makeText(context, context.getString(com.dsh.feature.chat.R.string.vr_kept, index + 1), android.widget.Toast.LENGTH_SHORT).show()
+                }
             }
-            ui.selectedSessionId = target.session
-            runSuspendCatching { repository.watchSession(host, target.session) }
-            android.widget.Toast.makeText(context, context.getString(com.dsh.feature.chat.R.string.vr_kept, index + 1), android.widget.Toast.LENGTH_SHORT).show()
         }
     }
 
+    private sealed interface KeepOutcome {
+        data object AlreadyCurrent : KeepOutcome
+        data object Failed : KeepOutcome
+        data class Switched(val sessionId: String) : KeepOutcome
+    }
+
     /**
-     * Новая ветка до [message]: развилка на событии перед ним, текст — в поле ввода. Сообщение первое (развилке
-     * не на чем стоять) — просто новая сессия с тем же текстом.
+     * Новая ветка до [message]: развилка на событии перед ним, текст — в поле ввода.
+     * Возвращает true при успехе, чтобы вызывающий экран дождался результата (DSH-176).
      */
-    override fun rewindConversation(message: ChatMessage) {
+    override suspend fun rewindConversation(message: ChatMessage): Boolean {
         val draft = draftOf(message)
         if (!isAgentMode) {
             onDraft(draft)
-            return
+            return true
         }
-        scope.launch {
-            val forked = if (message.seq > 1) repository.forkSession(host, message.sessionId, (message.seq - 1).toInt()) else null
-            if (message.seq > 1 && forked == null) {
-                withContext(Dispatchers.Main) {
-                    android.widget.Toast.makeText(
-                        context,
-                        context.getString(com.dsh.feature.chat.R.string.vr_failed),
-                        android.widget.Toast.LENGTH_LONG,
-                    ).show()
-                }
-                return@launch
-            }
-            ui.selectedSessionId = forked
-            if (forked != null) runSuspendCatching { repository.watchSession(host, forked) }
-            onDraft(draft)
+        val capturedHost = host
+        val forked = if (message.seq > 1) {
+            runSuspendCatching { repository.forkSession(capturedHost, message.sessionId, (message.seq - 1).toInt()) }.getOrNull()
+        } else null
+        if (message.seq > 1 && forked == null) {
+            return false
         }
+        ui.selectedSessionId = forked
+        if (forked != null) runSuspendCatching { repository.watchSession(capturedHost, forked) }
+        onDraft(draft)
+        return true
     }
 }

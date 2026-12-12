@@ -90,8 +90,14 @@ internal fun utf8ByteLength(text: CharSequence): Long {
     return bytes
 }
 
-/** Строка группы «Инструкции для агента»: имя файла, путь для подписи и вес (null — файла нет). */
-data class InstructionRow(val scope: InstructionScope, val name: String, val path: String, val bytes: Long?)
+/** Строка группы «Инструкции для агента»: имя файла, путь для подписи, вес (null — файла нет) и вес блока памяти. */
+data class InstructionRow(
+    val scope: InstructionScope,
+    val name: String,
+    val path: String,
+    val bytes: Long?,
+    val memoryBytes: Long = 0L,
+)
 
 /** «461 Б», «2,1 КБ», «64 КБ» — вес файлов инструкций (1 КБ = 1024 байта, как бюджет Host). */
 @Composable
@@ -218,13 +224,25 @@ internal fun InstructionsPage(
                     }
                 }
                 val others = rows.filter { it.scope != editor.scope }.sumOf { it.bytes ?: 0L }
+                val memoryOverhead = rows.firstOrNull { it.scope == editor.scope }?.memoryBytes ?: 0L
                 val size = remember(draft) { utf8ByteLength(draft) }
-                val over = others + size > AgentInstructions.BUDGET
+                val totalFileBytes = size + memoryOverhead
+                val tooBig = totalFileBytes > AgentInstructions.MAX_SOURCE
+                val over = others + totalFileBytes > AgentInstructions.BUDGET
                 Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(
-                        if (over) stringResource(R.string.st_inst_over)
-                        else stringResource(if (editor.dirty) R.string.st_inst_unsaved else R.string.st_inst_saved_state, sizeText(size)),
-                        style = small(13.sp, 17.sp), color = if (over) c.warn else c.t3, modifier = Modifier.weight(1f),
+                        when {
+                            tooBig -> stringResource(R.string.st_inst_too_big)
+                            over -> stringResource(R.string.st_inst_over)
+                            else -> stringResource(if (editor.dirty) R.string.st_inst_unsaved else R.string.st_inst_saved_state, sizeText(totalFileBytes))
+                        },
+                        style = small(13.sp, 17.sp),
+                        color = when {
+                            tooBig -> c.danger
+                            over -> c.warn
+                            else -> c.t3
+                        },
+                        modifier = Modifier.weight(1f),
                     )
                     KBtn(
                         stringResource(R.string.st_inst_save), {
@@ -232,7 +250,7 @@ internal fun InstructionsPage(
                                 if (a.saveInstruction(editor.scope, draft)) { editor.saved = draft; toast.show(msgSaved) } else toast.show(msgFailed)
                             }
                         },
-                        kind = BtnKind.Primary, height = 48.dp, radius = 14.dp, horizontal = 22.dp, enabled = editor.dirty,
+                        kind = BtnKind.Primary, height = 48.dp, radius = 14.dp, horizontal = 22.dp, enabled = editor.dirty && !tooBig,
                     )
                 }
                 if (editor.saved != null) {

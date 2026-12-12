@@ -34,6 +34,14 @@ internal class WorkspaceTree {
     var archivedSessionIds: Set<String>? = null
         private set
 
+    /** Полностью очистить дерево и наборы закреплений/архива (при смене Host). */
+    fun reset() {
+        byId.clear()
+        order.clear()
+        pinnedSessionIds = null
+        archivedSessionIds = null
+    }
+
     /** Применить кадр и вернуть папки по порядку Host; незнакомый кадр ничего не меняет. */
     fun apply(frame: JsonObject): List<HostWorkspaceInfo> {
         when (frame.str("type")) {
@@ -41,8 +49,9 @@ internal class WorkspaceTree {
                 byId.clear()
                 order.clear()
                 (value["items"] as? JsonArray)?.mapNotNull(::parseWorkspace)?.forEach(::put)
-                ids(value["pinnedSessionIds"])?.let { pinnedSessionIds = it }
-                ids(value["archivedSessionIds"])?.let { archivedSessionIds = it }
+                // Если в baseline/replace поля pinnedSessionIds/archivedSessionIds отсутствуют, сбрасываем прежние наборы (DSH-042).
+                pinnedSessionIds = ids(value["pinnedSessionIds"])
+                archivedSessionIds = ids(value["archivedSessionIds"])
             }
             "pinned" -> ids(frame["pinnedSessionIds"])?.let { pinnedSessionIds = it }
             "archived" -> ids(frame["archivedSessionIds"])?.let { archivedSessionIds = it }

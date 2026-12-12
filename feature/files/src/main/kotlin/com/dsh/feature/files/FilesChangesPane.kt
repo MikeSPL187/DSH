@@ -56,6 +56,7 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun ChangesView(
     info: GitInfo?,
+    statusResult: GitStatusResult? = null,
     git: FilesGit?,
     version: Int,
     onReview: (String) -> Unit,
@@ -88,7 +89,13 @@ internal fun ChangesView(
     }
     Column(Modifier.fillMaxSize().background(c.bg).verticalScroll(rememberScrollState()).padding(ViewPadding)) {
         when {
-            info == null -> Empty(stringResource(if (gitReady) R.string.fs_no_changes else R.string.fs_no_git), icon = if (gitReady) DshGlyphs.Check else null)
+            info == null -> when (statusResult) {
+                GitStatusResult.UnsafeConfig -> Empty(stringResource(R.string.fs_git_unsafe))
+                GitStatusResult.NotARepo -> Empty(stringResource(R.string.fs_git_not_repo))
+                GitStatusResult.Unavailable -> Empty(stringResource(R.string.fs_no_git))
+                null -> if (gitReady) Unit else Empty(stringResource(R.string.fs_no_git))
+                else -> Empty(stringResource(R.string.fs_no_changes), icon = DshGlyphs.Check)
+            }
             files.isEmpty() -> {
                 Empty(stringResource(R.string.fs_no_changes), icon = DshGlyphs.Check)
                 if (gitReady) {

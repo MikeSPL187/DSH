@@ -54,47 +54,50 @@ internal fun resolveLiveProgressState(
     activeToolName: String? = null,
     stepFormat: (current: Int, total: Int) -> String = { cur, total -> "$cur/$total" },
     waitingReplyLabel: String = defaultQuestionStatus,
+    notifAskEnabled: Boolean = true,
 ): LiveProgressNotificationState {
     if (!notificationsEnabled) return LiveProgressNotificationState(active = false)
 
-    val interactiveApproval = pendingApprovals.firstOrNull { w ->
-        !isAutomationSession(w.hostId, w.agentId)
-    }
-    if (interactiveApproval != null) {
-        val tool = (interactiveApproval.request["toolName"] as? JsonPrimitive)?.content
-            ?.takeIf { it.isNotBlank() }
-        val reason = (interactiveApproval.request["reason"] as? JsonPrimitive)?.content.orEmpty()
-        val sid = interactiveApproval.agentId ?: selectedSessionId
-        val title = sessions.firstOrNull { it.sessionId == sid }?.title.orEmpty()
-        return LiveProgressNotificationState(
-            active = true,
-            hostId = interactiveApproval.hostId,
-            sessionId = sid,
-            title = title,
-            statusText = reason,
-            approvalEventId = interactiveApproval.eventId,
-            approvalToolName = tool,
-            screenLocked = screenLocked,
-            activeRunning = false,
-        )
-    }
+    if (notifAskEnabled) {
+        val interactiveApproval = pendingApprovals.firstOrNull { w ->
+            !isAutomationSession(w.hostId, w.agentId)
+        }
+        if (interactiveApproval != null) {
+            val tool = (interactiveApproval.request["toolName"] as? JsonPrimitive)?.content
+                ?.takeIf { it.isNotBlank() }
+            val reason = (interactiveApproval.request["reason"] as? JsonPrimitive)?.content.orEmpty()
+            val sid = interactiveApproval.agentId ?: selectedSessionId
+            val title = sessions.firstOrNull { it.sessionId == sid }?.title.orEmpty()
+            return LiveProgressNotificationState(
+                active = true,
+                hostId = interactiveApproval.hostId,
+                sessionId = sid,
+                title = title,
+                statusText = reason,
+                approvalEventId = interactiveApproval.eventId,
+                approvalToolName = tool,
+                screenLocked = screenLocked,
+                activeRunning = false,
+            )
+        }
 
-    val interactiveQuestion = pendingQuestions.firstOrNull { q ->
-        !isAutomationSession(q.hostId, q.agentId)
-    }
-    if (interactiveQuestion != null) {
-        val sid = interactiveQuestion.agentId ?: selectedSessionId
-        val title = sessions.firstOrNull { it.sessionId == sid }?.title.orEmpty()
-            .ifBlank { defaultRunningTitle }
-        return LiveProgressNotificationState(
-            active = true,
-            hostId = interactiveQuestion.hostId,
-            sessionId = sid,
-            title = title,
-            statusText = waitingReplyLabel,
-            screenLocked = screenLocked,
-            activeRunning = false,
-        )
+        val interactiveQuestion = pendingQuestions.firstOrNull { q ->
+            !isAutomationSession(q.hostId, q.agentId)
+        }
+        if (interactiveQuestion != null) {
+            val sid = interactiveQuestion.agentId ?: selectedSessionId
+            val title = sessions.firstOrNull { it.sessionId == sid }?.title.orEmpty()
+                .ifBlank { defaultRunningTitle }
+            return LiveProgressNotificationState(
+                active = true,
+                hostId = interactiveQuestion.hostId,
+                sessionId = sid,
+                title = title,
+                statusText = waitingReplyLabel,
+                screenLocked = screenLocked,
+                activeRunning = false,
+            )
+        }
     }
 
     val activeRunningSid = selectedSessionId?.takeIf { it in runningSessionIds }
@@ -152,13 +155,15 @@ internal fun AppWave6PreGateEffects(
     todos: List<TodoEntryInfo> = emptyList(),
     activeToolName: String? = null,
 ) {
-    val incoming by IncomingShare.pending.collectAsState()
+    val incomingQueue by IncomingShare.pendingQueue.collectAsState()
+    val incomingSingle by IncomingShare.pending.collectAsState()
+    val incoming = incomingQueue.firstOrNull() ?: incomingSingle
     LaunchedEffect(incoming, runtimeUi.showOnboarding) {
         if (runtimeUi.showOnboarding) return@LaunchedEffect
         val inc = incoming ?: return@LaunchedEffect
         when (inc.target) {
             Incoming.Target.VOICE -> {
-                IncomingShare.pending.value = null
+                IncomingShare.consume(inc)
                 ui.selectedSessionId = null
                 ui.chatMode = ChatMode.DIRECT
                 ui.escalatedToAgent = false
@@ -167,7 +172,7 @@ internal fun AppWave6PreGateEffects(
                 if (!inc.text.isNullOrBlank()) ui.pendingComposerText = inc.text
             }
             Incoming.Target.CAMERA -> {
-                IncomingShare.pending.value = null
+                IncomingShare.consume(inc)
                 ui.chatMode = ChatMode.DIRECT
                 ui.escalatedToAgent = false
                 ui.activePage = ActivePage.CHAT
@@ -175,7 +180,7 @@ internal fun AppWave6PreGateEffects(
                 if (!inc.text.isNullOrBlank()) ui.pendingComposerText = inc.text
             }
             Incoming.Target.INCOGNITO -> {
-                IncomingShare.pending.value = null
+                IncomingShare.consume(inc)
                 ui.selectedSessionId = null
                 ui.chatMode = ChatMode.INCOGNITO
                 ui.escalatedToAgent = false
@@ -183,7 +188,7 @@ internal fun AppWave6PreGateEffects(
                 if (!inc.text.isNullOrBlank()) ui.pendingComposerText = inc.text
             }
             Incoming.Target.CODE -> {
-                IncomingShare.pending.value = null
+                IncomingShare.consume(inc)
                 ui.selectedSessionId = null
                 ui.chatMode = ChatMode.AGENT
                 ui.escalatedToAgent = true
@@ -191,15 +196,15 @@ internal fun AppWave6PreGateEffects(
                 if (!inc.text.isNullOrBlank()) ui.pendingComposerText = inc.text
             }
             Incoming.Target.TERMINAL -> {
-                IncomingShare.pending.value = null
+                IncomingShare.consume(inc)
                 ui.activePage = ActivePage.TERMINAL
             }
             Incoming.Target.FILES -> {
-                IncomingShare.pending.value = null
+                IncomingShare.consume(inc)
                 ui.activePage = ActivePage.FILES
             }
             Incoming.Target.DEVTOOLS_CONTEXT -> {
-                IncomingShare.pending.value = null
+                IncomingShare.consume(inc)
                 ui.activePage = ActivePage.CHAT
                 if (!inc.text.isNullOrBlank()) ui.pendingComposerText = inc.text
             }
@@ -209,7 +214,7 @@ internal fun AppWave6PreGateEffects(
                 ui.escalatedToAgent = false
                 ui.activePage = ActivePage.CHAT
                 if (inc.files.isEmpty() && inc.skipped.isEmpty()) {
-                    IncomingShare.pending.value = null
+                    IncomingShare.consume(inc)
                     if (!inc.text.isNullOrBlank()) ui.pendingComposerText = inc.text
                 }
             }
@@ -226,8 +231,10 @@ internal fun AppWave6PreGateEffects(
     }
 
     val biometricLocked = DshUserPrefs.biometric && BiometricLock.locked
+    val notifAskEnabled = DshUserPrefs.notifAsk
     LaunchedEffect(
         ui.currentAppSettings.notificationsEnabled,
+        notifAskEnabled,
         ui.activeHostId,
         ui.selectedSessionId,
         runningSessionIds,
@@ -257,6 +264,7 @@ internal fun AppWave6PreGateEffects(
             activeToolName = activeToolName,
             stepFormat = { cur, total -> context.getString(R.string.notify_progress_step, cur, total) },
             waitingReplyLabel = context.getString(R.string.notify_progress_waiting_reply),
+            notifAskEnabled = notifAskEnabled,
         )
         if (state.active) {
             DshNotifications.showLiveProgress(
@@ -312,13 +320,15 @@ internal fun AppWave6PostGateEffects(
         }
     }
 
-    val incoming by IncomingShare.pending.collectAsState()
+    val incomingQueue by IncomingShare.pendingQueue.collectAsState()
+    val incomingSingle by IncomingShare.pending.collectAsState()
+    val incoming = incomingQueue.firstOrNull() ?: incomingSingle
     LaunchedEffect(incoming) {
         val inc = incoming ?: return@LaunchedEffect
         if (inc.target != Incoming.Target.NEW_CHAT || (inc.files.isEmpty() && inc.skipped.isEmpty())) {
             return@LaunchedEffect
         }
-        IncomingShare.pending.value = null
+        IncomingShare.consume(inc)
         ui.selectedSessionId = null
         ui.chatMode = ChatMode.DIRECT
         ui.activePage = ActivePage.CHAT

@@ -142,17 +142,22 @@ fun MultiFileDiffReviewScreen(
     var pendingRevertHunk by remember { mutableStateOf<Pair<String, Int>?>(null) }
     val processedByPath = remember { mutableStateMapOf<String, List<ProcessedHunk>>() }
     var busyPath by remember { mutableStateOf<String?>(null) }
+    // Разделение диффа на `index -> worktree` (Unstaged) и `HEAD -> index` (Staged) для точного stage/unstage ханков (DSH-031).
+    var showStagedDiff by remember { mutableStateOf(false) }
 
     val hunkRevertedMsg = stringResource(R.string.fs_hunk_done)
     val hunkStaleMsg = stringResource(R.string.fs_hunk_stale)
     val stagedMsg = stringResource(R.string.fs_staged_toast)
     val unstagedMsg = stringResource(R.string.fs_unstaged_toast)
 
-    LaunchedEffect(info.changes, version, git) {
+    LaunchedEffect(info.changes, version, git, showStagedDiff) {
         val currentPaths = info.changes.mapTo(HashSet()) { it.path }
         processedByPath.keys.retainAll(currentPaths)
         for (ch in info.changes) {
-            val rows = runSuspendCatching { git?.diff(ch.path).orEmpty() }.getOrDefault(emptyList())
+            val rows = runSuspendCatching {
+                if (showStagedDiff) git?.diffStaged(ch.path).orEmpty()
+                else git?.diffUnstaged(ch.path).orEmpty()
+            }.getOrDefault(emptyList())
             val hunks = withContext(Dispatchers.Default) {
                 hunksOf(rows)
                     .filter { h -> h.any { it is DiffRow.Line } }
@@ -207,6 +212,29 @@ fun MultiFileDiffReviewScreen(
             .imePadding(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
     ) {
+        item(key = "diff-scope-toggle") {
+            Row(
+                Modifier.fillMaxWidth().padding(bottom = 10.dp).clip(RoundedCornerShape(12.dp)).background(c.s2).padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                listOf(false to stringResource(R.string.fs_diff_unstaged), true to stringResource(R.string.fs_diff_staged)).forEach { (stagedMode, label) ->
+                    val active = showStagedDiff == stagedMode
+                    Box(
+                        Modifier.weight(1f).heightIn(min = 40.dp).clip(RoundedCornerShape(10.dp))
+                            .then(if (active) Modifier.background(c.s1) else Modifier)
+                            .clickable(role = Role.Tab) { showStagedDiff = stagedMode },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            label,
+                            style = TextStyle(fontFamily = DshFonts.body, fontWeight = FontWeight.Medium, fontSize = 13.sp),
+                            color = if (active) c.t1 else c.t2,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
         if (comments.isNotEmpty()) {
             item(key = "comments-summary") {
                 CommentsSummaryCard(
@@ -234,7 +262,7 @@ fun MultiFileDiffReviewScreen(
                             busyPath = ch.path
                             scope.launch {
                                 val ok = runSuspendCatching {
-                                    if (ch.staged) git.unstage(ch.path) else git.stage(ch.path)
+                                    if (ch.staged) git.unstage(ch.path, ch.oldPath) else git.stage(ch.path)
                                 }.getOrDefault(false)
                                 busyPath = null
                                 if (ok) {
@@ -276,15 +304,18 @@ fun MultiFileDiffReviewScreen(
                             )
                             if (git != null && ch.kind == ChangeKind.MODIFIED) {
                                 KBtn(
-                                    stringResource(R.string.fs_stage_hunk),
+                                    stringResource(if (showStagedDiff) R.string.fs_unstage_hunk else R.string.fs_stage_hunk),
                                     {
                                         if (busyPath != null) return@KBtn
                                         busyPath = ch.path
                                         scope.launch {
-                                            val ok = runSuspendCatching { git.stageHunk(ch.path, hunk.raw) }.getOrDefault(false)
+                                            val ok = runSuspendCatching {
+                                                if (showStagedDiff) git.unstageHunk(ch.path, hunk.raw)
+                                                else git.stageHunk(ch.path, hunk.raw)
+                                            }.getOrDefault(false)
                                             busyPath = null
                                             if (ok) {
-                                                onToast(stagedMsg)
+                                                onToast(if (showStagedDiff) unstagedMsg else stagedMsg)
                                                 onRefresh()
                                             }
                                         }
@@ -296,17 +327,19 @@ fun MultiFileDiffReviewScreen(
                                     horizontal = 10.dp,
                                     enabled = busyPath == null,
                                 )
-                                KBtn(
-                                    stringResource(R.string.fs_hunk_revert),
-                                    { pendingRevertHunk = if (confirming) null else hunkId },
-                                    kind = BtnKind.Ghost,
-                                    ink = c.danger,
-                                    height = 40.dp,
-                                    radius = 10.dp,
-                                    fontSize = 12.sp,
-                                    horizontal = 10.dp,
-                                    enabled = busyPath == null,
-                                )
+                                if (!showStagedDiff) {
+                                    KBtn(
+                                        stringResource(R.string.fs_hunk_revert),
+                                        { pendingRevertHunk = if (confirming) null else hunkId },
+                                        kind = BtnKind.Ghost,
+                                        ink = c.danger,
+                                        height = 40.dp,
+                                        radius = 10.dp,
+                                        fontSize = 12.sp,
+                                        horizontal = 10.dp,
+                                        enabled = busyPath == null,
+                                    )
+                                }
                             }
                         }
                         if (confirming) {
@@ -459,240 +492,3 @@ fun MultiFileDiffReviewScreen(
     }
 }
 
-@Composable
-private fun CommentsSummaryCard(
-    comments: List<DiffLineComment>,
-    onRemove: (Int) -> Unit,
-    onSend: () -> Unit,
-) {
-    val c = Dsh.colors
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .padding(bottom = 12.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(c.accentSoft)
-            .border(1.dp, c.accent.copy(alpha = 0.3f), RoundedCornerShape(16.dp))
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text(
-            stringResource(R.string.fs_review_comments_ready, comments.size),
-            style = TextStyle(fontFamily = DshFonts.body, fontWeight = FontWeight.SemiBold, fontSize = 14.sp),
-            color = c.accent,
-        )
-        comments.forEachIndexed { idx, item ->
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    "${item.path}:${item.lineNumber} — ${item.note}",
-                    style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.sp),
-                    color = c.t1,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                Box(
-                    Modifier
-                        .size(40.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable(role = Role.Button) { onRemove(idx) },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(DshGlyphs.X, stringResource(R.string.fs_cancel), tint = c.t2, modifier = Modifier.size(16.dp))
-                }
-            }
-        }
-        KBtn(
-            stringResource(R.string.fs_review_send_comments),
-            onSend,
-            Modifier.fillMaxWidth(),
-            kind = BtnKind.Primary,
-            icon = DshGlyphs.Spark,
-            height = 44.dp,
-            radius = 12.dp,
-        )
-    }
-}
-
-@Composable
-private fun FileDiffHeaderCard(
-    change: GitChange,
-    git: FilesGit?,
-    busyPath: String?,
-    onToggleStage: () -> Unit,
-    onRevertFile: () -> Unit,
-) {
-    val c = Dsh.colors
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(top = 12.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(c.s1)
-            .border(1.dp, c.line, RoundedCornerShape(16.dp))
-            .padding(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(
-                change.path,
-                style = TextStyle(fontFamily = DshFonts.mono, fontWeight = FontWeight.SemiBold, fontSize = 13.sp),
-                color = c.t1,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                "+${change.added.coerceAtLeast(0)} −${change.deleted.coerceAtLeast(0)}" +
-                    if (change.staged) " · ${stringResource(R.string.fs_staged_badge)}" else "",
-                style = TextStyle(fontFamily = DshFonts.mono, fontSize = 11.5.sp),
-                color = if (change.staged) c.ok else c.t3,
-            )
-        }
-        if (git != null) {
-            KBtn(
-                stringResource(if (change.staged) R.string.fs_unstage else R.string.fs_stage),
-                onToggleStage,
-                kind = if (change.staged) BtnKind.Ghost else BtnKind.Primary,
-                height = 40.dp,
-                radius = 12.dp,
-                fontSize = 13.sp,
-                horizontal = 12.dp,
-                enabled = busyPath == null,
-                busy = busyPath == change.path,
-            )
-            KBtn(
-                stringResource(R.string.fs_hunk_revert),
-                onRevertFile,
-                kind = BtnKind.Ghost,
-                ink = c.danger,
-                height = 40.dp,
-                radius = 12.dp,
-                fontSize = 13.sp,
-                horizontal = 10.dp,
-                enabled = busyPath == null,
-            )
-        }
-    }
-}
-
-@Composable
-private fun HunkRevertConfirmBanner(
-    enabled: Boolean,
-    onCancel: () -> Unit,
-    onConfirm: () -> Unit,
-) {
-    val c = Dsh.colors
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .padding(top = 6.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(c.dangerSoft)
-            .border(1.dp, c.danger.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
-            .padding(10.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text(
-            stringResource(R.string.fs_hunk_revert_confirm),
-            style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.sp, lineHeight = 18.sp),
-            color = c.danger,
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            KBtn(
-                stringResource(R.string.fs_cancel),
-                onCancel,
-                Modifier.weight(1f),
-                kind = BtnKind.Ghost,
-                height = 40.dp,
-                radius = 10.dp,
-                fontSize = 13.sp,
-                enabled = enabled,
-            )
-            KBtn(
-                stringResource(R.string.fs_hunk_revert_go),
-                onConfirm,
-                Modifier.weight(1.2f),
-                kind = BtnKind.Danger,
-                height = 40.dp,
-                radius = 10.dp,
-                fontSize = 13.sp,
-                enabled = enabled,
-            )
-        }
-    }
-}
-
-@Composable
-private fun InlineDiffCommentEditor(
-    path: String,
-    lineNumber: Int,
-    draft: String,
-    onDraftChange: (String) -> Unit,
-    onCancel: () -> Unit,
-    onAdd: () -> Unit,
-) {
-    val c = Dsh.colors
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .padding(vertical = 6.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(c.s1)
-            .border(1.dp, c.accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text(
-            stringResource(R.string.fs_review_comment_for, path, lineNumber),
-            style = TextStyle(fontFamily = DshFonts.mono, fontWeight = FontWeight.Medium, fontSize = 12.5.sp),
-            color = c.accent,
-        )
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .heightIn(min = 48.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(c.s2)
-                .padding(12.dp),
-        ) {
-            if (draft.isEmpty()) {
-                Text(
-                    stringResource(R.string.fs_review_comment_hint),
-                    style = TextStyle(fontFamily = DshFonts.body, fontSize = 14.sp),
-                    color = c.t3,
-                )
-            }
-            BasicTextField(
-                value = draft,
-                onValueChange = onDraftChange,
-                textStyle = TextStyle(fontFamily = DshFonts.body, fontSize = 14.sp, color = c.t1),
-                cursorBrush = SolidColor(c.accent),
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            KBtn(
-                stringResource(R.string.fs_cancel),
-                onCancel,
-                Modifier.weight(1f),
-                kind = BtnKind.Ghost,
-                height = 40.dp,
-                radius = 12.dp,
-            )
-            KBtn(
-                stringResource(R.string.fs_review_comment_add),
-                onAdd,
-                Modifier.weight(1.2f),
-                kind = BtnKind.Primary,
-                height = 40.dp,
-                radius = 12.dp,
-                enabled = draft.isNotBlank(),
-            )
-        }
-    }
-}

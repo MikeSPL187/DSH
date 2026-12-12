@@ -3,6 +3,7 @@ package com.dsh.feature.settings.logic
 import android.content.Context
 import android.content.SharedPreferences
 import com.dsh.core.model.parseBoundedJson
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.*
 import java.math.BigDecimal
 import java.math.RoundingMode
@@ -35,8 +36,16 @@ object UsageLedger {
     private val revision = kotlinx.coroutines.flow.MutableStateFlow(0L)
     val changes: kotlinx.coroutines.flow.StateFlow<Long> = revision
     private const val PREFS = "dsh_usage_ledger_v1"
+    private const val KEY_ENTRIES = "entries"
+    private const val KEY_CORRUPT_BACKUP = "entries_corrupt_backup"
+    private const val FLUSH_COALESCE_MS = 250L
     private var cachedPrefs: SharedPreferences? = null
     private var cachedEntries: List<Entry>? = null
+    private var pendingFlushPrefs: SharedPreferences? = null
+    private var flushJob: kotlinx.coroutines.Job? = null
+    private val flushScope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO.limitedParallelism(1),
+    )
     private fun JsonObject.number(key: String) = (get(key) as? JsonPrimitive)?.longOrNull?.takeIf { it >= 0 }
     private fun JsonObject.string(key: String) = (get(key) as? JsonPrimitive)?.contentOrNull
 
@@ -70,20 +79,51 @@ object UsageLedger {
     @Synchronized fun record(context: Context, entry: Entry): Boolean {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val old = loadCached(prefs)
-        // Replayed historical events retain the tariff snapshot captured on first receipt.
+        // Replayed historical events retain the tariff snapshot captured on first receipt,
+        // unless the earlier record was unpriced and a valid estimate is now available (DSH-121).
         val previous = old.firstOrNull { it.key == entry.key }
-        val retained = if (previous != null && previous.at == entry.at && previous.tokens == entry.tokens) previous else entry
+        val retained = if (previous != null && previous.at == entry.at && previous.tokens == entry.tokens) {
+            if (previous.estimate == null && entry.estimate != null) {
+                previous.copy(
+                    provider = entry.provider ?: previous.provider,
+                    model = entry.model ?: previous.model,
+                    input = entry.input ?: previous.input,
+                    output = entry.output ?: previous.output,
+                    cacheRead = entry.cacheRead ?: previous.cacheRead,
+                    cacheWrite = entry.cacheWrite ?: previous.cacheWrite,
+                    estimate = entry.estimate,
+                )
+            } else {
+                previous
+            }
+        } else {
+            entry
+        }
         val entries = old.filterNot { it.key == entry.key } + retained
         val now = System.currentTimeMillis()
         val compacted = compact(entries, now = now)
-        // Persist before returning: a process kill must not lose the latest completed request.
-        return prefs.edit().putString("entries", encode(compacted)).commit().also { ok ->
-            if (ok) {
-                cachedPrefs = prefs
-                cachedEntries = compacted
-                revision.value += 1
-            }
+        cachedPrefs = prefs
+        cachedEntries = compacted
+        revision.value += 1
+        // Отложенная коалесированная запись в IO-фоне через apply() вместо синхронного commit() на каждое событие (DSH-124).
+        scheduleFlush(prefs)
+        return true
+    }
+
+    private fun scheduleFlush(prefs: SharedPreferences) {
+        pendingFlushPrefs = prefs
+        flushJob?.cancel()
+        flushJob = flushScope.launch {
+            kotlinx.coroutines.delay(FLUSH_COALESCE_MS)
+            flushPending()
         }
+    }
+
+    @Synchronized fun flushPending() {
+        val prefs = pendingFlushPrefs ?: return
+        val entries = cachedEntries ?: return
+        pendingFlushPrefs = null
+        prefs.edit().putString(KEY_ENTRIES, encode(entries)).apply()
     }
 
     @Synchronized fun peek(context: Context, now: Long = System.currentTimeMillis()): Summary {
@@ -92,14 +132,28 @@ object UsageLedger {
     }
 
     @Synchronized internal fun clearCache() {
+        flushJob?.cancel()
+        flushJob = null
+        flushPending()
         cachedPrefs = null
         cachedEntries = null
+    }
+
+    private fun backupCorruptRaw(prefs: SharedPreferences, raw: String) {
+        if (prefs.getString(KEY_CORRUPT_BACKUP, null).isNullOrEmpty()) {
+            prefs.edit().putString(KEY_CORRUPT_BACKUP, raw).apply()
+        }
     }
 
     private fun loadCached(prefs: SharedPreferences): List<Entry> {
         val hit = cachedEntries
         if (cachedPrefs === prefs && hit != null) return hit
-        val decoded = decode(prefs.getString("entries", "[]").orEmpty())
+        val raw = prefs.getString(KEY_ENTRIES, "[]").orEmpty()
+        val (decoded, hadCorruption) = decodeInspect(raw)
+        // Защищаем битый JSON истории расхода резервной копией до любых последующих записей (DSH-123).
+        if (hadCorruption && raw.isNotBlank()) {
+            backupCorruptRaw(prefs, raw)
+        }
         cachedPrefs = prefs
         cachedEntries = decoded
         return decoded
@@ -168,21 +222,31 @@ object UsageLedger {
         }) }
     } }).toString()
 
-    internal fun decode(raw: String): List<Entry> = runCatching {
-        (Json.parseBoundedJson(raw) as JsonArray).mapNotNull { value -> runCatching {
-            val e = value.jsonObject
-            val c = e["estimate"] as? JsonObject
-            val cost = c?.let {
-                val minimum = BigDecimal(it.string("minimum")!!)
-                val maximum = BigDecimal(it.string("maximum")!!)
-                require(minimum.signum() >= 0 && maximum >= minimum)
-                ModelTariffs.Estimate(it.string("currency")!!, minimum, maximum, it.string("tariff")!!)
-            }
-            Entry(e.string("key")!!, e.number("at")!!, e.number("tokens")!!,
-                e.string("provider"), e.string("model"), e.number("input"), e.number("output"),
-                e.number("cacheRead"), e.number("cacheWrite"), cost)
-        }.getOrNull() }
-    }.getOrDefault(emptyList())
+    internal fun decode(raw: String): List<Entry> = decodeInspect(raw).first
+
+    private fun decodeInspect(raw: String): Pair<List<Entry>, Boolean> {
+        val array = runCatching { Json.parseBoundedJson(raw) as? JsonArray }.getOrNull()
+            ?: return emptyList<Entry>() to raw.isNotBlank()
+        var hadInvalidItem = false
+        val out = ArrayList<Entry>(array.size)
+        for (value in array) {
+            val parsed = runCatching {
+                val e = value.jsonObject
+                val c = e["estimate"] as? JsonObject
+                val cost = c?.let {
+                    val minimum = BigDecimal(it.string("minimum")!!)
+                    val maximum = BigDecimal(it.string("maximum")!!)
+                    require(minimum.signum() >= 0 && maximum >= minimum)
+                    ModelTariffs.Estimate(it.string("currency")!!, minimum, maximum, it.string("tariff")!!)
+                }
+                Entry(e.string("key")!!, e.number("at")!!, e.number("tokens")!!,
+                    e.string("provider"), e.string("model"), e.number("input"), e.number("output"),
+                    e.number("cacheRead"), e.number("cacheWrite"), cost)
+            }.getOrNull()
+            if (parsed != null) out += parsed else hadInvalidItem = true
+        }
+        return out to hadInvalidItem
+    }
 
     fun summarize(entries: List<Entry>, now: Long, zone: ZoneId = ZoneId.systemDefault()): Summary {
         val day = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()

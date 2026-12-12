@@ -81,15 +81,20 @@ internal fun SearchView(
     val q = query.trim()
     var glob by rememberSaveable { mutableStateOf("") }
     val globTrimmed = glob.trim()
-    val all by produceState(emptyList<File>(), root, version) { value = withContext(Dispatchers.IO) { walkFiles(root) } }
-    val hits = remember(all, q, globTrimmed) {
+    val walk by produceState(WalkFilesResult(emptyList(), capped = false), root, version) {
+        value = withContext(Dispatchers.IO) { walkFilesTracked(root) }
+    }
+    val all = walk.files
+    val matchedFiles = remember(all, q, globTrimmed) {
         if (q.isEmpty()) emptyList()
         else all.filter { f ->
             val rel = relPath(root, f)
             rel.contains(q, ignoreCase = true) && (globTrimmed.isEmpty() || globMatches(rel, globTrimmed))
-        }.take(200)
+        }
     }
-    val text by produceState<TextSearch?>(null, all, q, globTrimmed, search, version) {
+    val hits = remember(matchedFiles) { matchedFiles.take(200) }
+    val hitsCapped = matchedFiles.size > 200
+    val text by produceState<TextSearch?>(null, walk, q, globTrimmed, search, version) {
         value = null
         if (q.length < 2) return@produceState
         kotlinx.coroutines.delay(GREP_DELAY_MS)
@@ -100,8 +105,8 @@ internal fun SearchView(
                 }
             }.getOrNull()
         } else null
-        value = fast ?: if (all.isEmpty()) TextSearch(emptyList(), 0, capped = false)
-        else withContext(Dispatchers.IO) { searchText(root, all, q, glob = globTrimmed, active = { isActive }) }
+        value = fast ?: if (all.isEmpty()) TextSearch(emptyList(), 0, capped = walk.capped)
+        else withContext(Dispatchers.IO) { searchText(root, all, q, glob = globTrimmed, walkCapped = walk.capped, active = { isActive }) }
     }
     val searching = q.length >= 2 && text == null
     Column(Modifier.fillMaxSize().background(c.bg).verticalScroll(rememberScrollState()).padding(ViewPadding)) {
@@ -151,8 +156,20 @@ internal fun SearchView(
         val found = text?.files.orEmpty()
         when {
             q.isEmpty() -> Empty(stringResource(R.string.fs_search_start))
-            hits.isEmpty() && found.isEmpty() && !searching -> Empty(stringResource(R.string.fs_nothing, q), stringResource(R.string.fs_nothing_hint))
+            hits.isEmpty() && found.isEmpty() && !searching -> Empty(
+                stringResource(R.string.fs_nothing, q),
+                stringResource(if (walk.capped || text?.capped == true) R.string.fs_walk_capped else R.string.fs_nothing_hint),
+            )
             else -> {
+                if (walk.capped || hitsCapped) {
+                    Text(
+                        stringResource(R.string.fs_walk_capped),
+                        style = TextStyle(fontFamily = DshFonts.body, fontSize = 12.5.sp, lineHeight = 17.sp),
+                        color = c.warn,
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                        textAlign = TextAlign.Center,
+                    )
+                }
                 if (hits.isNotEmpty()) {
                     Section(stringResource(R.string.fs_found), "${hits.size}")
                     Group {

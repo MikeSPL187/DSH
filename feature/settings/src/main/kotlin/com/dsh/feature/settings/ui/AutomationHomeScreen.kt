@@ -40,8 +40,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -82,8 +84,8 @@ interface AutomationActions {
     fun delete(id: String) {}
     fun runNow(id: String) {}
     fun openSession(sessionId: String) {}
-    /** Отменить задачу, которую агент сам поставил в расписание Host. */
-    fun cancelAgentTask(id: String) {}
+    /** Отменить задачу, которую агент сам поставил в расписание Host; возвращает реальный ответ Host (DSH-131). */
+    suspend fun cancelAgentTask(id: String): Boolean = false
 }
 
 /** Задача из расписания Host (`schedule/catalog`): её создаёт агент в чате. */
@@ -336,26 +338,6 @@ private fun leftLabel(at: Long, now: Long): String {
     return if (m >= 60) stringResource(R.string.au_in_hm, m / 60, m % 60) else stringResource(R.string.au_in_m, m)
 }
 
-@Composable
-private fun runDay(at: Long, now: Long, withTime: Boolean): String {
-    val zone = ZoneId.systemDefault()
-    val d = Instant.ofEpochMilli(at).atZone(zone)
-    val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
-    val day = when (d.toLocalDate()) {
-        today -> stringResource(R.string.au_today_cap)
-        today.minusDays(1) -> stringResource(R.string.au_yesterday_cap)
-        else -> java.time.format.DateTimeFormatter.ofPattern("d MMM", java.util.Locale.getDefault()).format(d).trimEnd('.')
-    }
-    return if (withTime) "$day, %02d:%02d".format(d.hour, d.minute) else day
-}
-
-@Composable
-private fun duration(ms: Long?): String = when {
-    ms == null -> "—"
-    ms < 60_000 -> stringResource(R.string.au_dur_s, (ms / 1000).coerceAtLeast(1))
-    else -> if ((ms / 1000) % 60 == 0L) stringResource(R.string.au_dur_m, ms / 60_000) else stringResource(R.string.au_dur_ms, ms / 60_000, (ms / 1000) % 60)
-}
-
 // ---------- Список ----------
 
 @Composable
@@ -417,11 +399,30 @@ private fun AutoList(
         if (agentTasks.isNotEmpty()) {
             FsSec(stringResource(R.string.au_agent_tasks), count = agentTasks.size.toString())
             val cancelled = stringResource(R.string.au_cancelled)
+            val cancelFailed = com.dsh.core.model.Tr.t("Couldn't cancel task", "Не удалось отменить задачу")
+            val cancelScope = rememberCoroutineScope()
+            var cancellingIds by remember { mutableStateOf(emptySet<String>()) }
             Gl {
                 agentTasks.forEach { t ->
+                    val busy = t.id in cancellingIds
                     row {
                         Gr(t.title.ifBlank { "—" }, sub = t.whenText, leading = { Gic(DshGlyphs.Clock) }, onClick = t.sessionId?.let { sid -> { a.openSession(sid) } }) {
-                            KBtn(stringResource(R.string.au_cancel), { a.cancelAgentTask(t.id); toast.show(cancelled) }, height = 40.dp, radius = 10.dp, fontSize = 13.5.sp, horizontal = 12.dp, ink = c.danger)
+                            KBtn(
+                                stringResource(R.string.au_cancel),
+                                {
+                                    if (busy) return@KBtn
+                                    cancellingIds = cancellingIds + t.id
+                                    cancelScope.launch {
+                                        val ok = try {
+                                            a.cancelAgentTask(t.id)
+                                        } finally {
+                                            cancellingIds = cancellingIds - t.id
+                                        }
+                                        toast.show(if (ok) cancelled else cancelFailed)
+                                    }
+                                },
+                                height = 40.dp, radius = 10.dp, fontSize = 13.5.sp, horizontal = 12.dp, ink = c.danger, enabled = !busy, busy = busy,
+                            )
                         }
                     }
                 }
@@ -631,94 +632,4 @@ private fun AutoEdit(
             }
         }
     }
-}
-
-@Composable
-private fun HistoryRow(r: AutoRun, now: Long, onClick: () -> Unit) {
-    val c = Dsh.colors
-    val (ic, tone) = when (r.status) { "ok" -> DshGlyphs.Check to Tone.Ok; "err" -> DshGlyphs.X to Tone.Red; "skip" -> DshGlyphs.Redo to Tone.Warn; else -> DshGlyphs.Clock to Tone.Plain }
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 56.dp).rowClick(enabled = r.sessionId != null, onClick = onClick).padding(horizontal = 14.dp, vertical = 11.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Gic(ic, tone)
-        Column(Modifier.weight(1f)) {
-            Text(if (r.status == "run") stringResource(R.string.au_now) else runDay(r.at, now, true), style = body(14.5.sp, 19.sp), color = c.t1)
-            Text(r.result, style = small(), color = if (r.status == "err") c.danger else c.t3, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        }
-        Text(if (r.status == "run") "…" else duration(r.durationMs), style = small(12.5.sp, 16.sp), color = c.t3)
-    }
-}
-
-/** Поле `.au-name` / `.au-prompt`: рамка 1,5, при фокусе — акцент и мягкое кольцо. */
-@Composable
-private fun Input(value: String, onChange: (String) -> Unit, placeholder: String, single: Boolean, modifier: Modifier = Modifier) {
-    val c = Dsh.colors
-    var focused by remember { mutableStateOf(false) }
-    val border by animateColorAsState(if (focused) c.accent else c.line, tween(150), label = "in")
-    val shape = RoundedCornerShape(16.dp)
-    val style = if (single) display(19.sp, 24.sp) else body(15.sp, 22.5.sp)
-    Box(
-        modifier.fillMaxWidth()
-            .then(if (focused) Modifier.border(4.dp, c.accentSoft, RoundedCornerShape(19.dp)).padding(0.dp) else Modifier)
-            .clip(shape).background(c.s1).border(1.5.dp, border, shape)
-            .heightIn(min = if (single) 52.dp else 104.dp)
-            .padding(horizontal = 14.dp, vertical = if (single) 0.dp else 12.dp),
-        contentAlignment = if (single) Alignment.CenterStart else Alignment.TopStart,
-    ) {
-        if (value.isEmpty()) Text(placeholder, style = style, color = c.t3)
-        BasicTextField(
-            value, onChange, singleLine = single, textStyle = style.copy(color = c.t1), cursorBrush = SolidColor(c.accent),
-            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-            modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused }.semantics { contentDescription = placeholder },
-        )
-    }
-}
-
-/** Время `.au-tp`: часы и минуты (шаг 15) — нажатие открывает список. */
-@Composable
-private fun TimePill(time: String, onChange: (String) -> Unit) {
-    val c = Dsh.colors
-    val h = time.take(2).toIntOrNull() ?: 9
-    val m = time.takeLast(2).toIntOrNull() ?: 0
-    Row(Modifier.height(44.dp).clip(RoundedCornerShape(12.dp)).background(c.s2).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-        TimePart("%02d".format(h), (0..23).map { "%02d".format(it) }, stringResource(R.string.au_hours)) { onChange("$it:%02d".format(m)) }
-        Text(":", style = body(17.sp, 22.sp, FontWeight.SemiBold), color = c.t3)
-        TimePart("%02d".format(m), listOf("00", "15", "30", "45"), stringResource(R.string.au_minutes)) { onChange("%02d:$it".format(h)) }
-    }
-}
-
-@Composable
-private fun TimePart(value: String, options: List<String>, description: String, onPick: (String) -> Unit) {
-    var open by remember { mutableStateOf(false) }
-    Box {
-        Box(
-            Modifier.height(40.dp).widthIn(min = 40.dp).clip(RoundedCornerShape(9.dp)).rowClick { open = true }.semantics { contentDescription = "$description $value" }.padding(horizontal = 6.dp),
-            contentAlignment = Alignment.Center,
-        ) { Text(value, style = body(17.sp, 22.sp, FontWeight.SemiBold), color = Dsh.colors.t1) }
-        DropdownMenu(open, { open = false }, Modifier.heightIn(max = 280.dp).background(Dsh.colors.s1)) {
-            options.forEach { o ->
-                DropdownMenuItem(
-                    text = { Text(o, style = body(16.sp, 20.sp, if (o == value) FontWeight.SemiBold else FontWeight.Normal), color = if (o == value) Dsh.colors.accent else Dsh.colors.t1) },
-                    onClick = { open = false; onPick(o) },
-                )
-            }
-        }
-    }
-}
-
-/** Лист выбора модели (как «Модель по умолчанию» в «Настройках»). */
-@Composable
-internal fun ModelPickSheet(title: String, models: List<String>, current: String, levels: List<String>, level: Int, onPick: (String, Int) -> Unit) {
-    var m by remember(current) { mutableStateOf(current) }
-    var r by remember(level) { mutableStateOf(level) }
-    SheetTitle(title)
-    if (models.isEmpty()) FsEmpty(stringResource(R.string.st_models_empty))
-    else Gl(Modifier.selectableGroup()) { models.forEach { name -> row { Rad(name, null, name == m) { m = name } } } }
-    if (levels.isNotEmpty()) {
-        GLabel(stringResource(R.string.st_reasoning))
-        Segm(levels, r, { r = it })
-    }
-    KBtn(stringResource(R.string.st_done), { onPick(m, r) }, Modifier.fillMaxWidth().padding(top = 16.dp), kind = BtnKind.Primary, height = 50.dp, radius = 16.dp, enabled = m.isNotBlank())
 }

@@ -75,6 +75,21 @@ class Device:
         x1, y1, x2, y2 = map(int, re.findall(r'-?\d+', node.get('bounds')))
         self.adb('shell', 'input', 'tap', str((x1 + x2) // 2), str((y1 + y2) // 2))
 
+    SYSTEM_ANR_PACKAGES = ('android', 'com.android.systemui')
+    ANR_PHRASES = ("isn't responding", 'not responding', 'не отвечает')
+
+    @classmethod
+    def _system_anr_labels(cls, nodes):
+        hits = []
+        for node in nodes:
+            if node.get('package', '') not in cls.SYSTEM_ANR_PACKAGES:
+                continue
+            label = cls.label(node)
+            lowered = label.lower()
+            if any(phrase in lowered for phrase in cls.ANR_PHRASES):
+                hits.append(label)
+        return hits
+
     def wait(self, predicate, seconds=60):
         deadline, last = time.monotonic() + seconds, []
         while time.monotonic() < deadline:
@@ -88,10 +103,10 @@ class Device:
                 if allow is not None:
                     self.tap(allow)
                     continue
+            failures = self._system_anr_labels(last)
+            assert not failures, 'ANR during native QA: ' + repr(failures)
             if predicate(last):
                 return last
-            failures = [self.label(n) for n in last if 'responding' in self.label(n)]
-            assert not failures, 'ANR during native QA: ' + repr(failures)
             time.sleep(1)
         raise AssertionError('UI timeout: ' + repr([self.label(n) for n in last if self.label(n)]))
 

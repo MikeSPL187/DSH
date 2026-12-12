@@ -30,7 +30,7 @@ data class MemoryState(
 )
 
 /** Почему факт не сохраняется. */
-enum class MemoryIssue { EMPTY, TOO_LONG, SECRET, DUPLICATE }
+enum class MemoryIssue { EMPTY, TOO_LONG, SECRET, DUPLICATE, IO_ERROR }
 
 /** Факт, который агент предложил запомнить; [project] — для текущего проекта (`scope="project"`). */
 data class MemoryProposal(val text: String, val project: Boolean)
@@ -85,10 +85,12 @@ object AgentMemory {
     }
 
     /** Прочитать сохранённое и вывести блоки для агента. [agentsFile] — `~/.agents/AGENTS.md` внутри rootfs. */
-    fun init(file: File, agentsFile: File) = synchronized(lock) {
-        stateFile = file
-        agentsMd = agentsFile
-        _state.value = runCatching { json.decodeFromString(MemoryState.serializer(), file.readText()) }.getOrDefault(MemoryState())
+    fun init(file: File, agentsFile: File) = synchronized(ioLock) {
+        synchronized(lock) {
+            stateFile = file
+            agentsMd = agentsFile
+            _state.value = runCatching { json.decodeFromString(MemoryState.serializer(), file.readText()) }.getOrDefault(MemoryState())
+        }
         sync()
     }
 
@@ -99,96 +101,173 @@ object AgentMemory {
         dir?.let { target -> dispatchIo { runCatching { writeProject(target, snap) } } }
     }
 
+    /** Перенести привязку фактов проекта при переименовании его папки (DSH-083). */
+    fun onProjectRenamed(oldPath: String, newPath: String): Boolean {
+        val oldAbs = File(oldPath).absolutePath
+        val oldCanon = runCatching { File(oldPath).canonicalPath }.getOrDefault(oldAbs)
+        val newAbs = File(newPath).absolutePath
+        if (oldAbs == newAbs) return true
+        val ok = update { s ->
+            var changed = false
+            val migrated = s.facts.map { fact ->
+                val fp = fact.project
+                if (fp != null && (fp == oldPath || fp == oldAbs || fp == oldCanon)) {
+                    changed = true
+                    fact.copy(project = newAbs)
+                } else {
+                    fact
+                }
+            }
+            if (!changed) s else s.copy(facts = migrated)
+        }
+        if (ok) {
+            val cur = _project.value
+            if (cur == oldPath || cur == oldAbs || cur == oldCanon) {
+                _project.value = newAbs
+            }
+        }
+        return ok
+    }
+
     /** Заново вывести все блоки (после переустановки Linux файлов может не быть). */
-    fun sync(): Boolean = synchronized(lock) {
-        val s = _state.value
-        val f = agentsMd ?: return false
-        val ok = runCatching { writeBlock(f, render(s)) }.isSuccess
-        projectsOf(s).forEach { runCatching { writeProject(File(it), s) } }
+    fun sync(): Boolean = synchronized(ioLock) {
+        val (s, f) = synchronized(lock) { _state.value to agentsMd }
+        if (f == null) return false
+        var ok = writeBlock(f, render(s))
+        projectsOf(s).forEach { projPath ->
+            if (!writeProject(File(projPath), s)) ok = false
+        }
         ok
     }
 
-    fun setOn(on: Boolean) = update { it.copy(on = on) }
+    fun setOn(on: Boolean): Boolean = update { it.copy(on = on) }
 
-    fun setAuto(auto: Boolean, now: Long = System.currentTimeMillis()) = update { it.copy(auto = auto, autoSince = if (auto) now else 0) }
+    fun setAuto(auto: Boolean, now: Long = System.currentTimeMillis()): Boolean =
+        update { it.copy(auto = auto, autoSince = if (auto) now else 0) }
 
     /** Добавить факт ([project] — путь папки или null); null — сохранён, иначе причина отказа. */
     fun add(text: String, fromChat: Boolean, project: String? = null, now: Long = System.currentTimeMillis()): MemoryIssue? {
         val t = normalize(text)
         var why: MemoryIssue? = null
-        update { s ->
+        val persisted = update { s ->
             why = issue(t, s.facts, project = project) ?: if (s.facts.size >= MAX_FACTS) MemoryIssue.TOO_LONG else null
             if (why != null) s else s.copy(facts = s.facts + MemoryFact((s.facts.maxOfOrNull { it.id } ?: 0L) + 1, t, now, fromChat, project))
         }
-        return why
+        return why ?: if (persisted) null else MemoryIssue.IO_ERROR
     }
 
     /** Изменить текст и где помнить. */
     fun edit(id: Long, text: String, project: String?): MemoryIssue? {
         val t = normalize(text)
         var why: MemoryIssue? = null
-        update { s ->
+        val persisted = update { s ->
             why = issue(t, s.facts, except = id, project = project)
             if (why != null) s else s.copy(facts = s.facts.map { if (it.id == id) it.copy(text = t, project = project) else it })
         }
-        return why
+        return why ?: if (persisted) null else MemoryIssue.IO_ERROR
     }
 
-    fun remove(id: Long) = update { s -> s.copy(facts = s.facts.filterNot { it.id == id }) }
+    fun remove(id: Long): Boolean = update { s -> s.copy(facts = s.facts.filterNot { it.id == id }) }
 
     /** Убрать факт по тексту (кнопка «Отменить» под ответом). */
-    fun forget(text: String, project: String?) = normalize(text).let { t ->
+    fun forget(text: String, project: String?): Boolean = normalize(text).let { t ->
         update { s -> s.copy(facts = s.facts.filterNot { it.project == project && it.text.equals(t, ignoreCase = true) }) }
     }
 
-    fun clear() = update { it.copy(facts = emptyList()) }
+    fun clear(): Boolean = update { it.copy(facts = emptyList()) }
 
     /** Предложения сообщения [messageId] решены: карточка не всплывает и не сохраняется сама снова. */
-    fun markHandled(messageId: String) = update { s ->
+    fun markHandled(messageId: String): Boolean = update { s ->
         if (messageId in s.handled) s else s.copy(handled = (s.handled + messageId).takeLast(MAX_HANDLED))
     }
 
     fun contains(text: String, project: String? = null): Boolean =
         normalize(text).let { t -> _state.value.facts.any { it.project == project && it.text.equals(t, ignoreCase = true) } }
 
-    private fun update(change: (MemoryState) -> MemoryState) {
+    private fun update(change: (MemoryState) -> MemoryState): Boolean {
+        if (!isMainThread()) {
+            return synchronized(ioLock) {
+                val (before, next, files) = synchronized(lock) {
+                    val b = _state.value
+                    val n = change(b)
+                    Triple(b, n, stateFile to agentsMd)
+                }
+                if (next == before) return@synchronized true
+                val ok = persistChange(before, next, files.first, files.second)
+                if (ok) {
+                    synchronized(lock) { _state.value = next }
+                }
+                ok
+            }
+        }
         val pair = synchronized(lock) {
             val before = _state.value
             val next = change(before)
-            if (next == before) return
+            if (next == before) return true
             _state.value = next
             Triple(before, next, stateFile to agentsMd)
         }
         val (before, next, files) = pair
-        val (targetStateFile, targetAgentsMd) = files
-        val affectedProjects = if (before.on != next.on || before.facts != next.facts) {
-            (projectsOf(before) + projectsOf(next))
-        } else {
-            emptySet()
-        }
-        val blocksChanged = before.on != next.on || before.facts != next.facts
-        dispatchIo {
-            targetStateFile?.let { f ->
-                runCatching {
-                    if (com.dsh.core.model.WorkspacePathGuard.isSymlink(f)) return@runCatching
-                    f.parentFile?.mkdirs()
-                    val tmp = File(f.parentFile, ".${f.name}.tmp-${System.nanoTime()}")
-                    try {
-                        java.io.FileOutputStream(tmp).use { out ->
-                            out.write(json.encodeToString(MemoryState.serializer(), next).toByteArray(Charsets.UTF_8))
-                            out.fd.sync()
-                        }
-                        if (!tmp.renameTo(f)) error("cannot replace ${f.name}")
-                    } finally {
-                        if (tmp.exists()) tmp.delete()
+        ioScope.launch {
+            synchronized(ioLock) {
+                val ok = persistChange(before, next, files.first, files.second)
+                if (!ok) {
+                    synchronized(lock) {
+                        if (_state.value == next) _state.value = before
                     }
                 }
             }
-            if (blocksChanged) {
-                targetAgentsMd?.let { runCatching { writeBlock(it, render(next)) } }
-                affectedProjects.forEach { runCatching { writeProject(File(it), next) } }
+        }
+        return true
+    }
+
+    private fun persistStateFile(file: File, state: MemoryState): Boolean = runCatching {
+        if (com.dsh.core.model.WorkspacePathGuard.isSymlink(file)) return@runCatching false
+        file.parentFile?.mkdirs()
+        val tmp = File(file.parentFile, ".${file.name}.tmp-${System.nanoTime()}")
+        try {
+            java.io.FileOutputStream(tmp).use { out ->
+                out.write(json.encodeToString(MemoryState.serializer(), state).toByteArray(Charsets.UTF_8))
+                out.fd.sync()
+            }
+            if (!tmp.renameTo(file)) return@runCatching false
+        } finally {
+            if (tmp.exists()) runCatching { tmp.delete() }
+        }
+        true
+    }.getOrDefault(false)
+
+    private fun persistChange(
+        before: MemoryState,
+        next: MemoryState,
+        targetStateFile: File?,
+        targetAgentsMd: File?,
+    ): Boolean {
+        if (targetStateFile != null && !persistStateFile(targetStateFile, next)) {
+            return false
+        }
+        val blocksChanged = before.on != next.on || before.facts != next.facts
+        if (!blocksChanged) return true
+        var ok = true
+        if (targetAgentsMd != null && !writeBlock(targetAgentsMd, render(next))) {
+            ok = false
+        }
+        if (ok) {
+            val affectedProjects = projectsOf(before) + projectsOf(next)
+            for (projPath in affectedProjects) {
+                if (!writeProject(File(projPath), next)) {
+                    ok = false
+                    break
+                }
             }
         }
+        if (!ok) {
+            // Откат stateFile и блоков при сбое записи любого целевого файла (DSH-082).
+            targetStateFile?.let { persistStateFile(it, before) }
+            targetAgentsMd?.let { writeBlock(it, render(before)) }
+            (projectsOf(before) + projectsOf(next)).forEach { runCatching { writeProject(File(it), before) } }
+        }
+        return ok
     }
 
     private fun projectsOf(s: MemoryState): Set<String> = s.facts.mapNotNullTo(LinkedHashSet()) { it.project }
@@ -332,13 +411,14 @@ object AgentMemory {
         return if (b >= 0 && en > b) e.substring(b, en + END.length) else ""
     }
 
-    private fun writeProject(dir: File, state: MemoryState) {
-        if (!dir.isDirectory) return
+    private fun writeProject(dir: File, state: MemoryState): Boolean {
+        if (!dir.isDirectory) return true
         val block = renderProject(state, dir.absolutePath)
         val file = File(dir, PROJECT_FILE)
-        if (block.isEmpty() && !file.isFile) return
-        writeBlock(file, block)
-        if (block.isNotEmpty()) excludeFromGit(dir)
+        if (block.isEmpty() && !file.isFile) return true
+        val ok = writeBlock(file, block)
+        if (ok && block.isNotEmpty()) runCatching { excludeFromGit(dir) }
+        return ok
     }
 
     /**
@@ -382,14 +462,14 @@ object AgentMemory {
         return gitDir
     }
 
-    private fun writeBlock(file: File, block: String) {
-        if (com.dsh.core.model.WorkspacePathGuard.isSymlink(file)) return
+    private fun writeBlock(file: File, block: String): Boolean = runCatching {
+        if (com.dsh.core.model.WorkspacePathGuard.isSymlink(file)) return@runCatching false
         val existing = file.takeIf { it.isFile }?.readText()
         // Блока не было и не нужно — файл не трогаем (даже пробелы в чужом тексте).
-        if (block.isEmpty() && existing?.contains(BEGIN) != true) return
+        if (block.isEmpty() && existing?.contains(BEGIN) != true) return@runCatching true
         val next = merge(existing, block)
-        if (next == existing) return
-        if (next == null) { file.delete(); return }
+        if (next == existing) return@runCatching true
+        if (next == null) return@runCatching !file.exists() || file.delete()
         file.parentFile?.mkdirs()
         val tmp = File(file.parentFile, ".${file.name}.dsh-tmp-${System.nanoTime()}")
         try {
@@ -397,9 +477,10 @@ object AgentMemory {
                 out.write(next.toByteArray(Charsets.UTF_8))
                 out.fd.sync()
             }
-            if (!tmp.renameTo(file)) error("cannot replace ${file.name}")
+            if (!tmp.renameTo(file)) return@runCatching false
         } finally {
-            if (tmp.exists()) tmp.delete()
+            if (tmp.exists()) runCatching { tmp.delete() }
         }
-    }
+        true
+    }.getOrDefault(false)
 }

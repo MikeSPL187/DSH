@@ -147,9 +147,15 @@ class PluginBundleInstaller(
                     commitPackage(packageDir.dir, name) { mountWebAppPatch(name, patchText) }
                 }
                 committed.exceptionOrNull()?.let { error ->
-                    return@withContext Result.failure(
-                        IllegalStateException(HostStrings.get(R.string.pi_commit_failed, "Could not write the plugin; the previous version was restored: %1\$s", error.message))
-                    )
+                    val message = if (error is RollbackFailedException) {
+                        com.dsh.core.model.Tr.t(
+                            "Could not write the plugin and rollback failed (backup kept as ${error.backupName ?: "none"}): ${error.cause?.message ?: error.message}",
+                            "Не удалось записать плагин, и откат не удался (резервная копия: ${error.backupName ?: "нет"}): ${error.cause?.message ?: error.message}",
+                        )
+                    } else {
+                        HostStrings.get(R.string.pi_commit_failed, "Could not write the plugin; the previous version was restored: %1\$s", error.message)
+                    }
+                    return@withContext Result.failure(IllegalStateException(message))
                 }
                 onProgress(1f, HostStrings.get(R.string.pi_installed, "Installed %1\$s@%2\$s", name, version))
                 Result.success(if (version.isBlank()) name else "$name@$version")
@@ -186,13 +192,33 @@ class PluginBundleInstaller(
             swapped = true
             afterSwap()
         } catch (error: Throwable) {
-            if (swapped) SafeFiles.deleteTree(target)
-            if (backup.exists()) backup.renameTo(target)
+            // Проверяем реальный результат отката и не сообщаем о ложном восстановлении (DSH-111).
+            var rollbackOk = true
+            var preservedBackup: String? = null
+            if (swapped) {
+                val removedNew = SafeFiles.deleteTree(target)
+                if (!removedNew && target.exists()) rollbackOk = false
+            }
+            if (backup.exists()) {
+                val restored = backup.renameTo(target) || runCatching {
+                    copyTreeLimited(backup, target, budget = null)
+                    SafeFiles.deleteTree(backup)
+                    true
+                }.getOrDefault(false)
+                if (!restored) {
+                    rollbackOk = false
+                    val recovery = File(nodeModules, ".dsh-recovery-$stamp")
+                    preservedBackup = if (backup.renameTo(recovery)) recovery.name else backup.name
+                }
+            }
             SafeFiles.deleteTree(incoming)
+            if (!rollbackOk) throw RollbackFailedException(error, preservedBackup)
             throw error
         }
         SafeFiles.deleteTree(backup)
     }
+
+    private class RollbackFailedException(cause: Throwable, val backupName: String?) : Exception(cause.message, cause)
 
     /**
      * Пакеты, подключённые установщиком приложения (по меткам `android-installed` в патче web-app).
@@ -231,10 +257,16 @@ class PluginBundleInstaller(
             runCatching {
                 require(PluginInstallSpec.isValidPackageName(packageName)) { com.dsh.core.model.Tr.t("Invalid plugin package name: $packageName", "Недопустимое имя пакета плагина: $packageName") }
                 val target = safeChild(nodeModules, packageName)
+                val patchFile = webAppPatchFile()
+                val prevPatch = if (patchFile.isFile) patchFile.readText() else null
+                // Сначала убираем блок из cordis.patch.yml, затем удаляем файлы; при сбое откатываем патч (DSH-110).
+                if (patchFile.isFile) {
+                    WebAppPatchStore.removeBlock(patchFile, WebAppPatchStore.KIND_INSTALLED, packageName)
+                }
                 if (target.exists() && !SafeFiles.deleteTree(target)) {
+                    if (prevPatch != null) runCatching { WebAppPatchStore.atomicWrite(patchFile, prevPatch) }
                     error(com.dsh.core.model.Tr.t("Failed to delete plugin directory: $packageName", "Не удалось удалить папку плагина: $packageName"))
                 }
-                WebAppPatchStore.removeBlock(webAppPatchFile(), WebAppPatchStore.KIND_INSTALLED, packageName)
                 Unit
             }
         }
@@ -568,135 +600,17 @@ class PluginBundleInstaller(
         }
     }
 
-    /**
-     * Общий бюджет распаковки одной установки (со всеми зависимостями): пределы суммы байтов, числа записей и пакетов —
-     * защита от zip/tar-бомб, заполняющих память (аудит A-03/N-12). Считаются реально записанные байты, заголовкам архива не верим.
-     */
-    private class InstallBudget {
-        var bytes = 0L
-        var entries = 0
-        var packages = 0
+    private fun copyTreeLimited(source: File, target: File, budget: InstallBudget?) =
+        PluginArchiveExtractor.copyTreeLimited(source, target, budget)
 
-        fun addEntry() {
-            if (++entries > MAX_ENTRIES) throw IllegalStateException(HostStrings.get(R.string.pi_too_many_entries, "The archive has more than %1\$d entries", MAX_ENTRIES))
-        }
+    private fun extractZipToStaging(bytes: ByteArray, budget: InstallBudget): StagedPackage =
+        PluginArchiveExtractor.extractZipToStaging(bytes, newStagingDir(), budget)
 
-        fun addBytes(count: Long) {
-            bytes += count
-            if (bytes > MAX_TOTAL_UNCOMPRESSED_BYTES) {
-                throw IllegalStateException(HostStrings.get(R.string.pi_too_large, "Extracted size exceeds %1\$d MB", MAX_TOTAL_UNCOMPRESSED_BYTES / (1024 * 1024)))
-            }
-        }
-    }
+    private fun extractTarGzToStaging(bytes: ByteArray, budget: InstallBudget): StagedPackage =
+        PluginArchiveExtractor.extractTarGzToStaging(bytes, newStagingDir(), budget)
 
-    /** Скопировать запись с пределами; превышение предела файла или общего бюджета — сразу стоп. */
-    private fun copyLimited(input: java.io.InputStream, target: File, budget: InstallBudget?) {
-        target.outputStream().use { output ->
-            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-            var written = 0L
-            while (true) {
-                val read = input.read(buffer)
-                if (read <= 0) break
-                written += read
-                if (written > MAX_ENTRY_BYTES) {
-                    throw IllegalStateException(HostStrings.get(R.string.pi_entry_too_large, "A file in the archive exceeds %1\$d MB", MAX_ENTRY_BYTES / (1024 * 1024)))
-                }
-                budget?.addBytes(read.toLong())
-                output.write(buffer, 0, read)
-            }
-        }
-    }
-
-    /** Скопировать дерево папок: по символическим ссылкам не ходим, всё в бюджет. */
-    private fun copyTreeLimited(source: File, target: File, budget: InstallBudget?) {
-        val sourcePath = source.toPath()
-        java.nio.file.Files.walk(sourcePath).use { stream ->
-            stream.forEach { path ->
-                if (java.nio.file.Files.isSymbolicLink(path)) return@forEach
-                val relative = sourcePath.relativize(path).toString()
-                val destination = if (relative.isEmpty()) target else File(target, relative)
-                if (java.nio.file.Files.isDirectory(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
-                    destination.mkdirs()
-                } else if (java.nio.file.Files.isRegularFile(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
-                    budget?.addEntry()
-                    destination.parentFile?.mkdirs()
-                    java.nio.file.Files.newInputStream(path).use { input -> copyLimited(input, destination, budget) }
-                }
-            }
-        }
-    }
-
-    /** Распаковать zipball GitHub: убрать единственную верхнюю папку, выходящие наружу пути отклонить. */
-    private fun extractZipToStaging(bytes: ByteArray, budget: InstallBudget): StagedPackage {
-        val staging = StagedPackage(newStagingDir())
-        try {
-            ZipInputStream(bytes.inputStream()).use { zip ->
-                var rootPrefix: String? = null
-                while (true) {
-                    val entry = zip.nextEntry ?: break
-                    budget.addEntry()
-                    val name = entry.name
-                    rootPrefix = rootPrefix ?: name.substringBefore('/', "") + "/"
-                    val relative = name.removePrefix(rootPrefix).trimEnd('/')
-                    if (relative.isNotBlank()) {
-                        val target = safeChild(staging.dir, relative)
-                        if (entry.isDirectory) {
-                            target.mkdirs()
-                        } else {
-                            target.parentFile?.mkdirs()
-                            copyLimited(zip, target, budget)
-                        }
-                    }
-                    zip.closeEntry()
-                }
-            }
-        } catch (error: Throwable) {
-            staging.close()
-            throw error
-        }
-        return staging
-    }
-
-    /**
-     * Распаковать tarball npm: убрать префикс `package/`, выходящие наружу пути отклонить.
-     * Только обычные файлы; символические и жёсткие ссылки и файлы устройств пропускаются (пакетам npm они не нужны).
-     */
-    private fun extractTarGzToStaging(bytes: ByteArray, budget: InstallBudget): StagedPackage {
-        val staging = StagedPackage(newStagingDir())
-        try {
-            GzipCompressorInputStream(bytes.inputStream()).use { gzip ->
-                TarArchiveInputStream(gzip).use { tar ->
-                    while (true) {
-                        val entry = tar.nextEntry ?: break
-                        budget.addEntry()
-                        if (!entry.isFile) continue
-                        val name = entry.name.removePrefix("package/")
-                        if (name.isBlank()) continue
-                        val target = safeChild(staging.dir, name)
-                        target.parentFile?.mkdirs()
-                        copyLimited(tar, target, budget)
-                    }
-                }
-            }
-        } catch (error: Throwable) {
-            staging.close()
-            throw error
-        }
-        return staging
-    }
-
-    /** Склеить подпуть и не дать выйти из папки пакета (проверка `..` по сегментам, затем нормализованного пути). */
-    private fun safeChild(root: File, relative: String): File {
-        val normalized = relative.replace('\\', '/')
-        if (normalized.startsWith("/") || normalized.split('/').any { it == ".." } || normalized.contains('\u0000')) {
-            throw IllegalStateException(com.dsh.core.model.Tr.t("Archive path escapes the root: $relative", "Путь в архиве выходит за пределы папки: $relative"))
-        }
-        val file = File(root, normalized)
-        if (!file.canonicalFile.toPath().startsWith(root.canonicalFile.toPath())) {
-            throw IllegalStateException(com.dsh.core.model.Tr.t("Archive path escapes the target directory: $relative", "Путь в архиве выходит за целевую папку: $relative"))
-        }
-        return file
-    }
+    private fun safeChild(root: File, relative: String): File =
+        PluginArchiveExtractor.safeChild(root, relative)
 
     /** Прочитать манифест плагина. */
     private fun readManifest(dir: File): PackageManifest? {
@@ -735,13 +649,6 @@ class PluginBundleInstaller(
     private fun kotlinx.serialization.json.JsonElement?.jsonObjectOrNull(): JsonObject? =
         this as? JsonObject
 
-    /** Папки пакетов одной установки; удаляются в конце. */
-    private class StagedPackage(val dir: File) : AutoCloseable {
-        override fun close() {
-            SafeFiles.deleteTree(dir)
-        }
-    }
-
     /** Поля манифеста, нужные установке. */
     private data class PackageManifest(
         val name: String?,
@@ -754,12 +661,6 @@ class PluginBundleInstaller(
     private companion object {
         /** Предел одной загрузки; плагины и зависимости — в пределах нескольких МБ. */
         const val MAX_DOWNLOAD_BYTES = 64L * 1024 * 1024
-        /** Предел суммы распакованных байтов одной установки (со всеми зависимостями). */
-        const val MAX_TOTAL_UNCOMPRESSED_BYTES = 512L * 1024 * 1024
-        /** Предел одного файла в архиве. */
-        const val MAX_ENTRY_BYTES = 128L * 1024 * 1024
-        /** Предел общего числа записей архивов одной установки. */
-        const val MAX_ENTRIES = 60_000
         /** Предел числа пакетов-зависимостей одной установки. */
         const val MAX_PACKAGES = 600
         /** Наибольшая глубина дерева зависимостей; глубже — ошибка, а не тихий успех. */

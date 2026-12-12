@@ -57,7 +57,9 @@ fun ColumnScope.RewindSheetBody(message: ChatMessage, services: ChatServices, on
     var busy by remember { mutableStateOf(false) }
     LaunchedEffect(message.messageId) { plan = services.rewindPlan(message); loaded = true }
     val res = androidx.compose.ui.platform.LocalContext.current.resources
+    val ctx = androidx.compose.ui.platform.LocalContext.current
     val failed = stringResource(R.string.rw_failed)
+    val previewChangedMsg = stringResource(R.string.rw_preview_changed)
 
     DshSheetTitle(stringResource(R.string.rw_title))
     // `.rw-quote`: 4 / 14, полоса 3 dp слева, две строки.
@@ -111,13 +113,29 @@ fun ColumnScope.RewindSheetBody(message: ChatMessage, services: ChatServices, on
         if (busy) return
         busy = true
         scope.launch {
-            services.rewindFiles(message)
-                .onSuccess { n ->
-                    if (withTalk) services.rewindConversation(message)
-                    onDone(res.getQuantityString(if (withTalk) R.plurals.rw_done_both else R.plurals.rw_done, n, n))
+            try {
+                val r = services.rewindFiles(message, expectedPlan = p)
+                r.onSuccess { n ->
+                    if (withTalk) {
+                        val talkOk = services.rewindConversation(message)
+                        onDone(
+                            if (talkOk) res.getQuantityString(R.plurals.rw_done_both, n, n)
+                            else failed,
+                        )
+                    } else {
+                        onDone(res.getQuantityString(R.plurals.rw_done, n, n))
+                    }
+                }.onFailure { err ->
+                    if (err is RewindPreviewChangedException) {
+                        plan = err.updatedPlan
+                        android.widget.Toast.makeText(ctx, previewChangedMsg, android.widget.Toast.LENGTH_LONG).show()
+                    } else {
+                        onDone(failed)
+                    }
                 }
-                .onFailure { onDone(failed) }
-            busy = false
+            } finally {
+                busy = false
+            }
         }
     }
     DshSheetList {
@@ -126,8 +144,22 @@ fun ColumnScope.RewindSheetBody(message: ChatMessage, services: ChatServices, on
             DshSheetItem(DshGlyphs.Flow, stringResource(R.string.rw_both), { go(true) }, sub = stringResource(R.string.rw_both_sub))
         }
         DshSheetItem(
-            DshGlyphs.Flow, stringResource(if (files) R.string.rw_talk else R.string.rw_talk_only), { services.rewindConversation(message); onDone(null) },
-            first = !files, sub = stringResource(if (files) R.string.rw_talk_sub else R.string.rw_both_sub),
+            DshGlyphs.Flow,
+            stringResource(if (files) R.string.rw_talk else R.string.rw_talk_only),
+            {
+                if (busy) return@DshSheetItem
+                busy = true
+                scope.launch {
+                    try {
+                        val ok = services.rewindConversation(message)
+                        onDone(if (ok) null else failed)
+                    } finally {
+                        busy = false
+                    }
+                }
+            },
+            first = !files,
+            sub = stringResource(if (files) R.string.rw_talk_sub else R.string.rw_both_sub),
         )
     }
 }

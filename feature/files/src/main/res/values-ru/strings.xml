@@ -30,6 +30,7 @@
     <string name="fs_text_more">Ещё %1$d в этом файле</string>
     <string name="fs_text_searching">Ищу в тексте файлов…</string>
     <string name="fs_text_capped">Показаны первые %1$d строк — уточните запрос</string>
+    <string name="fs_walk_capped">Обход проекта достиг лимита файлов — результаты могут быть неполными</string>
     <string name="fs_text_line">Строка %1$d</string>
     <string name="fs_empty_dir">Папка пуста</string>
     <string name="fs_empty_dir_hint">Добавьте файл через «+» или попросите агента</string>
@@ -41,6 +42,8 @@
     <string name="fs_files">Файлы</string>
     <string name="fs_no_changes">Изменений нет — всё сохранено в git</string>
     <string name="fs_no_git">Изменения появятся, когда Linux будет готов</string>
+    <string name="fs_git_not_repo">Эта папка не является Git-репозиторием</string>
+    <string name="fs_git_unsafe">Git отключён для этой папки из-за небезопасного .git/config</string>
     <string name="fs_changed_list">Изменено: %1$s</string>
     <string name="fs_revert">Отменить изменение</string>
     <string name="fs_reverted">Изменение отменено</string>
@@ -275,6 +278,9 @@
     <string name="fs_stage">В индекс</string>
     <string name="fs_unstage">Из индекса</string>
     <string name="fs_stage_hunk">Ханк в индекс</string>
+    <string name="fs_unstage_hunk">Снять ханк</string>
+    <string name="fs_diff_unstaged">Рабочая копия</string>
+    <string name="fs_diff_staged">В индексе</string>
     <string name="fs_staged_badge">в индексе</string>
     <string name="fs_staged_toast">Добавлено в индекс</string>
     <string name="fs_unstaged_toast">Убрано из индекса</string>

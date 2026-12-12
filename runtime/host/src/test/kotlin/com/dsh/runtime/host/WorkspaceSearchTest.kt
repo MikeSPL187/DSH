@@ -67,9 +67,9 @@ class WorkspaceSearchTest {
             maxLines = 50,
         )
         assertEquals("/usr/bin/rg", argv.first())
-        assertTrue(argv.contains("--glob=*.kt"))
-        assertTrue(argv.contains("--glob=!**/build/**"))
-        assertTrue(argv.contains("--glob=src/*.kts"))
+        assertTrue(argv.contains("--iglob=*.kt"))
+        assertTrue(argv.contains("--iglob=!**/build/**"))
+        assertTrue(argv.contains("--iglob=src/*.kts"))
         val sepIdx = argv.indexOf("--")
         assertTrue(sepIdx > 0)
         assertEquals("-e --exec", argv[sepIdx + 1])

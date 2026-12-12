@@ -82,18 +82,18 @@ class DefaultHostRuntimeManager(
         // Только локальные файлы и метка установки: вопрос «установлено ли» не зависит от сети.
         runCatching {
             val installer = RootfsInstaller(layout)
-            // Сначала откатываем установку, прерванную kill/выключением во время замены
-            // rootfs, и убираем брошенный staging. Раньше это делалось только при следующей
-            // установке, а проверка при запуске смотрела на недоделанный каталог.
-            installer.recoverInterruptedInstall()
-            val installed = installer.installedVersion() ?: return@runCatching false
-            val marker = installer.readMarker()
-            val currentAbi = android.os.Build.SUPPORTED_ABIS.firstOrNull().orEmpty()
-            if (!marker?.abi.isNullOrBlank() && currentAbi.isNotBlank() && marker.abi != currentAbi) {
-                return@runCatching false
+            // Единая сериализация с активной установкой и восстановлением прерванного свапа (DSH-003).
+            installer.withIdleLock(defaultWhileInstalling = false) {
+                if (installer.recoverInterruptedInstallLocked().isFailure) return@withIdleLock false
+                val installed = installer.installedVersion() ?: return@withIdleLock false
+                val marker = installer.readMarker()
+                val currentAbi = android.os.Build.SUPPORTED_ABIS.firstOrNull().orEmpty()
+                if (!marker?.abi.isNullOrBlank() && currentAbi.isNotBlank() && marker.abi != currentAbi) {
+                    return@withIdleLock false
+                }
+                File(layout.rootfsDir, "etc/os-release").isFile ||
+                    File(layout.rootfsDir, "usr/bin/env").isFile
             }
-            File(layout.rootfsDir, "etc/os-release").isFile ||
-                File(layout.rootfsDir, "usr/bin/env").isFile
         }.getOrDefault(false)
     }
 
@@ -293,12 +293,17 @@ class DefaultHostRuntimeManager(
     override val bridgePort: Int get() = bridgeServer?.localPort ?: 0
     override val proxyPort: Int get() = activeNetworkProxy?.port ?: 0
 
-    /** Номер последней завершённой попытки запуска и её результат (см. [start]). */
+    /** Номер последней завершённой попытки запуска, смонтированный workspace и результат (см. [start]). */
     private val startAttempts = java.util.concurrent.atomic.AtomicLong(0)
     @Volatile
     private var lastStartResult: Result<RuntimeStatus>? = null
     @Volatile
     private var lastStartFailedAt = 0L
+    @Volatile
+    private var activeWorkspacePath: String? = null
+
+    private fun normalizeWorkspacePath(path: String): String =
+        runCatching { File(path).canonicalPath }.getOrElse { File(path).absolutePath }
 
     override suspend fun warmUp(workspacePath: String): Result<RuntimeStatus> {
         val failure = lastStartResult?.takeIf { it.isFailure }
@@ -312,20 +317,24 @@ class DefaultHostRuntimeManager(
 
     /**
      * При открытии приложения Host запрашивают сразу несколько мест (Application,
-     * экран запуска, проверка rootfs). Раньше каждый вызов из очереди за замком запуска
-     * после неудачной попытки заново поднимал proot — несколько тяжёлых запусков
-     * подряд и минуты до показа ошибки. Вызовы, которые ждали, пока шла попытка,
-     * теперь получают её результат; явный повтор (после ошибки) запускает новую.
+     * экран запуска, проверка rootfs). Если Host уже работает с другой папкой хранилища,
+     * останавливаем прежний proot и монтируем новый путь (DSH-147).
      */
     override suspend fun start(workspacePath: String): Result<RuntimeStatus> {
+        val targetWorkspace = normalizeWorkspacePath(workspacePath)
         val observedAttempt = startAttempts.get()
         return lifecycle.starting {
-            if (runner.isRunning()) return@starting Result.success(runner.statusFlow.value)
+            if (runner.isRunning()) {
+                if (activeWorkspacePath == targetWorkspace) {
+                    return@starting Result.success(runner.statusFlow.value)
+                }
+                stopLocked(HostStopReason.USER)
+            }
             val finishedMeanwhile = lastStartResult
-            if (startAttempts.get() != observedAttempt && finishedMeanwhile != null) {
+            if (startAttempts.get() != observedAttempt && finishedMeanwhile != null && activeWorkspacePath == targetWorkspace) {
                 return@starting finishedMeanwhile
             }
-            startLocked(workspacePath).also {
+            startLocked(workspacePath, targetWorkspace).also {
                 lastStartResult = it
                 // Запуск, отменённый остановкой, — не сбой: автопрогрев после него не должен ждать 5 минут.
                 if (it.isFailure && !lifecycle.stopRequested) lastStartFailedAt = System.currentTimeMillis()
@@ -334,7 +343,7 @@ class DefaultHostRuntimeManager(
         }
     }
 
-    private suspend fun startLocked(workspacePath: String): Result<RuntimeStatus> {
+    private suspend fun startLocked(workspacePath: String, normalizedWorkspacePath: String): Result<RuntimeStatus> {
         // Отказ до запуска процесса тоже виден экрану: иначе он ждёт таймаут в STOPPED.
         fun fail(e: Throwable): Result<RuntimeStatus> {
             runner.markError(e.message ?: HostStrings.get(R.string.rt_host_exited, "The Host process exited during startup"))
@@ -344,8 +353,21 @@ class DefaultHostRuntimeManager(
         // не должен застрять в STARTING. Запуск либо доходит до конца, либо — до явной ERROR; страхуют сторож и таймаут.
         val result = withContext(Dispatchers.IO + NonCancellable) {
         layout.ensureDirectories()
-        // Прогрев из Application идёт сюда напрямую: откатываем прерванную замену rootfs до запуска.
-        runCatching { RootfsInstaller(layout).recoverInterruptedInstall() }
+        // Прогрев из Application идёт сюда напрямую: откатываем прерванную замену rootfs под единым замком (DSH-003).
+        val installer = RootfsInstaller(layout)
+        if (installer.isInstallActive()) {
+            return@withContext fail(
+                IllegalStateException(HostStrings.get(R.string.rt_busy, "Another rootfs installation is in progress"))
+            )
+        }
+        val recoveryOk = installer.withIdleLock(defaultWhileInstalling = false) {
+            installer.recoverInterruptedInstallLocked().isSuccess
+        }
+        if (!recoveryOk) {
+            return@withContext fail(
+                IllegalStateException(HostStrings.get(R.string.rt_busy, "Another rootfs installation is in progress"))
+            )
+        }
 
         val hasRootfs = File(layout.rootfsDir, "etc/os-release").isFile ||
             File(layout.rootfsDir, "usr/bin/env").isFile
@@ -627,6 +649,7 @@ class DefaultHostRuntimeManager(
         McpServers(layout).markApplied(mcpConfiguration)
         LspServers(layout).markApplied(lspConfiguration)
         hooksRuntime.markApplied(hooksConfiguration)
+        activeWorkspacePath = normalizedWorkspacePath
         runner.markReady()
         Result.success(runner.statusFlow.value)
         }
@@ -640,12 +663,17 @@ class DefaultHostRuntimeManager(
     private suspend fun stopLocked(reason: HostStopReason = HostStopReason.USER): Result<Unit> = withContext(Dispatchers.IO) {
         if (reason in setOf(HostStopReason.UI_CLOSED, HostStopReason.TASKS_FINISHED) &&
             HostRuntimeHolder.isUiVisible?.invoke() == true) return@withContext Result.success(Unit)
+        // Перепроверяем наличие активных задач внутри lifecycleLock непосредственно перед остановкой (DSH-066).
+        if (reason == HostStopReason.TASKS_FINISHED && HostRuntimeHolder.hasRunningTasks?.invoke() == true) {
+            return@withContext Result.success(Unit)
+        }
         bridgeServer?.stop()
         bridgeServer = null
         stopNetworkProxy()
         HostRuntimeHolder.onAfterHostStop?.let { runSuspendCatching { it() } }
 
         val result = runner.terminate(reason)
+        activeWorkspacePath = null
         stopHostService()
         result
     }

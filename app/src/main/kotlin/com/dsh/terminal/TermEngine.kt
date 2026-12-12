@@ -10,127 +10,6 @@ import androidx.compose.runtime.setValue
 import java.security.MessageDigest
 import java.security.SecureRandom
 
-/** Цвет отрезка вывода — классы `.blk-o .d/.g/.r/.y/.b` прототипа. */
-enum class Tone { Plain, Dim, Ok, Err, Warn, Pr }
-
-/**
- * Вывод одной команды: строки с цветом каждого символа.
- * Понимает то, что пишут обычные утилиты: перевод строки, возврат каретки
- * (полосы прогресса apt и gradle), стирание строки, сдвиги курсора, цвета SGR.
- * Полноэкранные программы (vim, top) показываются как есть, без раскладки экрана.
- */
-class TermLines(private val maxLines: Int = 3000) {
-    companion object {
-        /**
-         * Длиннее строка переносится. Без предела одна строка без перевода (`cat` минифицированного
-         * JS) или курсор `ESC [ 2000000000 G` из вывода раздували строку до гигабайт — OutOfMemoryError.
-         */
-        const val MAX_COLS = 1024
-    }
-
-    private val text = ArrayList<StringBuilder>().apply { add(StringBuilder()) }
-    private val tones = ArrayList<ArrayList<Tone>>().apply { add(ArrayList()) }
-    private var row = 0
-    private var col = 0
-    var tone = Tone.Plain
-    private var dim = false
-
-    val lines: List<Pair<String, List<Tone>>>
-        get() = text.indices.map { text[it].toString() to tones[it] }
-
-    fun isBlank(): Boolean = text.all { it.isBlank() }
-
-    val lineCount: Int get() = text.size
-
-    /** Суммарное число символов во всех строках блока (для байтового бюджета вкладки). */
-    val charCount: Int get() = text.sumOf { it.length + 1 }
-
-    /** Последние [n] строк — без пересборки всего вывода на каждый кусок (H-3). */
-    fun tail(n: Int): List<Pair<String, List<Tone>>> =
-        (maxOf(0, text.size - n) until text.size).map { text[it].toString() to tones[it] }
-
-    /** Последняя непустая строка: проход с конца, а не копия всех строк. */
-    fun lastNonBlank(): String? = text.lastOrNull { it.isNotBlank() }?.toString()
-
-    /** Текущая строка (где находится курсор), без завершающего перевода строки. */
-    internal fun currentLine(): String = text.getOrNull(row)?.toString().orEmpty()
-
-    fun plain(): String = text.joinToString("\n") { it.toString().trimEnd() }.trimEnd('\n', ' ')
-
-    fun clear() {
-        text.clear(); tones.clear(); text.add(StringBuilder()); tones.add(ArrayList()); row = 0; col = 0
-    }
-
-    fun put(ch: Char) {
-        if (col >= MAX_COLS) { lf() }
-        val line = text[row]
-        val tl = tones[row]
-        while (line.length < col) { line.append(' '); tl.add(Tone.Plain) }
-        val t = if (dim && tone == Tone.Plain) Tone.Dim else tone
-        if (col < line.length) { line.setCharAt(col, ch); tl[col] = t } else { line.append(ch); tl.add(t) }
-        col++
-    }
-
-    fun cr() { col = 0 }
-
-    fun lf() {
-        row++
-        if (row == text.size) { text.add(StringBuilder()); tones.add(ArrayList()) }
-        col = 0
-        while (text.size > maxLines) { text.removeAt(0); tones.removeAt(0); row-- }
-    }
-
-    fun backspace() { if (col > 0) col-- }
-
-    fun tab() { col = minOf((col / 8 + 1) * 8, MAX_COLS) }
-
-    /** `CSI n K`: 0 — до конца строки, 1 — от начала до курсора, 2 — всю строку. */
-    fun eraseLine(mode: Int) {
-        val line = text[row]
-        val tl = tones[row]
-        when (mode) {
-            0 -> if (col < line.length) { line.setLength(col); while (tl.size > col) tl.removeAt(tl.lastIndex) }
-            1 -> for (i in 0 until minOf(col + 1, line.length)) { line.setCharAt(i, ' '); tl[i] = Tone.Plain }
-            else -> { line.setLength(0); tl.clear() }
-        }
-    }
-
-    /** `CSI n J`: 2 и 3 очищают всё (команда `clear`), 0 — от курсора до конца. */
-    fun eraseDisplay(mode: Int) {
-        if (mode >= 2) { clear(); return }
-        if (mode == 0) {
-            eraseLine(0)
-            while (text.size > row + 1) { text.removeAt(text.lastIndex); tones.removeAt(tones.lastIndex) }
-        }
-    }
-
-    fun moveRow(d: Int) { row = (row + d).coerceIn(0, text.lastIndex) }
-    fun moveCol(d: Int) { col = (col.toLong() + d).coerceIn(0, MAX_COLS.toLong()).toInt() }
-    fun setCol(c: Int) { col = c.coerceIn(0, MAX_COLS) }
-
-    fun sgr(params: List<Int>) {
-        var i = 0
-        val ps = params.ifEmpty { listOf(0) }
-        while (i < ps.size) {
-            when (val p = ps[i]) {
-                0 -> { tone = Tone.Plain; dim = false }
-                2 -> dim = true
-                22 -> dim = false
-                30, 90 -> tone = Tone.Dim
-                31, 91 -> tone = Tone.Err
-                32, 92 -> tone = Tone.Ok
-                33, 93 -> tone = Tone.Warn
-                34, 94, 35, 95, 36, 96 -> tone = Tone.Pr
-                37, 97, 39 -> tone = Tone.Plain
-                38 -> { i += if (ps.getOrNull(i + 1) == 5) 2 else 4; tone = Tone.Plain }
-                48 -> i += if (ps.getOrNull(i + 1) == 5) 2 else 4
-                else -> if (p in 40..49 || p in 100..107) Unit
-            }
-            i++
-        }
-    }
-}
-
 /** Состояние блока команды: `.blk.live / .ok / .err`; [Plain] — оболочка без меток, код неизвестен. */
 enum class BlockState { Live, Ok, Err, Plain }
 
@@ -239,13 +118,54 @@ class TermModel(
         // H-3: блоки вкладки не копятся без предела (каждый — до 3000 строк); самые старые уходят.
         if (blocks.size > MAX_BLOCKS) blocks.removeRange(0, blocks.size - MAX_BLOCKS)
         trimTabBudget()
-        echoPending = true
+        // Подавляем эхо команды только при включённом PTY-эхе (DSH-191).
+        echoPending = echoEnabled
         pendingEchoLines.clear()
         echoLineBuffer.setLength(0)
-        if ('\n' in normalized) {
+        if (echoEnabled && '\n' in normalized) {
             normalized.split('\n').drop(1).forEach { pendingEchoLines.addLast(it) }
         }
         return b
+    }
+
+    /** Откатить только что созданный блок, если транспорт отклонил отправку команды (DSH-069). */
+    fun rollbackSubmit(block: TermBlock) {
+        if (blocks.lastOrNull() === block) {
+            blocks.removeAt(blocks.lastIndex)
+            echoPending = false
+            pendingEchoLines.clear()
+            echoLineBuffer.setLength(0)
+        }
+    }
+
+    /**
+     * Загрузить содержимое кадра `snapshot` при подключении к уже работающему терминалу (DSH-195).
+     * Если терминал занят (`!idle`), открывает живой блок, чтобы последующие кадры `output` не терялись.
+     */
+    fun applySnapshot(screen: String, idle: Boolean) {
+        if (blocks.isNotEmpty() || screen.isBlank()) return
+        val stripped = screen.trimEnd('\r', '\n')
+        if (stripped.isBlank()) return
+        val lines = stripped.split('\n')
+        val displayText = if (idle) {
+            // При простое убираем последнюю строку приглашения, чтобы оставить только предыдущий вывод.
+            val nonBlankIdx = lines.indexOfLast { it.isNotBlank() }
+            if (nonBlankIdx <= 0) return
+            lines.take(nonBlankIdx).joinToString("\n")
+        } else {
+            stripped
+        }
+        if (displayText.isBlank() && idle) return
+        val b = TermBlock(nextId++, cmd = "", startedAt = clock())
+        b.state = if (idle) BlockState.Plain else BlockState.Live
+        blocks.add(b)
+        val prevDiscarding = discarding
+        val prevEcho = echoPending
+        discarding = false
+        echoPending = false
+        feed(displayText)
+        discarding = prevDiscarding
+        echoPending = prevEcho
     }
 
     /** Удерживаем суммарный объём вывода вкладки в пределах [MAX_TAB_CHARS], вытесняя старые завершённые блоки. */
@@ -350,6 +270,20 @@ class TermModel(
             val b = sink()
             if (b != null) {
                 val out = b.out
+                if (Character.isHighSurrogate(ch)) {
+                    if (i + 1 >= s.length) {
+                        pending = ch.toString()
+                        break
+                    }
+                    val next = s[i + 1]
+                    if (Character.isLowSurrogate(next)) {
+                        out.putCodePoint(ch, next)
+                        textOutputChanged = true
+                        touched = b
+                        i += 2
+                        continue
+                    }
+                }
                 when {
                     ch == '\r' -> { out.cr(); textOutputChanged = true }
                     ch == '\n' -> { out.lf(); textOutputChanged = true }
@@ -405,7 +339,8 @@ class TermModel(
             val body = seq.removePrefix("\u001b]")
                 .let { if (it.endsWith("\u0007")) it.dropLast(1) else it.dropLast(2) }
             if (body.startsWith("133;D;")) {
-                val parts = body.split(';', limit = 6)
+                // Разбираем без limit=6, чтобы каталоги с ';' в пути не обрезались (DSH-192).
+                val parts = body.split(';')
                 if (parts.size < 4) return false
                 val token = parts[2]
                 if (!MessageDigest.isEqual(
@@ -416,9 +351,16 @@ class TermModel(
                     return false
                 }
                 val code = parts.getOrNull(3)?.toIntOrNull()
-                val home = parts.getOrNull(5).orEmpty()
-                parts.getOrNull(4)?.takeIf { it.isNotBlank() }?.let { pwd ->
-                    cwd = if (home.length > 1 && (pwd == home || pwd.startsWith("$home/"))) "~" + pwd.removePrefix(home) else pwd
+                val rawPwd = when {
+                    parts.size >= 6 -> parts.subList(4, parts.lastIndex).joinToString(";")
+                    parts.size == 5 -> parts[4]
+                    else -> ""
+                }
+                val rawHome = if (parts.size >= 6) parts.last() else ""
+                val pwd = decodeOscField(rawPwd)
+                val home = decodeOscField(rawHome)
+                pwd.takeIf { it.isNotBlank() }?.let { cleanPwd ->
+                    cwd = if (home.length > 1 && (cleanPwd == home || cleanPwd.startsWith("$home/"))) "~" + cleanPwd.removePrefix(home) else cleanPwd
                 }
                 integrated = true
                 if (discarding) { discarding = false; echoPending = false; pendingEchoLines.clear(); echoLineBuffer.setLength(0); return false }
@@ -478,9 +420,14 @@ class TermModel(
             return String(chars)
         }
 
+        internal fun decodeOscField(raw: String): String =
+            raw.replace("%3B", ";", ignoreCase = true).replace("%25", "%")
+
         fun setupLineFor(nonce: String): String =
             " [ -n \"\$BASH_VERSION\" ] && [ -z \"\$DSH_BLK\" ] && DSH_BLK=1 && " +
-                "PROMPT_COMMAND='printf \"\\033]133;D;$nonce;%s;%s;%s\\007\" \"\$?\" \"\$PWD\" \"\$HOME\"'" +
+                "PROMPT_COMMAND='_dsh_p=\"\${PWD//%/%25}\"; _dsh_p=\"\${_dsh_p//;/%3B}\"; " +
+                "_dsh_h=\"\${HOME//%/%25}\"; _dsh_h=\"\${_dsh_h//;/%3B}\"; " +
+                "printf \"\\033]133;D;$nonce;%s;%s;%s\\007\" \"\$?\" \"\$_dsh_p\" \"\$_dsh_h\"'" +
                 "\"\${PROMPT_COMMAND:+;\$PROMPT_COMMAND}\"\r"
 
         /** Конец escape-последовательности, начатой в [i], или −1, если она не дошла целиком. */

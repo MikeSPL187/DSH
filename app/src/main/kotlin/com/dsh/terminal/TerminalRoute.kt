@@ -138,7 +138,9 @@ object TerminalHub {
             }
 
             try {
+                var streamClosed = false
                 conn!!.frames.collect { raw ->
+                    if (streamClosed) return@collect
                     val frame = runCatching { Json.parseHostJson(raw) as? JsonObject }.getOrNull() ?: return@collect
                     val type = frame.optString("type") ?: return@collect
                     val info = frame["info"] as? JsonObject
@@ -150,6 +152,8 @@ object TerminalHub {
                             val writable = (frame["writable"] as? JsonPrimitive)?.booleanOrNull
                                 ?: (frame["writable"]?.toString() == "true")
                             val exited = infoState == "exited"
+                            val screen = frame.optString("screen").orEmpty()
+                            val idle = looksIdle(screen)
                             echo?.let { enabled ->
                                 session.model.echoEnabled = enabled
                                 if (!enabled) session.model.live?.hadMaskedInput = true
@@ -157,7 +161,11 @@ object TerminalHub {
                             session.state.update {
                                 it.copy(writable = writable, closed = exited, failed = false)
                             }
-                            if (!session.model.setupSent && looksIdle(frame.optString("screen").orEmpty())) {
+                            // Загружаем начальный снимок экрана при подключении к уже работающему терминалу (DSH-195).
+                            if (screen.isNotBlank()) {
+                                session.model.applySnapshot(screen, idle = idle && !exited)
+                            }
+                            if (!session.model.setupSent && idle) {
                                 conn.write(session.model.setupLine())
                                 scheduleSetupTimeout(appScope, session, serial)
                             }
@@ -192,8 +200,11 @@ object TerminalHub {
                             if (exited) session.model.closed()
                         }
                         "closed" -> {
+                            streamClosed = true
                             session.state.update { it.copy(connected = false, closed = true) }
                             session.model.closed()
+                            // Прерываем collect, чтобы освободить collectJob (DSH-068).
+                            throw TerminalStreamClosedSignal
                         }
                         "error" -> {
                             session.state.update { it.copy(failed = true) }
@@ -206,6 +217,8 @@ object TerminalHub {
                 if (stillCurrent) {
                     session.state.update { it.copy(connected = false) }
                 }
+            } catch (_: TerminalStreamClosedSignal) {
+                // Штатный выход из collect по кадру closed (DSH-068).
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {
@@ -260,8 +273,7 @@ object TerminalHub {
 
     fun write(hostId: String, sid: String, tabId: String, data: String): Boolean {
         val conn = synchronized(lock) { sessions[keyFor(hostId, sid, tabId)]?.conn } ?: return false
-        conn.write(data)
-        return true
+        return conn.write(data)
     }
 
     fun resize(hostId: String, sid: String, tabId: String, cols: Int, rows: Int) {
@@ -461,18 +473,27 @@ fun DshTerminalRoute(
 
     fun bashPath(): String? = shells.firstOrNull { it.second.contains("bash", true) || it.first.endsWith("/bash") }?.first
 
-    // Список вкладок; пустой — создаём первую оболочку.
+    // Список вкладок; создаём первую оболочку только если список действительно пуст, а не при сетевом сбое (DSH-070).
     LaunchedEffect(hostId, effectiveSessionId, loadSerial) {
         val sid = effectiveSessionId ?: return@LaunchedEffect
         listFailed = false
         shells = runSuspendCatching { repository.terminals.listTerminalShells(hostId, sid) }.getOrDefault(emptyList())
-        var list = runSuspendCatching { repository.terminals.listTerminals(hostId, sid) }.getOrDefault(emptyList())
+        val initialResult = runSuspendCatching { repository.terminals.listTerminalsResult(hostId, sid) }.getOrNull()
+        var list = when (initialResult) {
+            is com.dsh.core.protocol.RemoteResult.Success -> initialResult.data
+            else -> {
+                listFailed = true
+                return@LaunchedEffect
+            }
+        }
         if (list.isEmpty()) {
             val id = activeId ?: "main"
-            runSuspendCatching {
+            val created = runSuspendCatching {
                 repository.terminals.createTerminal(hostId, sid, id, bashPath(), size.first, size.second)
-            }
-            list = runSuspendCatching { repository.terminals.listTerminals(hostId, sid) }.getOrDefault(emptyList())
+            }.getOrNull()
+            if (created == null) { listFailed = true; return@LaunchedEffect }
+            val afterCreate = runSuspendCatching { repository.terminals.listTerminalsResult(hostId, sid) }.getOrNull()
+            list = (afterCreate as? com.dsh.core.protocol.RemoteResult.Success)?.data ?: listOf(created)
         }
         if (list.isEmpty()) { listFailed = true; return@LaunchedEffect }
         tabs = list
@@ -558,12 +579,19 @@ fun DshTerminalRoute(
         },
         onCloseTab = { id ->
             if (sid != null) {
-                TerminalHub.drop(hostId, sid, id)
-                if (activeId == id) activeId = null
-                // Закрываем PTY на appScope, чтобы уход с экрана не отменил запрос и не оставил процесс в Host.
+                // Закрываем PTY сначала на Host и убираем вкладку только при подтверждении (DSH-070).
                 appScope.launch {
-                    runSuspendCatching { repository.terminals.closeTerminal(hostId, sid, id) }
-                    withContext(Dispatchers.Main.immediate) { loadSerial++ }
+                    val res = runSuspendCatching { repository.terminals.closeTerminal(hostId, sid, id) }.getOrNull()
+                    if (res is com.dsh.core.protocol.RemoteResult.Success && res.data) {
+                        TerminalHub.drop(hostId, sid, id)
+                        withContext(Dispatchers.Main.immediate) {
+                            if (activeId == id) activeId = null
+                            loadSerial++
+                        }
+                    } else {
+                        val msg = com.dsh.core.model.Tr.t("Couldn't close terminal", "Не удалось закрыть терминал")
+                        withContext(Dispatchers.Main.immediate) { toast.show(msg) }
+                    }
                 }
             }
         },
@@ -575,20 +603,30 @@ fun DshTerminalRoute(
             val cleaned = TermPaste.clean(rawCmd)
             val cmd = cleaned.trim()
             if (cmd.isEmpty()) return@TerminalScreen
-            TermHistory.add(context, cleaned, scope = appScope, echoEnabled = m.echoEnabled)
             if (cmd == "clear") {
-                m.clearLocal(true)
-                TerminalHub.write(hostId, s, a.id, "clear\r")
+                if (TerminalHub.write(hostId, s, a.id, "clear\r")) {
+                    TermHistory.add(context, cleaned, scope = appScope, echoEnabled = m.echoEnabled)
+                    m.clearLocal(true)
+                } else {
+                    toast.show(com.dsh.core.model.Tr.t("Command wasn't sent", "Команда не отправлена"))
+                }
                 return@TerminalScreen
             }
-            m.submit(cmd)
-            TerminalHub.write(hostId, s, a.id, TermPaste.toPtyPayload(cleaned))
+            val block = m.submit(cmd)
+            if (TerminalHub.write(hostId, s, a.id, TermPaste.toPtyPayload(cleaned))) {
+                TermHistory.add(context, cleaned, scope = appScope, echoEnabled = m.echoEnabled)
+            } else {
+                m.rollbackSubmit(block)
+                toast.show(com.dsh.core.model.Tr.t("Command wasn't sent", "Команда не отправлена"))
+            }
         },
         onStdin = { text ->
             val s = sid ?: return@TerminalScreen
             val a = active ?: return@TerminalScreen
             if (TerminalHub.write(hostId, s, a.id, TermPaste.toPtyPayload(text))) {
                 model?.markStdinSubmitted()
+            } else {
+                toast.show(com.dsh.core.model.Tr.t("Input wasn't sent", "Ввод не отправлен"))
             }
         },
         onRaw = { raw ->
@@ -645,6 +683,8 @@ internal fun looksLikeShellPrompt(output: String): Boolean {
     val last = TerminalHub.stripAnsi(output).substringAfterLast('\n')
     return last.endsWith("$ ") || last.endsWith("# ")
 }
+
+private object TerminalStreamClosedSignal : CancellationException("terminal closed")
 
 private val ANSI_CSI = Regex("\u001B\\[[0-?]*[ -/]*[@-~]")
 private val ANSI_OSC = Regex("\u001B\\][^\u0007\u001B]*(?:\u0007|\u001B\\\\)")

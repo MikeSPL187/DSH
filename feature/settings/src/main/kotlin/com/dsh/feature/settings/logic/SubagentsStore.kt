@@ -164,10 +164,21 @@ object SubagentsStore {
         return atomicWrite(target, content)
     }
 
-    fun delete(dshHome: File, projectDir: File?, id: String, scope: ConfigScope): Boolean {
+    fun delete(
+        dshHome: File,
+        projectDir: File?,
+        id: String,
+        scope: ConfigScope,
+        fileName: String? = null,
+    ): Boolean {
         val rawId = id.trim()
         val clean = rawId.lowercase()
-        if (!validId(clean)) return false
+        val explicitFile = fileName?.trim()?.takeIf { it.isNotEmpty() }
+        if (explicitFile != null) {
+            if (!validFileName(explicitFile)) return false
+        } else if (!validId(clean)) {
+            return false
+        }
         val (baseDir, relRoot) = scopeAnchor(dshHome, projectDir, scope) ?: return false
         if (!baseDir.isDirectory || WorkspacePathGuard.isSymlink(baseDir)) return false
         if (scope == ConfigScope.PROJECT) {
@@ -179,10 +190,18 @@ object SubagentsStore {
 
         val existing = mutableListOf<SubagentSpec>()
         readScope(baseDir, relRoot, scope, existing)
-        val targetName = existing.firstOrNull { it.fileName == "$rawId.md" }?.fileName
-            ?: existing.firstOrNull { it.id.equals(clean, ignoreCase = true) }?.fileName
-            ?: existing.firstOrNull { it.fileName.removeSuffix(".md").equals(clean, ignoreCase = true) }?.fileName
-            ?: "$rawId.md"
+        val targetName = if (explicitFile != null) {
+            existing.firstOrNull { it.fileName == explicitFile }?.fileName ?: return false
+        } else {
+            val idMatches = existing.filter { it.id.equals(clean, ignoreCase = true) }
+            when {
+                idMatches.size == 1 -> idMatches.first().fileName
+                idMatches.size > 1 -> idMatches.firstOrNull { it.fileName.equals("$clean.md", ignoreCase = true) }?.fileName ?: return false
+                else -> existing.firstOrNull { it.fileName == "$rawId.md" }?.fileName
+                    ?: existing.firstOrNull { it.fileName.removeSuffix(".md").equals(clean, ignoreCase = true) }?.fileName
+                    ?: return false
+            }
+        }
 
         val target = WorkspacePathGuard.resolveInside(baseDir, "$relRoot/$targetName", allowRoot = false) ?: return false
         return if (target.isFile && !WorkspacePathGuard.isSymlink(target)) target.delete() else false
@@ -238,9 +257,34 @@ object SubagentsStore {
         val lines = fm.lines()
         var currentListKey: String? = null
         var capturingUnknown = false
+        var blockKey: String? = null
+        var blockHeader: YamlBlockHeader? = null
+        val blockLines = mutableListOf<String>()
+
+        fun flushBlock() {
+            val k = blockKey ?: return
+            val h = blockHeader ?: return
+            val decoded = decodeYamlBlockScalar(blockLines, h)
+            when (k) {
+                "name" -> name = decoded
+                "description" -> description = decoded
+                "model" -> model = normalizeModel(decoded)
+            }
+            blockKey = null
+            blockHeader = null
+            blockLines.clear()
+        }
+
         for (line in lines) {
             val trimmed = line.trim()
             val isIndented = line.isNotEmpty() && (line[0] == ' ' || line[0] == '\t')
+            if (blockKey != null) {
+                if (trimmed.isEmpty() || isIndented) {
+                    blockLines += line
+                    continue
+                }
+                flushBlock()
+            }
             if (capturingUnknown) {
                 if (trimmed.isEmpty() || isIndented || trimmed.startsWith("- ")) {
                     extraFrontmatter += line
@@ -278,9 +322,19 @@ object SubagentsStore {
                     val candidate = unquote(value).lowercase()
                     if (validId(candidate)) id = candidate
                 }
-                "name" -> name = unquote(value)
-                "description" -> description = unquote(value)
-                "model" -> model = normalizeModel(value)
+                "name", "description", "model" -> {
+                    val header = parseYamlBlockHeader(value)
+                    if (header != null) {
+                        blockKey = key
+                        blockHeader = header
+                    } else {
+                        when (key) {
+                            "name" -> name = unquote(value)
+                            "description" -> description = unquote(value)
+                            "model" -> model = normalizeModel(value)
+                        }
+                    }
+                }
                 "tools" -> {
                     if (value.isEmpty()) currentListKey = "tools"
                     else tools += parseInlineList(value)
@@ -291,6 +345,7 @@ object SubagentsStore {
                 }
             }
         }
+        flushBlock()
         return SubagentSpec(
             id = id,
             scope = scope,
@@ -311,7 +366,7 @@ object SubagentsStore {
         append("id: ").append(yamlScalar(spec.id)).append('\n')
         append("name: ").append(yamlScalar(spec.name.ifBlank { spec.id })).append('\n')
         if (spec.description.isNotBlank()) {
-            append("description: ").append(yamlScalar(spec.description.trim())).append('\n')
+            appendYamlField(this, "description", spec.description.trim())
         }
         val cleanModel = normalizeModel(spec.model)
         if (cleanModel.isNotEmpty()) {

@@ -24,20 +24,32 @@ class TerminalRepository internal constructor(
     ): TerminalConnection? =
         (client.openTerminal(hostId, sessionId, cols, rows, terminalId) as? RemoteResult.Success)?.data
 
-    /** Закрыть терминал и завершить его процесс (`terminal/close`). */
-    suspend fun closeTerminal(hostId: String, sessionId: String, terminalId: String = "main") {
+    /** Закрыть терминал и завершить его процесс (`terminal/close`), возвращая типизированный результат (DSH-070). */
+    suspend fun closeTerminal(hostId: String, sessionId: String, terminalId: String = "main"): RemoteResult<Boolean> =
         client.closeTerminal(hostId, sessionId, terminalId)
+
+    /** Терминалы сессии (`terminal/list`) с различением сетевой ошибки и пустого списка (DSH-070). */
+    suspend fun listTerminalsResult(hostId: String, sessionId: String): RemoteResult<List<TerminalInfo>> {
+        val args = buildJsonObject { put("sessionId", sessionId) }
+        return calls.valueOrThrow(hostId, "terminal/list", args).fold(
+            onSuccess = { value ->
+                val items = value as? JsonArray
+                    ?: return RemoteResult.Failure("dsh/terminal-list", "Unexpected terminal/list response")
+                val list = items.mapNotNull { item ->
+                    val obj = item as? JsonObject ?: return@mapNotNull null
+                    terminalInfo(obj, fallbackId = obj.str("id") ?: return@mapNotNull null)
+                }
+                RemoteResult.Success(list)
+            },
+            onFailure = { err ->
+                RemoteResult.Failure("dsh/terminal-list", err.message ?: "terminal/list failed")
+            },
+        )
     }
 
     /** Терминалы сессии (`terminal/list`). */
-    suspend fun listTerminals(hostId: String, sessionId: String): List<TerminalInfo> {
-        val args = buildJsonObject { put("sessionId", sessionId) }
-        val items = calls.value(hostId, "terminal/list", args) as? JsonArray ?: return emptyList()
-        return items.mapNotNull { item ->
-            val obj = item as? JsonObject ?: return@mapNotNull null
-            terminalInfo(obj, fallbackId = obj.str("id") ?: return@mapNotNull null)
-        }
-    }
+    suspend fun listTerminals(hostId: String, sessionId: String): List<TerminalInfo> =
+        (listTerminalsResult(hostId, sessionId) as? RemoteResult.Success)?.data.orEmpty()
 
     /** Доступные оболочки: путь и название (`terminal/shells`). */
     suspend fun listTerminalShells(hostId: String, sessionId: String): List<Pair<String, String>> {

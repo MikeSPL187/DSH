@@ -15,6 +15,7 @@ import com.dsh.feature.settings.logic.AutomationStore
 import com.dsh.feature.settings.logic.DshUserPrefs
 import com.dsh.runtime.host.RuntimePhase
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -107,16 +108,25 @@ object AutomationScheduler {
         .putString("occurrences/$id", org.json.JSONArray(rows.takeLast(128)).toString())
         .remove("started/$id").remove("completed/$id").commit()
 
-    @Synchronized internal fun claimOccurrence(context: Context, id: String, at: Long): Boolean {
+    internal enum class ClaimOutcome { CLAIMED, ALREADY_RECORDED, WRITE_FAILED }
+
+    @Synchronized internal fun claimOccurrenceOutcome(context: Context, id: String, at: Long): ClaimOutcome {
         val rows = occurrences(context, id)
-        if (rows.any { it.substringAfter(':').toLongOrNull() == at }) return false
-        return saveOccurrences(context, id, rows + "pending:$at")
+        if (rows.any { it.substringAfter(':').toLongOrNull() == at }) return ClaimOutcome.ALREADY_RECORDED
+        return if (saveOccurrences(context, id, rows + "pending:$at")) ClaimOutcome.CLAIMED else ClaimOutcome.WRITE_FAILED
     }
-    @Synchronized internal fun releaseOccurrence(context: Context, id: String, at: Long) {
-        saveOccurrences(context, id, occurrences(context, id).filterNot { it == "pending:$at" })
+
+    @Synchronized internal fun claimOccurrence(context: Context, id: String, at: Long): Boolean =
+        claimOccurrenceOutcome(context, id, at) == ClaimOutcome.CLAIMED
+
+    @Synchronized internal fun releaseOccurrence(context: Context, id: String, at: Long): Boolean {
+        val updated = occurrences(context, id).filterNot { it == "pending:$at" }
+        return saveOccurrences(context, id, updated)
     }
-    @Synchronized internal fun completeOccurrence(context: Context, id: String, at: Long) {
-        saveOccurrences(context, id, occurrences(context, id).filterNot { it.substringAfter(':').toLongOrNull() == at } + "done:$at")
+
+    @Synchronized internal fun completeOccurrence(context: Context, id: String, at: Long): Boolean {
+        val updated = occurrences(context, id).filterNot { it.substringAfter(':').toLongOrNull() == at } + "done:$at"
+        return saveOccurrences(context, id, updated)
     }
 
     fun schedule(context: Context, a: Automation, preservePending: Boolean = false, clockChanged: Boolean = false) {
@@ -326,11 +336,20 @@ object AutomationRunner {
         }
     }
 
+    private val activeRunRepos = java.util.concurrent.ConcurrentHashMap<String, com.dsh.core.data.DshRepository>()
+
     suspend fun run(app: DshApplication, id: String, plannedAt: Long = 0): Boolean {
         val a = AutomationStore.get(id) ?: return true
         if (!claim(id, app.getString(R.string.au_run_interrupted))) return false
         try {
-            if (plannedAt > 0 && !AutomationScheduler.claimOccurrence(app, id, plannedAt)) return true
+            if (plannedAt > 0) {
+                when (AutomationScheduler.claimOccurrenceOutcome(app, id, plannedAt)) {
+                    AutomationScheduler.ClaimOutcome.ALREADY_RECORDED -> return true
+                    // Сбой записи SharedPreferences — возвращаем false, чтобы JobService перепланировал запуск (DSH-064).
+                    AutomationScheduler.ClaimOutcome.WRITE_FAILED -> return false
+                    AutomationScheduler.ClaimOutcome.CLAIMED -> Unit
+                }
+            }
             withRunWakeLock(app) {
                 runClaimed(app, id, a, plannedAt)
             }
@@ -338,14 +357,16 @@ object AutomationRunner {
             return true
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             val sid = activeSessions[id]?.sessionId
+            val cancelRepo = activeRunRepos[id] ?: app.dshRepository
             val stopped = sid == null || withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
                 com.dsh.core.model.runSuspendCatching {
-                    app.dshRepository.cancelSession(LOCAL_HOST, sid, AutomationStore.get(id)?.history?.firstOrNull()?.at)
+                    cancelRepo.cancelSession(LOCAL_HOST, sid, AutomationStore.get(id)?.history?.firstOrNull()?.at)
                 }.getOrDefault(false)
             }
             if (stopped && plannedAt > 0) AutomationScheduler.releaseOccurrence(app, id, plannedAt)
             throw cancelled
         } finally {
+            activeRunRepos.remove(id)
             activeSessions.remove(id)
             release(id)
         }
@@ -369,77 +390,111 @@ object AutomationRunner {
     private data class Outcome(val ok: Boolean, val summary: String, val sessionId: String?, val changed: Boolean)
 
     private suspend fun execute(app: DshApplication, a: Automation): Outcome = withContext(Dispatchers.IO) {
-        val repo = app.dshRepository
         val workspaceRoot = StorageAccess.workspaceRoot(app)
         val workspace = automationWorkspacePath(a.project, workspaceRoot)
             ?: return@withContext Outcome(false, app.getString(R.string.au_run_no_project), null, false)
         val projectDir = File(workspaceRoot, workspace.removePrefix(HOST_WORKSPACE_ROOT).trimStart('/'))
         if (!projectDir.isDirectory) return@withContext Outcome(false, app.getString(R.string.au_run_no_project), null, false)
-        // Host: разбудить и привязать клиента, если приложение закрыто.
+        // Host: разбудить локальный процесс и открыть выделенный локальный клиент, не трогая defaultClient UI (DSH-038).
         val status = app.runtimeManager.getStatus().takeIf { it.phase == RuntimePhase.RUNNING && it.port != null }
             ?: app.runtimeManager.start(workspaceRoot.absolutePath).getOrNull()
             ?: return@withContext Outcome(false, app.getString(R.string.au_run_no_host), null, false)
-        if (status.port != null && !app.bindLocalHost(status.port!!, status.token)) {
-            return@withContext Outcome(false, app.getString(R.string.au_run_no_host), null, false)
-        }
-        repo.subscribeRemoteEvents(LOCAL_HOST)
-
-        val session = repo.createSession(LOCAL_HOST, a.name, workspace).getOrElse {
-            return@withContext Outcome(false, app.getString(R.string.au_run_no_session, it.message ?: ""), null, false)
-        }
-        val sid = session.sessionId
-        activeSessions[a.id] = ActiveRun(LOCAL_HOST, sid, a.perm, projectDir = projectDir, guestWorkspacePath = workspace)
-        // Права — до промпта, и без запасного пути: не удалось — сессия не запускается. Иначе автоматизация
-        // «только читать» в фоне, без пользователя, работала бы с правами сессии по умолчанию (вплоть до полного доступа).
-        val preset = presetFor(a.perm)
-        if (com.dsh.core.model.runSuspendCatching { repo.selectPermissionPreset(LOCAL_HOST, sid, preset) }.getOrDefault(false) != true) {
-            return@withContext Outcome(false, app.getString(R.string.au_run_no_perm), sid, false)
-        }
-        repo.hostSettings.refreshModelCatalog(LOCAL_HOST)
-        val selection = modelFor(app, a) ?: return@withContext Outcome(false, app.getString(R.string.au_run_no_model), sid, false)
-        if (repo.selectModel(LOCAL_HOST, sid, selection.first, selection.second, selection.third).isFailure) {
-            return@withContext Outcome(false, app.getString(R.string.au_run_no_model), sid, false)
-        }
-
-        val prompt = buildString {
-            append(a.prompt.trim())
-            if (a.perm == "read") append("\n\n").append(app.getString(R.string.au_run_read_only))
-        }
-        repo.sendMessage(LOCAL_HOST, sid, prompt).onFailure {
-            return@withContext Outcome(false, app.getString(R.string.au_run_send_failed, it.message.orEmpty()), sid, false)
-        }
-        val key = com.dsh.core.data.SessionKey(LOCAL_HOST, sid)
-        val settled = withTimeoutOrNull(TURN_TIMEOUT_MS) {
-            repo.runStatesFlow.first { it[key]?.terminal == true }[key]
-        }
-        val done = settled != null
-        if (!done || settled?.status != com.dsh.core.model.RunStatus.SUCCEEDED) {
-            com.dsh.core.model.runSuspendCatching { repo.cancelSession(LOCAL_HOST, sid) }
-        }
-        if (settled != null && settled.status != com.dsh.core.model.RunStatus.SUCCEEDED) {
-            return@withContext Outcome(false, settled.message ?: app.getString(R.string.au_run_failed), sid, false)
-        }
-        val messages = withTimeoutOrNull(10_000) { repo.getMessages(LOCAL_HOST, sid).first { list -> list.any { it.role == MessageRole.ASSISTANT } } }.orEmpty()
-        val answer = messages.lastOrNull { it.role == MessageRole.ASSISTANT }
-            ?.let { com.dsh.core.model.MessageBlocksCodec.visibleText(it.blocks.ifEmpty { com.dsh.core.model.MessageBlocksCodec.decode(it.content, it.role) }) }
-            .orEmpty()
-        val changed = messages.any { m ->
-            if (m.role != MessageRole.TOOL) return@any false
-            val blocks = m.blocks.ifEmpty { com.dsh.core.model.MessageBlocksCodec.decode(m.content, m.role) }
-            blocks.filterIsInstance<com.dsh.core.model.MessageBlock.ToolResult>().any { tr ->
-                !tr.isError && WRITE_TOOL_NAME.containsMatchIn(tr.name)
+        val port = status.port ?: return@withContext Outcome(false, app.getString(R.string.au_run_no_host), null, false)
+        val runScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
+        val (dedicatedClient, repo) = app.openDedicatedLocalRepository(port, status.token, runScope)
+            ?: run {
+                runScope.cancel()
+                return@withContext Outcome(false, app.getString(R.string.au_run_no_host), null, false)
             }
-        }
-        val summary = answer.lineSequence().map { it.trim().trimStart('#', '-', '*', ' ') }.firstOrNull { it.isNotBlank() }?.take(140)
-        when {
-            !done -> Outcome(false, app.getString(R.string.au_run_timeout), sid, changed)
-            answer.startsWith("⚠️") -> Outcome(false, answer.removePrefix("⚠️").trim().take(140), sid, changed)
-            summary == null -> Outcome(false, app.getString(R.string.au_run_empty), sid, changed)
-            else -> Outcome(true, summary, sid, changed)
+        activeRunRepos[a.id] = repo
+        try {
+            repo.subscribeRemoteEvents(LOCAL_HOST)
+
+            val session = repo.createSession(LOCAL_HOST, a.name, workspace).getOrElse {
+                return@withContext Outcome(false, app.getString(R.string.au_run_no_session, it.message ?: ""), null, false)
+            }
+            val sid = session.sessionId
+            activeSessions[a.id] = ActiveRun(LOCAL_HOST, sid, a.perm, projectDir = projectDir, guestWorkspacePath = workspace)
+            repo.watchSession(LOCAL_HOST, sid)
+            // Права — до промпта, и без запасного пути: не удалось — сессия не запускается. Иначе автоматизация
+            // «только читать» в фоне, без пользователя, работала бы с правами сессии по умолчанию (вплоть до полного доступа).
+            val preset = presetFor(a.perm)
+            if (com.dsh.core.model.runSuspendCatching { repo.selectPermissionPreset(LOCAL_HOST, sid, preset) }.getOrDefault(false) != true) {
+                return@withContext Outcome(false, app.getString(R.string.au_run_no_perm), sid, false)
+            }
+            repo.hostSettings.refreshModelCatalog(LOCAL_HOST)
+            val selection = modelFor(app, a, repo.hostSettings.modelCatalogFlow.value)
+                ?: return@withContext Outcome(false, app.getString(R.string.au_run_no_model), sid, false)
+            if (repo.selectModel(LOCAL_HOST, sid, selection.first, selection.second, selection.third).isFailure) {
+                return@withContext Outcome(false, app.getString(R.string.au_run_no_model), sid, false)
+            }
+
+            val beforeFingerprint = snapshotProjectFingerprint(projectDir)
+            val prompt = buildString {
+                append(a.prompt.trim())
+                if (a.perm == "read") append("\n\n").append(app.getString(R.string.au_run_read_only))
+            }
+            repo.sendMessage(LOCAL_HOST, sid, prompt).onFailure {
+                return@withContext Outcome(false, app.getString(R.string.au_run_send_failed, it.message.orEmpty()), sid, false)
+            }
+            val key = com.dsh.core.data.SessionKey(LOCAL_HOST, sid)
+            val settled = withTimeoutOrNull(TURN_TIMEOUT_MS) {
+                repo.runStatesFlow.first { it[key]?.terminal == true }[key]
+            }
+            val done = settled != null
+            if (!done || settled?.status != com.dsh.core.model.RunStatus.SUCCEEDED) {
+                com.dsh.core.model.runSuspendCatching { repo.cancelSession(LOCAL_HOST, sid) }
+            }
+            if (settled != null && settled.status != com.dsh.core.model.RunStatus.SUCCEEDED) {
+                return@withContext Outcome(false, settled.message ?: app.getString(R.string.au_run_failed), sid, false)
+            }
+            val messages = withTimeoutOrNull(10_000) { repo.getMessages(LOCAL_HOST, sid).first { list -> list.any { it.role == MessageRole.ASSISTANT } } }.orEmpty()
+            val answer = messages.lastOrNull { it.role == MessageRole.ASSISTANT }
+                ?.let { com.dsh.core.model.MessageBlocksCodec.visibleText(it.blocks.ifEmpty { com.dsh.core.model.MessageBlocksCodec.decode(it.content, it.role) }) }
+                .orEmpty()
+            // Определяем реальные файловые изменения по фактическому диффу рабочей папки и ChangesAnnounced (DSH-065).
+            val afterFingerprint = snapshotProjectFingerprint(projectDir)
+            val announcedChanges = repo.changesFlow.value?.files?.isNotEmpty() == true
+            val changed = announcedChanges || beforeFingerprint != afterFingerprint
+            val summary = answer.lineSequence().map { it.trim().trimStart('#', '-', '*', ' ') }.firstOrNull { it.isNotBlank() }?.take(140)
+            when {
+                !done -> Outcome(false, app.getString(R.string.au_run_timeout), sid, changed)
+                answer.startsWith("⚠️") -> Outcome(false, answer.removePrefix("⚠️").trim().take(140), sid, changed)
+                summary == null -> Outcome(false, app.getString(R.string.au_run_empty), sid, changed)
+                else -> Outcome(true, summary, sid, changed)
+            }
+        } finally {
+            activeRunRepos.remove(a.id, repo)
+            runScope.cancel()
+            runCatching { dedicatedClient.close() }
         }
     }
 
-    private val WRITE_TOOL_NAME = Regex("(?:write|edit|apply_patch|patch|create)", RegexOption.IGNORE_CASE)
+    /** Снимок отпечатков файлов проекта (путь -> длина/mtime) для детекции реальных правок (DSH-065). */
+    internal fun snapshotProjectFingerprint(projectDir: File, maxEntries: Int = 5_000): Map<String, Pair<Long, Long>> {
+        if (!projectDir.isDirectory) return emptyMap()
+        val result = LinkedHashMap<String, Pair<Long, Long>>()
+        val basePath = projectDir.absolutePath.trimEnd(File.separatorChar) + File.separatorChar
+        val stack = ArrayDeque<File>()
+        stack.addLast(projectDir)
+        while (stack.isNotEmpty() && result.size < maxEntries) {
+            val dir = stack.removeLast()
+            val children = dir.listFiles() ?: continue
+            for (child in children) {
+                val name = child.name
+                if (name == ".git" || name == "node_modules" || name == ".dsh-tmp") continue
+                if (java.nio.file.Files.isSymbolicLink(child.toPath())) continue
+                if (child.isDirectory) {
+                    stack.addLast(child)
+                } else if (child.isFile) {
+                    val rel = child.absolutePath.removePrefix(basePath)
+                    result[rel] = child.length() to child.lastModified()
+                    if (result.size >= maxEntries) break
+                }
+            }
+        }
+        return result
+    }
 
     /** Пресет прав Host: «только читать» или «править в рабочей папке». */
     private fun presetFor(perm: String): String {
@@ -449,10 +504,23 @@ object AutomationRunner {
     }
 
     /** Модель по названию из каталога Host: (id, провайдер, уровень рассуждения). */
-    private fun modelFor(app: DshApplication, a: Automation): Triple<String, String?, String?>? {
-        val catalog = app.dshRepository.hostSettings.modelCatalogFlow.value
+    private fun modelFor(
+        app: DshApplication,
+        a: Automation,
+        catalog: com.dsh.core.model.ModelCatalogInfo = app.dshRepository.hostSettings.modelCatalogFlow.value,
+    ): Triple<String, String?, String?>? {
         val resolved = resolveAutomationModel(a, catalog, automationDefault(AutomationStore.defaultModel, app.settingsRepository.settingsFlow.value, catalog)) ?: return null
-        if (resolved != a) AutomationStore.upsert(resolved)
+        if (resolved != a) {
+            // Атомарно обновляем только поля модели, не затирая свежую историю и не воскрешая удалённую задачу (DSH-063).
+            AutomationStore.updateIfPresent(a.id) { current ->
+                current.copy(
+                    model = resolved.model,
+                    providerId = resolved.providerId,
+                    modelId = resolved.modelId,
+                    reasoningEffort = resolved.reasoningEffort,
+                )
+            }
+        }
         return Triple(resolved.modelId!!, resolved.providerId, resolved.reasoningEffort)
     }
 
@@ -484,137 +552,6 @@ internal fun shouldNotifyAutomation(
         "always" -> true
         "changes" -> !ok || changed
         else -> !ok
-    }
-}
-
-/** «Автоматизация» поверх хранилища, планировщика и расписания Host. */
-@androidx.compose.runtime.Composable
-internal fun DshAutomationRoute(
-    projects: List<com.dsh.feature.settings.ui.AutoProject>,
-    models: List<String>,
-    hostTasks: List<com.dsh.core.model.ScheduleInfo>,
-    onOpenSession: (String) -> Unit,
-    onClose: () -> Unit,
-) {
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val app = context.applicationContext as DshApplication
-    val toast = com.dsh.core.designsystem.kit.rememberToast()
-    val reasoning = com.dsh.feature.chat.ReasoningLevel.entries.map { context.getString(it.labelResId) }
-    androidx.compose.runtime.LaunchedEffect(Unit) { HostSchedules.refresh?.invoke() }
-    val modelCatalog by app.dshRepository.hostSettings.modelCatalogFlow.collectAsState()
-    val appSettings by app.settingsRepository.settingsFlow.collectAsState()
-    val default = automationDefault(AutomationStore.defaultModel, appSettings, modelCatalog)
-    androidx.compose.runtime.LaunchedEffect(modelCatalog, default) {
-        AutomationStore.items.filter { it.model.isBlank() }.forEach { legacy ->
-            resolveAutomationModel(legacy, modelCatalog, default)?.let(AutomationStore::upsert)
-        }
-    }
-    val activeRunIds by AutomationRunner.activeRunIdsFlow.collectAsState()
-    val scheduleStatuses by AutomationScheduler.statusesFlow.collectAsState()
-    val itemsSnapshot = AutomationStore.items.toList()
-    androidx.compose.runtime.LaunchedEffect(itemsSnapshot, activeRunIds) {
-        AutomationScheduler.refreshStatuses(context)
-    }
-    val actions = object : com.dsh.feature.settings.ui.AutomationActions {
-        override fun scheduleStatus(id: String): String {
-            if (id in activeRunIds) return context.getString(R.string.au_run_working)
-            return scheduleStatuses[id].orEmpty()
-        }
-        override fun save(a: Automation): Boolean {
-            val selected = resolveAutomationModel(a, modelCatalog, default) ?: run {
-                toast.show(context.getString(R.string.au_run_no_model))
-                return false
-            }
-            AutomationStore.upsert(selected)
-            app.applicationScope.launch(Dispatchers.IO) {
-                AutomationScheduler.schedule(context, selected)
-                AutomationScheduler.refreshStatuses(context)
-            }
-            return true
-        }
-        override fun delete(id: String) {
-            AutomationStore.delete(id)
-            app.applicationScope.launch(Dispatchers.IO) {
-                AutomationScheduler.cancel(context, id)
-                AutomationScheduler.refreshStatuses(context)
-            }
-        }
-        override fun runNow(id: String) {
-            val a = AutomationStore.get(id) ?: return
-            val selected = resolveAutomationModel(a, modelCatalog, default) ?: run {
-                toast.show(context.getString(R.string.au_run_no_model)); return
-            }
-            AutomationStore.upsert(selected)
-            AutomationStore.get(id)?.let { toast.show(context.getString(R.string.au_run_started, it.name)) }
-            app.applicationScope.launch {
-                AutomationRunner.run(app, id, 0)
-                AutomationScheduler.refreshStatuses(context)
-            }
-        }
-        override fun openSession(sessionId: String) = onOpenSession(sessionId)
-        override fun cancelAgentTask(id: String) { hostTasks.firstOrNull { it.id == id }?.let(HostSchedules::cancel) }
-    }
-    val tasks = hostTasks.filter { it.status.isBlank() || it.status == "pending" || it.status == "scheduled" || it.status == "active" }.map { s ->
-        com.dsh.feature.settings.ui.AgentTask(s.id, s.title.ifBlank { s.prompt.take(60) }, scheduleText(context, s), s.sessionId.ifBlank { null })
-    }
-    com.dsh.feature.settings.ui.AutomationHomeScreen(
-        items = AutomationStore.items.map { a ->
-            val group = modelCatalog.groups.find { it.id == a.providerId }
-            val model = group?.models?.find { it.id == a.modelId }
-            if (group != null && model != null) a.copy(model = automationModelLabel(modelCatalog, group, model)) else a
-        }, onClose = onClose, actions = actions, agentTasks = tasks, projects = projects,
-        models = modelCatalog.groups.flatMap { group -> group.models.map { automationModelLabel(modelCatalog, group, it) } }, reasoningLevels = reasoning,
-        defaultModel = default, toast = toast,
-    )
-}
-
-private fun scheduleText(context: Context, s: com.dsh.core.model.ScheduleInfo): String {
-    val time = s.time.take(5)
-    return when (s.kind) {
-        "daily" -> context.getString(R.string.au_sched_daily, time)
-        "weekly" -> context.getString(R.string.au_sched_weekly, time)
-        "every" -> context.getString(R.string.au_sched_every, android.text.format.DateUtils.formatElapsedTime(s.everySeconds))
-        "cron" -> context.getString(R.string.au_sched_cron, s.expression)
-        else -> context.getString(R.string.au_sched_at, s.scheduledAt.replace('T', ' ').take(16))
-    }
-}
-
-/**
- * Мост к расписанию Host: задачи, которые агент поставил сам.
- *
- * Список — `schedule/catalog`, отмена — `schedule/delete`.
- */
-object HostSchedules {
-    /** Расписания Host как поток (после отмены обновляется сам). */
-    var flow: kotlinx.coroutines.flow.StateFlow<List<ScheduleInfo>>? = null
-        private set
-
-    /** Прочитать при входе на страницу (о новых напоминаниях Host клиенту не сообщает). */
-    var refresh: (suspend () -> Unit)? = null
-        private set
-
-    /** Вызывается один раз из эффекта сессии в MainAppHost. */
-    fun wire(
-        repository: com.dsh.core.data.DshRepository,
-        hostId: String,
-        scope: kotlinx.coroutines.CoroutineScope,
-    ) {
-        flow = repository.tasks.scheduleCatalogFlow
-        refresh = { runSuspendCatching { repository.tasks.refreshScheduleCatalog(hostId) } }
-        scope.launch { refresh?.invoke() }
-        canceller = { schedule ->
-            scope.launch {
-                runSuspendCatching {
-                    repository.tasks.deleteSchedule(hostId, schedule.sessionId, schedule.id)
-                }
-            }
-        }
-    }
-
-    private var canceller: ((ScheduleInfo) -> Unit)? = null
-
-    fun cancel(schedule: ScheduleInfo) {
-        canceller?.invoke(schedule)
     }
 }
 

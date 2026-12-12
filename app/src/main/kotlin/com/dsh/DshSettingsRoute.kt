@@ -1,8 +1,6 @@
 package com.dsh
 
 import android.content.Context
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -125,7 +123,8 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
         if (ApiKeyVault.lost(DEEPSEEK_VAULT_REF)) toast.show(context.getString(R.string.key_lost_reenter))
         balance = result?.second
     }
-    LaunchedEffect(Unit) {
+    val usageDayTick = rememberDayBoundaryTick()
+    LaunchedEffect(usageDayTick) {
         com.dsh.feature.settings.logic.UsageLedger.changes.collect {
             usage = withContext(Dispatchers.IO) { com.dsh.feature.settings.logic.UsageLedger.peek(context) }
         }
@@ -240,10 +239,18 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
         status?.pid,
     ) {
         value = withContext(Dispatchers.IO) {
-            val globalRules = com.dsh.feature.settings.logic.HooksStore.readScope(d.layout.dshHomeDir, d.activeProjectDir, com.dsh.feature.settings.logic.ConfigScope.GLOBAL)
-            val projRules = com.dsh.feature.settings.logic.HooksStore.readScope(d.layout.dshHomeDir, d.activeProjectDir, com.dsh.feature.settings.logic.ConfigScope.PROJECT)
-            val rows = projRules.mapIndexed { idx, r -> com.dsh.feature.settings.ui.HookRow(idx, r.event, r.scope, r.matcher, r.command, r.timeoutSeconds) } +
-                globalRules.mapIndexed { idx, r -> com.dsh.feature.settings.ui.HookRow(idx, r.event, r.scope, r.matcher, r.command, r.timeoutSeconds) }
+            val globalSnap = com.dsh.feature.settings.logic.HooksStore.readScopeSnapshot(d.layout.dshHomeDir, d.activeProjectDir, com.dsh.feature.settings.logic.ConfigScope.GLOBAL)
+            val projSnap = com.dsh.feature.settings.logic.HooksStore.readScopeSnapshot(d.layout.dshHomeDir, d.activeProjectDir, com.dsh.feature.settings.logic.ConfigScope.PROJECT)
+            fun toRows(snap: com.dsh.feature.settings.logic.HookScopeSnapshot): List<com.dsh.feature.settings.ui.HookRow> {
+                val counts = HashMap<String, Int>()
+                return snap.rules.mapIndexed { idx, r ->
+                    val fp = com.dsh.feature.settings.logic.HooksStore.ruleFingerprint(r)
+                    val occ = counts[fp] ?: 0
+                    counts[fp] = occ + 1
+                    com.dsh.feature.settings.ui.HookRow(idx, r.event, r.scope, r.matcher, r.command, r.timeoutSeconds, fp, occ, snap.revision)
+                }
+            }
+            val rows = toRows(projSnap) + toRows(globalSnap)
             val projTrust = hooksProjectTrust.inspectProject(d.activeProjectDir)
                 ?.takeIf { it.commandCount > 0 }
                 ?.let {
@@ -266,7 +273,10 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
     val skillsUi by androidx.compose.runtime.produceState(com.dsh.feature.settings.ui.SkillsUi(projectName = d.activeProjectDir.name), skillsTick, d.activeProjectDir) {
         value = withContext(Dispatchers.IO) {
             val rows = com.dsh.feature.settings.logic.SkillsStore.list(d.layout.dshHomeDir, d.activeProjectDir).map {
-                com.dsh.feature.settings.ui.SkillRow(it.id, it.scope, it.name, it.description, it.whenToUse, it.modelInvocable, it.body)
+                com.dsh.feature.settings.ui.SkillRow(
+                    it.id, it.scope, it.name, it.description, it.whenToUse, it.modelInvocable, it.body,
+                    fileName = it.fileName, extraFrontmatter = it.extraFrontmatter,
+                )
             }
             com.dsh.feature.settings.ui.SkillsUi(projectName = d.activeProjectDir.name, items = rows)
         }
@@ -406,30 +416,14 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
     val reasoningLabels = reasoningLevels.map { context.getString(it.labelResId) }
     val reasoningIndex = reasoningLevels.indexOfFirst { it.name == settings.defaultReasoningLevel }.coerceAtLeast(0)
 
-    var restorePlan by remember { mutableStateOf<com.dsh.runtime.host.RestorePlan?>(null) }
-    val restoreLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            withContext(Dispatchers.IO) {
-                runSuspendCatching { context.contentResolver.openInputStream(uri)!!.use { d.backup.prepareRestore(it).getOrThrow() } }
-            }.onSuccess { restorePlan = it }.onFailure { toast.show(context.getString(R.string.settings_restore_failed)) }
-        }
-    }
-    restorePlan?.let { plan ->
-        RestoreConfirmDialog(
-            plan = plan,
-            onCancel = { restorePlan = null; d.backup.discardRestore(plan) },
-            onConfirm = {
-                restorePlan = null
-                scope.launch {
-                    runSuspendCatching { d.runtimeManager.stop() }
-                    val r = d.backup.applyRestore(plan)
-                    runSuspendCatching { d.runtimeManager.start(d.workspace.absolutePath) }
-                    toast.show(r.fold({ context.getString(R.string.settings_restore_done, it) }, { context.getString(R.string.settings_restore_apply_failed) }))
-                }
-            },
-        )
-    }
+    val launchBackupRestore = rememberSettingsBackupRestoreLauncher(
+        context = context,
+        scope = scope,
+        backup = d.backup,
+        runtimeManager = d.runtimeManager,
+        workspace = d.workspace,
+        showToast = { toast.show(it) },
+    )
 
     val rootfs = remember(d.runtimeUi.installedRootfsVersion) { com.dsh.runtime.host.RootfsVersion.parse(d.runtimeUi.installedRootfsVersion) }
     val rootfsUpdated by androidx.compose.runtime.produceState<String?>(null, tick) {
@@ -506,6 +500,7 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
                     com.dsh.feature.settings.logic.InstructionScope.LOCAL -> context.getString(com.dsh.feature.settings.R.string.st_inst_local_path, f.file.name)
                 },
                 f.bytes,
+                f.memoryBytes,
             )
         },
         theme = HostTheme.preference,
@@ -594,7 +589,7 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
             context = context, app = app, d = d, scope = scope, exportController = exportController,
             saveSettings = ::saveSettings, onRunningSinceUpdated = { runningSince = it },
             onStorageCleaned = { tick++ },
-            onRestoreRequested = { restoreLauncher.launch(arrayOf("application/zip", "application/octet-stream")) },
+            onRestoreRequested = launchBackupRestore,
             onAwaitingSharedAccess = { awaitingSharedAccess = true },
             onSharedWorkspaceChanged = { sharedWs = it },
             onClipboardChanged = { clipboard = it },

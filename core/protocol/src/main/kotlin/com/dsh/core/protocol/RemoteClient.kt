@@ -45,6 +45,17 @@ class RemoteClient private constructor(private val conn: HostConnection) :
 
     /** Текущий адрес Host — для диагностики. */
     fun currentBaseUrl(): String = conn.baseUrl
+
+    /** Текущий HTTP-клиент и активный hostId (для транзакционного отката rebind). */
+    fun currentHttpClient(): OkHttpClient = conn.client
+
+    fun currentActiveHostId(): String = conn.currentActiveHostId()
+
+    /** Закрыть мультиплексор и очистить состояние авторизации выделенного клиента. */
+    fun close() {
+        conn.mux.reset("client closed")
+        conn.clearAuthState()
+    }
 }
 
 /**

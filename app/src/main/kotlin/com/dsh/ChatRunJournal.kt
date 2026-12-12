@@ -27,7 +27,12 @@ import java.util.logging.Level
 import java.util.logging.Logger
 
 @Serializable
-data class SavedImage(val path: String, val mediaType: String, val name: String)
+data class SavedImage(
+    val path: String,
+    val mediaType: String,
+    val name: String,
+    val localPath: String = "",
+)
 
 @Serializable
 data class SavedPrompt(
@@ -63,18 +68,41 @@ class ChatRunJournal(private val file: File, private val checkpointScope: Corout
 
     private fun loadInitialRecords(): List<SavedPrompt> {
         if (!file.exists()) return emptyList()
-        val decoded = try {
-            json.decodeFromString<List<SavedPrompt>>(file.readText())
+        val raw = try {
+            file.readText()
         } catch (error: Exception) {
-            // Не теряем повреждённый журнал молча — сохраняем `.corrupt` резервную копию рядом.
+            LOGGER.log(Level.WARNING, "Failed to read chat journal", error)
+            return emptyList()
+        }
+        // Поэлементный разбор массива: один битый элемент не сбрасывает валидные записи (DSH-144).
+        val parsed = try {
+            val root = json.parseToJsonElement(raw)
+            val array = root as? kotlinx.serialization.json.JsonArray
+                ?: throw IllegalArgumentException("Journal root is not a JSON array")
+            val valid = mutableListOf<SavedPrompt>()
+            var corruptCount = 0
+            for (elem in array) {
+                runCatching { json.decodeFromJsonElement(SavedPrompt.serializer(), elem) }
+                    .onSuccess { valid += it }
+                    .onFailure { corruptCount += 1 }
+            }
+            if (corruptCount > 0) {
+                val corrupt = File(file.parentFile, "${file.name}.corrupt-${System.currentTimeMillis()}")
+                runCatching { Files.copy(file.toPath(), corrupt.toPath(), StandardCopyOption.REPLACE_EXISTING) }
+                LOGGER.log(Level.WARNING, "Recovered ${valid.size} valid journal entries; skipped $corruptCount corrupt entries (backup: ${corrupt.name})")
+            }
+            valid to (corruptCount > 0)
+        } catch (error: Exception) {
+            // Полностью невалидный JSON — переносим в `.corrupt` резервную копию рядом.
             val corrupt = File(file.parentFile, "${file.name}.corrupt-${System.currentTimeMillis()}")
             runCatching { Files.move(file.toPath(), corrupt.toPath(), StandardCopyOption.REPLACE_EXISTING) }
             LOGGER.log(Level.WARNING, "Corrupt chat journal moved to ${corrupt.name}", error)
             return emptyList()
         }
+        val decoded = parsed.first
+        var changed = parsed.second
         // Осиротевшие ACTIVE-записи без sessionId (процесс умер до создания сессии на Host)
         // никогда не получат SessionSnapshot — сразу помечаем их прерванными для повтора.
-        var changed = false
         val cleaned = decoded.map { item ->
             if (item.status in ACTIVE && item.sessionId == null) {
                 changed = true
@@ -86,7 +114,7 @@ class ChatRunJournal(private val file: File, private val checkpointScope: Corout
         if (changed) {
             runCatching {
                 file.parentFile?.mkdirs()
-                val temp = File(file.parentFile, file.name + ".tmp")
+                val temp = File(file.parentFile, "${file.name}.tmp-${System.nanoTime()}")
                 java.io.FileOutputStream(temp).use { stream ->
                     stream.write(json.encodeToString(cleaned).toByteArray(Charsets.UTF_8))
                     stream.fd.sync()
@@ -222,7 +250,15 @@ class ChatRunJournal(private val file: File, private val checkpointScope: Corout
                 }
             }
             is RemoteEvent.MessageDelta -> {
-                val request = mutable.value.firstOrNull { it.hostId == host && it.sessionId == event.sessionId && it.status in ACTIVE }
+                // Пишем MessageDelta строго в реально выполняющуюся RUNNING-запись (DSH-145), не в чужую QUEUED.
+                val runningMatches = mutable.value.filter {
+                    it.hostId == host && it.sessionId == event.sessionId && it.status == RunStatus.RUNNING
+                }
+                val request = runningMatches.singleOrNull()
+                    ?: runningMatches.firstOrNull()
+                    ?: mutable.value.filter {
+                        it.hostId == host && it.sessionId == event.sessionId && it.id in recovering && it.status in ACTIVE
+                    }.singleOrNull()
                 if (request != null) {
                     // A restarted Host may replay an active attempt with no in-memory stream.
                     // That empty baseline cannot erase the checkpoint saved before process death.
@@ -252,6 +288,18 @@ class ChatRunJournal(private val file: File, private val checkpointScope: Corout
         if (!canReconcile) return
         // Historical events have now replayed; only a current Host catalog can establish interruption.
         val current = currentRecords()
+        // Для каждой работающей на Host сессии выбираем максимум ОДНУ выполняющуюся запись,
+        // не переводя стоящие в очереди QUEUED в RUNNING (DSH-146).
+        val runningPrimaryBySession = mutableMapOf<Pair<String, String>, String>()
+        current.groupBy { it.hostId to it.sessionId }.forEach { (pair, items) ->
+            val sid = pair.second ?: return@forEach
+            if (pair in snapshots && pair.first in catalogs && sid in catalogs.getValue(pair.first)) {
+                val primary = items.firstOrNull { it.status == RunStatus.RUNNING }
+                    ?: items.filter { it.id in recovering && it.startedSeq > 0L }.minByOrNull { it.submissionOrder }
+                    ?: items.filter { it.id in recovering && it.status in ACTIVE }.minByOrNull { it.submissionOrder }
+                if (primary != null) runningPrimaryBySession[pair] = primary.id
+            }
+        }
         val resolved = mutableSetOf<String>()
         val replacements = current.map { request ->
             if (request.id !in recovering) request
@@ -260,8 +308,13 @@ class ChatRunJournal(private val file: File, private val checkpointScope: Corout
                 request.copy(status = RunStatus.INTERRUPTED, error = interruptedText())
             } else if ((request.hostId to request.sessionId) in snapshots && request.hostId in catalogs) {
                 resolved += request.id
-                if (request.sessionId in catalogs.getValue(request.hostId)) request.copy(status = RunStatus.RUNNING)
-                else request.copy(status = RunStatus.INTERRUPTED, error = interruptedText())
+                val key = request.hostId to request.sessionId
+                val runningOnHost = request.sessionId in catalogs.getValue(request.hostId)
+                when {
+                    runningOnHost && runningPrimaryBySession[key] == request.id -> request.copy(status = RunStatus.RUNNING)
+                    runningOnHost && request.status == RunStatus.QUEUED -> request
+                    else -> request.copy(status = RunStatus.INTERRUPTED, error = interruptedText())
+                }
             } else request
         }
         if (resolved.isNotEmpty()) {
@@ -279,43 +332,66 @@ class ChatRunJournal(private val file: File, private val checkpointScope: Corout
         if (checkpointJob != null) return
         val elapsed = lastPartialCheckpoint?.let { elapsedMillis() - it }
         if (elapsed == null || elapsed >= CHECKPOINT_MILLIS) {
-            commit(currentRecords())
+            if (commitSafe(currentRecords())) return
+            schedulePartialRetry(CHECKPOINT_MILLIS)
         } else {
-            val generation = checkpointGeneration
-            checkpointJob = checkpointScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
-                delay((CHECKPOINT_MILLIS - elapsed).coerceAtLeast(1))
-                var failureReported = false
-                while (isActive) {
-                    val finished = synchronized(this@ChatRunJournal) {
-                        if (!isActive || generation != checkpointGeneration || partials.isEmpty()) true
-                        else try {
-                            commit(currentRecords())
-                            true
-                        } catch (error: IOException) {
-                            // Keep the pending tail and the last committed snapshot until storage recovers.
-                            if (!failureReported) {
-                                LOGGER.log(Level.WARNING, "Chat checkpoint failed; retaining pending text for retry", error)
-                                failureReported = true
-                            }
-                            false
-                        }
-                    }
-                    if (finished) break
-                    delay(CHECKPOINT_MILLIS)
-                }
-            }
-            checkpointJob?.start()
+            schedulePartialRetry((CHECKPOINT_MILLIS - elapsed).coerceAtLeast(1))
         }
     }
 
-    private fun commit(value: List<SavedPrompt>, beforePublish: () -> Unit = {}) {
-        file.parentFile?.mkdirs()
-        val temp = File(file.parentFile, file.name + ".tmp")
-        java.io.FileOutputStream(temp).use { stream ->
-            stream.write(json.encodeToString(value).toByteArray(Charsets.UTF_8))
-            stream.fd.sync()
+    private fun schedulePartialRetry(initialDelayMs: Long) {
+        if (checkpointJob != null) return
+        val generation = checkpointGeneration
+        checkpointJob = checkpointScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+            delay(initialDelayMs)
+            var failureReported = false
+            while (isActive) {
+                val finished = synchronized(this@ChatRunJournal) {
+                    if (!isActive || generation != checkpointGeneration || partials.isEmpty()) true
+                    else {
+                        val ok = commitSafe(currentRecords())
+                        if (!ok && !failureReported) {
+                            LOGGER.log(Level.WARNING, "Chat checkpoint failed; retaining pending text for retry")
+                            failureReported = true
+                        }
+                        ok
+                    }
+                }
+                if (finished) break
+                delay(CHECKPOINT_MILLIS)
+            }
         }
-        moveAtomicallyOrReplace(temp, file)
+        checkpointJob?.start()
+    }
+
+    private fun commitSafe(value: List<SavedPrompt>, beforePublish: () -> Unit = {}): Boolean = try {
+        commitInternal(value, beforePublish)
+        true
+    } catch (error: IOException) {
+        LOGGER.log(Level.WARNING, "Chat journal write failed (disk full/IO); retaining in-memory state", error)
+        false
+    }
+
+    private fun commit(value: List<SavedPrompt>, beforePublish: () -> Unit = {}) {
+        // Перехватываем IOException, чтобы переполнение диска не роняло приложение (DSH-049).
+        if (!commitSafe(value, beforePublish)) {
+            beforePublish()
+            mutable.value = value
+        }
+    }
+
+    private fun commitInternal(value: List<SavedPrompt>, beforePublish: () -> Unit = {}) {
+        file.parentFile?.mkdirs()
+        val temp = File(file.parentFile, "${file.name}.tmp-${System.nanoTime()}")
+        try {
+            java.io.FileOutputStream(temp).use { stream ->
+                stream.write(json.encodeToString(value).toByteArray(Charsets.UTF_8))
+                stream.fd.sync()
+            }
+            moveAtomicallyOrReplace(temp, file)
+        } finally {
+            if (temp.exists()) runCatching { temp.delete() }
+        }
         if (partials.isNotEmpty()) lastPartialCheckpoint = elapsedMillis()
         checkpointGeneration++
         checkpointJob?.cancel()

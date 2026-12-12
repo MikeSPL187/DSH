@@ -153,11 +153,10 @@ class BridgePluginInstaller(
 
         ensureProfilePresetLink(profileDir)
 
-        // Прерванный прошлый раз мог оставить папки staging/backup; это не часть установки — сначала убрать,
-        // чтобы сломанная полуустановка не сошла за текущее состояние при следующей замене.
+        // Чистим только временные staging/previous каталоги, сохраняя .dsh-plugin-recovery-* от невосстановленных откатов (DSH-075).
         val nodeModules = File(profileDir, "node_modules").apply { mkdirs() }
         nodeModules.listFiles()
-            ?.filter { it.name.startsWith(".dsh-plugin-") }
+            ?.filter { it.name.startsWith(".dsh-plugin-") && !it.name.startsWith(".dsh-plugin-recovery-") }
             ?.forEach { runCatching { SafeFiles.deleteTree(it) } }
 
         onProgress(0.02f, com.dsh.core.model.Tr.t("Preparing to download plugin $targetVersion…", "Подготовка загрузки плагина $targetVersion…"))
@@ -238,15 +237,22 @@ class BridgePluginInstaller(
         onProgress(0.92f, com.dsh.core.model.Tr.t("Reading installed version…", "Чтение установленной версии…"))
         val installed = installedVersion()
         if (installed != targetVersion) {
+            var rollbackNote = ""
             if (backup != null) {
                 SafeFiles.deleteTree(target)
-                backup.renameTo(target)
+                if (!restoreBackupOrPreserve(backup, target)) {
+                    val preserved = preserveUnrestoredBackup(backup)
+                    rollbackNote = com.dsh.core.model.Tr.t(
+                        "; rollback failed (backup preserved as ${preserved.name})",
+                        "; откат не удался (резервная копия сохранена как ${preserved.name})",
+                    )
+                }
             }
             return@withContext Result.failure(
                 IllegalStateException(
                     com.dsh.core.model.Tr.t(
-                        "Plugin files were replaced, but the installed version reads ${installed ?: "unknown"} (expected $targetVersion)",
-                        "Файлы плагина заменены, но установлена версия ${installed ?: "неизвестно"} (ожидалась $targetVersion)"
+                        "Plugin files were replaced, but the installed version reads ${installed ?: "unknown"} (expected $targetVersion)$rollbackNote",
+                        "Файлы плагина заменены, но установлена версия ${installed ?: "неизвестно"} (ожидалась $targetVersion)$rollbackNote",
                     )
                 )
             )
@@ -292,10 +298,39 @@ class BridgePluginInstaller(
             throw IllegalStateException(com.dsh.core.model.Tr.t("Cannot move the installed plugin directory aside", "Не удалось отодвинуть папку установленного плагина"))
         }
         if (!staging.renameTo(target)) {
-            if (hadPrevious) backup.renameTo(target)
-            throw IllegalStateException(com.dsh.core.model.Tr.t("Cannot move the new plugin directory into place", "Не удалось поместить новую папку плагина на место"))
+            val rollbackSuffix = if (hadPrevious && !restoreBackupOrPreserve(backup, target)) {
+                val preserved = preserveUnrestoredBackup(backup)
+                com.dsh.core.model.Tr.t(
+                    " (rollback failed; backup preserved as ${preserved.name})",
+                    " (откат не удался; резервная копия сохранена как ${preserved.name})",
+                )
+            } else {
+                ""
+            }
+            throw IllegalStateException(
+                com.dsh.core.model.Tr.t(
+                    "Cannot move the new plugin directory into place$rollbackSuffix",
+                    "Не удалось поместить новую папку плагина на место$rollbackSuffix",
+                )
+            )
         }
         return if (hadPrevious) backup else null
+    }
+
+    private fun restoreBackupOrPreserve(backup: File, target: File): Boolean {
+        if (!backup.exists()) return false
+        if (backup.renameTo(target)) return true
+        return runCatching {
+            backup.copyRecursively(target, overwrite = true)
+            SafeFiles.deleteTree(backup)
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun preserveUnrestoredBackup(backup: File): File {
+        val parent = backup.parentFile ?: return backup
+        val recovery = File(parent, ".dsh-plugin-recovery-${System.nanoTime()}")
+        return if (backup.exists() && backup.renameTo(recovery)) recovery else backup
     }
 
     private companion object {

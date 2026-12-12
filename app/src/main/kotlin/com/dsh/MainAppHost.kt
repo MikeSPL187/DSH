@@ -168,9 +168,15 @@ fun MainAppHost(
     val directSessions by remember(dshRepository) { dshRepository.getDirectSessions() }.collectAsState(initial = emptyList())
     val incognitoState by IncognitoStore.state.collectAsState()
     val chatAttachments = remember { mutableStateListOf<ChatAttachment>() }
-    val liveSessionIds by dshRepository.liveSessionIdsFlow.collectAsState()
-    val runningSessionIds by dshRepository.runningSessionIdsFlow.collectAsState()
-    val unreadSessionIds by dshRepository.unreadSessionIdsFlow.collectAsState()
+    val liveSessionIds by remember(dshRepository, ui.activeHostId) {
+        dshRepository.liveSessionIdsForHost(ui.activeHostId)
+    }.collectAsState(initial = emptySet())
+    val runningSessionIds by remember(dshRepository, ui.activeHostId) {
+        dshRepository.runningSessionIdsForHost(ui.activeHostId)
+    }.collectAsState(initial = emptySet())
+    val unreadSessionIds by remember(dshRepository, ui.activeHostId) {
+        dshRepository.unreadSessionIdsForHost(ui.activeHostId)
+    }.collectAsState(initial = emptySet())
     val activeSession = sessions.find { it.sessionId == ui.selectedSessionId }
     val repoMessages by remember(dshRepository, ui.activeHostId, ui.selectedSessionId) {
         dshRepository.getMessages(ui.activeHostId, ui.selectedSessionId ?: "")
@@ -186,7 +192,11 @@ fun MainAppHost(
     }
 
     val catalogInfo by dshRepository.hostSettings.modelCatalogFlow.collectAsState()
-    val hostModels = remember(catalogInfo) { catalogInfo.groups.flatMap { it.models } }
+    val catalogHostId by dshRepository.hostSettings.modelCatalogHostIdFlow.collectAsState()
+    val effectiveCatalogGroups = remember(catalogInfo, catalogHostId, ui.activeHostId) {
+        if (catalogHostId == ui.activeHostId) catalogInfo.groups else emptyList()
+    }
+    val hostModels = remember(effectiveCatalogGroups) { effectiveCatalogGroups.flatMap { it.models } }
     val hostModelNames = remember(hostModels) { hostModels.map { it.name } }
     val hostModelIdByName = remember(hostModels) { hostModels.associate { it.name to it.id } }
     val cachedModels = remember { ModelCatalogCacheState() }
@@ -204,7 +214,13 @@ fun MainAppHost(
 
     NotificationPermissionEffect(ui.currentAppSettings.notificationsEnabled)
     val latestStatus by rememberUpdatedState(status)
-    val voice = rememberVoiceInput(runtimeUi, dshRepository, { ui.activeHostId }, scope) {
+    val voice = rememberVoiceInput(
+        runtimeUi = runtimeUi,
+        repository = dshRepository,
+        hostId = { ui.activeHostId },
+        scope = scope,
+        activeChatKey = { "${ui.activeHostId}|${ui.selectedSessionId ?: "pending"}" },
+    ) {
         ui.chatMode != com.dsh.core.model.ChatMode.AGENT || latestStatus.phase != RuntimePhase.RUNNING
     }
     val pluginSlotEntries by dshRepository.plugins.pluginSlotEntriesFlow.collectAsState()
@@ -227,7 +243,7 @@ fun MainAppHost(
         status = status, sessions = sessions, activeSession = activeSession,
         liveSessionIds = liveSessionIds, runningSessionIds = runningSessionIds,
         messages = messages, savedPrompts = savedPrompts, chatAttachments = chatAttachments,
-        catalogGroups = catalogInfo.groups, hostModels = hostModels, cachedModels = cachedModels,
+        catalogGroups = effectiveCatalogGroups, hostModels = hostModels, cachedModels = cachedModels,
         claudeCodeModsEnabled = claudeCodeModsEnabled, agentTeamEnabled = agentTeamEnabled,
     )
     val activeTodos by dshRepository.todosFlow.collectAsState()
@@ -263,6 +279,7 @@ fun MainAppHost(
         approvalIds = pendingApprovalWaterfalls.map { it.eventId },
         questionIds = pendingQuestions.map { it.eventId },
         notificationsEnabled = ui.currentAppSettings.notificationsEnabled,
+        notifAskEnabled = com.dsh.feature.settings.logic.DshUserPrefs.notifAsk,
     )
     val hostJobs by dshRepository.tasks.jobsFlow.collectAsState()
     IdleHostStopEffect(
@@ -277,9 +294,18 @@ fun MainAppHost(
     AccountBonusHost(repository = dshRepository, hostId = ui.activeHostId, hostBound = runtimeUi.localHostBound)
 
     val hostWorkspaces by dshRepository.hostWorkspacesFlow.collectAsState()
-    val effectiveModelNames = remember(hostModelNames, cachedModels.names) { if (hostModelNames.isNotEmpty()) hostModelNames else cachedModels.names }
-    val effectiveModelIdByName = remember(hostModelNames, hostModelIdByName, cachedModels.names, cachedModels.ids) {
-        if (hostModelNames.isNotEmpty()) hostModelIdByName else cachedModels.names.zip(cachedModels.ids).toMap()
+    val activeCachedModels = if (cachedModels.hostId == ui.activeHostId) cachedModels else null
+    val effectiveModelNames = remember(hostModelNames, catalogHostId, ui.activeHostId, activeCachedModels?.names) {
+        when {
+            catalogHostId == ui.activeHostId -> hostModelNames
+            else -> activeCachedModels?.names.orEmpty()
+        }
+    }
+    val effectiveModelIdByName = remember(hostModelNames, hostModelIdByName, catalogHostId, ui.activeHostId, activeCachedModels?.names, activeCachedModels?.ids) {
+        when {
+            catalogHostId == ui.activeHostId -> hostModelIdByName
+            else -> activeCachedModels?.let { it.names.zip(it.ids).toMap() }.orEmpty()
+        }
     }
     val availableModelNames = effectiveModelNames.distinct()
 
@@ -311,6 +337,7 @@ fun MainAppHost(
             context, application.applicationScope, dshRepository, ui, runtimeUi, runtimeManager, chatAttachments,
             { currentWorkspace.value },
             checkpoints = { ProjectCheckpoints.of(File(currentWorkspace.value, runtimeUi.activeWorkspaceName), layout) },
+            checkpointsForWorkspace = { wsRoot, wsName -> ProjectCheckpoints.of(File(wsRoot, wsName), layout) },
         )
     }
     val directCoordinator = remember(dshRepository, layout) {
@@ -324,22 +351,16 @@ fun MainAppHost(
     fun importAttachments(uris: List<Uri>, afterImport: () -> Unit = {}) {
         if (uris.isEmpty()) return
         val isIncognito = ui.chatMode == ChatMode.INCOGNITO
+        val targetContext = listOf(ui.activeHostId, ui.selectedSessionId, ui.pendingChatId, ui.chatMode, runtimeUi.activeWorkspaceName)
         val workspaceDir = File(activeWorkspace, runtimeUi.activeWorkspaceName)
         scope.launch {
-            val (added, skipped) = Wave6MediaExport.importAttachments(
-                context = context,
-                workspaceDir = workspaceDir,
-                uris = uris,
-                incognito = isIncognito,
-                afterImport = afterImport,
-            )
-            added.forEach { item ->
-                if (chatAttachments.none { it.workspaceRelativePath == item.workspaceRelativePath }) chatAttachments.add(item)
+            val (added, skipped) = Wave6MediaExport.importAttachments(context, workspaceDir, uris, isIncognito, afterImport)
+            val sameTarget = targetContext == listOf(ui.activeHostId, ui.selectedSessionId, ui.pendingChatId, ui.chatMode, runtimeUi.activeWorkspaceName)
+            if (sameTarget) {
+                added.forEach { item -> if (chatAttachments.none { it.workspaceRelativePath == item.workspaceRelativePath }) chatAttachments.add(item) }
             }
             if (!isIncognito) runtimeUi.workspaceRevision += 1
-            skipped.forEach { name ->
-                Toast.makeText(context, context.getString(R.string.attachment_copy_failed, name), Toast.LENGTH_SHORT).show()
-            }
+            skipped.forEach { name -> Toast.makeText(context, context.getString(R.string.attachment_copy_failed, name), Toast.LENGTH_SHORT).show() }
         }
     }
     val attachmentPickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { importAttachments(it) }
@@ -453,7 +474,7 @@ fun MainAppHost(
         AppChatServices(
             context, dshRepository, ui, scope,
             checkpoints = { ProjectCheckpoints.of(File(currentWorkspace.value, runtimeUi.activeWorkspaceName), layout) },
-            onDraft = { text -> runtimeUi.voiceTranscript = text },
+            onDraft = { text -> runtimeUi.voiceTranscriptTarget = null; runtimeUi.voiceTranscript = text },
         )
     }
     val runInTerminal: ((String) -> Unit)? = if (terminalSupported) ({ code ->
@@ -464,13 +485,13 @@ fun MainAppHost(
     val openInCanvas: (CanvasArtifact) -> Unit = remember(context, ui, scope, isDarkTheme) {
         { artifact ->
             scope.launch {
-                val staged = withContext(Dispatchers.IO) {
-                    CanvasStage.stage(context.cacheDir, artifact.kind, artifact.code, artifact.title, isDarkTheme)
+                val result = withContext(Dispatchers.IO) {
+                    CanvasStage.stageResult(context.cacheDir, artifact.kind, artifact.code, artifact.title, isDarkTheme)
                 }
-                if (staged == null) {
-                    Toast.makeText(context, context.getString(R.string.br_canvas_too_large), Toast.LENGTH_SHORT).show()
-                } else {
-                    ui.browser = BrowserTarget(url = BrowserUrls.canvasUrl(staged.id), canvasId = staged.id)
+                when (result) {
+                    is CanvasStage.StageResult.Success -> ui.browser = BrowserTarget(url = BrowserUrls.canvasUrl(result.artifact.id), canvasId = result.artifact.id)
+                    CanvasStage.StageResult.TooLarge -> Toast.makeText(context, context.getString(R.string.br_canvas_too_large), Toast.LENGTH_SHORT).show()
+                    is CanvasStage.StageResult.IoError -> Toast.makeText(context, com.dsh.core.model.Tr.t("Couldn't save canvas preview", "Не удалось сохранить предпросмотр Canvas"), Toast.LENGTH_SHORT).show()
                 }
             }
         }
@@ -531,10 +552,18 @@ fun MainAppHost(
                             hosts = drawerHosts,
                             onSwitchHost = { targetHostId ->
                                 scope.launch {
-                                    ui.activeHostId = targetHostId
-                                    ui.selectedSessionId = null
-                                    if (application.switchToHost(targetHostId, activeWorkspace.absolutePath).isFailure) {
-                                        runtimeUi.hostAuthFailed = true
+                                    val res = application.switchToHost(targetHostId, activeWorkspace.absolutePath)
+                                    if (res.isSuccess) {
+                                        ui.activeHostId = targetHostId
+                                        ui.selectedSessionId = null
+                                        runtimeUi.hostAuthFailed = false
+                                    } else {
+                                        val msg = res.exceptionOrNull()?.message.orEmpty()
+                                        Toast.makeText(
+                                            context,
+                                            msg.ifBlank { context.getString(R.string.host_switch_failed) },
+                                            Toast.LENGTH_LONG,
+                                        ).show()
                                     }
                                 }
                             },
@@ -618,7 +647,7 @@ fun MainAppHost(
                                             hasApiKey = accountState.hasApiKey, sessions = sessions, activeSession = activeSession,
                                             runningSessionIds = runningSessionIds, messages = messages,
                                             chatApproval = resolvedApprovals.chatApproval, catalogInfo = catalogInfo,
-                                            cachedModelGroups = cachedModels.groups, availableModelNames = availableModelNames,
+                                            cachedModelGroups = activeCachedModels?.groups.orEmpty(), availableModelNames = availableModelNames,
                                             effectiveModelIdByName = effectiveModelIdByName, activeWorkspace = activeWorkspace,
                                             activeWorkspaceFolderPath = activeWorkspaceFolderPath,
                                             workspaceLabelOf = ::workspaceLabelOf, workspaceFolders = workspaceFolders,

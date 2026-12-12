@@ -110,47 +110,23 @@ internal fun FirstRunOnboarding(
             plan = plan,
             onCancel = {
                 restorePlan = null
-                backup.discardRestore(plan)
+                discardRestoreAsync(context, scope, backup, plan)
             },
             onConfirm = {
+                if (restoring) return@RestoreConfirmDialog
                 restorePlan = null
                 restoring = true
                 val appScope = (context.applicationContext as? DshApplication)?.applicationScope ?: scope
                 appScope.launch {
                     try {
-                        val wasRunning = withContext(Dispatchers.IO) {
-                            com.dsh.core.model.runSuspendCatching {
-                                runtimeManager.getStatus().phase == com.dsh.runtime.host.RuntimePhase.RUNNING
-                            }.getOrDefault(false)
+                        val outcome = applyBackupRestoreSafely(runtimeManager, backup, activeWorkspace, plan)
+                        val msg = when {
+                            outcome.stopFailed -> context.getString(R.string.settings_restore_stop_failed)
+                            outcome.restoredFiles == null -> context.getString(R.string.settings_restore_apply_failed)
+                            outcome.restartFailed -> context.getString(R.string.settings_restore_restart_failed, outcome.restoredFiles)
+                            else -> context.getString(R.string.ob_restore_done, outcome.restoredFiles)
                         }
-                        val stoppedOk = if (!wasRunning) {
-                            true
-                        } else {
-                            withContext(Dispatchers.IO) {
-                                com.dsh.core.model.runSuspendCatching { runtimeManager.stop() }
-                                val phase = com.dsh.core.model.runSuspendCatching {
-                                    runtimeManager.getStatus().phase
-                                }.getOrNull()
-                                phase != com.dsh.runtime.host.RuntimePhase.RUNNING
-                            }
-                        }
-                        val r = if (!stoppedOk) {
-                            backup.discardRestore(plan)
-                            Result.failure(IllegalStateException("Host did not stop before restore"))
-                        } else {
-                            withContext(Dispatchers.IO) { backup.applyRestore(plan) }
-                        }
-                        if (wasRunning) {
-                            withContext(Dispatchers.IO) {
-                                com.dsh.core.model.runSuspendCatching { runtimeManager.start(activeWorkspace.absolutePath) }
-                            }
-                        }
-                        toast.show(
-                            r.fold(
-                                { context.getString(R.string.ob_restore_done, it) },
-                                { context.getString(R.string.settings_restore_apply_failed) },
-                            ),
-                        )
+                        toast.show(msg)
                     } finally {
                         restoring = false
                     }

@@ -60,6 +60,8 @@ class WorkspaceOpsTest {
     fun hostRefusalIsReported() = runBlocking {
         hostAgrees = false
         assertEquals(WorkspaceProblem.HOST_REJECTED, ops.create("app").problem())
+        // DSH-025: отказ Host при создании проекта откатывает созданную папку
+        assertFalse(File(root, "app").exists())
         File(root, "app").mkdirs()
         // Host не принял новое имя — папка возвращается.
         assertEquals(WorkspaceProblem.HOST_REJECTED, ops.rename("app", File(root, "app").absolutePath, "android").problem())
@@ -128,11 +130,13 @@ class WorkspaceOpsTest {
         val tracked = WorkspaceOps(root, host, object : CreatedProjectsLog {
             override fun add(name: String) { log += name }
             override fun rename(from: String, to: String) { log += "$from>$to" }
+            override fun remove(name: String) { log += "-$name" }
         }) { null }
         File(root, "mine-already").mkdirs()
         tracked.create("mine-already").getOrThrow()
         tracked.create("fresh").getOrThrow()
         tracked.rename("fresh", "", "fresh2").getOrThrow()
-        assertEquals(listOf("fresh", "fresh>fresh2"), log)
+        tracked.delete("fresh2", "").getOrThrow()
+        assertEquals(listOf("fresh", "fresh>fresh2", "-fresh2"), log)
     }
 }

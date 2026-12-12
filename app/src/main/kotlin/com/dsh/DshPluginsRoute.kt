@@ -67,8 +67,8 @@ internal class PluginDeps(
     val marketSearch: suspend (String, String) -> Result<com.dsh.core.data.MarketListing?>,
     val toggleBundle: suspend (String, Boolean) -> Boolean,
     val install: suspend (String) -> Result<String>,
-    val uninstallBundle: suspend (String) -> Unit,
-    val uninstallApk: (String) -> Unit,
+    val uninstallBundle: suspend (String) -> Boolean,
+    val uninstallApk: (String) -> Boolean,
     val onNativeChanged: () -> Unit,
     val trustCandidate: InstalledNativePlugin?,
     val onTrust: (InstalledNativePlugin) -> Unit,
@@ -111,14 +111,39 @@ internal fun DshPluginsRoute(d: PluginDeps) {
     }
     var tick by remember { mutableIntStateOf(0) }
 
-    // Маркет: рекомендации и доступные обновления.
+    // Маркет: рекомендации и доступные обновления с полной пагинацией и учётом сетевых ошибок (DSH-112).
     var market by remember { mutableStateOf<List<MarketEntry>>(emptyList()) }
+    var marketLoadFailed by remember { mutableStateOf(false) }
     LaunchedEffect(tick) {
-        val urls = d.marketIndexes().getOrNull().orEmpty().filter { it.error == null }.map { it.url }
-        market = urls.flatMap { url ->
-            d.marketSearch(url, """{"sort":{"kind":"index"},"offset":0,"limit":40}""").getOrNull()?.entries.orEmpty()
-        }.distinctBy { it.name }
+        marketLoadFailed = false
+        val indexesResult = d.marketIndexes()
+        if (indexesResult.isFailure) {
+            marketLoadFailed = true
+            return@LaunchedEffect
+        }
+        val urls = indexesResult.getOrNull().orEmpty().filter { it.error == null }.map { it.url }
+        val collected = ArrayList<MarketEntry>()
+        for (url in urls) {
+            var offset: Int? = 0
+            var pages = 0
+            while (offset != null && pages < 25) {
+                pages++
+                val res = d.marketSearch(url, """{"sort":{"kind":"index"},"offset":$offset,"limit":40}""")
+                if (res.isFailure) {
+                    marketLoadFailed = true
+                    break
+                }
+                val listing = res.getOrNull() ?: break
+                collected.addAll(listing.entries)
+                val next = listing.nextOffset
+                offset = if (next != null && next > offset) next else null
+            }
+        }
+        market = collected.distinctBy { it.name }
     }
+    val effectiveCatalogStatus = catalogStatus ?: if (marketLoadFailed) {
+        com.dsh.core.model.Tr.t("Some market updates couldn't be checked", "Не удалось проверить часть обновлений маркета")
+    } else null
 
     // Настройки плагинов (Config-схема Host): документы по модулю.
     val docs = remember { mutableStateMapOf<String, PluginSettingsDocument>() }
@@ -277,13 +302,25 @@ internal fun DshPluginsRoute(d: PluginDeps) {
 
         override suspend fun updateAll(): List<String> = plugins.filter { it.update != null }.filter { update(it.id) }.map { it.name }
 
-        override suspend fun uninstall(id: String): Boolean {
+        override suspend fun uninstall(id: String): Boolean =
+            uninstallOutcome(id) == com.dsh.feature.settings.ui.UninstallOutcome.REMOVED
+
+        override suspend fun uninstallOutcome(id: String): com.dsh.feature.settings.ui.UninstallOutcome {
             if (id.startsWith("apk:")) {
-                d.natives.firstOrNull { it.pluginId == id.removePrefix("apk:") }?.let { d.uninstallApk(it.packageName) }
-                return true
+                val target = d.natives.firstOrNull { it.pluginId == id.removePrefix("apk:") }
+                    ?: return com.dsh.feature.settings.ui.UninstallOutcome.FAILED
+                return if (d.uninstallApk(target.packageName)) {
+                    com.dsh.feature.settings.ui.UninstallOutcome.PENDING_SYSTEM_DIALOG
+                } else {
+                    com.dsh.feature.settings.ui.UninstallOutcome.FAILED
+                }
             }
-            d.uninstallBundle(id)
-            return true
+            return if (d.uninstallBundle(id)) {
+                tick++
+                com.dsh.feature.settings.ui.UninstallOutcome.REMOVED
+            } else {
+                com.dsh.feature.settings.ui.UninstallOutcome.FAILED
+            }
         }
 
         override suspend fun install(catalogId: String): Boolean {
@@ -316,7 +353,7 @@ internal fun DshPluginsRoute(d: PluginDeps) {
     val hooks = remember(d) { PluginUiHooks(d.loadSettings, d.saveSettings, d.speech) }
     PluginsHomeScreen(
         plugins, catalog, onClose = d.onClose, actions = actions, trust = d.trustCandidate?.let { trustOf(context, it) }, toast = toast,
-        catalogStatus = catalogStatus,
+        catalogStatus = effectiveCatalogStatus,
         extraSection = { id -> PluginUis.forBundle(id)?.Section(hooks) },
     )
 }

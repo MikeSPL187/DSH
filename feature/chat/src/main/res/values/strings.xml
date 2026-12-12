@@ -278,6 +278,7 @@
         <item quantity="other">File restore undone · %d files</item>
     </plurals>
     <string name="rw_failed">Couldn’t restore files</string>
+    <string name="rw_preview_changed">Files changed while this sheet was open — review the updated list and confirm again</string>
     <string name="rw_talk_new">New conversation branch</string>
     <!-- Share conversation -->
     <string name="sh_title">Share conversation</string>

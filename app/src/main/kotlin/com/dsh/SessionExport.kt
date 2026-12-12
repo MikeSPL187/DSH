@@ -10,17 +10,12 @@ import com.dsh.core.model.runSuspendCatching
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.UUID
 
 /**
- * Скачать журнал текущей сессии и сохранить в Download (`/api/session.export`).
- *
- * Отдельный файл — чтобы в `MainAppHost` осталась одна строка: логике
- * с context не место в корневой функции интерфейса.
- *
- * @param context для ContentResolver и тоста.
- * @param repository слой данных: скачивание с авторизацией.
- * @param hostId текущий Host.
- * @param sessionId сессия для выгрузки.
+ * Потоковая выгрузка журнала текущей сессии в Download (`/api/session.export`) без буферизации
+ * всего ZIP в оперативной памяти (DSH-089) и с проверкой снятия `IS_PENDING` в MediaStore (DSH-052).
  */
 suspend fun performSessionExport(
     context: Context,
@@ -28,19 +23,22 @@ suspend fun performSessionExport(
     hostId: String,
     sessionId: String,
 ) {
-    val bytes = runSuspendCatching { repository.exportSessionLog(hostId, sessionId) }.getOrNull()
-    if (bytes == null || bytes.isEmpty()) {
-        withContext(Dispatchers.Main.immediate) {
-            Toast.makeText(
-                context,
-                context.getString(R.string.session_export_failed),
-                Toast.LENGTH_LONG,
-            ).show()
+    val exportCacheDir = File(context.cacheDir, "session-exports")
+    val tempZip = File(exportCacheDir, "export-${UUID.randomUUID()}.zip")
+    val saved = try {
+        val downloadedBytes = withContext(Dispatchers.IO) {
+            exportCacheDir.mkdirs()
+            runSuspendCatching { repository.exportSessionLogToFile(hostId, sessionId, tempZip).getOrNull() }.getOrNull()
         }
-        return
-    }
-    val saved = withContext(Dispatchers.IO) {
-        runCatching { saveZip(context, sessionId, bytes) }.getOrDefault(false)
+        if (downloadedBytes == null || downloadedBytes <= 0L || !tempZip.isFile || tempZip.length() == 0L) {
+            false
+        } else {
+            withContext(Dispatchers.IO) {
+                runCatching { saveZipFile(context, sessionId, tempZip) }.getOrDefault(false)
+            }
+        }
+    } finally {
+        withContext(Dispatchers.IO) { runCatching { tempZip.delete() } }
     }
     withContext(Dispatchers.Main.immediate) {
         Toast.makeText(
@@ -53,16 +51,18 @@ suspend fun performSessionExport(
     }
 }
 
-/** Запись в Download через MediaStore на `Dispatchers.IO`; при сбое удаляет незавершённую запись (`IS_PENDING`). */
-private fun saveZip(context: Context, sessionId: String, bytes: ByteArray): Boolean {
+/** Потоковая запись ZIP в Download через MediaStore; при сбое или `update == 0` удаляет незавершённую запись (DSH-052, DSH-089). */
+internal fun saveZipFile(context: Context, sessionId: String, sourceFile: File): Boolean {
     val name = "dsh-session-" + sessionId.replace(Regex("[^A-Za-z0-9_-]"), "_") + ".zip"
     if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) {
-        // MediaStore.Downloads есть только с Android 10; раньше экспорт на Android 8–9 падал.
         @Suppress("DEPRECATION")
         val dir = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS)
         return runCatching {
             dir.mkdirs()
-            java.io.File(dir, name).writeBytes(bytes)
+            val outFile = File(dir, name)
+            sourceFile.inputStream().use { input ->
+                outFile.outputStream().use { output -> input.copyTo(output, bufferSize = 32 * 1024) }
+            }
             true
         }.getOrDefault(false)
     }
@@ -80,10 +80,16 @@ private fun saveZip(context: Context, sessionId: String, bytes: ByteArray): Bool
             runCatching { resolver.delete(uri, null, null) }
             return false
         }
-        stream.use { it.write(bytes) }
+        stream.use { output ->
+            sourceFile.inputStream().use { input -> input.copyTo(output, bufferSize = 32 * 1024) }
+        }
         values.clear()
         values.put(MediaStore.Downloads.IS_PENDING, 0)
-        resolver.update(uri, values, null, null)
+        val updated = resolver.update(uri, values, null, null)
+        if (updated <= 0) {
+            runCatching { resolver.delete(uri, null, null) }
+            return false
+        }
         true
     } catch (error: Throwable) {
         runCatching { resolver.delete(uri, null, null) }
@@ -93,14 +99,9 @@ private fun saveZip(context: Context, sessionId: String, bytes: ByteArray): Bool
 
 /**
  * Отдаёт созданный архив (резервная копия, диагностика) через системное «Поделиться».
- *
- * Раньше результат кнопок игнорировался: ни сообщения, ни доступа к файлу — архив лежал
- * во внутренней папке приложения, куда пользователь попасть не может. В общие «Загрузки»
- * резервную копию класть нельзя: в ней учётные данные `$DSH_HOME`, а оттуда её прочитает
- * любое приложение с доступом к хранилищу. Поэтому — FileProvider с временным правом
- * чтения только для выбранного пользователем получателя.
+ * Очистка старых архивов всегда исключает текущий [file] и завершается до выдачи FileProvider URI (DSH-100).
  */
-fun shareArchive(context: Context, result: Result<java.io.File>, chooserTitle: String, failedMessage: String) {
+fun shareArchive(context: Context, result: Result<File>, chooserTitle: String, failedMessage: String) {
     val file = result.getOrNull()
     if (file == null || !file.isFile) {
         val reason = result.exceptionOrNull()?.message
@@ -114,28 +115,42 @@ fun shareArchive(context: Context, result: Result<java.io.File>, chooserTitle: S
     val parent = file.parentFile
     val ioScope = (context.applicationContext as? DshApplication)?.applicationScope
         ?: kotlinx.coroutines.CoroutineScope(Dispatchers.IO)
-    ioScope.launch(Dispatchers.IO) { pruneOldArchives(parent, keep = 3) }
-    try {
-        val uri = androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file)
-        val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-            type = "application/zip"
-            putExtra(android.content.Intent.EXTRA_STREAM, uri)
-            clipData = android.content.ClipData.newRawUri("backup", uri)
-            addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    ioScope.launch(Dispatchers.IO) {
+        pruneOldArchives(parent, keep = 3, exclude = file)
+        withContext(Dispatchers.Main) {
+            try {
+                val uri = androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file)
+                val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                    type = "application/zip"
+                    putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                    clipData = android.content.ClipData.newRawUri("backup", uri)
+                    addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                context.startActivity(
+                    android.content.Intent.createChooser(send, chooserTitle)
+                        .apply { if (context !is android.app.Activity) addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK) },
+                )
+            } catch (_: Exception) {
+                Toast.makeText(context, failedMessage, Toast.LENGTH_LONG).show()
+            }
         }
-        context.startActivity(
-            android.content.Intent.createChooser(send, chooserTitle)
-                .apply { if (context !is android.app.Activity) addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK) },
-        )
-    } catch (_: Exception) {
-        Toast.makeText(context, failedMessage, Toast.LENGTH_LONG).show()
     }
 }
 
-/** Старые архивы копятся во внутренней памяти; оставляем несколько последних. */
-private fun pruneOldArchives(dir: java.io.File?, keep: Int) {
-    dir?.listFiles { f -> f.isFile && f.name.endsWith(".zip") }
-        ?.sortedByDescending { it.lastModified() }
-        ?.drop(keep)
-        ?.forEach { runCatching { it.delete() } }
+/**
+ * Старые архивы копятся во внутренней памяти; оставляем несколько последних,
+ * но [exclude] (только что созданный архив) никогда не удаляется даже при переводе часов назад (DSH-100).
+ */
+internal fun pruneOldArchives(dir: File?, keep: Int, exclude: File? = null) {
+    val excludeCanonical = exclude?.let { runCatching { it.canonicalFile }.getOrDefault(it.absoluteFile) }
+    val others = dir?.listFiles { f -> f.isFile && f.name.endsWith(".zip") }
+        ?.filter { f ->
+            if (excludeCanonical == null) true
+            else runCatching { f.canonicalFile }.getOrDefault(f.absoluteFile) != excludeCanonical
+        }
+        ?: return
+    val keepOthers = if (excludeCanonical != null) (keep - 1).coerceAtLeast(0) else keep.coerceAtLeast(0)
+    others.sortedByDescending { it.lastModified() }
+        .drop(keepOthers)
+        .forEach { runCatching { it.delete() } }
 }

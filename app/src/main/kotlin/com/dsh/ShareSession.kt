@@ -38,12 +38,16 @@ internal fun ColumnScope.ShareSessionSheet(
     project: String,
     onClose: () -> Unit,
 ) {
-    // null — ещё загружается. Ранняя история догружается страницами: делиться половиной разговора нельзя.
+    // null — ещё загружается. Ранняя история догружается страницами до конца с синхронной записью в Room
+    // и вычитывается целиком без лимита 1500 записей (DSH-047, DSH-048).
     val messages by produceState<List<ChatMessage>?>(null, hostId, sessionId) {
         runSuspendCatching {
-            repeat(MAX_PAGES) { if (!repository.loadOlderMessages(hostId, sessionId)) return@runSuspendCatching }
+            repeat(MAX_PAGES) {
+                val res = repository.loadOlderMessagesResult(hostId, sessionId)
+                if (res.isFailure || res.getOrDefault(false) == false) return@runSuspendCatching
+            }
         }
-        value = runSuspendCatching { repository.getMessages(hostId, sessionId).first() }.getOrDefault(emptyList())
+        value = runSuspendCatching { repository.getAllMessagesOnce(hostId, sessionId) }.getOrDefault(emptyList())
     }
     val date = java.time.LocalDate.now().format(DateTimeFormatter.ofPattern("d MMM yyyy", Locale.getDefault()))
     ShareSessionSheetBody(
@@ -69,17 +73,15 @@ internal fun shareMarkdown(context: Context, title: String, text: String, name: 
         launchShareIntent(context, send, title)
         return
     }
-    // Запись большого `.md` файла и очистка каталога `cacheDir/shared` строго на Dispatchers.IO.
+    // Запись большого `.md` файла под уникальным именем и очистка только устаревших файлов (DSH-054).
     val scope = (context.applicationContext as? DshApplication)?.applicationScope
         ?: kotlinx.coroutines.CoroutineScope(Dispatchers.Main)
     scope.launch {
         val uri = withContext(Dispatchers.IO) {
             runCatching {
                 val dir = File(context.cacheDir, "shared").apply { mkdirs() }
-                // Прошлые выгрузки не копятся: в папке только последняя.
-                dir.listFiles()?.forEach { it.delete() }
-                val safeName = name.substringAfterLast('/').substringAfterLast('\\').ifBlank { "session.md" }
-                val file = File(dir, safeName).apply { writeText(text) }
+                val file = writeUniqueSharedMarkdown(dir, name, text)
+                pruneSharedMarkdownFiles(dir, keep = MAX_SHARED_FILES, maxAgeMs = SHARED_TTL_MS, exclude = file)
                 androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file)
             }.getOrNull()
         }
@@ -93,6 +95,42 @@ internal fun shareMarkdown(context: Context, title: String, text: String, name: 
             .putExtra(Intent.EXTRA_STREAM, uri)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         launchShareIntent(context, send, title)
+    }
+}
+
+private const val MAX_SHARED_FILES = 10
+private const val SHARED_TTL_MS = 24L * 60 * 60 * 1000
+
+/** Сохранить экспортированный Markdown под уникальным именем, чтобы не затирать ранее выданные URI (DSH-054). */
+internal fun writeUniqueSharedMarkdown(dir: File, rawName: String, text: String): File {
+    val safeName = rawName.substringAfterLast('/').substringAfterLast('\\').ifBlank { "session.md" }
+    val stem = safeName.substringBeforeLast('.', safeName).ifBlank { "session" }
+    val ext = safeName.substringAfterLast('.', "").ifBlank { "md" }
+    val suffix = "${System.currentTimeMillis()}-${java.util.UUID.randomUUID().toString().take(8)}"
+    val file = File(dir, "$stem-$suffix.$ext")
+    file.writeText(text)
+    return file
+}
+
+/** Удалять в `cacheDir/shared` только устаревшие (старше TTL или сверх лимита) файлы, сохраняя активные URI (DSH-054). */
+internal fun pruneSharedMarkdownFiles(
+    dir: File,
+    keep: Int = MAX_SHARED_FILES,
+    maxAgeMs: Long = SHARED_TTL_MS,
+    nowMs: Long = System.currentTimeMillis(),
+    exclude: File? = null,
+) {
+    val excludeCanonical = exclude?.let { runCatching { it.canonicalFile }.getOrDefault(it.absoluteFile) }
+    val files = dir.listFiles { f -> f.isFile }?.filter { f ->
+        excludeCanonical == null || runCatching { f.canonicalFile }.getOrDefault(f.absoluteFile) != excludeCanonical
+    } ?: return
+    val sorted = files.sortedByDescending { it.lastModified() }
+    val keepOthers = if (excludeCanonical != null) (keep - 1).coerceAtLeast(0) else keep.coerceAtLeast(0)
+    sorted.forEachIndexed { index, file ->
+        val expired = nowMs - file.lastModified() > maxAgeMs
+        if (index >= keepOthers || expired) {
+            runCatching { file.delete() }
+        }
     }
 }
 

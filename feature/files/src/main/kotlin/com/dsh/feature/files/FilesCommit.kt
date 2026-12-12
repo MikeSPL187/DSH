@@ -133,19 +133,26 @@ internal fun ColumnScope.CommitSheetBody(
         }
     }
     CmField(
-        message, { message = it; error = null }, stringResource(R.string.fs_cm_ph), minHeight = 96.dp, singleLine = false,
-        description = stringResource(R.string.fs_cm_msg_label), capitalize = true,
+        message, { if (!writing) { message = it; error = null } }, stringResource(R.string.fs_cm_ph), minHeight = 96.dp, singleLine = false,
+        description = stringResource(R.string.fs_cm_msg_label), capitalize = true, enabled = !writing,
     )
     if (writeMessage != null) {
         Row(
             Modifier.padding(top = 8.dp).height(40.dp).clip(RoundedCornerShape(12.dp)).background(c.accentSoft)
                 .clickable(enabled = !writing, role = Role.Button) {
+                    val beforeGenerate = message
                     writing = true
                     scope.launch {
                         val scopeInfo = if (stagedOnly) info.copy(changes = stagedFiles) else info
                         runSuspendCatching { writeMessage(scopeInfo) }
                             .getOrElse { Result.failure(it) }
-                            .onSuccess { message = it.trim(); error = null }
+                            .onSuccess { generated ->
+                                // Не перезаписываем текст, изменённый пользователем вручную (DSH-163).
+                                if (message == beforeGenerate) {
+                                    message = generated.trim()
+                                    error = null
+                                }
+                            }
                             .onFailure { onToast(it.message.orEmpty()) }
                         writing = false
                     }
@@ -240,6 +247,7 @@ private fun CmField(
     capitalize: Boolean = false,
     keyboard: KeyboardType = KeyboardType.Text,
     mono: Boolean = false,
+    enabled: Boolean = true,
 ) {
     val c = Dsh.colors
     var focused by remember { mutableStateOf(false) }
@@ -262,7 +270,7 @@ private fun CmField(
     ) {
         if (value.isEmpty()) Text(placeholder, style = style.copy(color = c.t3))
         BasicTextField(
-            value, onValue, singleLine = singleLine, textStyle = style, cursorBrush = SolidColor(c.accent),
+            value, onValue, enabled = enabled, singleLine = singleLine, textStyle = style, cursorBrush = SolidColor(c.accent),
             keyboardOptions = KeyboardOptions(
                 capitalization = if (capitalize) KeyboardCapitalization.Sentences else KeyboardCapitalization.None,
                 autoCorrectEnabled = capitalize, keyboardType = keyboard, imeAction = if (singleLine) ImeAction.Next else ImeAction.Default,
@@ -417,6 +425,8 @@ internal fun ColumnScope.PullSheetBody(
     state: BranchState,
     git: FilesGit,
     writeText: (suspend (List<String>) -> Result<String>)?,
+    initialDraft: PullDraft? = null,
+    onDraftChange: (PullDraft?) -> Unit = {},
     onCancel: () -> Unit,
     onCreated: (PullInfo) -> Unit,
     onNeedLogin: (auth: Boolean) -> Unit,
@@ -425,18 +435,24 @@ internal fun ColumnScope.PullSheetBody(
 ) {
     val c = Dsh.colors
     val scope = rememberCoroutineScope()
-    var title by remember { mutableStateOf("") }
-    var body by remember { mutableStateOf("") }
-    var draft by remember { mutableStateOf(false) }
+    var title by remember(state.branch, state.base) { mutableStateOf(initialDraft?.title.orEmpty()) }
+    var body by remember(state.branch, state.base) { mutableStateOf(initialDraft?.body.orEmpty()) }
+    var draft by remember(state.branch, state.base) { mutableStateOf(initialDraft?.draft ?: false) }
     var writing by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var commits by remember { mutableStateOf<List<String>>(emptyList()) }
     val res = LocalContext.current.resources
+    fun persistDraft(t: String = title, b: String = body, d: Boolean = draft) {
+        onDraftChange(PullDraft(state.branch, state.base, t, b, d))
+    }
     LaunchedEffect(git, state.branch) {
         commits = runSuspendCatching { git.branchCommits() }.getOrDefault(emptyList())
-        if (title.isEmpty()) title = commits.firstOrNull()?.lineSequence()?.first()?.trim()
-            ?: state.branch.removePrefix("dsh/").replace('-', ' ').replaceFirstChar { it.uppercase() }
+        if (title.isEmpty()) {
+            title = commits.firstOrNull()?.lineSequence()?.first()?.trim()
+                ?: state.branch.removePrefix("dsh/").replace('-', ' ').replaceFirstChar { it.uppercase() }
+            persistDraft(t = title)
+        }
     }
     val texts = mapOf(
         PullProblem.NO_ACCESS to stringResource(R.string.fs_pr_no_access),
@@ -452,21 +468,34 @@ internal fun ColumnScope.PullSheetBody(
         Icon(DshGlyphs.get("arrow"), null, tint = c.t3, modifier = Modifier.size(18.dp))
         BranchChip(state.base)
     }
-    CmField(title, { title = it; error = null }, stringResource(R.string.fs_pr_name_ph), description = stringResource(R.string.fs_pr_name_ph), capitalize = true)
+    CmField(title, { title = it; error = null; persistDraft(t = it) }, stringResource(R.string.fs_pr_name_ph), description = stringResource(R.string.fs_pr_name_ph), capitalize = true)
     Box(Modifier.padding(top = 8.dp)) {
-        CmField(body, { body = it }, stringResource(R.string.fs_pr_body_ph), minHeight = 88.dp, singleLine = false, description = stringResource(R.string.fs_pr_body_label), capitalize = true)
+        CmField(
+            body, { if (!writing) { body = it; persistDraft(b = it) } },
+            stringResource(R.string.fs_pr_body_ph), minHeight = 88.dp, singleLine = false,
+            description = stringResource(R.string.fs_pr_body_label), capitalize = true, enabled = !writing,
+        )
     }
     if (writeText != null) AiButton(stringResource(if (writing) R.string.fs_pr_writing else R.string.fs_pr_ai), enabled = !writing) {
+        val beforeGenerate = body
         writing = true
         scope.launch {
-            writeText(commits).onSuccess { body = it.trim() }.onFailure { onToast(it.message.orEmpty()) }
+            runSuspendCatching { writeText(commits) }
+                .getOrElse { Result.failure(it) }
+                .onSuccess { generated ->
+                    if (body == beforeGenerate) {
+                        body = generated.trim()
+                        persistDraft(b = body)
+                    }
+                }
+                .onFailure { onToast(it.message.orEmpty()) }
             writing = false
         }
     }
     // `.pr-draft`: вся строка переключает.
     Row(
         Modifier.padding(top = 8.dp).fillMaxWidth().heightIn(min = 56.dp).clip(RoundedCornerShape(12.dp))
-            .clickable(role = Role.Switch) { draft = !draft; error = null }.padding(horizontal = 4.dp, vertical = 6.dp),
+            .clickable(role = Role.Switch) { draft = !draft; error = null; persistDraft(d = draft) }.padding(horizontal = 4.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -474,7 +503,7 @@ internal fun ColumnScope.PullSheetBody(
             Text(stringResource(R.string.fs_pr_draft), style = TextStyle(fontFamily = DshFonts.body, fontSize = 15.sp, lineHeight = 19.5.sp), color = c.t1)
             Text(stringResource(R.string.fs_pr_draft_hint), style = TextStyle(fontFamily = DshFonts.body, fontSize = 12.5.sp, lineHeight = 17.5.sp), color = c.t3, modifier = Modifier.padding(top = 2.dp))
         }
-        com.dsh.core.designsystem.DshSwitch(draft, { draft = it; error = null }, contentDescription = stringResource(R.string.fs_pr_draft))
+        com.dsh.core.designsystem.DshSwitch(draft, { draft = it; error = null; persistDraft(d = it) }, contentDescription = stringResource(R.string.fs_pr_draft))
     }
     error?.let { Text(it, style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.sp, lineHeight = 18.sp), color = c.danger, modifier = Modifier.padding(start = 4.dp, top = 6.dp)) }
     Row(Modifier.padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -483,12 +512,23 @@ internal fun ColumnScope.PullSheetBody(
             stringResource(if (busy) R.string.fs_pr_creating else R.string.fs_pr_go), {
                 busy = true
                 scope.launch {
-                    runSuspendCatching { git.createPull(title.trim(), body.trim(), draft) }
+                    runSuspendCatching {
+                        git.createPull(
+                            title = title.trim(),
+                            body = body.trim(),
+                            draft = draft,
+                            expectedHead = state.branch,
+                            expectedBase = state.base,
+                        )
+                    }
                         .getOrElse { Result.failure(it) }
                         .onSuccess(onCreated)
                         .onFailure { e ->
                             when (val p = (e as? PullException)?.problem ?: PullProblem.OTHER) {
-                                PullProblem.NEED_LOGIN, PullProblem.AUTH -> onNeedLogin(p == PullProblem.AUTH)
+                                PullProblem.NEED_LOGIN, PullProblem.AUTH -> {
+                                    persistDraft()
+                                    onNeedLogin(p == PullProblem.AUTH)
+                                }
                                 PullProblem.EXISTS -> onExists()
                                 else -> error = texts[p] ?: res.getString(R.string.fs_pr_failed, e.message.orEmpty())
                             }

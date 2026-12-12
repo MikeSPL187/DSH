@@ -27,7 +27,9 @@ import java.util.UUID
 object CanvasStage {
     const val STAGE_DIR = "canvas-stage"
     const val MAX_PAYLOAD_BYTES = 1024 * 1024 // 1 MiB
-    const val MAX_ENVELOPE_BYTES = 1536 * 1024 // 1.5 MiB
+    // В худшем случае JSON-экранирование управляющих символов увеличивает 1 байт до 6 (\u00xx);
+    // лимит конверта не должен отклонять валидный payload <= MAX_PAYLOAD_BYTES (DSH-207).
+    const val MAX_ENVELOPE_BYTES = MAX_PAYLOAD_BYTES * 6 + 65_536
     const val MAX_STAGED_FILES = 24
     const val MAX_STAGE_AGE_MS = 24L * 60 * 60 * 1000
 
@@ -61,6 +63,23 @@ object CanvasStage {
         val createdAt: Long,
     )
 
+    /** Типизированный итог подготовки артефакта Canvas: отличает превышение лимита от сбоя диска (DSH-207). */
+    sealed interface StageResult {
+        data class Success(val artifact: StagedCanvas) : StageResult
+        data object TooLarge : StageResult
+        data class IoError(val reason: String) : StageResult
+    }
+
+    /** Безопасная обрезка строки без разреза суррогатной пары UTF-16 на границе [maxChars] (DSH-209). */
+    internal fun truncateSafeUtf16(text: String, maxChars: Int): String {
+        if (text.length <= maxChars) return text
+        var end = maxChars
+        if (end > 0 && Character.isHighSurrogate(text[end - 1])) {
+            end--
+        }
+        return text.substring(0, end)
+    }
+
     fun isValidId(id: String): Boolean = uuidRegex.matches(id)
 
     fun stageDir(cacheDir: File): File = File(cacheDir, STAGE_DIR)
@@ -76,12 +95,24 @@ object CanvasStage {
         title: String = "",
         dark: Boolean = false,
         nowMs: Long = System.currentTimeMillis(),
-    ): StagedCanvas? {
+    ): StagedCanvas? = (stageResult(cacheDir, kind, code, title, dark, nowMs) as? StageResult.Success)?.artifact
+
+    /**
+     * Сохранить артефакт атомарно с точным различением [StageResult.TooLarge] и [StageResult.IoError] (DSH-207).
+     */
+    fun stageResult(
+        cacheDir: File,
+        kind: String,
+        code: String,
+        title: String = "",
+        dark: Boolean = false,
+        nowMs: Long = System.currentTimeMillis(),
+    ): StageResult {
         val codeBytes = code.toByteArray(StandardCharsets.UTF_8)
-        if (codeBytes.size > MAX_PAYLOAD_BYTES) return null
+        if (codeBytes.size > MAX_PAYLOAD_BYTES) return StageResult.TooLarge
 
         val normalizedKind = normalizeKind(kind)
-        val safeTitle = title.trim().take(120)
+        val safeTitle = truncateSafeUtf16(title.trim(), 120)
         val id = UUID.randomUUID().toString()
         val payloadObj = buildJsonObject {
             put("id", JsonPrimitive(id))
@@ -92,10 +123,10 @@ object CanvasStage {
             put("createdAt", JsonPrimitive(nowMs))
         }
         val payloadBytes = payloadObj.toString().toByteArray(StandardCharsets.UTF_8)
-        if (payloadBytes.size > MAX_ENVELOPE_BYTES) return null
+        if (payloadBytes.size > MAX_ENVELOPE_BYTES) return StageResult.TooLarge
 
         val dir = stageDir(cacheDir)
-        if (!dir.exists() && !dir.mkdirs()) return null
+        if (!dir.exists() && !dir.mkdirs()) return StageResult.IoError("cannot create canvas-stage directory")
 
         val target = File(dir, "$id.json")
         val tmp = File(dir, ".$id.tmp")
@@ -117,16 +148,18 @@ object CanvasStage {
             }
             if (nowMs > 0L) runCatching { target.setLastModified(nowMs) }
             pruneInternal(dir, nowMs, keepLimit = MAX_STAGED_FILES, protectedName = target.name)
-            StagedCanvas(
-                id = id,
-                kind = normalizedKind,
-                code = code,
-                title = safeTitle,
-                dark = dark,
-                createdAt = nowMs,
+            StageResult.Success(
+                StagedCanvas(
+                    id = id,
+                    kind = normalizedKind,
+                    code = code,
+                    title = safeTitle,
+                    dark = dark,
+                    createdAt = nowMs,
+                ),
             )
-        } catch (_: Exception) {
-            null
+        } catch (e: Exception) {
+            StageResult.IoError(e.message ?: "I/O error")
         } finally {
             if (tmp.exists()) runCatching { tmp.delete() }
         }
@@ -250,18 +283,33 @@ object CanvasHtmlBuilder {
         """.trimIndent()
     }
 
+    private val HEAD_OPEN_REGEX = Regex("""<head\b[^>]*>""", RegexOption.IGNORE_CASE)
+    private val HTML_OPEN_REGEX = Regex("""<html\b[^>]*>""", RegexOption.IGNORE_CASE)
+    private val DOCTYPE_OPEN_REGEX = Regex("""<!DOCTYPE\b[^>]*>""", RegexOption.IGNORE_CASE)
+
     private fun buildHtmlDocument(code: String, dark: Boolean): String {
         val trimmed = code.trim()
         val hasHtmlRoot = trimmed.startsWith("<!DOCTYPE", ignoreCase = true) ||
             trimmed.startsWith("<html", ignoreCase = true)
         val colorSchemeMeta = "<meta name=\"color-scheme\" content=\"${if (dark) "dark light" else "light dark"}\">"
         if (hasHtmlRoot) {
-            val headIdx = trimmed.indexOf("<head>", ignoreCase = true)
-            return if (headIdx >= 0) {
-                trimmed.substring(0, headIdx + 6) + "\n$colorSchemeMeta\n" + trimmed.substring(headIdx + 6)
-            } else {
-                trimmed
+            // Вставляем <meta name="color-scheme"> по <head\b[^>]*>, а при его отсутствии — после <html...> / <!DOCTYPE> (DSH-210).
+            val headMatch = HEAD_OPEN_REGEX.find(trimmed)
+            if (headMatch != null) {
+                val at = headMatch.range.last + 1
+                return trimmed.substring(0, at) + "\n$colorSchemeMeta\n" + trimmed.substring(at)
             }
+            val htmlMatch = HTML_OPEN_REGEX.find(trimmed)
+            if (htmlMatch != null) {
+                val at = htmlMatch.range.last + 1
+                return trimmed.substring(0, at) + "\n<head>$colorSchemeMeta</head>\n" + trimmed.substring(at)
+            }
+            val docMatch = DOCTYPE_OPEN_REGEX.find(trimmed)
+            if (docMatch != null) {
+                val at = docMatch.range.last + 1
+                return trimmed.substring(0, at) + "\n<head>$colorSchemeMeta</head>\n" + trimmed.substring(at)
+            }
+            return "<head>$colorSchemeMeta</head>\n$trimmed"
         }
         return """
             <!DOCTYPE html>

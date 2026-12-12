@@ -105,6 +105,16 @@ object AutomationStore {
         save()
     }
 
+    /** Атомарно обновить существующую запись без воскрешения удалённой и без затирания свежей истории (DSH-063). */
+    @Synchronized fun updateIfPresent(id: String, transform: (Automation) -> Automation): Automation? {
+        val current = items.firstOrNull { it.id == id } ?: return null
+        val next = transform(current)
+        if (next == current) return current
+        items = items.map { if (it.id == id) next else it }
+        save()
+        return next
+    }
+
     @Synchronized fun delete(id: String) { items = items.filterNot { it.id == id }; save() }
 
     @Synchronized fun addRun(id: String, run: AutoRun) {

@@ -90,11 +90,14 @@ internal class SettingsHostActions(
     }
 
     suspend fun selectHost(hostId: String): String? {
-        d.ui.activeHostId = hostId
-        d.ui.selectedSessionId = null
         val res = app.switchToHost(hostId, d.workspace.absolutePath)
-        d.runtimeUi.hostAuthFailed = res.isFailure
-        return res.exceptionOrNull()?.message
+        if (res.isSuccess) {
+            d.ui.activeHostId = hostId
+            d.ui.selectedSessionId = null
+            d.runtimeUi.hostAuthFailed = false
+            return null
+        }
+        return res.exceptionOrNull()?.message ?: "Host switch failed"
     }
 
     suspend fun addGatewayHost(
@@ -147,14 +150,18 @@ internal class SettingsHostActions(
     suspend fun removeHost(hostId: String) {
         val wasActive = d.ui.activeHostId == hostId
         runSuspendCatching { app.sshPortForwarder.stopForHost(hostId) }
+        val removed = app.remoteHostRegistry.remove(hostId)
+        if (!removed) return
         withContext(Dispatchers.IO) { runCatching { app.sshKeyManager.deleteKey(hostId) } }
-        app.remoteHostRegistry.remove(hostId)
         onSshChanged()
         if (wasActive) {
             val localId = HostDescriptor.Local().id
-            d.ui.activeHostId = localId
-            d.ui.selectedSessionId = null
-            app.switchToHost(localId, d.workspace.absolutePath)
+            val switched = app.switchToHost(localId, d.workspace.absolutePath)
+            if (switched.isSuccess) {
+                d.ui.activeHostId = localId
+                d.ui.selectedSessionId = null
+                d.runtimeUi.hostAuthFailed = false
+            }
         }
     }
 
@@ -277,6 +284,7 @@ internal class SettingsHostActions(
 
     suspend fun checkUpdates(): String? {
         UpdateCenter.check(context)
+        if (UpdateCenter.error.value != null) return null
         return UpdateCenter.update.value?.tag?.takeIf { UpdateCenter.hasUpdate(context) }
     }
 
@@ -311,11 +319,11 @@ internal fun buildSettingsActions(
     override suspend fun checkProviderKey(id: String, key: String) = agent.checkProviderKey(id, key)
     override suspend fun addCatalogProvider(id: String, key: String) = agent.addCatalogProvider(id, key)
     override suspend fun removeProvider(id: String) = agent.removeProvider(id)
-    override fun setMemoryOn(on: Boolean) = agent.setMemoryOn(on)
-    override fun setMemoryAuto(on: Boolean) = agent.setMemoryAuto(on)
-    override fun saveMemory(id: Long?, text: String, target: com.dsh.feature.settings.ui.MemoryTarget) = agent.saveMemory(id, text, target)
-    override fun removeMemory(id: Long) = agent.removeMemory(id)
-    override fun clearMemory() = agent.clearMemory()
+    override suspend fun setMemoryOn(on: Boolean) = agent.setMemoryOn(on)
+    override suspend fun setMemoryAuto(on: Boolean) = agent.setMemoryAuto(on)
+    override suspend fun saveMemory(id: Long?, text: String, target: com.dsh.feature.settings.ui.MemoryTarget) = agent.saveMemory(id, text, target)
+    override suspend fun removeMemory(id: Long) = agent.removeMemory(id)
+    override suspend fun clearMemory() = agent.clearMemory()
     override fun openProviderSite(id: String) { ProviderCatalog.spec(id)?.let { openWebLink(context, it.siteUrl) } }
     override fun manageKeysOnSite() { openWebLink(context, "https://platform.deepseek.com/api_keys") }
     override suspend fun deleteKey() = agent.deleteKey()
@@ -365,13 +373,27 @@ internal fun buildSettingsActions(
     override suspend fun mcpTrustProject(sha256: String) = mcp.mcpTrustProject(sha256)
     override suspend fun mcpRevokeProject() = mcp.mcpRevokeProject()
     override suspend fun saveSubagent(spec: com.dsh.feature.settings.logic.SubagentSpec) = agent.saveSubagent(spec)
-    override suspend fun deleteSubagent(id: String, scope: com.dsh.feature.settings.logic.ConfigScope) = agent.deleteSubagent(id, scope)
-    override suspend fun saveHook(editIndex: Int?, rule: com.dsh.feature.settings.logic.HookRule) = agent.saveHook(editIndex, rule)
-    override suspend fun deleteHook(index: Int, scope: com.dsh.feature.settings.logic.ConfigScope) = agent.deleteHook(index, scope)
+    override suspend fun deleteSubagent(id: String, scope: com.dsh.feature.settings.logic.ConfigScope, fileName: String?) =
+        agent.deleteSubagent(id, scope, fileName)
+    override suspend fun saveHook(
+        editIndex: Int?,
+        rule: com.dsh.feature.settings.logic.HookRule,
+        expectedFingerprint: String?,
+        expectedOccurrence: Int,
+        expectedRevision: String?,
+    ) = agent.saveHook(editIndex, rule, expectedFingerprint, expectedOccurrence, expectedRevision)
+    override suspend fun deleteHook(
+        index: Int,
+        scope: com.dsh.feature.settings.logic.ConfigScope,
+        expectedFingerprint: String?,
+        expectedOccurrence: Int,
+        expectedRevision: String?,
+    ) = agent.deleteHook(index, scope, expectedFingerprint, expectedOccurrence, expectedRevision)
     override suspend fun hooksTrustProject(sha256: String) = agent.hooksTrustProject(sha256)
     override suspend fun hooksRevokeProject() = agent.hooksRevokeProject()
     override suspend fun saveSkill(spec: com.dsh.feature.settings.logic.SkillSpec) = agent.saveSkill(spec)
-    override suspend fun deleteSkill(id: String, scope: com.dsh.feature.settings.logic.ConfigScope) = agent.deleteSkill(id, scope)
+    override suspend fun deleteSkill(id: String, scope: com.dsh.feature.settings.logic.ConfigScope, fileName: String?) =
+        agent.deleteSkill(id, scope, fileName)
     override suspend fun lspSetEnabled(id: String, enabled: Boolean) = mcp.lspSetEnabled(id, enabled)
     override suspend fun lspAdd(id: String, name: String, command: String, args: List<String>, extensionToLanguage: Map<String, String>) =
         mcp.lspAdd(id, name, command, args, extensionToLanguage)

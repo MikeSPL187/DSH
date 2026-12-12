@@ -22,13 +22,19 @@ internal fun DshRepository.subscribeRemoteEventsImpl(hostId: String) {
         workspaceRefreshJob?.cancel()
         workspaceRefreshJob = null
         if (activeSubscribedHostId != null && activeSubscribedHostId != hostId) {
+            workspaceTree.reset()
             workspaceTreeHost = null
             _hostWorkspacesFlow.value = emptyList()
-            liveSessionIdsFlow.value = emptySet()
-            runningSessionIdsFlow.value = emptySet()
-            _sessionModelFlow.value = emptyMap()
+            liveSessionIdsFlow.value = _liveSessionsByHostFlow.value[hostId].orEmpty()
+            runningSessionIdsFlow.value = _runningSessionsByHostFlow.value[hostId].orEmpty()
+            unreadSessionIdsFlow.value = _unreadSessionsByHostFlow.value[hostId].orEmpty()
+            _sessionModelFlow.value = buildMap {
+                _sessionModelByKeyFlow.value.forEach { (k, v) -> if (k.hostId == hostId) put(k.sessionId, v) }
+            }
         }
         activeSubscribedHostId = hostId
+        tasks.setActiveHost(hostId)
+        hostSettings.setActiveHost(hostId)
         hostSubscriptionJobs += scope.launch(Dispatchers.IO) {
             keepSubscribed {
                 client.subscribeEvents(hostId).collect { event ->
@@ -79,7 +85,10 @@ internal fun DshRepository.subscribeRemoteEventsImpl(hostId: String) {
                     if (activeSubscribedHostId != hostId) return@collect
                     val root = runCatching { hostJson.parseHostJson(frame) as? JsonObject }.getOrNull()
                         ?: return@collect
-                    workspaceTreeHost = hostId
+                    if (workspaceTreeHost != hostId) {
+                        workspaceTree.reset()
+                        workspaceTreeHost = hostId
+                    }
                     _hostWorkspacesFlow.value = workspaceTree.apply(root)
                     workspaceTree.pinnedSessionIds?.let { dao.syncSessionsPinned(hostId, it.toList()) }
                     workspaceTree.archivedSessionIds?.let { dao.syncSessionsArchived(hostId, it.toList()) }
@@ -110,12 +119,15 @@ internal suspend fun DshRepository.onSessionEventImpl(hostId: String, event: Rem
     when (event) {
         is RemoteEvent.TurnCompleted -> {
             val key = SessionKey(hostId, event.sessionId)
+            val prevState = runStatesFlow.value[key]
+            val staleSeq = prevState != null && event.state.seq > 0L && prevState.seq > event.state.seq
+            if (staleSeq) return
             runStatesFlow.update { states ->
                 val previous = states[key]
                 if (previous != null && (previous.seq > event.state.seq || previous.status == com.dsh.core.model.RunStatus.FAILED && previous.seq < event.state.seq && event.state.status == com.dsh.core.model.RunStatus.SUCCEEDED)) states
                 else states + (key to event.state)
             }
-            runningSessionIdsFlow.update { it - event.sessionId }
+            removeHostRunningSessionImpl(hostId, event.sessionId)
             synchronized(viewedSessionLock) {
                 transientBySession[key]?.let {
                     it.streamText.setLength(0)
@@ -132,7 +144,8 @@ internal suspend fun DshRepository.onSessionEventImpl(hostId: String, event: Rem
                     if ((states[key]?.seq ?: -1) >= event.seq) states else states + (key to com.dsh.core.model.RunState(com.dsh.core.model.RunStatus.RUNNING, event.seq, event.at))
                 }
             }
-            runningSessionIdsFlow.update { if (event.running) it + event.sessionId else it - event.sessionId }
+            if (event.running) addHostRunningSessionImpl(hostId, event.sessionId)
+            else removeHostRunningSessionImpl(hostId, event.sessionId)
             if (!event.running) {
                 val wasViewed = synchronized(viewedSessionLock) {
                     transientBySession[key]?.let {
@@ -147,12 +160,12 @@ internal suspend fun DshRepository.onSessionEventImpl(hostId: String, event: Rem
                     }
                 }
                 if (!wasViewed) {
-                    unreadSessionIdsFlow.update { it + event.sessionId }
+                    addHostUnreadSessionImpl(hostId, event.sessionId)
                 }
             }
         }
         is RemoteEvent.MessageDelta -> {
-            runningSessionIdsFlow.update { it + event.sessionId }
+            addHostRunningSessionImpl(hostId, event.sessionId)
             synchronized(viewedSessionLock) {
                 val state = stateForLocked(SessionKey(hostId, event.sessionId))
                 appendBounded(state.streamText, event.delta, event.baseline)
@@ -162,7 +175,7 @@ internal suspend fun DshRepository.onSessionEventImpl(hostId: String, event: Rem
             }
         }
         is RemoteEvent.ReasoningDelta -> {
-            runningSessionIdsFlow.update { it + event.sessionId }
+            addHostRunningSessionImpl(hostId, event.sessionId)
             synchronized(viewedSessionLock) {
                 val state = stateForLocked(SessionKey(hostId, event.sessionId))
                 appendBounded(state.streamReasoning, event.delta, event.baseline)
@@ -172,11 +185,13 @@ internal suspend fun DshRepository.onSessionEventImpl(hostId: String, event: Rem
             }
         }
         is RemoteEvent.WorkflowRunUpdated -> synchronized(viewedSessionLock) {
-            val state = stateForLocked(SessionKey(hostId, event.sessionId))
+            val key = SessionKey(hostId, event.sessionId)
+            val state = stateForLocked(key)
             val runs = state.workflowRuns.toMutableList()
             val index = runs.indexOfFirst { it.runId == event.run.runId }
             if (index >= 0) runs[index] = event.run else runs += event.run
             state.workflowRuns = runs
+            _workflowRunsByKeyFlow.update { all -> all + (key to runs) }
             if (matchesViewedLocked(hostId, event.sessionId)) {
                 _workflowRunsFlow.update { all -> all + (event.sessionId to runs) }
             }
@@ -191,12 +206,17 @@ internal suspend fun DshRepository.onSessionEventImpl(hostId: String, event: Rem
         }
         is RemoteEvent.ChangesAnnounced -> {
             val key = SessionKey(hostId, event.sessionId)
-            synchronized(viewedSessionLock) {
-                stateForLocked(key).changesSeq = event.seq
+            val accepted = synchronized(viewedSessionLock) {
+                val state = stateForLocked(key)
+                // Не позволяем старому историческому событию откатывать changesSeq и _changesFlow (DSH-056).
+                if (event.seq < state.changesSeq) return@synchronized false
+                state.changesSeq = event.seq
                 if (matchesViewedLocked(hostId, event.sessionId)) {
                     changesSeq = event.seq
                 }
+                true
             }
+            if (!accepted) return
             scope.launch(Dispatchers.IO) {
                 if (activeSubscribedHostId != null && activeSubscribedHostId != hostId) return@launch
                 val summary = (client.fetchChangesSummary(hostId, event.sessionId, event.seq) as? RemoteResult.Success)?.data
@@ -223,18 +243,7 @@ internal suspend fun DshRepository.onSessionEventImpl(hostId: String, event: Rem
             }
         }
         is RemoteEvent.HistoryBatch -> {
-            val matching = event.messages.filter { it.hostId == hostId }
-            if (matching.isNotEmpty()) {
-                val entities = matching.map { message ->
-                    recordToolArgs(message)
-                    message.retryMessageId?.takeIf { it.isNotBlank() }?.let { reqId ->
-                        messageRequestIds.put(Triple(message.hostId, message.sessionId, message.messageId), reqId)
-                    }
-                    message.toEntity()
-                }
-                dao.insertHistoryBatch(entities)
-                indexFtsBestEffort(dao, entities)
-            }
+            persistHistoryBatchImpl(hostId, event.messages)
         }
         is RemoteEvent.MessageDone -> {
             val message = event.message
@@ -288,7 +297,7 @@ internal fun DshRepository.onControlFrameImpl(hostId: String, text: String) {
     when (root.str("type")) {
         "baseline" -> {
             val projections = (root["value"] as? JsonObject)?.get("projections") as? JsonObject ?: return
-            _sessionModelFlow.value = projections.mapNotNull { (sessionId, projection) ->
+            val hostModels = projections.mapNotNull { (sessionId, projection) ->
                 val values = (projection as? JsonObject)?.get("values") as? JsonObject
                 val todos = parseTodos(values?.get("todos"))
                 val goal = parseGoal(values?.get("goal"))
@@ -309,13 +318,22 @@ internal fun DshRepository.onControlFrameImpl(hostId: String, text: String) {
                 }
                 parseSelectedModel(values?.get("modelSelection"))?.let { sessionId to it }
             }.toMap()
+            _sessionModelByKeyFlow.update { existing ->
+                existing.filterKeys { it.hostId != hostId } + hostModels.mapKeys { (sid, _) -> SessionKey(hostId, sid) }
+            }
+            if (activeSubscribedHostId == null || activeSubscribedHostId == hostId) {
+                _sessionModelFlow.value = hostModels
+            }
         }
         "projection" -> {
             val sessionId = root.str("sessionId") ?: return
             val value = root["value"]
             when (root.str("key")) {
                 "modelSelection" -> parseSelectedModel(value)?.let { model ->
-                    _sessionModelFlow.update { it + (sessionId to model) }
+                    _sessionModelByKeyFlow.update { it + (SessionKey(hostId, sessionId) to model) }
+                    if (activeSubscribedHostId == null || activeSubscribedHostId == hostId) {
+                        _sessionModelFlow.update { it + (sessionId to model) }
+                    }
                 }
                 "todos" -> {
                     val parsed = parseTodos(value)

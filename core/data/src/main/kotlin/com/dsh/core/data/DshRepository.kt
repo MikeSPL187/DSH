@@ -37,7 +37,9 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
@@ -78,24 +80,44 @@ class DshRepository(
 
     // ── Сессии ────────────────────────────────────────────────────────────────
 
-    /** Сессии, известные Host (последний `session/list`). */
+    /** Сессии, известные Host (последний `session/list`), изолированно по `hostId` (DSH-041). */
+    internal val _liveSessionsByHostFlow = MutableStateFlow<Map<String, Set<String>>>(emptyMap())
     val liveSessionIdsFlow = MutableStateFlow<Set<String>>(emptySet())
 
-    /** Сессии, в которых сейчас идёт ход. */
+    /** Сессии, в которых сейчас идёт ход, изолированно по `hostId` (DSH-041). */
+    internal val _runningSessionsByHostFlow = MutableStateFlow<Map<String, Set<String>>>(emptyMap())
     val runningSessionIdsFlow = MutableStateFlow<Set<String>>(emptySet())
     val runStatesFlow = MutableStateFlow<Map<SessionKey, com.dsh.core.model.RunState>>(emptyMap())
     internal val _sessionEvents = MutableSharedFlow<Pair<String, RemoteEvent>>(extraBufferCapacity = 128)
     val sessionEvents: SharedFlow<Pair<String, RemoteEvent>> = _sessionEvents.asSharedFlow()
 
-
-    /** Сессии, где ход закончился, пока пользователь смотрел другую. */
+    /** Сессии, где ход закончился, пока пользователь смотрел другую, изолированно по `hostId` (DSH-041). */
+    internal val _unreadSessionsByHostFlow = MutableStateFlow<Map<String, Set<String>>>(emptyMap())
     val unreadSessionIdsFlow = MutableStateFlow<Set<String>>(emptySet())
 
-    /** Модель каждой сессии из проекций `session/control`. */
+    /** Модель каждой сессии из проекций `session/control`, ключуется по `SessionKey(hostId, sessionId)` (DSH-040). */
+    internal val _sessionModelByKeyFlow = MutableStateFlow<Map<SessionKey, String>>(emptyMap())
     internal val _sessionModelFlow = MutableStateFlow<Map<String, String>>(emptyMap())
     val sessionModelFlow: StateFlow<Map<String, String>> = _sessionModelFlow.asStateFlow()
 
-    private val _sessionStatsFlow = MutableStateFlow<Map<String, ComposerStats>>(emptyMap())
+    private val _sessionStatsByKeyFlow = MutableStateFlow<Map<SessionKey, ComposerStats>>(emptyMap())
+
+    fun liveSessionIdsForHost(hostId: String): Flow<Set<String>> =
+        _liveSessionsByHostFlow.map { it[hostId].orEmpty() }
+
+    fun runningSessionIdsForHost(hostId: String): Flow<Set<String>> =
+        _runningSessionsByHostFlow.map { it[hostId].orEmpty() }
+
+    fun unreadSessionIdsForHost(hostId: String): Flow<Set<String>> =
+        _unreadSessionsByHostFlow.map { it[hostId].orEmpty() }
+
+    fun hasRunningSessionsOnAnyHost(): Boolean =
+        runningSessionIdsFlow.value.isNotEmpty() || _runningSessionsByHostFlow.value.values.any { it.isNotEmpty() }
+
+    fun sessionModelsForHost(hostId: String): Flow<Map<String, String>> =
+        _sessionModelByKeyFlow.map { all ->
+            buildMap { all.forEach { (k, v) -> if (k.hostId == hostId) put(k.sessionId, v) } }
+        }
 
     /** Рабочие папки Host по порядку (`workspace/follow`). */
     internal val _hostWorkspacesFlow = MutableStateFlow<List<HostWorkspaceInfo>>(emptyList())
@@ -110,11 +132,12 @@ class DshRepository(
 
     suspend fun refreshSessions(hostId: String) {
         val sessions = (client.listSessions(hostId) as? RemoteResult.Success)?.data ?: return
-        liveSessionIdsFlow.value = sessions.map { it.sessionId }.toSet()
+        setHostLiveSessionsImpl(hostId, sessions.map { it.sessionId }.toSet())
         val running = sessions.filter { it.status == "running" }.map { it.sessionId }.toSet()
-        runningSessionIdsFlow.value = running
+        setHostRunningSessionsImpl(hostId, running)
         _sessionEvents.emit(hostId to RemoteEvent.SessionCatalog(running))
         upsertSessions(hostId, sessions)
+        pruneRemovedHostSessionsImpl(hostId, sessions)
     }
 
     /**
@@ -123,7 +146,7 @@ class DshRepository(
      * Простая замена строки обнуляла бы всё это при каждом обновлении списка.
      */
     /** Кэш последних аргументов инструментов по `(SessionKey, callId)` для fail-closed оценки риска. */
-    private val recentToolArgs = BoundedLruCache<Pair<SessionKey, String>, String>(maxSize = 256)
+    internal val recentToolArgs = BoundedLruCache<Pair<SessionKey, String>, String>(maxSize = 256)
 
     /** Кэш `requestId` сообщений пользователя по `(hostId, sessionId, messageId)` для дедупликации оптимистичных и серверных записей. */
     internal val messageRequestIds = BoundedLruCache<Triple<String, String, String>, String>(maxSize = 512)
@@ -144,24 +167,7 @@ class DshRepository(
         return sessionWorkspaces["$hostId\u0000$sessionId"]
     }
 
-    internal fun recordToolArgs(message: ChatMessage) {
-        if (message.role != MessageRole.TOOL) return
-        val sessionKey = SessionKey(message.hostId, message.sessionId)
-        val wildcardKey = SessionKey(message.hostId, "*")
-        for (block in message.resolvedBlocks()) {
-            when (block) {
-                is MessageBlock.ToolCall -> if (block.callId.isNotBlank() && block.arguments.isNotBlank()) {
-                    recentToolArgs.put(sessionKey to block.callId, block.arguments)
-                    recentToolArgs.put(wildcardKey to block.callId, block.arguments)
-                }
-                is MessageBlock.ToolResult -> if (block.callId.isNotBlank() && block.arguments.isNotBlank()) {
-                    recentToolArgs.put(sessionKey to block.callId, block.arguments)
-                    recentToolArgs.put(wildcardKey to block.callId, block.arguments)
-                }
-                else -> Unit
-            }
-        }
-    }
+    internal fun recordToolArgs(message: ChatMessage) = recordToolArgsImpl(message)
 
     internal suspend fun upsertSessions(hostId: String, sessions: List<SessionInfo>) {
         if (sessions.isEmpty()) return
@@ -193,7 +199,7 @@ class DshRepository(
         agentPreset: String? = null,
     ): Result<SessionInfo> =
         client.createSession(hostId, title, workspacePath, agentPreset).toResult().onSuccess { session ->
-            liveSessionIdsFlow.update { it + session.sessionId }
+            addHostLiveSessionImpl(hostId, session.sessionId)
             dao.insertSessions(listOf(session.toEntity(archived = false, pinned = false)))
         }
 
@@ -275,7 +281,7 @@ class DshRepository(
      */
     suspend fun cancelSession(hostId: String, sessionId: String, stopJobsSince: Long? = null): Boolean {
         val stopped = client.cancelSession(hostId, sessionId)
-        if (stopped) runningSessionIdsFlow.update { it - sessionId }
+        if (stopped) removeHostRunningSessionImpl(hostId, sessionId)
         if (stopped && stopJobsSince != null) return tasks.cancelRunJobs(hostId, sessionId, stopJobsSince)
         return stopped
     }
@@ -284,12 +290,19 @@ class DshRepository(
     suspend fun answerUserQuestion(hostId: String, sessionId: String, callId: String, questionId: String, selected: String): Boolean =
         client.answerUserQuestion(hostId, sessionId, callId, questionId, selected)
 
+    fun getStatsForSession(hostId: String, sessionId: String): Flow<ComposerStats> =
+        _sessionStatsByKeyFlow.map { it[SessionKey(hostId, sessionId)] ?: ComposerStats() }
+
     fun getStatsForSession(sessionId: String): Flow<ComposerStats> =
-        _sessionStatsFlow.map { it[sessionId] ?: ComposerStats() }
+        _sessionStatsByKeyFlow.map { map ->
+            val preferred = viewedHostId ?: activeSubscribedHostId
+            if (preferred != null) map[SessionKey(preferred, sessionId)] ?: ComposerStats()
+            else map.entries.lastOrNull { it.key.sessionId == sessionId }?.value ?: ComposerStats()
+        }
 
     suspend fun refreshSessionStats(hostId: String, sessionId: String) {
         val stats = (client.getSessionStats(hostId, sessionId) as? RemoteResult.Success)?.data ?: return
-        _sessionStatsFlow.update { it + (sessionId to stats) }
+        _sessionStatsByKeyFlow.update { it + (SessionKey(hostId, sessionId) to stats) }
     }
 
     /** Вызов Host над сессией; true — только при `ok: true` (G-11: HTTP 200 с отказом — не успех). */
@@ -345,35 +358,21 @@ class DshRepository(
     /** Готовые сообщения всех сессий, включая вызовы инструментов: по ним ведётся журнал вызовов. */
     val doneMessages: SharedFlow<ChatMessage> = _doneMessages.asSharedFlow()
 
+    internal val _messageWindowBySession = MutableStateFlow<Map<SessionKey, Int>>(emptyMap())
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     fun getMessages(hostId: String, sessionId: String): Flow<List<ChatMessage>> =
-        dao.getMessages(hostId, sessionId).map { entities ->
-            // Старые версии сохраняли служебные вставки Host и дубли «своё сообщение + эхо Host».
-            val cleaned = entities.filterNot { entity ->
-                entity.role == "USER" &&
-                    isInjectedContextMessage(MessageBlocksCodec.visibleTextFromRaw(entity.contentJson, MessageRole.USER))
+        _messageWindowBySession
+            .map { it[SessionKey(hostId, sessionId)] ?: MESSAGE_WINDOW }
+            .distinctUntilChanged()
+            .flatMapLatest { limit ->
+                dao.getMessages(hostId, sessionId, limit).map { entities -> cleanAndMapMessagesImpl(entities) }
             }
-            var previous: MessageEntity? = null
-            val seenRequestIds = mutableSetOf<String>()
-            cleaned.filter { entity ->
-                val prev = previous
-                val reqId = messageRequestIds.get(Triple(entity.hostId, entity.sessionId, entity.messageId))
-                if (entity.role == "USER" && reqId != null && !seenRequestIds.add(reqId)) {
-                    return@filter false
-                }
-                if (entity.role == "USER" && prev != null && prev.role == "USER") {
-                    val prevReqId = messageRequestIds.get(Triple(prev.hostId, prev.sessionId, prev.messageId))
-                    val sameRequest = (reqId != null && (reqId == prev.messageId || reqId == prevReqId)) ||
-                        (prevReqId != null && prevReqId == entity.messageId)
-                    if (sameRequest) {
-                        return@filter false
-                    }
-                }
-                previous = entity
-                prev == null || !isLegacyEchoPair(prev, entity)
-            }.map { entity ->
-                val reqId = messageRequestIds.get(Triple(entity.hostId, entity.sessionId, entity.messageId))
-                entity.toChatMessage(reqId)
-            }
+
+    /** Прочитать всю историю сессии из Room без ограничения окна 1500 записей (для экспорта ShareSession, DSH-047). */
+    suspend fun getAllMessagesOnce(hostId: String, sessionId: String): List<ChatMessage> =
+        withContext(Dispatchers.IO) {
+            cleanAndMapMessagesImpl(dao.getAllSessionMessagesOnce(hostId, sessionId))
         }
 
     /** Первая строка последнего ответа агента по каждой сессии, без разметки Markdown и без рассуждений. */
@@ -416,26 +415,38 @@ class DshRepository(
         }
     }
 
-        /** Догрузить более раннюю историю (при прокрутке к началу); false — истории больше нет. */
-    suspend fun loadOlderMessages(hostId: String, sessionId: String): Boolean =
-        (client.loadOlderHistory(hostId, sessionId) as? RemoteResult.Success)?.data ?: false
+    /**
+     * Догрузить более раннюю историю (при прокрутке к началу); ждёт фиксации пакета в Room до возврата
+     * и расширяет окно отображения сессии сверх 1500 записей (DSH-043, DSH-047, DSH-048).
+     */
+    suspend fun loadOlderMessages(hostId: String, sessionId: String): Boolean {
+        val key = SessionKey(hostId, sessionId)
+        val res = client.loadOlderHistoryPage(hostId, sessionId) { batch ->
+            persistHistoryBatchImpl(hostId, batch)
+        }
+        val currentLimit = _messageWindowBySession.value[key] ?: MESSAGE_WINDOW
+        if (currentLimit < MAX_EXPANDED_MESSAGE_WINDOW) {
+            _messageWindowBySession.update { it + (key to (currentLimit + MESSAGE_WINDOW).coerceAtMost(MAX_EXPANDED_MESSAGE_WINDOW)) }
+        }
+        return (res as? RemoteResult.Success)?.data ?: false
+    }
+
+    /** Полный результат догрузки истории (отличает сетевой сбой от конца истории, DSH-048). */
+    suspend fun loadOlderMessagesResult(hostId: String, sessionId: String): Result<Boolean> {
+        val key = SessionKey(hostId, sessionId)
+        val res = client.loadOlderHistoryPage(hostId, sessionId) { batch ->
+            persistHistoryBatchImpl(hostId, batch)
+        }
+        if (res is RemoteResult.Success) {
+            val currentLimit = _messageWindowBySession.value[key] ?: MESSAGE_WINDOW
+            if (currentLimit < MAX_EXPANDED_MESSAGE_WINDOW) {
+                _messageWindowBySession.update { it + (key to (currentLimit + MESSAGE_WINDOW).coerceAtMost(MAX_EXPANDED_MESSAGE_WINDOW)) }
+            }
+        }
+        return res.toResult()
+    }
 
     // ── Открытая сессия и посессионное состояние стримов/проекций ──────────────
-
-    internal class SessionTransientState {
-        val streamText = StringBuilder()
-        val streamReasoning = StringBuilder()
-        var todos: List<TodoEntryInfo> = emptyList()
-        var goal: GoalInfo? = null
-        var subagents: List<com.dsh.core.model.SubagentInfo> = emptyList()
-        var queuedMessages: List<QueuedMessageInfo> = emptyList()
-        var changesSeq: Long = 0L
-        var changes: ChangesSummaryInfo? = null
-        var deliverables: List<PresentedFileInfo> = emptyList()
-        var workflowRuns: List<WorkflowRunInfo> = emptyList()
-        var messageImages: Map<String, List<AttachmentImageRef>> = emptyMap()
-        var messageFeedback: Map<String, MessageFeedbackInfo> = emptyMap()
-    }
 
     // Selection, per-session maps, and both stream buffers share one monitor; no cross-buffer lock ordering.
     internal val viewedSessionLock = Any()
@@ -476,9 +487,16 @@ class DshRepository(
     internal val _deliverablesFlow = MutableStateFlow<List<PresentedFileInfo>>(emptyList())
     val deliverablesFlow: StateFlow<List<PresentedFileInfo>> = _deliverablesFlow.asStateFlow()
 
-    /** Запуски workflow по сессиям, в порядке создания. */
+    /** Запуски workflow по `SessionKey(hostId, sessionId)`, в порядке создания (DSH-040). */
+    internal val _workflowRunsByKeyFlow = MutableStateFlow<Map<SessionKey, List<WorkflowRunInfo>>>(emptyMap())
+    val workflowRunsByKeyFlow: StateFlow<Map<SessionKey, List<WorkflowRunInfo>>> = _workflowRunsByKeyFlow.asStateFlow()
     internal val _workflowRunsFlow = MutableStateFlow<Map<String, List<WorkflowRunInfo>>>(emptyMap())
     val workflowRunsFlow: StateFlow<Map<String, List<WorkflowRunInfo>>> = _workflowRunsFlow.asStateFlow()
+
+    fun workflowRunsForSession(hostId: String, sessionId: String?): Flow<List<WorkflowRunInfo>> =
+        _workflowRunsByKeyFlow.map { all ->
+            if (sessionId.isNullOrBlank()) emptyList() else all[SessionKey(hostId, sessionId)].orEmpty()
+        }
 
     /** Картинки в сообщениях пользователя по id сообщения. */
     internal val _messageImagesFlow = MutableStateFlow<Map<String, List<AttachmentImageRef>>>(emptyMap())
@@ -492,6 +510,11 @@ class DshRepository(
     fun watchSession(hostId: String, sessionId: String) {
         client.followSession(hostId, sessionId)
         scope.launch(Dispatchers.IO) { refreshMessageFeedback(hostId, sessionId) }
+    }
+
+    /** Отписаться от `session/follow` для сессии (DSH-045). */
+    fun unwatchSession(hostId: String, sessionId: String) {
+        client.unfollowSession(hostId, sessionId)
     }
 
     /** Пользователь смотрит сессию [sessionId] (совместимость без hostId). */
@@ -535,7 +558,7 @@ class DshRepository(
                 _workflowRunsFlow.value = emptyMap()
             }
         }
-        if (sessionId != null) unreadSessionIdsFlow.update { it - sessionId }
+        if (sessionId != null) removeHostUnreadSessionImpl(hostId, sessionId)
     }
 
     private fun resolveTransientStateLocked(hostId: String?, sessionId: String?): SessionTransientState? {
@@ -558,12 +581,14 @@ class DshRepository(
 
     private fun trimTransientStatesLocked() {
         if (transientBySession.size <= MAX_SESSION_TRANSIENT_STATES) return
-        val running = runningSessionIdsFlow.value
+        val runningByHost = _runningSessionsByHostFlow.value
+        val activeRunning = runningSessionIdsFlow.value
         val it = transientBySession.entries.iterator()
         while (transientBySession.size > MAX_SESSION_TRANSIENT_STATES && it.hasNext()) {
             val (key, _) = it.next()
             val isViewed = matchesViewedLocked(key.hostId, key.sessionId)
-            val isRunning = key.sessionId in running
+            val isRunning = key.sessionId in runningByHost[key.hostId].orEmpty() ||
+                (activeSubscribedHostId == key.hostId && key.sessionId in activeRunning)
             if (!isViewed && !isRunning) {
                 it.remove()
             }
@@ -648,6 +673,7 @@ class DshRepository(
     private companion object {
         const val MAX_SESSION_TRANSIENT_STATES = 32
         const val MAX_STREAM_BUFFER_CHARS = 256 * 1024
+        const val MAX_EXPANDED_MESSAGE_WINDOW = 30_000
         val MARKDOWN_MARKS = Regex("[*_`#>]+")
         val MARKDOWN_LINK = Regex("\\[([^\\]]*)]\\((?:[^()]|\\([^()]*\\))*\\)")
     }

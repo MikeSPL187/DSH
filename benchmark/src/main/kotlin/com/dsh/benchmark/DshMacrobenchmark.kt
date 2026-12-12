@@ -45,8 +45,14 @@ class DshRenderingBenchmark {
             killProcess()
             startActivityAndWait(Intent().setClassName(TARGET, "com.dsh.PerformanceFixtureActivity")
                 .putExtra("scenario", scenario).putExtra("count", count))
-            val loaded = if (scenario == "files") By.textStartsWith("folder-") else By.textContains("answer-399")
+            val loaded = if (scenario == "files") By.text("folder-00000") else By.textContains("answer-399")
             assertTrue("Workload failed to become visible", device.wait(Until.hasObject(loaded), 30_000))
+            if (scenario == "files") {
+                assertTrue(
+                    "Benchmark directory fixture header missing expected count=$count",
+                    device.wait(Until.hasObject(By.text("Benchmark ($count)")), 5_000),
+                )
+            }
         },
     ) {
         val x = device.displayWidth / 2

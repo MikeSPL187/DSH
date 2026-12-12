@@ -43,6 +43,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.ConcurrentLinkedDeque
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /** Имя пресета прав Host: `read-only`, `workspace-write`, `danger-full-access`, `auto`. */
 private val PERMISSION_PRESET_NAME = Regex("[a-z0-9][a-z0-9_-]{0,63}")
@@ -64,24 +65,33 @@ internal class SessionsClient(internal val conn: HostConnection) : SessionsApi {
     internal val followHandles = ConcurrentHashMap<SessionKey, MuxStreamHandle>()
     internal val followRetries = ConcurrentHashMap<SessionKey, Int>()
     internal val followReconnectJobs = ConcurrentHashMap<SessionKey, Job>()
-    internal val desiredFollows = ConcurrentHashMap.newKeySet<SessionKey>()
+    internal val desiredFollowsLock = Any()
+    internal val desiredFollows = LinkedHashSet<SessionKey>()
 
     internal val workflowRuns = BoundedLruCache<SessionKey, ConcurrentHashMap<String, WorkflowRunInfo>>(maxSize = MAX_CACHED_SESSIONS)
     internal val rawFrames = BoundedLruCache<SessionKey, ConcurrentLinkedDeque<SessionRawFrame>>(maxSize = MAX_CACHED_SESSIONS)
     internal val rawFrameCounters = BoundedLruCache<SessionKey, AtomicInteger>(maxSize = MAX_CACHED_SESSIONS)
+    internal val totalRawFrameBytes = AtomicLong(0L)
+    internal val rawFramesBudgetLock = Any()
 
     internal val eventBus = MutableSharedFlow<RemoteEvent>(extraBufferCapacity = 512)
     private val criticalOverflow = Channel<RemoteEvent>(Channel.UNLIMITED)
+    private val preSubscriberBuffer = ArrayDeque<RemoteEvent>()
     private val pendingCritical = AtomicInteger(0)
     private val criticalEmitLock = Any()
 
     internal val historyCursors = BoundedLruCache<SessionKey, Long>(maxSize = MAX_CACHED_SESSIONS)
     internal val historyHasMore = BoundedLruCache<SessionKey, Boolean>(maxSize = MAX_CACHED_SESSIONS)
-    internal val usageAttempts = BoundedLruCache<Pair<SessionKey, String>, Long>(maxSize = MAX_USAGE_ATTEMPTS)
+    internal val usageAttempts = BoundedLruCache<Pair<SessionKey, String>, MutableSet<Long>>(maxSize = MAX_USAGE_ATTEMPTS)
     internal val toolMetaCache = BoundedLruCache<Pair<SessionKey, String>, ToolCallMeta>(maxSize = 512)
 
     init {
         conn.addResetListener { onConnectionReset() }
+        followScope.launch {
+            eventBus.subscriptionCount.collect { count ->
+                if (count > 0) flushPreSubscriberBuffer()
+            }
+        }
         followScope.launch {
             for (event in criticalOverflow) {
                 try {
@@ -99,13 +109,58 @@ internal class SessionsClient(internal val conn: HostConnection) : SessionsApi {
         return if (putIfAbsent(key, created)) created else (get(key) ?: created)
     }
 
-    /** Гарантированная FIFO-доставка критичных событий (`TurnCompleted`, `SessionSnapshot`, и т. п.). */
+    /** Гарантированная FIFO-доставка критичных событий с буферизацией до подключения первого подписчика (DSH-043). */
     internal fun emitCritical(event: RemoteEvent) {
         synchronized(criticalEmitLock) {
+            if (eventBus.subscriptionCount.value <= 0) {
+                if (preSubscriberBuffer.size >= MAX_PRE_SUBSCRIBER_EVENTS) {
+                    preSubscriberBuffer.removeFirst()
+                }
+                preSubscriberBuffer.addLast(event)
+                return
+            }
+            if (preSubscriberBuffer.isNotEmpty()) {
+                while (preSubscriberBuffer.isNotEmpty()) {
+                    val queued = preSubscriberBuffer.removeFirst()
+                    pendingCritical.incrementAndGet()
+                    criticalOverflow.trySend(queued)
+                }
+            }
             if (pendingCritical.get() == 0 && eventBus.tryEmit(event)) return
             pendingCritical.incrementAndGet()
             criticalOverflow.trySend(event)
         }
+    }
+
+    private fun flushPreSubscriberBuffer() {
+        synchronized(criticalEmitLock) {
+            if (eventBus.subscriptionCount.value <= 0 || preSubscriberBuffer.isEmpty()) return
+            while (preSubscriberBuffer.isNotEmpty()) {
+                val queued = preSubscriberBuffer.removeFirst()
+                pendingCritical.incrementAndGet()
+                criticalOverflow.trySend(queued)
+            }
+        }
+    }
+
+    internal fun recordDesiredFollow(key: SessionKey): List<SessionKey> = synchronized(desiredFollowsLock) {
+        desiredFollows.remove(key)
+        desiredFollows.add(key)
+        val evicted = mutableListOf<SessionKey>()
+        while (desiredFollows.size > MAX_DESIRED_FOLLOWS) {
+            val oldest = desiredFollows.firstOrNull() ?: break
+            desiredFollows.remove(oldest)
+            evicted += oldest
+        }
+        evicted
+    }
+
+    internal fun isDesiredFollow(key: SessionKey): Boolean = synchronized(desiredFollowsLock) {
+        key in desiredFollows
+    }
+
+    internal fun removeDesiredFollow(key: SessionKey): Boolean = synchronized(desiredFollowsLock) {
+        desiredFollows.remove(key)
     }
 
     private fun onConnectionReset() {
@@ -114,8 +169,11 @@ internal class SessionsClient(internal val conn: HostConnection) : SessionsApi {
         val handles = followHandles.keys.toList()
         handles.forEach { followHandles.remove(it)?.cancel() }
         followRetries.clear()
+        usageAttempts.clear()
         val activeHost = conn.currentActiveHostId()
-        val toReopen = desiredFollows.filter { it.hostId == activeHost }
+        val toReopen = synchronized(desiredFollowsLock) {
+            desiredFollows.filter { it.hostId == activeHost }
+        }
         if (baseUrl.isNotBlank()) {
             toReopen.forEach { key -> startSessionFollowImpl(key.sessionId, key.hostId) }
         }
@@ -567,7 +625,13 @@ internal class SessionsClient(internal val conn: HostConnection) : SessionsApi {
     override suspend fun loadOlderHistory(
         hostId: String,
         sessionId: String,
-    ): RemoteResult<Boolean> = loadOlderHistoryImpl(hostId, sessionId)
+    ): RemoteResult<Boolean> = loadOlderHistoryImpl(hostId, sessionId, persistBatch = null)
+
+    override suspend fun loadOlderHistoryPage(
+        hostId: String,
+        sessionId: String,
+        persistBatch: suspend (List<ChatMessage>) -> Unit,
+    ): RemoteResult<Boolean> = loadOlderHistoryImpl(hostId, sessionId, persistBatch = persistBatch)
 
     override fun workspaceFollow(hostId: String): Flow<String> = workspaceFollowImpl(hostId)
 
@@ -585,6 +649,10 @@ internal class SessionsClient(internal val conn: HostConnection) : SessionsApi {
         startSessionFollowImpl(sessionId, hostId)
     }
 
+    override fun unfollowSession(hostId: String, sessionId: String) {
+        stopSessionFollowImpl(sessionId, hostId)
+    }
+
     override fun streamBtw(
         hostId: String,
         sessionId: String,
@@ -594,8 +662,12 @@ internal class SessionsClient(internal val conn: HostConnection) : SessionsApi {
 
     override fun subscribeEvents(hostId: String): Flow<RemoteEvent> = eventBus
 
-    private companion object {
+    internal companion object {
         const val MAX_CACHED_SESSIONS = 128
         const val MAX_USAGE_ATTEMPTS = 512
+        const val MAX_DESIRED_FOLLOWS = 32
+        const val MAX_PRE_SUBSCRIBER_EVENTS = 512
+        const val MAX_RAW_FRAME_BYTES = 64 * 1024
+        const val MAX_TOTAL_RAW_FRAME_BYTES = 4L * 1024 * 1024
     }
 }

@@ -45,36 +45,53 @@ object AppLanguage {
         return now - at in 0..RETURN_WINDOW_MS
     }
 
-    /** Выбор пользователя: `system` / `en` / `ru`. */
-    fun selection(context: Context): String =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, "system")
+    /** Выбор пользователя: `system` / `en` / `ru`. На Android 13+ источник истины — `LocaleManager` (DSH-094). */
+    fun selection(context: Context): String {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val manager = context.getSystemService(LocaleManager::class.java)
+            if (manager != null) {
+                val locales = manager.applicationLocales
+                if (locales.isEmpty) return "system"
+                val lang = locales[0]?.language?.lowercase(java.util.Locale.ROOT)
+                return lang?.takeIf { it in SUPPORTED } ?: "system"
+            }
+        }
+        return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, "system")
             ?.takeIf { it in SUPPORTED } ?: "system"
+    }
 
     /**
-     * Применить сохранённый выбор при запуске (повторный вызов безопасен). В Android 8–12 язык
-     * уже применён в [wrap]: [applyLegacy] здесь вызвал бы бесконечный цикл
-     * onCreate → recreate → onCreate (на эмуляторе Android 8 — чёрный экран и загруженный поток).
+     * Применить сохранённый выбор при запуске (повторный вызов безопасен).
+     * На Android 13+ системный `LocaleManager.applicationLocales` является источником истины —
+     * мы синхронизируем кэш настроек с системой, не перезаписывая системный выбор (DSH-094).
+     * В Android 8–12 язык уже применён в [wrap]: [applyLegacy] здесь вызвал бы бесконечный цикл.
      */
     fun applySaved(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
-        apply(context, selection(context))
+        val current = selection(context)
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (prefs.getString(KEY, null) != current) {
+            prefs.edit().putString(KEY, current).apply()
+        }
     }
 
     /** Применить выбор: язык приложения и сохранение. */
     fun apply(context: Context, selection: String) {
         require(selection in SUPPORTED)
-        if (selection == selection(context) && (Build.VERSION.SDK_INT < 33 || context.getSystemService(LocaleManager::class.java)?.applicationLocales == (if (selection == "system") LocaleList.getEmptyLocaleList() else LocaleList.forLanguageTags(selection)))) return
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putString(KEY, selection).apply()
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-            applyLegacy(context, selection)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val manager = context.getSystemService(LocaleManager::class.java)
+            val targetLocales = if (selection == "system") LocaleList.getEmptyLocaleList() else LocaleList.forLanguageTags(selection)
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().putString(KEY, selection).apply()
+            if (manager != null && manager.applicationLocales != targetLocales) {
+                manager.applicationLocales = targetLocales
+            }
             return
         }
-        val manager = context.getSystemService(LocaleManager::class.java) ?: return
-        manager.applicationLocales = when (selection) {
-            "system" -> LocaleList.getEmptyLocaleList()
-            else -> LocaleList.forLanguageTags(selection)
-        }
+        if (selection == selection(context)) return
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putString(KEY, selection).apply()
+        applyLegacy(context, selection)
     }
 
     /** Android 8–12: базовый Context с выбранной локалью (для attachBaseContext). */
