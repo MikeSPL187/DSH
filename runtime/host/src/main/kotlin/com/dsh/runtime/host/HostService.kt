@@ -244,11 +244,13 @@ class HostService : Service() {
         val requestedStartId = startId ?: latestStartId
         serviceScope.launch {
             if (reason != HostStopReason.USER && HostRuntimeHolder.isUiVisible?.invoke() == true) return@launch
+            if (reason == HostStopReason.TASKS_FINISHED && HostRuntimeHolder.hasRunningTasks?.invoke() == true) return@launch
             if (manager != null) {
                 runSuspendCatching { manager.stop(reason) }
             }
             idleHandler.post {
                 if (reason != HostStopReason.USER && HostRuntimeHolder.isUiVisible?.invoke() == true) return@post
+                if (reason == HostStopReason.TASKS_FINISHED && HostRuntimeHolder.hasRunningTasks?.invoke() == true) return@post
                 if (requestedStartId > 0 && latestStartId != requestedStartId) return@post
                 val target = if (requestedStartId > 0) requestedStartId else latestStartId
                 if (target > 0) {

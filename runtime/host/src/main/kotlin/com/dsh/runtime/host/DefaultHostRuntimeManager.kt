@@ -663,6 +663,10 @@ class DefaultHostRuntimeManager(
     private suspend fun stopLocked(reason: HostStopReason = HostStopReason.USER): Result<Unit> = withContext(Dispatchers.IO) {
         if (reason in setOf(HostStopReason.UI_CLOSED, HostStopReason.TASKS_FINISHED) &&
             HostRuntimeHolder.isUiVisible?.invoke() == true) return@withContext Result.success(Unit)
+        // Перепроверяем наличие активных задач внутри lifecycleLock непосредственно перед остановкой (DSH-066).
+        if (reason == HostStopReason.TASKS_FINISHED && HostRuntimeHolder.hasRunningTasks?.invoke() == true) {
+            return@withContext Result.success(Unit)
+        }
         bridgeServer?.stop()
         bridgeServer = null
         stopNetworkProxy()
