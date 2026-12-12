@@ -21,11 +21,15 @@ import java.util.zip.ZipInputStream
  */
 object SafeZip {
 
+    const val DEFAULT_MAX_TOTAL_BYTES: Long = 256L * 1024 * 1024
+    const val DEFAULT_MAX_ENTRY_BYTES: Long = 128L * 1024 * 1024
+    const val DEFAULT_MAX_ENTRIES: Int = 20_000
+
     /** Пределы распаковки. */
     data class Limits(
-        val maxTotalBytes: Long = 256L * 1024 * 1024,
-        val maxEntryBytes: Long = 128L * 1024 * 1024,
-        val maxEntries: Int = 20_000,
+        val maxTotalBytes: Long = DEFAULT_MAX_TOTAL_BYTES,
+        val maxEntryBytes: Long = DEFAULT_MAX_ENTRY_BYTES,
+        val maxEntries: Int = DEFAULT_MAX_ENTRIES,
     )
 
     /**

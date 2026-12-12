@@ -6,6 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.LinkOption
@@ -13,6 +14,7 @@ import java.nio.file.StandardCopyOption
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -159,6 +161,39 @@ class RuntimeBackupAndDiagnostics(
 
     private class BackupBudget(var files: Int = 0, var bytes: Long = 0L)
 
+    /** Подсчёт фактически записанных в ZIP байтов с контролем лимитов одного файла и всего архива (DSH-007). */
+    private class BoundedCountingOutputStream(
+        private val delegate: java.io.OutputStream,
+        private val budget: BackupBudget,
+        private val entryName: String,
+    ) : java.io.OutputStream() {
+        private var entryBytes = 0L
+
+        override fun write(b: Int) {
+            record(1)
+            delegate.write(b)
+        }
+
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            if (len <= 0) return
+            record(len.toLong())
+            delegate.write(b, off, len)
+        }
+
+        override fun flush() = delegate.flush()
+
+        private fun record(delta: Long) {
+            entryBytes += delta
+            budget.bytes += delta
+            if (entryBytes > MAX_BACKUP_ENTRY_BYTES) {
+                throw IllegalStateException("Backup entry exceeds maximum size ($MAX_BACKUP_ENTRY_BYTES bytes): $entryName")
+            }
+            if (budget.bytes > MAX_BACKUP_BYTES) {
+                throw IllegalStateException("Backup exceeds maximum size ($MAX_BACKUP_BYTES bytes)")
+            }
+        }
+    }
+
     /** Рекурсивно упаковать папку: по символическим ссылкам не ходим (ссылки в node_modules ведут на весь rootfs или образуют цикл). */
     private fun zipDirectory(
         folder: File,
@@ -167,7 +202,10 @@ class RuntimeBackupAndDiagnostics(
         rows: MutableList<Pair<String, String>>,
         budget: BackupBudget,
     ) {
-        for (file in folder.listFiles() ?: emptyArray()) {
+        // Нечитаемый каталог не должен молча пропадать из подписанной копии (DSH-012).
+        val children = folder.listFiles()
+            ?: throw IOException("Cannot read directory during backup: ${folder.absolutePath}")
+        for (file in children) {
             val path = file.toPath()
             if (Files.isSymbolicLink(path)) continue
             // Копия «без API-ключей»: файлы с секретами в архив не попадают, в остальных ключи вычищаются (BackupSecrets).
@@ -180,18 +218,21 @@ class RuntimeBackupAndDiagnostics(
                     throw IllegalStateException("Backup exceeds maximum file count ($MAX_BACKUP_FILES)")
                 }
                 val fileLen = file.length()
-                budget.bytes += fileLen
-                if (budget.bytes > MAX_BACKUP_BYTES) {
+                if (fileLen > MAX_BACKUP_ENTRY_BYTES) {
+                    throw IllegalStateException("Backup entry exceeds maximum size ($MAX_BACKUP_ENTRY_BYTES bytes): ${file.name}")
+                }
+                if (budget.bytes + fileLen > MAX_BACKUP_BYTES) {
                     throw IllegalStateException("Backup exceeds maximum size ($MAX_BACKUP_BYTES bytes)")
                 }
-                zos.putNextEntry(ZipEntry("$parentFolder/${file.name}"))
+                val entryName = "$parentFolder/${file.name}"
+                zos.putNextEntry(ZipEntry(entryName))
                 // Хэш — от того, что записано в копию (после очистки секретов): по нему проверяется подпись.
                 val digest = java.security.MessageDigest.getInstance("SHA-256")
-                val sink = java.security.DigestOutputStream(zos, digest)
+                val sink = BoundedCountingOutputStream(java.security.DigestOutputStream(zos, digest), budget, entryName)
                 BackupSecrets.copyScrubbed(file, sink)
                 sink.flush()
                 zos.closeEntry()
-                rows += "$parentFolder/${file.name}".removePrefix("dsh_home/") to ContentDigest.hex(digest.digest())
+                rows += entryName.removePrefix("dsh_home/") to ContentDigest.hex(digest.digest())
             }
         }
     }
@@ -204,16 +245,15 @@ class RuntimeBackupAndDiagnostics(
         prepareRestore(input).mapCatching { plan -> applyRestore(plan).getOrThrow() }
 
     /**
-     * Шаг 1: распаковать копию во временную папку рядом с `DSH_HOME` (данные Host не трогаются) и проверить
-     * подпись. Записи `dsh_home/…` берутся, пути за пределами папки (zip-slip), ссылки и файлы с секретами
-     * пропускаются; знак снимка должен быть первой записью — чужой архив отклоняется сразу.
+     * Шаг 1: распаковать копию в уникальный временный каталог внутри `.dsh-restore/` (DSH-010),
+     * проверить подпись и конфликты типов с `DSH_HOME` (DSH-009).
      */
     suspend fun prepareRestore(input: java.io.InputStream): Result<RestorePlan> = withContext(Dispatchers.IO) {
-        val staging = File(layout.dshHomeDir.parentFile, RESTORE_STAGING)
-        SafeFiles.deleteTree(staging)
+        val restoreRoot = File(layout.dshHomeDir.parentFile, RESTORE_STAGING).apply { mkdirs() }
+        val staging = File(restoreRoot, "run-${System.currentTimeMillis()}-${UUID.randomUUID().toString().take(8)}")
         runSuspendCatching {
             var marked = false
-            SafeZip.extract(input, staging) { entry, index ->
+            SafeZip.extract(input, staging, limits = RESTORE_LIMITS) { entry, index ->
                 if (index == 0) {
                     require(entry.name == BACKUP_MARKER) { "not a DSH backup" }
                     marked = true
@@ -224,8 +264,6 @@ class RuntimeBackupAndDiagnostics(
                 rel?.takeIf { it.isNotBlank() && it != SIGNATURE_FILE && !SECRET_FILE.containsMatchIn(it.substringAfterLast('/')) }
                     ?.let { "$HOME_DIR/$it" }
             }
-            // Пустой или посторонний ZIP без знака снимка — не копия DSH: раньше проверка жила только
-            // в обработке первой записи, и архив без записей «восстанавливался» с успехом (DSH-14).
             require(marked) { "not a DSH backup" }
             val home = File(staging, HOME_DIR).apply { mkdirs() }
             val sigFile = File(staging, SIGNATURE_FILE)
@@ -244,6 +282,10 @@ class RuntimeBackupAndDiagnostics(
                     .map { home.toPath().relativize(it).joinToString("/") }
                     .collect(java.util.stream.Collectors.toList())
             }.sorted()
+            val dshHome = layout.dshHomeDir
+            if (dshHome.exists() && !Files.isSymbolicLink(dshHome.toPath())) {
+                validateRestoreTargets(dshHome.canonicalFile, files)
+            }
             RestorePlan(
                 staging = staging,
                 files = files,
@@ -254,9 +296,9 @@ class RuntimeBackupAndDiagnostics(
     }
 
     /**
-     * Шаг 2: перенести файлы копии в `DSH_HOME`. Заменяемые файлы сначала отодвигаются в папку отката; сбой
-     * на любом файле возвращает всё как было (новые файлы удаляются, старые возвращаются). Переносы — `rename`
-     * на том же диске, без копирования данных. Host должен быть остановлен.
+     * Шаг 2: перенести файлы копии в `DSH_HOME`. Сначала валидируем конфликты типов (файл вместо каталога
+     * и наоборот, DSH-009). При ошибке откатываем все изменения и сохраняем `rollback`/`staging`, если хотя бы
+     * один оригинал не удалось вернуть на место (DSH-008).
      */
     suspend fun applyRestore(plan: RestorePlan): Result<Int> = withContext(Dispatchers.IO) {
         val home = File(plan.staging, HOME_DIR)
@@ -267,10 +309,14 @@ class RuntimeBackupAndDiagnostics(
             val dshHome = layout.dshHomeDir
             require(!Files.isSymbolicLink(dshHome.toPath())) { "DSH_HOME cannot be a symlink" }
             val canonicalHome = dshHome.apply { mkdirs() }.canonicalFile
+            validateRestoreTargets(canonicalHome, plan.files)
             for (rel in plan.files) {
                 val source = File(home, rel)
                 val target = SafeZip.targetOf(canonicalHome, rel)
                 ensureNoSymlinkParents(canonicalHome, target)
+                if (Files.isDirectory(target.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+                    throw IOException("Refusing to replace directory with backup file: $rel")
+                }
                 if (Files.exists(target.toPath(), LinkOption.NOFOLLOW_LINKS)) {
                     val aside = File(rollback, rel).apply { parentFile?.mkdirs() }
                     move(target, aside)
@@ -282,13 +328,58 @@ class RuntimeBackupAndDiagnostics(
             }
             plan.files.size
         }
+        var rollbackComplete = true
         if (result.isFailure) {
-            // Откат: убрать записанное и вернуть отодвинутое.
-            created.forEach { rel -> runCatching { Files.deleteIfExists(File(layout.dshHomeDir, rel).toPath()) } }
-            moved.forEach { rel -> runCatching { move(File(rollback, rel), File(layout.dshHomeDir, rel)) } }
+            for (rel in created.asReversed()) {
+                val targetPath = File(layout.dshHomeDir, rel).toPath()
+                val removed = runCatching { Files.deleteIfExists(targetPath); !Files.exists(targetPath, LinkOption.NOFOLLOW_LINKS) }
+                    .getOrDefault(false)
+                if (!removed) rollbackComplete = false
+            }
+            for (rel in moved.asReversed()) {
+                val original = File(layout.dshHomeDir, rel)
+                val aside = File(rollback, rel)
+                val restored = runCatching {
+                    original.parentFile?.mkdirs()
+                    move(aside, original)
+                    Files.exists(original.toPath(), LinkOption.NOFOLLOW_LINKS)
+                }.getOrDefault(false)
+                if (!restored) rollbackComplete = false
+            }
         }
-        SafeFiles.deleteTree(plan.staging)
-        result
+        if (result.isSuccess || rollbackComplete) {
+            SafeFiles.deleteTree(plan.staging)
+            result
+        } else {
+            // Не удаляем staging/rollback, чтобы сохранить оригиналы для ручного/повторного восстановления (DSH-008).
+            val cause = result.exceptionOrNull()
+            Result.failure(
+                IOException(
+                    "Restore rollback was incomplete; unrecovered originals preserved in ${rollback.absolutePath}",
+                    cause,
+                )
+            )
+        }
+    }
+
+    /** Проверить, что ни один файл из копии не перезаписывает каталог и не проходит через существующий файл (DSH-009). */
+    private fun validateRestoreTargets(canonicalHome: File, files: List<String>) {
+        val homePath = canonicalHome.toPath().normalize()
+        for (rel in files) {
+            val target = SafeZip.targetOf(canonicalHome, rel)
+            ensureNoSymlinkParents(canonicalHome, target)
+            val targetPath = target.toPath().normalize()
+            if (Files.isDirectory(targetPath, LinkOption.NOFOLLOW_LINKS)) {
+                throw IOException("Refusing to replace directory with backup file: $rel")
+            }
+            var cur = targetPath.parent
+            while (cur != null && cur != homePath && cur.startsWith(homePath)) {
+                if (Files.exists(cur, LinkOption.NOFOLLOW_LINKS) && !Files.isDirectory(cur, LinkOption.NOFOLLOW_LINKS)) {
+                    throw IOException("Backup target parent conflicts with existing file: $rel")
+                }
+                cur = cur.parent
+            }
+        }
     }
 
     /** Отказаться от восстановления: убрать временную папку. */
@@ -319,8 +410,15 @@ class RuntimeBackupAndDiagnostics(
         /** Сколько последних байтов каждого журнала идёт в диагностику. */
         const val DIAGNOSTICS_LOG_BYTES = 2L * 1024 * 1024
         const val MAX_SIGNATURE_BYTES = 1024L
-        const val MAX_BACKUP_FILES = 50_000
-        const val MAX_BACKUP_BYTES = 512L * 1024 * 1024
+        /** Симметричные лимиты экспорта и импорта: любая созданная копия читается `SafeZip.extract` (DSH-007). */
+        const val MAX_BACKUP_FILES = SafeZip.DEFAULT_MAX_ENTRIES - 2
+        const val MAX_BACKUP_ENTRY_BYTES = SafeZip.DEFAULT_MAX_ENTRY_BYTES
+        const val MAX_BACKUP_BYTES = SafeZip.DEFAULT_MAX_TOTAL_BYTES - 4096L
+        val RESTORE_LIMITS = SafeZip.Limits(
+            maxTotalBytes = SafeZip.DEFAULT_MAX_TOTAL_BYTES,
+            maxEntryBytes = MAX_BACKUP_ENTRY_BYTES,
+            maxEntries = SafeZip.DEFAULT_MAX_ENTRIES,
+        )
 
         /** Первая запись каждой резервной копии DSH. */
         const val BACKUP_MARKER = "snapshot_meta.txt"

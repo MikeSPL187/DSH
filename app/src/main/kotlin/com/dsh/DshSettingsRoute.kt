@@ -1,8 +1,6 @@
 package com.dsh
 
 import android.content.Context
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -406,30 +404,14 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
     val reasoningLabels = reasoningLevels.map { context.getString(it.labelResId) }
     val reasoningIndex = reasoningLevels.indexOfFirst { it.name == settings.defaultReasoningLevel }.coerceAtLeast(0)
 
-    var restorePlan by remember { mutableStateOf<com.dsh.runtime.host.RestorePlan?>(null) }
-    val restoreLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            withContext(Dispatchers.IO) {
-                runSuspendCatching { context.contentResolver.openInputStream(uri)!!.use { d.backup.prepareRestore(it).getOrThrow() } }
-            }.onSuccess { restorePlan = it }.onFailure { toast.show(context.getString(R.string.settings_restore_failed)) }
-        }
-    }
-    restorePlan?.let { plan ->
-        RestoreConfirmDialog(
-            plan = plan,
-            onCancel = { restorePlan = null; d.backup.discardRestore(plan) },
-            onConfirm = {
-                restorePlan = null
-                scope.launch {
-                    runSuspendCatching { d.runtimeManager.stop() }
-                    val r = d.backup.applyRestore(plan)
-                    runSuspendCatching { d.runtimeManager.start(d.workspace.absolutePath) }
-                    toast.show(r.fold({ context.getString(R.string.settings_restore_done, it) }, { context.getString(R.string.settings_restore_apply_failed) }))
-                }
-            },
-        )
-    }
+    val launchBackupRestore = rememberSettingsBackupRestoreLauncher(
+        context = context,
+        scope = scope,
+        backup = d.backup,
+        runtimeManager = d.runtimeManager,
+        workspace = d.workspace,
+        showToast = { toast.show(it) },
+    )
 
     val rootfs = remember(d.runtimeUi.installedRootfsVersion) { com.dsh.runtime.host.RootfsVersion.parse(d.runtimeUi.installedRootfsVersion) }
     val rootfsUpdated by androidx.compose.runtime.produceState<String?>(null, tick) {
@@ -594,7 +576,7 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
             context = context, app = app, d = d, scope = scope, exportController = exportController,
             saveSettings = ::saveSettings, onRunningSinceUpdated = { runningSince = it },
             onStorageCleaned = { tick++ },
-            onRestoreRequested = { restoreLauncher.launch(arrayOf("application/zip", "application/octet-stream")) },
+            onRestoreRequested = launchBackupRestore,
             onAwaitingSharedAccess = { awaitingSharedAccess = true },
             onSharedWorkspaceChanged = { sharedWs = it },
             onClipboardChanged = { clipboard = it },
