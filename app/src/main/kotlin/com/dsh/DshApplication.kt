@@ -68,7 +68,7 @@ class DshApplication : Application() {
         )
     }
 
-    val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val backupExport by lazy { BackupExportController(applicationScope) }
     val chatRunJournal by lazy { ChatRunJournal(java.io.File(filesDir, "chat-outbox-v1.json"), applicationScope) }
     val remoteHostRegistry by lazy {
@@ -342,8 +342,11 @@ class DshApplication : Application() {
         // службы и уведомления. Миграция папки Default — там же, перед прогревом. Автоматизации запускают Host сами.
         applicationScope.launch(Dispatchers.IO) { dshRepository.pruneMessageCache() }
         applicationScope.launch(Dispatchers.IO) {
+            val prefs = getSharedPreferences("dsh_app_meta", MODE_PRIVATE)
+            if (prefs.getBoolean("fts_backfill_v6_done", false)) return@launch
             com.dsh.core.model.runSuspendCatching {
                 dshRepository.backfillFtsIfNeeded()
+                prefs.edit().putBoolean("fts_backfill_v6_done", true).apply()
             }.onFailure { err ->
                 android.util.Log.w("DshApp", "backfillFtsIfNeeded failed: ${err.message}")
             }

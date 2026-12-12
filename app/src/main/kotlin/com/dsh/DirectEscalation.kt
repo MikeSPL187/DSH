@@ -13,7 +13,9 @@ import com.dsh.core.model.SecretScrubber
 import com.dsh.core.model.runSuspendCatching
 import com.dsh.core.model.visibleText
 import com.dsh.runtime.host.HostRuntimeManager
+import com.dsh.runtime.host.RuntimePhase
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -86,26 +88,50 @@ object DirectEscalation {
             ?: HostDescriptor.Local().id
         val workspacePath = "/workspace/${runtimeUi.activeWorkspaceName}"
 
+        var localRuntimeReady = true
         if (targetHostId == HostDescriptor.Local().id) {
-            withContext(Dispatchers.IO) {
-                if (runCatching { runtimeManager.isRootfsInstalled() }.getOrDefault(false)) {
-                    runSuspendCatching { runtimeManager.warmUp(workspaceRoot.absolutePath) }
-                }
+            val installed = withContext(Dispatchers.IO) {
+                runCatching { runtimeManager.isRootfsInstalled() }.getOrDefault(false)
             }
+            if (!installed) {
+                ui.activeHostId = targetHostId
+                ui.chatMode = ChatMode.AGENT
+                ui.escalatedToAgent = true
+                ui.selectedSessionId = null
+                if (scrubbedContext.isNotBlank()) {
+                    ui.pendingComposerText = scrubbedContext
+                }
+                runtimeUi.forceRootfsInstall = true
+                if (wasIncognito) {
+                    IncognitoStore.clear()
+                }
+                return EscalationOutcome(
+                    createdSessionId = null,
+                    scrubbedContext = scrubbedContext,
+                )
+            }
+            withContext(Dispatchers.IO) {
+                runSuspendCatching { runtimeManager.warmUp(workspaceRoot.absolutePath) }
+            }
+            localRuntimeReady = awaitRuntimeRunning(runtimeManager)
         }
 
         ui.activeHostId = targetHostId
         ui.chatMode = ChatMode.AGENT
         ui.escalatedToAgent = true
 
-        val created = runSuspendCatching {
-            repository.createSession(
-                hostId = targetHostId,
-                title = firstUserTitle,
-                workspacePath = workspacePath,
-                agentPreset = (ui.pendingAgentPreset ?: ui.currentAppSettings.transcriptView).takeIf { it.isNotBlank() },
-            ).getOrNull()
-        }.getOrNull()
+        val created = if (localRuntimeReady) {
+            runSuspendCatching {
+                repository.createSession(
+                    hostId = targetHostId,
+                    title = firstUserTitle,
+                    workspacePath = workspacePath,
+                    agentPreset = (ui.pendingAgentPreset ?: ui.currentAppSettings.transcriptView).takeIf { it.isNotBlank() },
+                ).getOrNull()
+            }.getOrNull()
+        } else {
+            null
+        }
 
         if (created != null) {
             ui.selectedSessionId = created.sessionId
@@ -129,7 +155,27 @@ object DirectEscalation {
         )
     }
 
+    private suspend fun awaitRuntimeRunning(
+        runtimeManager: HostRuntimeManager,
+        timeoutMs: Long = WARMUP_TIMEOUT_MS,
+        pollIntervalMs: Long = WARMUP_POLL_MS,
+    ): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (true) {
+            val phase = runSuspendCatching { runtimeManager.getStatus().phase }.getOrNull()
+            when (phase) {
+                RuntimePhase.RUNNING -> return true
+                RuntimePhase.UNINSTALLED, RuntimePhase.ERROR -> return false
+                else -> Unit
+            }
+            if (System.currentTimeMillis() >= deadline) return false
+            delay(pollIntervalMs)
+        }
+    }
+
     private const val MAX_CONTEXT_MESSAGES = 12
     private const val MAX_MSG_CHARS = 1500
     private const val MAX_TOTAL_CONTEXT_CHARS = 8000
+    private const val WARMUP_TIMEOUT_MS = 18_000L
+    private const val WARMUP_POLL_MS = 300L
 }

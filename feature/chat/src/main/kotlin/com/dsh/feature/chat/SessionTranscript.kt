@@ -2,6 +2,7 @@ package com.dsh.feature.chat
 
 import com.dsh.core.model.ChatMessage
 import com.dsh.core.model.MessageRole
+import com.dsh.core.model.parseBoundedJson
 import com.dsh.core.model.visibleText
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -51,7 +52,7 @@ object SessionTranscript {
 
     /** Шаг одной строкой: имя инструмента и главный аргумент (команда, путь, запрос), ошибка — пометкой. */
     internal fun stepLine(t: ToolMsg, labels: Labels): String {
-        val args = runCatching { Json.parseToJsonElement(t.args) as? JsonObject }.getOrNull()
+        val args = runCatching { Json.parseBoundedJson(t.args) as? JsonObject }.getOrNull()
         val main = args?.let { a ->
             KEYS.firstNotNullOfOrNull { k -> a[k]?.let { runCatching { it.jsonPrimitive.contentOrNull }.getOrNull() }?.takeIf { it.isNotBlank() } }
         }?.lineSequence()?.first()?.let { if (it.length > 120) it.take(119) + "…" else it }

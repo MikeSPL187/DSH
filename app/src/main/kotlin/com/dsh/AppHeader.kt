@@ -119,6 +119,9 @@ fun ModernTopAppBar(
     searchActive: Boolean = false,
     /** Оглавление (вопросы) открытого чата (верхний бар обычного чата). */
     onOutlineChat: (() -> Unit)? = null,
+    /** Компактная кнопка переключения Инкогнито в шапке. */
+    onToggleIncognito: (() -> Unit)? = null,
+    incognitoActive: Boolean = false,
     /** Заполненность контекста сессии; null — неизвестна или не сессия. */
     context: com.dsh.feature.chat.ChatContextChip? = null,
     onMenuClick: () -> Unit
@@ -139,6 +142,14 @@ fun ModernTopAppBar(
             context = context,
         ) {
             // Дополнительные действия сессии — те же круглые кнопки шапки.
+            if (onToggleIncognito != null) {
+                com.dsh.feature.chat.ChatIconBtn(
+                    com.dsh.core.designsystem.DshGlyphs.Lock,
+                    stringResource(com.dsh.feature.chat.R.string.w6_mode_incognito),
+                    tint = if (incognitoActive) c.accent else c.t1,
+                    onClick = onToggleIncognito,
+                )
+            }
             if (onSearchChat != null) {
                 com.dsh.feature.chat.ChatIconBtn(
                     com.dsh.core.designsystem.DshGlyphs.Search,

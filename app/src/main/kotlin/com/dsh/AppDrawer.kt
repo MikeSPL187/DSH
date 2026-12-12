@@ -224,6 +224,7 @@ internal fun AppDrawer(
                 onSwitchHost(bm.hostId)
             }
             ui.showBookmarksInDrawer = false
+            ui.pendingScrollToMessageId = bm.messageId
             openSessionById(bm.sessionId, knownDirect = isDirect)
         },
         onRemoveBookmark = { bm ->
@@ -237,6 +238,7 @@ internal fun AppDrawer(
             }
             ui.chatSearchOpen = true
             ui.chatSearchQuery = state.query.trim()
+            ui.pendingScrollToMessageId = hit.messageId
             openSessionById(hit.sessionId, knownDirect = isDirect)
         },
         onNewIncognito = {
@@ -419,10 +421,12 @@ internal fun AppDrawer(
         }) else null,
         wave6 = wave6Props,
     ) {
-        // sidebar.*: место нативных плагинов внизу меню.
-        com.dsh.plugin.nativehost.NativeSlot(
-            slot = com.deepseek.dsh.plugin.nativesdk.slots.NativeSlot.SIDEBAR_PANEL,
-            spec = kotlinx.serialization.json.JsonObject(emptyMap()),
-        )
+        if (ui.effectiveCodingMode) {
+            // sidebar.*: место нативных плагинов внизу меню.
+            com.dsh.plugin.nativehost.NativeSlot(
+                slot = com.deepseek.dsh.plugin.nativesdk.slots.NativeSlot.SIDEBAR_PANEL,
+                spec = kotlinx.serialization.json.JsonObject(emptyMap()),
+            )
+        }
     }
 }

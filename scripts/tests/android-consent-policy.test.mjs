@@ -34,6 +34,14 @@ test('read-only mode allows safe read tools/commands and hard-denies mutating or
   assert.equal(policyAction('bash', { command: 'rg --pre sh foo' }, 'read-only'), 'deny');
   assert.equal(policyAction('bash', { command: 'rg --pre=sh foo' }, 'read-only'), 'deny');
   assert.equal(policyAction('bash', { command: 'rg --pre-glob="*.txt" foo' }, 'read-only'), 'deny');
+  // Quote- and backslash-obfuscated unsafe flags must be caught by the tokenizer.
+  assert.equal(policyAction('bash', { command: 'rg "--pre=sh" foo' }, 'read-only'), 'deny');
+  assert.equal(policyAction('bash', { command: "rg '--pre=sh' foo" }, 'read-only'), 'deny');
+  assert.equal(policyAction('bash', { command: 'rg --p\\re=sh foo' }, 'read-only'), 'deny');
+  assert.equal(policyAction('bash', { command: 'find . "-delete"' }, 'read-only'), 'deny');
+  assert.equal(policyAction('bash', { command: "find . '-exec' sh -c id {} +" }, 'read-only'), 'deny');
+  assert.equal(policyAction('bash', { command: 'git branch "-D" old' }, 'read-only'), 'deny');
+  assert.equal(policyAction('bash', { command: 'ls "unclosed' }, 'read-only'), 'deny');
   for (const branchCmd of [
     'git branch -d old',
     'git branch -D old',

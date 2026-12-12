@@ -81,6 +81,11 @@ object AgentNetworkPolicy {
         if (!dynamicHosts.containsAll(hosts)) dynamicHosts = dynamicHosts + hosts
     }
 
+    /** Полностью заменить динамический список разрешённых доменов (чтобы удалённые MCP/плагины не оставались в allowlist). */
+    fun replaceDynamic(hosts: Set<String>) {
+        dynamicHosts = hosts.mapNotNull { hostOf(it) }.toSet()
+    }
+
     fun isAllowed(host: String): Boolean =
         isFullAccess() || hostMatches(host, BASE_HOSTS + dynamicHosts + userHosts())
 

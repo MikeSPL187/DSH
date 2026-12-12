@@ -12,14 +12,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -28,6 +27,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 import com.dsh.core.designsystem.Dsh
 import com.dsh.core.designsystem.DshButton
 import com.dsh.core.designsystem.DshButtonKind
@@ -53,8 +53,8 @@ fun ArenaComparisonView(
     modifier: Modifier = Modifier,
     onPickSecondModel: (() -> Unit)? = null,
 ) {
-    val c = Dsh.colors
-    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    val pagerState = rememberPagerState(initialPage = 0, pageCount = { 2 })
+    val scope = rememberCoroutineScope()
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -113,16 +113,24 @@ fun ArenaComparisonView(
                             slotTabLabel(state.slotA),
                             slotTabLabel(state.slotB),
                         ),
-                        selected = selectedTab,
-                        onSelect = { selectedTab = it },
+                        selected = pagerState.currentPage,
+                        onSelect = { page ->
+                            scope.launch { pagerState.animateScrollToPage(page) }
+                        },
                     )
-                    val activeSlot = if (selectedTab == 0) state.slotA else state.slotB
-                    ArenaSlotCard(
-                        slot = activeSlot,
-                        chosen = state.selectedSlot == activeSlot.slotId,
-                        onSelectWinner = { onSelectWinner(activeSlot.slotId) },
+                    HorizontalPager(
+                        state = pagerState,
                         modifier = Modifier.fillMaxWidth(),
-                    )
+                        pageSpacing = 12.dp,
+                    ) { page ->
+                        val activeSlot = if (page == 0) state.slotA else state.slotB
+                        ArenaSlotCard(
+                            slot = activeSlot,
+                            chosen = state.selectedSlot == activeSlot.slotId,
+                            onSelectWinner = { onSelectWinner(activeSlot.slotId) },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                 }
             }
         }

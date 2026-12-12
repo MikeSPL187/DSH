@@ -91,7 +91,7 @@ class ChatRunJournal(private val file: File, private val checkpointScope: Corout
                     stream.write(json.encodeToString(cleaned).toByteArray(Charsets.UTF_8))
                     stream.fd.sync()
                 }
-                Files.move(temp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+                moveAtomicallyOrReplace(temp, file)
             }
         }
         return cleaned
@@ -315,7 +315,7 @@ class ChatRunJournal(private val file: File, private val checkpointScope: Corout
             stream.write(json.encodeToString(value).toByteArray(Charsets.UTF_8))
             stream.fd.sync()
         }
-        Files.move(temp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        moveAtomicallyOrReplace(temp, file)
         if (partials.isNotEmpty()) lastPartialCheckpoint = elapsedMillis()
         checkpointGeneration++
         checkpointJob?.cancel()
@@ -330,6 +330,13 @@ class ChatRunJournal(private val file: File, private val checkpointScope: Corout
     companion object {
         private const val CHECKPOINT_MILLIS = 500L
         private val LOGGER = Logger.getLogger(ChatRunJournal::class.java.name)
+        private fun moveAtomicallyOrReplace(temp: File, target: File) {
+            try {
+                Files.move(temp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+            } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+                Files.move(temp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+        }
         private fun elapsedMillis() = System.nanoTime() / 1_000_000
         private fun forMessages(records: List<SavedPrompt>) = records.map {
             if (it.status in ACTIVE && it.partial.isNotEmpty()) it.copy(partial = "") else it

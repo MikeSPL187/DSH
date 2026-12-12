@@ -62,10 +62,14 @@ class DefaultSettingsRepositoryTest {
             assertEquals("plain-legacy-token", loaded.remoteHostToken)
             assertEquals("/workspace/project", loaded.workspacePath)
 
-            // Одновременно миграция под тем же Mutex должна зашифровать открытый токен в БД.
+            // Одновременно миграция под тем же Mutex должна зашифровать открытый токен в БД с AAD (ks2:).
             val storedRow = dao.getAppSettingsOnce()!!
-            assertTrue(cipher.isEncrypted(storedRow.remoteHostToken))
-            assertEquals("plain-legacy-token", cipher.decrypt(storedRow.remoteHostToken))
+            assertTrue(cipher.isV2Encrypted(storedRow.remoteHostToken))
+            assertEquals(
+                "plain-legacy-token",
+                cipher.decrypt(storedRow.remoteHostToken, aad = DefaultSettingsRepository.TOKEN_AAD, allowLegacyPlaintext = false),
+            )
+            assertEquals(null, cipher.decrypt(storedRow.remoteHostToken, aad = "wrong:aad", allowLegacyPlaintext = false))
         } finally {
             scope.cancel()
             db.close()

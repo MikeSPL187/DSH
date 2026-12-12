@@ -2,10 +2,16 @@
 
 # kotlinx.serialization: generated serializers and @Serializable models across all modules.
 -keepattributes *Annotation*, InnerClasses, Signature, EnclosingMethod
--keepclassmembers class **$$serializer {
+-keepclassmembers class com.dsh.**$$serializer {
     *** descriptor;
 }
--keepclasseswithmembers class ** {
+-keepclassmembers class com.deepseek.dsh.**$$serializer {
+    *** descriptor;
+}
+-keepclasseswithmembers class com.dsh.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+-keepclasseswithmembers class com.deepseek.dsh.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
 -keep @kotlinx.serialization.Serializable class com.dsh.** { *; }

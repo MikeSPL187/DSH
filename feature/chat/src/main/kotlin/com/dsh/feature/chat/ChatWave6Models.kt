@@ -35,6 +35,8 @@ data class ChatWave6State(
     val citationsByMessageId: Map<String, List<CitationSource>> = emptyMap(),
     val generatedImagesByMessageId: Map<String, List<GeneratedImageArtifact>> = emptyMap(),
     val outlineOpenTick: Int = 0,
+    val scrollToMessageId: String? = null,
+    val incognitoHasData: Boolean = false,
 ) {
     val isIncognito: Boolean get() = chatMode == ChatMode.INCOGNITO
 }
@@ -57,7 +59,7 @@ data class ChatWave6Actions(
     val onToggleWebSearch: () -> Unit = {},
     val onToggleDeepResearch: () -> Unit = {},
     val onCancelDeepResearch: () -> Unit = {},
-    val onStartArena: (providerId: String, modelId: String, modelLabel: String) -> Unit = { _, _, _ -> },
+    val onStartArena: (providerId: String, modelId: String, modelLabel: String, promptOverride: String?) -> Unit = { _, _, _, _ -> },
     val onSelectArenaWinner: (slotId: String) -> Unit = {},
     val onGenerateImage: (prompt: String) -> Unit = {},
     val onSubmitImageEdit: (artifact: GeneratedImageArtifact, prompt: String) -> Unit = { _, _ -> },
@@ -68,6 +70,9 @@ data class ChatWave6Actions(
     val onRegenerateImage: (GeneratedImageArtifact) -> Unit = {},
     val onMarkupGeneratedImage: (GeneratedImageArtifact) -> Unit = {},
     val onSelectBranch: (messageId: String, branchIndex: Int) -> Unit = { _, _ -> },
+    val onRegenerateAssistant: (ChatMessage) -> Unit = {},
+    val onEditUserMessageBranch: (ChatMessage, String) -> Unit = { _, _ -> },
     val onToggleBookmark: (ChatMessage) -> Unit = {},
     val onQuoteSelection: (QuotedReply?) -> Unit = {},
+    val onConsumedScrollToMessage: () -> Unit = {},
 )

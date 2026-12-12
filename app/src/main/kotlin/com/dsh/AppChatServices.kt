@@ -190,6 +190,16 @@ class AppChatServices(
             }
             // Разговор — развилка до сообщения; первое сообщение — новая сессия, её id появится после отправки.
             val forked = if (message.seq > 1) repository.forkSession(host, sid, (message.seq - 1).toInt()) else null
+            if (message.seq > 1 && forked == null) {
+                withContext(Dispatchers.Main) {
+                    android.widget.Toast.makeText(
+                        context,
+                        context.getString(com.dsh.feature.chat.R.string.vr_failed),
+                        android.widget.Toast.LENGTH_LONG,
+                    ).show()
+                }
+                return@launch
+            }
             ui.selectedSessionId = forked
             if (forked != null) {
                 runSuspendCatching { repository.watchSession(host, forked) }
@@ -252,6 +262,16 @@ class AppChatServices(
         }
         scope.launch {
             val forked = if (message.seq > 1) repository.forkSession(host, message.sessionId, (message.seq - 1).toInt()) else null
+            if (message.seq > 1 && forked == null) {
+                withContext(Dispatchers.Main) {
+                    android.widget.Toast.makeText(
+                        context,
+                        context.getString(com.dsh.feature.chat.R.string.vr_failed),
+                        android.widget.Toast.LENGTH_LONG,
+                    ).show()
+                }
+                return@launch
+            }
             ui.selectedSessionId = forked
             if (forked != null) runSuspendCatching { repository.watchSession(host, forked) }
             onDraft(draft)

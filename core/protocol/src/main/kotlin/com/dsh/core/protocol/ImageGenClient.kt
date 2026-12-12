@@ -26,6 +26,7 @@ import java.util.concurrent.TimeUnit
 enum class ImageGenProviderKind {
     OPENAI_COMPAT,
     GEMINI_IMAGEN,
+    OPENROUTER,
 }
 
 data class ImageGenResult(
@@ -83,7 +84,9 @@ class ImageGenClient internal constructor(
                         put("prompt", cleanPrompt)
                         put("n", 1)
                         put("size", size)
-                        put("response_format", "b64_json")
+                        if (supportsResponseFormat(model)) {
+                            put("response_format", "b64_json")
+                        }
                     }
                     val req = Request.Builder()
                         .url(url)
@@ -92,6 +95,32 @@ class ImageGenClient internal constructor(
                         .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
                         .build()
                     executeOpenAiImageCall(client, req)
+                }
+                ImageGenProviderKind.OPENROUTER -> {
+                    val url = resolveOpenRouterUrl(baseUrl)
+                        ?: throw IllegalArgumentException("Blocked or invalid OpenRouter image URL")
+                    val payload = buildJsonObject {
+                        put("model", model.ifBlank { DEFAULT_OPENROUTER_IMAGE_MODEL })
+                        put("modalities", buildJsonArray {
+                            add(kotlinx.serialization.json.JsonPrimitive("image"))
+                            add(kotlinx.serialization.json.JsonPrimitive("text"))
+                        })
+                        put("messages", buildJsonArray {
+                            add(buildJsonObject {
+                                put("role", "user")
+                                put("content", cleanPrompt)
+                            })
+                        })
+                    }
+                    val req = Request.Builder()
+                        .url(url)
+                        .apply { if (apiKey.isNotBlank()) header("Authorization", "Bearer $apiKey") }
+                        .header("HTTP-Referer", "https://github.com/MikeSPL187/DSH")
+                        .header("X-Title", "DSH")
+                        .header("Content-Type", "application/json")
+                        .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+                        .build()
+                    executeOpenRouterImageCall(client, req)
                 }
                 ImageGenProviderKind.GEMINI_IMAGEN -> {
                     val isImagen = model.contains("imagen", ignoreCase = true)
@@ -157,7 +186,11 @@ class ImageGenClient internal constructor(
                         .addFormDataPart("prompt", cleanPrompt)
                         .addFormDataPart("n", "1")
                         .addFormDataPart("size", size)
-                        .addFormDataPart("response_format", "b64_json")
+                        .apply {
+                            if (supportsResponseFormat(model)) {
+                                addFormDataPart("response_format", "b64_json")
+                            }
+                        }
                         .addFormDataPart("image", "image.png", imagePngBytes.toRequestBody(PNG_MEDIA_TYPE))
                         .apply {
                             if (maskPngBytes != null && maskPngBytes.isNotEmpty()) {
@@ -172,6 +205,44 @@ class ImageGenClient internal constructor(
                         .post(multipart)
                         .build()
                     executeOpenAiImageCall(client, req)
+                }
+                ImageGenProviderKind.OPENROUTER -> {
+                    val url = resolveOpenRouterUrl(baseUrl)
+                        ?: throw IllegalArgumentException("Blocked or invalid OpenRouter image URL")
+                    val imageB64 = Base64.getEncoder().encodeToString(imagePngBytes)
+                    val payload = buildJsonObject {
+                        put("model", model.ifBlank { DEFAULT_OPENROUTER_IMAGE_MODEL })
+                        put("modalities", buildJsonArray {
+                            add(kotlinx.serialization.json.JsonPrimitive("image"))
+                            add(kotlinx.serialization.json.JsonPrimitive("text"))
+                        })
+                        put("messages", buildJsonArray {
+                            add(buildJsonObject {
+                                put("role", "user")
+                                put("content", buildJsonArray {
+                                    add(buildJsonObject {
+                                        put("type", "text")
+                                        put("text", cleanPrompt)
+                                    })
+                                    add(buildJsonObject {
+                                        put("type", "image_url")
+                                        put("image_url", buildJsonObject {
+                                            put("url", "data:image/png;base64,$imageB64")
+                                        })
+                                    })
+                                })
+                            })
+                        })
+                    }
+                    val req = Request.Builder()
+                        .url(url)
+                        .apply { if (apiKey.isNotBlank()) header("Authorization", "Bearer $apiKey") }
+                        .header("HTTP-Referer", "https://github.com/MikeSPL187/DSH")
+                        .header("X-Title", "DSH")
+                        .header("Content-Type", "application/json")
+                        .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+                        .build()
+                    executeOpenRouterImageCall(client, req)
                 }
                 ImageGenProviderKind.GEMINI_IMAGEN -> {
                     val url = resolveGeminiUrl(baseUrl, model, "generateContent")
@@ -237,10 +308,71 @@ class ImageGenClient internal constructor(
             return ImageGenResult(pngBytes = decodeBoundedBase64(b64), revisedPrompt = revised)
         }
         val remoteUrl = item.optString("url") ?: throw IOException("Neither b64_json nor url in response")
+        val bytes = downloadBoundedImage(client, remoteUrl)
+        return ImageGenResult(pngBytes = bytes, revisedPrompt = revised)
+    }
+
+    private suspend fun executeOpenRouterImageCall(client: OkHttpClient, request: Request): ImageGenResult {
+        val raw = client.newCall(request).await().use { response ->
+            if (response.code in 300..399) throw IOException("Redirects are not allowed (HTTP ${response.code})")
+            val text = response.body?.let { readBoundedUtf8(it, MAX_JSON_RESPONSE_BYTES) }.orEmpty()
+            if (!response.isSuccessful) {
+                throw IOException("OpenRouter Image HTTP ${response.code}: ${SecretScrubber.scrub(text.take(240))}")
+            }
+            text
+        }
+        val root = json.parseBoundedJson(raw) as? JsonObject ?: throw IOException("Invalid OpenRouter image response")
+        val message = ((root["choices"] as? JsonArray)?.firstOrNull() as? JsonObject)
+            ?.get("message") as? JsonObject
+            ?: throw IOException("Missing message in OpenRouter image response")
+        val textNote = message.optString("content")?.takeIf { it.isNotBlank() }
+
+        val imageUrlCandidates = buildList {
+            (message["images"] as? JsonArray)?.forEach { el ->
+                val obj = el as? JsonObject ?: return@forEach
+                val nested = (obj["image_url"] as? JsonObject)?.optString("url")
+                    ?: (obj["imageUrl"] as? JsonObject)?.optString("url")
+                    ?: obj.optString("url")
+                if (!nested.isNullOrBlank()) add(nested)
+            }
+            (message["content"] as? JsonArray)?.forEach { el ->
+                val obj = el as? JsonObject ?: return@forEach
+                val nested = (obj["image_url"] as? JsonObject)?.optString("url")
+                    ?: obj.optString("url")
+                if (!nested.isNullOrBlank()) add(nested)
+            }
+        }
+        val firstUrl = imageUrlCandidates.firstOrNull()
+            ?: throw IOException("No image returned by OpenRouter")
+        return resolveDataOrRemoteImage(client, firstUrl, textNote)
+    }
+
+    private suspend fun resolveDataOrRemoteImage(
+        client: OkHttpClient,
+        urlOrDataUri: String,
+        revisedPrompt: String?,
+    ): ImageGenResult {
+        val trimmed = urlOrDataUri.trim()
+        if (trimmed.startsWith("data:", ignoreCase = true)) {
+            val comma = trimmed.indexOf(',')
+            if (comma < 0) throw IOException("Malformed data URI in image response")
+            val header = trimmed.substring(5, comma)
+            if (!header.contains(";base64", ignoreCase = true)) {
+                throw IOException("Unsupported non-base64 image data URI")
+            }
+            val mime = header.substringBefore(';').ifBlank { "image/png" }
+            val b64 = trimmed.substring(comma + 1)
+            return ImageGenResult(pngBytes = decodeBoundedBase64(b64), mimeType = mime, revisedPrompt = revisedPrompt)
+        }
+        val bytes = downloadBoundedImage(client, trimmed)
+        return ImageGenResult(pngBytes = bytes, revisedPrompt = revisedPrompt)
+    }
+
+    private suspend fun downloadBoundedImage(client: OkHttpClient, remoteUrl: String): ByteArray {
         val safeUrl = PublicNetGuard.validateRemoteHttpUrl(remoteUrl, allowLoopback = allowLoopbackForTest)
             ?: throw IOException("Blocked image download URL")
         val downloadReq = Request.Builder().url(safeUrl).get().build()
-        val bytes = client.newCall(downloadReq).await().use { dl ->
+        return client.newCall(downloadReq).await().use { dl ->
             if (dl.code in 300..399) throw IOException("Redirects are not allowed on image URL")
             if (!dl.isSuccessful) throw IOException("Image download HTTP ${dl.code}")
             val body = dl.body ?: throw IOException("Empty image body")
@@ -248,7 +380,6 @@ class ImageGenClient internal constructor(
                 if (buf.size > MAX_IMAGE_BYTES) throw IOException("Downloaded image exceeds 16 MiB")
             }
         }
-        return ImageGenResult(pngBytes = bytes, revisedPrompt = revised)
     }
 
     private suspend fun executeGeminiImageCall(client: OkHttpClient, request: Request): ImageGenResult {
@@ -299,6 +430,12 @@ class ImageGenClient internal constructor(
         return bytes
     }
 
+    private fun supportsResponseFormat(model: String): Boolean {
+        val lower = model.trim().lowercase()
+        // OpenAI gpt-image-* endpoints always return b64_json by default and return HTTP 400 on response_format.
+        return lower != "gpt-image-1" && !lower.startsWith("gpt-image-")
+    }
+
     private fun resolveOpenAiUrl(baseUrl: String, endpoint: String): String? {
         val parsed = baseUrl.trim().trimEnd('/').toHttpUrlOrNull() ?: return null
         val path = parsed.encodedPath.trimEnd('/')
@@ -307,6 +444,18 @@ class ImageGenClient internal constructor(
             path.endsWith("/images/$endpoint") -> Unit
             path.endsWith("/v1") || path.endsWith("/openai") -> builder.addPathSegments("images/$endpoint")
             else -> builder.addPathSegments("v1/images/$endpoint")
+        }
+        return PublicNetGuard.validateRemoteHttpUrl(builder.build().toString(), allowLoopback = allowLoopbackForTest)
+    }
+
+    private fun resolveOpenRouterUrl(baseUrl: String): String? {
+        val parsed = baseUrl.trim().trimEnd('/').toHttpUrlOrNull() ?: return null
+        val path = parsed.encodedPath.trimEnd('/')
+        val builder = parsed.newBuilder().query(null).fragment(null)
+        when {
+            path.endsWith("/chat/completions") -> Unit
+            path.endsWith("/v1") || path.endsWith("/api/v1") -> builder.addPathSegments("chat/completions")
+            else -> builder.addPathSegments("api/v1/chat/completions")
         }
         return PublicNetGuard.validateRemoteHttpUrl(builder.build().toString(), allowLoopback = allowLoopbackForTest)
     }
@@ -347,6 +496,7 @@ class ImageGenClient internal constructor(
     }
 
     private companion object {
+        const val DEFAULT_OPENROUTER_IMAGE_MODEL = "google/gemini-2.5-flash-image-preview"
         const val MAX_IMAGE_BYTES = 16 * 1024 * 1024
         const val MAX_BASE64_CHARS = 22_400_000
         const val MAX_JSON_RESPONSE_BYTES = 24 * 1024 * 1024

@@ -13,6 +13,7 @@ import com.dsh.core.protocol.ForwardedWaterfall
 import com.dsh.core.model.ChatMode
 import com.dsh.core.model.HostDescriptor
 import com.dsh.core.model.SessionInfo
+import com.dsh.core.model.TodoEntryInfo
 import com.dsh.feature.settings.logic.DshUserPrefs
 import com.dsh.runtime.host.RuntimeLayout
 import kotlinx.coroutines.Dispatchers
@@ -29,12 +30,13 @@ internal data class LiveProgressNotificationState(
     val approvalEventId: String? = null,
     val approvalToolName: String? = null,
     val screenLocked: Boolean = false,
+    val activeRunning: Boolean = false,
 )
 
 /**
  * Чистое вычисление состояния Live Progress Notification (ID 1950):
  * учитывает интерактивные одобрения, активные сессии, [DshUserPrefs.biometric],
- * [BiometricLock.locked] и системный Keyguard.
+ * [BiometricLock.locked], системный Keyguard, прогресс шагов из `todos` и имя активного инструмента.
  */
 internal fun resolveLiveProgressState(
     notificationsEnabled: Boolean,
@@ -48,6 +50,10 @@ internal fun resolveLiveProgressState(
     screenLocked: Boolean,
     defaultRunningTitle: String,
     defaultQuestionStatus: String,
+    todos: List<TodoEntryInfo> = emptyList(),
+    activeToolName: String? = null,
+    stepFormat: (current: Int, total: Int) -> String = { cur, total -> "$cur/$total" },
+    waitingReplyLabel: String = defaultQuestionStatus,
 ): LiveProgressNotificationState {
     if (!notificationsEnabled) return LiveProgressNotificationState(active = false)
 
@@ -69,6 +75,7 @@ internal fun resolveLiveProgressState(
             approvalEventId = interactiveApproval.eventId,
             approvalToolName = tool,
             screenLocked = screenLocked,
+            activeRunning = false,
         )
     }
 
@@ -84,8 +91,9 @@ internal fun resolveLiveProgressState(
             hostId = interactiveQuestion.hostId,
             sessionId = sid,
             title = title,
-            statusText = defaultQuestionStatus,
+            statusText = waitingReplyLabel,
             screenLocked = screenLocked,
+            activeRunning = false,
         )
     }
 
@@ -94,13 +102,29 @@ internal fun resolveLiveProgressState(
     if (activeRunningSid != null) {
         val title = sessions.firstOrNull { it.sessionId == activeRunningSid }?.title.orEmpty()
             .ifBlank { defaultRunningTitle }
+        val stepPart = if (todos.isNotEmpty()) {
+            val completed = todos.count { it.status == "completed" }
+            val currentStep = (completed + 1).coerceAtMost(todos.size)
+            val currentLabel = todos.firstOrNull { it.status == "in_progress" }?.content
+                ?.trim()
+                ?.take(60)
+                ?.takeIf { it.isNotBlank() }
+            listOfNotNull(stepFormat(currentStep, todos.size), currentLabel).joinToString(" · ")
+        } else {
+            null
+        }
+        val toolPart = activeToolName?.trim()?.takeIf { it.isNotBlank() }
+        val richStatus = listOfNotNull(stepPart, toolPart)
+            .joinToString(" · ")
+            .ifBlank { defaultRunningTitle }
         return LiveProgressNotificationState(
             active = true,
             hostId = activeHostId,
             sessionId = activeRunningSid,
             title = title,
-            statusText = defaultRunningTitle,
+            statusText = richStatus,
             screenLocked = screenLocked,
+            activeRunning = true,
         )
     }
 
@@ -125,6 +149,8 @@ internal fun AppWave6PreGateEffects(
     runningSessionIds: Set<String>,
     pendingApprovalWaterfalls: List<ForwardedWaterfall>,
     pendingQuestions: List<ForwardedWaterfall>,
+    todos: List<TodoEntryInfo> = emptyList(),
+    activeToolName: String? = null,
 ) {
     val incoming by IncomingShare.pending.collectAsState()
     LaunchedEffect(incoming, runtimeUi.showOnboarding) {
@@ -138,6 +164,14 @@ internal fun AppWave6PreGateEffects(
                 ui.escalatedToAgent = false
                 ui.activePage = ActivePage.CHAT
                 ui.pendingVoiceRecord = true
+                if (!inc.text.isNullOrBlank()) ui.pendingComposerText = inc.text
+            }
+            Incoming.Target.CAMERA -> {
+                IncomingShare.pending.value = null
+                ui.chatMode = ChatMode.DIRECT
+                ui.escalatedToAgent = false
+                ui.activePage = ActivePage.CHAT
+                ui.pendingCameraCapture = true
                 if (!inc.text.isNullOrBlank()) ui.pendingComposerText = inc.text
             }
             Incoming.Target.INCOGNITO -> {
@@ -195,6 +229,8 @@ internal fun AppWave6PreGateEffects(
         pendingApprovalWaterfalls,
         pendingQuestions,
         sessions,
+        todos,
+        activeToolName,
         biometricLocked,
     ) {
         val keyguardLocked = runCatching {
@@ -212,6 +248,10 @@ internal fun AppWave6PreGateEffects(
             screenLocked = biometricLocked || keyguardLocked,
             defaultRunningTitle = context.getString(R.string.notify_progress_running),
             defaultQuestionStatus = context.getString(R.string.notify_progress_approval_title),
+            todos = todos,
+            activeToolName = activeToolName,
+            stepFormat = { cur, total -> context.getString(R.string.notify_progress_step, cur, total) },
+            waitingReplyLabel = context.getString(R.string.notify_progress_waiting_reply),
         )
         if (state.active) {
             DshNotifications.showLiveProgress(
@@ -223,6 +263,7 @@ internal fun AppWave6PreGateEffects(
                 approvalEventId = state.approvalEventId,
                 approvalToolName = state.approvalToolName,
                 screenLocked = state.screenLocked,
+                activeRunning = state.activeRunning,
             )
         } else {
             DshNotifications.cancelProgress(context)
@@ -233,6 +274,7 @@ internal fun AppWave6PreGateEffects(
 /**
  * Пост-воротные эффекты Wave 6:
  * - автозапуск голосовой записи по `ui.pendingVoiceRecord` (с виджета / ярлыка);
+ * - автозапуск камеры чата по `ui.pendingCameraCapture` (с виджета);
  * - импорт файловых вложений из `ACTION_SEND` / `ACTION_SEND_MULTIPLE`.
  */
 @Composable
@@ -242,6 +284,7 @@ internal fun AppWave6PostGateEffects(
     voice: VoiceInput,
     voiceEnabled: Boolean,
     importAttachments: (List<Uri>, () -> Unit) -> Unit,
+    onLaunchCamera: (() -> Unit)? = null,
 ) {
     LaunchedEffect(ui.pendingVoiceRecord, ui.activePage, voiceEnabled) {
         if (!ui.pendingVoiceRecord || ui.activePage != ActivePage.CHAT) return@LaunchedEffect
@@ -250,6 +293,17 @@ internal fun AppWave6PostGateEffects(
             voice.start()
         } else {
             Toast.makeText(context, context.getString(R.string.voice_service_unavailable), Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    LaunchedEffect(ui.pendingCameraCapture, ui.activePage, onLaunchCamera) {
+        if (!ui.pendingCameraCapture || ui.activePage != ActivePage.CHAT) return@LaunchedEffect
+        ui.pendingCameraCapture = false
+        val launch = onLaunchCamera
+        if (launch != null) {
+            launch()
+        } else {
+            Toast.makeText(context, context.getString(R.string.camera_unavailable), Toast.LENGTH_SHORT).show()
         }
     }
 

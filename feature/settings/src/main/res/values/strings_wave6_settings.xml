@@ -19,6 +19,7 @@
     <string name="w6_st_imggen">Image generation</string>
     <string name="w6_st_imggen_openai">OpenAI Images</string>
     <string name="w6_st_imggen_gemini">Gemini Imagen</string>
+    <string name="w6_st_imggen_openrouter">OpenRouter</string>
 
     <string name="w6_st_pv_ollama">Ollama (127.0.0.1:11434)</string>
     <string name="w6_st_pv_ollama_sub">Local models on this phone without API key</string>

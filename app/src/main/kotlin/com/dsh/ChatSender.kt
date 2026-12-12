@@ -81,7 +81,16 @@ class ChatSender(
             }
             return
         }
-        val prompt = if (runtimeUi.chatPlanMode) context.getString(R.string.plan_prompt_prefix) + text else text
+        val activeQuote = ui.activeDirectQuote
+        val quotedText = if (activeQuote != null) {
+            ui.activeDirectQuote = null
+            val excerpt = activeQuote.excerpt.trim().lineSequence().joinToString("\n") { "> $it" }
+            val header = activeQuote.authorLabel.takeIf { it.isNotBlank() }?.let { "> [$it]\n" } ?: ""
+            "$header$excerpt\n\n$text"
+        } else {
+            text
+        }
+        val prompt = if (runtimeUi.chatPlanMode) context.getString(R.string.plan_prompt_prefix) + quotedText else quotedText
         // Картинки уходят частью image внутри prompt (base64) — модель с
         // поддержкой изображений видит их; остальные файлы — ссылкой @.
         // Разрешение относительных путей через File.isFile вынесено в deliver() на Dispatchers.IO.
@@ -90,7 +99,7 @@ class ChatSender(
             SavedImage(attachment.workspaceRelativePath, mediaType, attachment.displayName)
         }
         attachments.clear()
-        dispatch(SavedPrompt(text, prompt, images, model, ui.pendingPermissionPreset.takeIf { ui.selectedSessionId == null }))
+        dispatch(SavedPrompt(quotedText, prompt, images, model, ui.pendingPermissionPreset.takeIf { ui.selectedSessionId == null }))
     }
 
     /** «Повторить» у неотправленного сообщения. */
@@ -264,9 +273,19 @@ class ChatSender(
         kotlinx.coroutines.withTimeoutOrNull(SNAPSHOT_WAIT_MS) { job.join() }
     }
 
-    private fun toast(text: String, long: Boolean = false) = android.widget.Toast.makeText(
-        context, text, if (long) android.widget.Toast.LENGTH_LONG else android.widget.Toast.LENGTH_SHORT,
-    ).show()
+    private fun toast(text: String, long: Boolean = false) {
+        val show = {
+            android.widget.Toast.makeText(
+                context, text, if (long) android.widget.Toast.LENGTH_LONG else android.widget.Toast.LENGTH_SHORT,
+            ).show()
+        }
+        val mainLooper = android.os.Looper.getMainLooper()
+        if (mainLooper != null && android.os.Looper.myLooper() != mainLooper) {
+            android.os.Handler(mainLooper).post(show)
+        } else {
+            show()
+        }
+    }
 }
 
 private const val SNAPSHOT_WAIT_MS = 2_000L

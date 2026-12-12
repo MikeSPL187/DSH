@@ -935,6 +935,8 @@ test('settings/update blocks LOCKED_BUNDLES and system namespaces', async () => 
         { ns: 'connection', revision: 1 },
         { ns: 'remote-access', revision: 1 },
         { ns: 'auth.session', revision: 1 },
+        { ns: 'sandbox', revision: 1 },
+        { ns: 'sandbox.policy', revision: 1 },
         { ns: 'plugin-manager', revision: 1 },
         { ns: 'loader.entries', revision: 1 },
       ],
@@ -953,6 +955,8 @@ test('settings/update blocks LOCKED_BUNDLES and system namespaces', async () => 
     'connection',
     'remote-access',
     'auth.session',
+    'sandbox',
+    'sandbox.policy',
     'plugin-manager',
     'loader.entries',
   ]) {

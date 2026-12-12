@@ -2,12 +2,10 @@ package com.dsh
 
 import android.content.Context
 import com.dsh.core.data.DshRepository
-import com.dsh.core.data.createBranchMessage
 import com.dsh.core.data.getAllSessionMessagesOnce
 import com.dsh.core.data.getResolvedBranchMessages
 import com.dsh.core.data.observeActiveBranchByParent
 import com.dsh.core.data.saveDirectMessages
-import com.dsh.core.data.switchMessageBranch
 import com.dsh.core.data.upsertDirectSession
 import com.dsh.core.model.BranchTreeResolver
 import com.dsh.core.model.ChatMessage
@@ -16,7 +14,6 @@ import com.dsh.core.model.CitationSource
 import com.dsh.core.model.DIRECT_HOST_ID
 import com.dsh.core.model.DataTablePayload
 import com.dsh.core.model.DeepResearchProgress
-import com.dsh.core.model.INCOGNITO_HOST_ID
 import com.dsh.core.model.MessageBlock
 import com.dsh.core.model.MessageBlocksCodec
 import com.dsh.core.model.MessageRole
@@ -62,10 +59,10 @@ fun interface VaultKeyAccessor {
  */
 class DirectChatCoordinator(
     internal val context: Context,
-    private val repository: DshRepository,
+    internal val repository: DshRepository,
     internal val layout: RuntimeLayout,
     internal val ui: AppUiState,
-    private val scope: CoroutineScope,
+    internal val scope: CoroutineScope,
     private val chatClient: DirectChatClient,
     internal val searchClient: WebSearchClient,
     internal val deepResearchOrchestrator: DeepResearchOrchestrator,
@@ -73,7 +70,7 @@ class DirectChatCoordinator(
     internal val keyAccessor: VaultKeyAccessor = VaultKeyAccessor { refs, block ->
         DirectProfileResolver.withFirstKey(refs, block)
     },
-    private val profileResolver: (providerId: String?, modelId: String?) -> Pair<DirectLlmProfile, List<String>>? =
+    internal val profileResolver: (providerId: String?, modelId: String?) -> Pair<DirectLlmProfile, List<String>>? =
         { prov, model -> DirectProfileResolver.resolveProfile(prov, model) },
     internal val searchVaultRefsResolver: (WebSearchProviderKind) -> List<String> =
         DirectProfileResolver::searchVaultRefs,
@@ -92,7 +89,7 @@ class DirectChatCoordinator(
     val statusNoticeFlow = MutableStateFlow<String?>(null)
 
     @Volatile
-    private var activeJob: Job? = null
+    internal var activeJob: Job? = null
 
     fun consumeStatusNotice(): String? {
         val current = statusNoticeFlow.value
@@ -239,89 +236,7 @@ class DirectChatCoordinator(
         }
     }
 
-    suspend fun regenerateAssistantReply(
-        assistantMessage: ChatMessage,
-        preferredProviderId: String?,
-        preferredModelId: String?,
-        workspaceDir: File,
-    ) {
-        val isIncognito = ui.chatMode == ChatMode.INCOGNITO || assistantMessage.hostId == INCOGNITO_HOST_ID
-        val resolvedProfile = profileResolver(preferredProviderId, preferredModelId)
-        if (resolvedProfile == null) {
-            statusNoticeFlow.value = context.getString(R.string.direct_no_key)
-            return
-        }
-        val allMessages = loadAllMessages(isIncognito, assistantMessage.sessionId)
-        val resolvedBranch = resolveActiveTree(isIncognito, assistantMessage.sessionId, allMessages)
-        val targetIdx = resolvedBranch.indexOfFirst { it.message.messageId == assistantMessage.messageId }
-        val userAnchor = if (targetIdx > 0) {
-            resolvedBranch.subList(0, targetIdx).lastOrNull { it.message.role == MessageRole.USER }?.message
-        } else {
-            allMessages.lastOrNull { it.messageId == assistantMessage.parentMessageId }
-        } ?: return
-
-        val priorHistory = resolvedBranch
-            .takeWhile { it.message.messageId != userAnchor.messageId }
-            .map { it.message }
-        val parentId = userAnchor.messageId
-        val existingSiblings = allMessages.filter { it.parentMessageId == parentId && it.role == MessageRole.ASSISTANT }
-        val nextBranchIndex = (existingSiblings.maxOfOrNull { it.branchIndex } ?: -1) + 1
-        val nextSeq = (allMessages.maxOfOrNull { it.seq } ?: 0L) + 1L
-
-        val (profile, refs) = resolvedProfile
-        val turns = toDirectTurns(priorHistory) + DirectTurnMessage(
-            role = "user",
-            text = userAnchor.visibleText(),
-            quote = userAnchor.quoteJson?.let { Wave6CardCodec.decodeQuote(it) },
-        )
-        val result = executeStream(profile, refs, turns, DirectChatDefaults.MINIMAL_SYSTEM_PROMPT, isIncognito)
-        val blocks = buildAssistantBlocks(result.thinking, result.text, result.errorMessage, emptyList())
-        val newMsg = ChatMessage(
-            hostId = if (isIncognito) INCOGNITO_HOST_ID else DIRECT_HOST_ID,
-            sessionId = assistantMessage.sessionId,
-            messageId = newMessageId(isIncognito, "a"),
-            role = MessageRole.ASSISTANT,
-            content = MessageBlocksCodec.encode(blocks),
-            seq = nextSeq,
-            createdAt = System.currentTimeMillis(),
-            blocks = blocks,
-            parentMessageId = parentId,
-            branchIndex = nextBranchIndex,
-        )
-        if (isIncognito) {
-            IncognitoStore.appendMessage(
-                role = MessageRole.ASSISTANT,
-                text = newMsg.visibleText(),
-                blocks = blocks,
-                parentMessageId = parentId,
-                branchIndex = nextBranchIndex,
-                messageId = newMsg.messageId,
-            )
-        } else {
-            repository.createBranchMessage(newMsg, previousSiblingIds = existingSiblings.map { it.messageId })
-        }
-        clearStreaming(isIncognito)
-    }
-
-    suspend fun switchBranch(messageId: String, targetBranchIndex: Int) {
-        val isIncognito = ui.chatMode == ChatMode.INCOGNITO
-        if (isIncognito) {
-            val state = IncognitoStore.state.value
-            val resolved = BranchTreeResolver.resolve(state.messages, state.activeBranchByParent)
-            val entry = resolved.firstOrNull { it.message.messageId == messageId } ?: return
-            val targetId = entry.siblingMessageIds.getOrNull(targetBranchIndex) ?: return
-            IncognitoStore.selectBranch(entry.parentKey, targetId)
-            return
-        }
-        val sid = ui.selectedSessionId ?: return
-        val activeMap = repository.observeActiveBranchByParent(DIRECT_HOST_ID, sid).first()
-        val resolved = repository.getResolvedBranchMessages(DIRECT_HOST_ID, sid, activeMap)
-        val entry = resolved.firstOrNull { it.message.messageId == messageId } ?: return
-        val targetId = entry.siblingMessageIds.getOrNull(targetBranchIndex) ?: return
-        repository.switchMessageBranch(DIRECT_HOST_ID, sid, entry.siblingMessageIds, targetId)
-    }
-
-    private suspend fun runDirectStreamTurn(
+    internal suspend fun runDirectStreamTurn(
         profile: DirectLlmProfile,
         llmRefs: List<String>,
         history: List<ChatMessage>,
@@ -371,13 +286,13 @@ class DirectChatCoordinator(
         persistAssistantMessage(isIncognito, sessionId, userMsg.messageId, blocks, userMsg.seq + 1L)
     }
 
-    private data class StreamOutcome(
+    internal data class StreamOutcome(
         val text: String,
         val thinking: String,
         val errorMessage: String?,
     )
 
-    private suspend fun executeStream(
+    internal suspend fun executeStream(
         profile: DirectLlmProfile,
         llmRefs: List<String>,
         turns: List<DirectTurnMessage>,
@@ -492,7 +407,7 @@ class DirectChatCoordinator(
         if (isIncognito) IncognitoStore.state.value.messages
         else repository.getAllSessionMessagesOnce(DIRECT_HOST_ID, sessionId)
 
-    private suspend fun resolveActiveTree(isIncognito: Boolean, sessionId: String, all: List<ChatMessage>) =
+    internal suspend fun resolveActiveTree(isIncognito: Boolean, sessionId: String, all: List<ChatMessage>) =
         if (isIncognito) {
             val st = IncognitoStore.state.value
             BranchTreeResolver.resolve(st.messages, st.activeBranchByParent)
@@ -610,7 +525,7 @@ class DirectChatCoordinator(
     internal fun newMessageId(isIncognito: Boolean, prefix: String): String =
         if (isIncognito) "inc_${prefix}_${UUID.randomUUID()}" else "dir_${prefix}_${UUID.randomUUID()}"
 
-    private fun toDirectTurns(history: List<ChatMessage>): List<DirectTurnMessage> =
+    internal fun toDirectTurns(history: List<ChatMessage>): List<DirectTurnMessage> =
         history.takeLast(MAX_DIRECT_HISTORY_TURNS)
             .filter { it.role == MessageRole.USER || it.role == MessageRole.ASSISTANT }
             .mapNotNull { msg ->

@@ -100,47 +100,40 @@ internal fun AnnotatedString.Builder.appendTextWithCitations(
     accentSoft: Color,
     baseStyle: SpanStyle? = null,
     onCitationClick: ((CitationSource) -> Unit)? = null,
+    highlightQuery: String = "",
+    highlightBg: Color = accentSoft,
 ) {
     val valid = citationMap.keys.takeIf { it.isNotEmpty() }
-    if (valid == null && onCitationClick == null) {
-        if (baseStyle != null) withStyle(baseStyle) { append(text) } else append(text)
+    if (valid == null) {
+        appendHighlightedSegment(text, highlightQuery, highlightBg, baseStyle)
         return
     }
     val matches = findCitationTokensInPlainText(text, valid)
     if (matches.isEmpty()) {
-        if (baseStyle != null) withStyle(baseStyle) { append(text) } else append(text)
+        appendHighlightedSegment(text, highlightQuery, highlightBg, baseStyle)
         return
     }
     var pos = 0
     for (hit in matches) {
         if (hit.start > pos) {
             val plain = text.substring(pos, hit.start)
-            if (baseStyle != null) withStyle(baseStyle) { append(plain) } else append(plain)
+            appendHighlightedSegment(plain, highlightQuery, highlightBg, baseStyle)
         }
         hit.indices.forEachIndexed { i, num ->
             if (i > 0) append(" ")
-            val src = citationMap[num]
+            val src = citationMap[num] ?: return@forEachIndexed
             val badgeStyle = SpanStyle(
                 color = citationInk,
                 background = accentSoft,
                 fontWeight = FontWeight.SemiBold,
                 fontSize = 12.sp,
             )
-            if (onCitationClick != null && src != null) {
+            if (onCitationClick != null) {
                 withLink(
                     LinkAnnotation.Clickable(
                         tag = "citation:$num",
                         styles = TextLinkStyles(badgeStyle),
                         linkInteractionListener = { onCitationClick(src) },
-                    ),
-                ) { append("[$num]") }
-            } else if (onCitationClick != null) {
-                val fallback = CitationSource(index = num, url = "", domain = "", title = "[$num]")
-                withLink(
-                    LinkAnnotation.Clickable(
-                        tag = "citation:$num",
-                        styles = TextLinkStyles(badgeStyle),
-                        linkInteractionListener = { onCitationClick(fallback) },
                     ),
                 ) { append("[$num]") }
             } else {
@@ -151,6 +144,57 @@ internal fun AnnotatedString.Builder.appendTextWithCitations(
     }
     if (pos < text.length) {
         val tail = text.substring(pos)
-        if (baseStyle != null) withStyle(baseStyle) { append(tail) } else append(tail)
+        appendHighlightedSegment(tail, highlightQuery, highlightBg, baseStyle)
     }
+}
+
+private fun AnnotatedString.Builder.appendHighlightedSegment(
+    text: String,
+    query: String,
+    highlightBg: Color,
+    baseStyle: SpanStyle?,
+) {
+    val needle = query.trim()
+    if (needle.isEmpty() || text.isEmpty()) {
+        if (baseStyle != null) withStyle(baseStyle) { append(text) } else append(text)
+        return
+    }
+    val highlightStyle = (baseStyle ?: SpanStyle()).merge(
+        SpanStyle(background = highlightBg, fontWeight = FontWeight.SemiBold),
+    )
+    var cursor = 0
+    while (cursor < text.length) {
+        val idx = text.indexOf(needle, startIndex = cursor, ignoreCase = true)
+        if (idx < 0) {
+            val rest = text.substring(cursor)
+            if (baseStyle != null) withStyle(baseStyle) { append(rest) } else append(rest)
+            break
+        }
+        if (idx > cursor) {
+            val before = text.substring(cursor, idx)
+            if (baseStyle != null) withStyle(baseStyle) { append(before) } else append(before)
+        }
+        withStyle(highlightStyle) { append(text.substring(idx, idx + needle.length)) }
+        cursor = idx + needle.length
+    }
+}
+
+/** Накладывает мягкую подсветку совпадений поиска [query] поверх готового [AnnotatedString]. */
+internal fun highlightAnnotatedString(
+    source: AnnotatedString,
+    query: String,
+    highlightBg: Color,
+): AnnotatedString {
+    val needle = query.trim()
+    if (needle.isEmpty() || source.text.isEmpty()) return source
+    val raw = source.text
+    var idx = raw.indexOf(needle, startIndex = 0, ignoreCase = true)
+    if (idx < 0) return source
+    val builder = AnnotatedString.Builder(source)
+    val style = SpanStyle(background = highlightBg, fontWeight = FontWeight.SemiBold)
+    while (idx >= 0) {
+        builder.addStyle(style, idx, idx + needle.length)
+        idx = raw.indexOf(needle, startIndex = idx + needle.length, ignoreCase = true)
+    }
+    return builder.toAnnotatedString()
 }

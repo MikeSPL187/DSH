@@ -6,6 +6,7 @@
     <string name="process_text_translate">Перевести</string>
     <string name="process_text_summarize">Кратко</string>
     <string name="process_text_reply">Ответить</string>
+    <string name="process_text_explain_code">Объяснить код</string>
     <string name="process_text_copy">Копировать</string>
     <string name="process_text_replace">Заменить</string>
     <string name="process_text_open_dsh">Открыть в DSH</string>
@@ -14,9 +15,10 @@
     <string name="process_text_unlock_btn">Разблокировать</string>
     <string name="process_text_no_key">Добавьте API-ключ или локальную Ollama в DSH</string>
 
-    <string name="widget_desc">Быстрый запуск: Новый чат, Голос, Инкогнито, Код</string>
+    <string name="widget_desc">Быстрый запуск: Новый чат, Голос, Камера, Инкогнито, Код</string>
     <string name="widget_new_chat">Новый чат</string>
     <string name="widget_voice">Голос</string>
+    <string name="widget_camera">Камера</string>
     <string name="widget_incognito">Инкогнито</string>
     <string name="widget_code">Код</string>
 
@@ -26,6 +28,8 @@
     <string name="notify_progress_channel_name">Ход работы агента</string>
     <string name="notify_progress_channel_desc">Статус активной задачи и быстрые кнопки</string>
     <string name="notify_progress_running">Агент работает</string>
+    <string name="notify_progress_step">Шаг %1$d из %2$d</string>
+    <string name="notify_progress_waiting_reply">Ожидает ответа</string>
     <string name="notify_progress_approval_title">Агент ждёт разрешения</string>
     <string name="notify_progress_locked_body">Откройте и разблокируйте DSH, чтобы посмотреть детали</string>
     <string name="notify_action_approve">Разрешить</string>

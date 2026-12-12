@@ -15,7 +15,7 @@ data class Incoming(
     val files: List<File> = emptyList(),
     val skipped: List<String> = emptyList(),
 ) {
-    enum class Target { NEW_CHAT, TERMINAL, FILES, VOICE, INCOGNITO, CODE }
+    enum class Target { NEW_CHAT, TERMINAL, FILES, VOICE, CAMERA, INCOGNITO, CODE }
 }
 
 object IncomingShare {
@@ -26,6 +26,7 @@ object IncomingShare {
     const val ACTION_TERMINAL = "app.dsh.action.TERMINAL"
     const val ACTION_FILES = "app.dsh.action.FILES"
     const val ACTION_VOICE = "app.dsh.action.VOICE"
+    const val ACTION_CAMERA = "app.dsh.action.CAMERA"
     const val ACTION_INCOGNITO = "app.dsh.action.INCOGNITO"
     const val ACTION_CODE = "app.dsh.action.CODE"
     const val EXTRA_INTERNAL_TOKEN = "app.dsh.extra.INTERNAL_TOKEN"
@@ -70,7 +71,7 @@ object IncomingShare {
             }
             return false
         }
-        val privileged = action == ACTION_VOICE || action == ACTION_INCOGNITO || action == ACTION_CODE
+        val privileged = action == ACTION_VOICE || action == ACTION_CAMERA || action == ACTION_INCOGNITO || action == ACTION_CODE
         if (privileged && !hasTrustedInternalToken(context, intent)) {
             return false
         }
@@ -79,6 +80,7 @@ object IncomingShare {
             ACTION_TERMINAL -> Incoming.Target.TERMINAL
             ACTION_FILES -> Incoming.Target.FILES
             ACTION_VOICE -> Incoming.Target.VOICE
+            ACTION_CAMERA -> Incoming.Target.CAMERA
             ACTION_INCOGNITO -> Incoming.Target.INCOGNITO
             ACTION_CODE -> Incoming.Target.CODE
             else -> return false

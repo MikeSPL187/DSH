@@ -256,7 +256,13 @@ object AutomationRunner {
     private const val TURN_TIMEOUT_MS = 30 * 60_000L
     internal const val WAKE_LOCK_TIMEOUT_MS = TURN_TIMEOUT_MS + 60_000L
 
-    internal data class ActiveRun(val hostId: String, val sessionId: String, val perm: String)
+    internal data class ActiveRun(
+        val hostId: String,
+        val sessionId: String,
+        val perm: String,
+        val projectDir: File? = null,
+        val guestWorkspacePath: String = HOST_WORKSPACE_ROOT,
+    )
 
     /** Автоматизации, которые сейчас идут в этом процессе. */
     private val active = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
@@ -276,7 +282,10 @@ object AutomationRunner {
     internal fun ownsSession(hostId: String, sessionId: String?): Boolean =
         sessionId != null && activeSessions.values.any { it.hostId == hostId && it.sessionId == sessionId }
     internal fun permissionOf(hostId: String, sessionId: String?): String? =
-        if (sessionId == null) null else activeSessions.values.firstOrNull { it.hostId == hostId && it.sessionId == sessionId }?.perm
+        activeRunOf(hostId, sessionId)?.perm
+
+    internal fun activeRunOf(hostId: String, sessionId: String?): ActiveRun? =
+        if (sessionId == null) null else activeSessions.values.firstOrNull { it.hostId == hostId && it.sessionId == sessionId }
 
     /**
      * Занять запуск [id]; false — он уже идёт. Запись «run» в истории без живого запуска осталась от убитого
@@ -379,7 +388,7 @@ object AutomationRunner {
             return@withContext Outcome(false, app.getString(R.string.au_run_no_session, it.message ?: ""), null, false)
         }
         val sid = session.sessionId
-        activeSessions[a.id] = ActiveRun(LOCAL_HOST, sid, a.perm)
+        activeSessions[a.id] = ActiveRun(LOCAL_HOST, sid, a.perm, projectDir = projectDir, guestWorkspacePath = workspace)
         // Права — до промпта, и без запасного пути: не удалось — сессия не запускается. Иначе автоматизация
         // «только читать» в фоне, без пользователя, работала бы с правами сессии по умолчанию (вплоть до полного доступа).
         val preset = presetFor(a.perm)

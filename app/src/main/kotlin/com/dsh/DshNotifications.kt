@@ -89,6 +89,9 @@ object DshNotifications {
         runCatching { context.getSystemService(NotificationManager::class.java)?.cancel(IDLE_WARNING_ID) }
     }
 
+    @Volatile
+    private var progressStartedAtMs: Long = 0L
+
     /**
      * Live Progress Notification с интерактивными кнопками «Разрешить» (когда ждёт одобрения и UI разблокирован)
      * и «Стоп». Защищено криптографическим токеном [NotificationActionToken].
@@ -102,8 +105,12 @@ object DshNotifications {
         approvalEventId: String? = null,
         approvalToolName: String? = null,
         screenLocked: Boolean = false,
+        activeRunning: Boolean = approvalEventId == null,
     ) {
         ensureChannel(context)
+        if (activeRunning && progressStartedAtMs == 0L) {
+            progressStartedAtMs = System.currentTimeMillis()
+        }
         val effectiveTitle = if (approvalEventId != null) {
             context.getString(R.string.notify_progress_approval_title)
         } else {
@@ -125,7 +132,13 @@ object DshNotifications {
             .setOnlyAlertOnce(true)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setContentIntent(mainLaunchIntent(context))
-            .setProgress(0, 0, approvalEventId == null)
+            .setProgress(0, 0, activeRunning)
+            .setUsesChronometer(activeRunning)
+            .apply {
+                if (activeRunning && progressStartedAtMs > 0L) {
+                    setWhen(progressStartedAtMs)
+                }
+            }
 
         if (approvalEventId != null && !screenLocked) {
             builder.addAction(
@@ -142,7 +155,7 @@ object DshNotifications {
             )
         }
 
-        if (sessionId != null || approvalEventId != null) {
+        if (!screenLocked && (sessionId != null || approvalEventId != null)) {
             builder.addAction(
                 0,
                 context.getString(R.string.notify_action_stop),
@@ -164,6 +177,7 @@ object DshNotifications {
     }
 
     fun cancelProgress(context: Context) {
+        progressStartedAtMs = 0L
         runCatching {
             context.getSystemService(NotificationManager::class.java)?.cancel(PROGRESS_NOTIFICATION_ID)
         }

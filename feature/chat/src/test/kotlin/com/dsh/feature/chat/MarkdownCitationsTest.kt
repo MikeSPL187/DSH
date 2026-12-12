@@ -67,4 +67,35 @@ class MarkdownCitationsTest {
         assertEquals(listOf(1), hits.single().indices)
         assertTrue(findCitationTokensInMarkdown("```bash\necho [1]\n```").isEmpty())
     }
+
+    @Test
+    fun `does not turn brackets into clickable citations when citations list is empty`() {
+        val clicked = mutableListOf<Int>()
+        val annotated = inlineMarkdownOf(
+            source = "Array index arr[1] and tuple [2] without sources.",
+            accent = Color.Blue,
+            muted = Color.Gray,
+            codeBg = Color.LightGray,
+            citations = emptyList(),
+            accentSoft = Color.Cyan,
+            citationInk = Color.Blue,
+            onCitationClick = { clicked += it.index },
+        )
+        assertTrue(annotated.getLinkAnnotations(0, annotated.length).isEmpty())
+        assertTrue(clicked.isEmpty())
+    }
+
+    @Test
+    fun `highlights search query matches in inline markdown`() {
+        val annotated = inlineMarkdownOf(
+            source = "Hello Kotlin world with kotlin highlight",
+            accent = Color.Blue,
+            muted = Color.Gray,
+            codeBg = Color.LightGray,
+            accentSoft = Color.Yellow,
+            highlightQuery = "kotlin",
+        )
+        val highlighted = annotated.spanStyles.filter { it.item.background == Color.Yellow }
+        assertEquals(2, highlighted.size)
+    }
 }

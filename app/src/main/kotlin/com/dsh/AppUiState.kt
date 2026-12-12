@@ -95,12 +95,14 @@ class AppUiState(
     var selectedFolderId by mutableStateOf<String?>(null)
     var showBookmarksInDrawer by mutableStateOf(false)
     var pendingVoiceRecord by mutableStateOf(false)
+    var pendingCameraCapture by mutableStateOf(false)
     var needsLinuxDataInterpreter by mutableStateOf(false)
     var chatSearchOpen by mutableStateOf(false)
     var chatSearchQuery by mutableStateOf("")
     var chatOutlineOpenTick by mutableIntStateOf(0)
     var activeDirectQuote by mutableStateOf<QuotedReply?>(null)
     var showIncognitoEscalateConfirm by mutableStateOf(false)
+    var pendingScrollToMessageId by mutableStateOf<String?>(null)
 
     val effectiveChatHostId: String
         get() = when (chatMode) {
@@ -110,7 +112,11 @@ class AppUiState(
         }
 
     val requiresLinuxRuntime: Boolean
-        get() = chatMode == ChatMode.AGENT || activePage == ActivePage.TERMINAL || activePage == ActivePage.FILES
+        get() = chatMode == ChatMode.AGENT ||
+            activePage == ActivePage.TERMINAL ||
+            activePage == ActivePage.FILES ||
+            activePage == ActivePage.PLUGINS ||
+            activePage == ActivePage.AUTOMATION
 
     val effectiveCodingMode: Boolean
         get() = ChameleonPolicy.isCodingMode(

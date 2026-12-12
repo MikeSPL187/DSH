@@ -310,9 +310,12 @@ internal fun ChatComposerArea(
                             chips = {
                                 OfficialSlot(slot = NativeSlot.COMPOSER_MODEL) {
                                     ComposerChip(
-                                        text = if (availableModels.isEmpty()) selectedModel.ifBlank { stringResource(R.string.chat_select_model) }
-                                        else listOf(selectedModel, effortLabelOverride ?: stringResource(reasoningLevel.labelResId))
-                                            .filter { it.isNotBlank() }.joinToString(" · "),
+                                        text = when {
+                                            availableModels.isEmpty() -> selectedModel.ifBlank { stringResource(R.string.chat_select_model) }
+                                            !wave6State.isCodingMode -> selectedModel.ifBlank { stringResource(R.string.chat_select_model) }
+                                            else -> listOf(selectedModel, effortLabelOverride ?: stringResource(reasoningLevel.labelResId))
+                                                .filter { it.isNotBlank() }.joinToString(" · ")
+                                        },
                                         icon = DshGlyphs.Cpu,
                                         accent = true,
                                         chevron = true,

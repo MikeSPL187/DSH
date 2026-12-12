@@ -6,6 +6,7 @@
     <string name="process_text_translate">Translate</string>
     <string name="process_text_summarize">Summarize</string>
     <string name="process_text_reply">Reply</string>
+    <string name="process_text_explain_code">Explain code</string>
     <string name="process_text_copy">Copy</string>
     <string name="process_text_replace">Replace</string>
     <string name="process_text_open_dsh">Open in DSH</string>
@@ -14,9 +15,10 @@
     <string name="process_text_unlock_btn">Unlock</string>
     <string name="process_text_no_key">Configure an API key or local Ollama in DSH first</string>
 
-    <string name="widget_desc">Quick launch: New Chat, Voice, Incognito, Code</string>
+    <string name="widget_desc">Quick launch: New Chat, Voice, Camera, Incognito, Code</string>
     <string name="widget_new_chat">New chat</string>
     <string name="widget_voice">Voice</string>
+    <string name="widget_camera">Camera</string>
     <string name="widget_incognito">Incognito</string>
     <string name="widget_code">Code</string>
 
@@ -26,6 +28,8 @@
     <string name="notify_progress_channel_name">Agent live progress</string>
     <string name="notify_progress_channel_desc">Active task progress and inline actions</string>
     <string name="notify_progress_running">Agent is working</string>
+    <string name="notify_progress_step">Step %1$d of %2$d</string>
+    <string name="notify_progress_waiting_reply">Waiting for reply</string>
     <string name="notify_progress_approval_title">Agent requests permission</string>
     <string name="notify_progress_locked_body">Open and unlock DSH to review action details</string>
     <string name="notify_action_approve">Approve</string>

@@ -377,3 +377,36 @@ private fun DataChartPanel(chartImagePath: String?, chartSeries: DataTableChartS
         Text(stringResource(R.string.w6_table_no_chart), style = ckBody(13.sp), color = c.t3)
     }
 }
+
+/** Компактная карточка-приглашение установить или запустить Linux для анализа PDF/Python без таблицы. */
+@Composable
+fun LinuxDataInterpreterBanner(
+    onInstallLinux: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val c = Dsh.colors
+    val shape = RoundedCornerShape(16.dp)
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(vertical = 8.dp)
+            .clip(shape)
+            .background(c.s1)
+            .border(1.dp, c.line, shape)
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(
+            text = stringResource(R.string.w6_table_needs_linux),
+            style = ckBody(13.5.sp, 19.sp),
+            color = c.t2,
+        )
+        DshButton(
+            text = stringResource(R.string.w6_table_install_linux),
+            onClick = onInstallLinux,
+            kind = DshButtonKind.Primary,
+            icon = DshGlyphs.Term,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
