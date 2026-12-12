@@ -337,6 +337,7 @@ object AutomationRunner {
     }
 
     private val activeRunRepos = java.util.concurrent.ConcurrentHashMap<String, com.dsh.core.data.DshRepository>()
+    private val cancelledStopResults = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
 
     suspend fun run(app: DshApplication, id: String, plannedAt: Long = 0): Boolean {
         val a = AutomationStore.get(id) ?: return true
@@ -356,16 +357,17 @@ object AutomationRunner {
             if (plannedAt > 0) AutomationScheduler.completeOccurrence(app, id, plannedAt)
             return true
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            // Локальная сессия автоматизации уже отменяется внутри execute() до закрытия dedicatedClient (DSH-038).
             val sid = activeSessions[id]?.sessionId
-            val cancelRepo = activeRunRepos[id] ?: app.dshRepository
-            val stopped = sid == null || withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
-                com.dsh.core.model.runSuspendCatching {
-                    cancelRepo.cancelSession(LOCAL_HOST, sid, AutomationStore.get(id)?.history?.firstOrNull()?.at)
-                }.getOrDefault(false)
+            val stopped = sid == null || cancelledStopResults.remove(id) == true
+            if (stopped && plannedAt > 0) {
+                withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                    AutomationScheduler.releaseOccurrence(app, id, plannedAt)
+                }
             }
-            if (stopped && plannedAt > 0) AutomationScheduler.releaseOccurrence(app, id, plannedAt)
             throw cancelled
         } finally {
+            cancelledStopResults.remove(id)
             activeRunRepos.remove(id)
             activeSessions.remove(id)
             release(id)
@@ -463,6 +465,18 @@ object AutomationRunner {
                 summary == null -> Outcome(false, app.getString(R.string.au_run_empty), sid, changed)
                 else -> Outcome(true, summary, sid, changed)
             }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            // Отменяем сессию через выделенный локальный repo ДО закрытия dedicatedClient в finally (DSH-038).
+            val sid = activeSessions[a.id]?.sessionId
+            if (sid != null) {
+                val stopped = withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                    com.dsh.core.model.runSuspendCatching {
+                        repo.cancelSession(LOCAL_HOST, sid, AutomationStore.get(a.id)?.history?.firstOrNull()?.at)
+                    }.getOrDefault(false)
+                }
+                cancelledStopResults[a.id] = stopped
+            }
+            throw cancelled
         } finally {
             activeRunRepos.remove(a.id, repo)
             runScope.cancel()

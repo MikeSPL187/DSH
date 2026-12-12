@@ -91,7 +91,9 @@ internal class WorkspaceTree {
 internal fun parseSelectedModel(value: JsonElement?): String? {
     val obj = value as? JsonObject ?: return null
     val selected = (obj["next"] as? JsonObject) ?: (obj["lastUsed"] as? JsonObject) ?: return null
-    return selected.str("model")
+    val model = selected.str("model")?.takeIf { it.isNotBlank() } ?: return null
+    val provider = selected.str("provider")?.takeIf { it.isNotBlank() }
+    return if (provider != null && '/' !in model) "$provider/$model" else model
 }
 
 /** Очередь на следующий ход из проекции `inbox` (`next-turn`): только текстовые сообщения. */

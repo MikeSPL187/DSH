@@ -262,7 +262,10 @@ class DshRepository(
         // Кэш меняется только после согласия Host: при ошибке остаётся прежняя модель.
         client.selectModel(hostId, sessionId, model, provider, reasoningEffort).toResult()
             .map { }
-            .onSuccess { dao.updateSessionModel(hostId, sessionId, displayName ?: model) }
+            .onSuccess {
+                val qualified = if (!provider.isNullOrBlank()) "$provider/$model" else (displayName ?: model)
+                dao.updateSessionModel(hostId, sessionId, qualified)
+            }
 
     /**
      * Выбрать пресет прав сессии; true — Host его принял. Локально пресет сохраняется только после
@@ -629,7 +632,9 @@ class DshRepository(
     suspend fun exportSessionLogToFile(hostId: String, sessionId: String, targetFile: java.io.File): Result<Long> =
         client.downloadSessionExportToFile(hostId, sessionId, targetFile).toResult()
 
-    /** Последние сырые кадры сессии (диагностика). */
+    /** Последние сырые кадры сессии (диагностика) с явным hostId (DSH-040). */
+    fun rawSessionFrames(hostId: String, sessionId: String): List<SessionRawFrame> = client.rawSessionFrames(hostId, sessionId)
+
     fun rawSessionFrames(sessionId: String): List<SessionRawFrame> = client.rawSessionFrames(sessionId)
 
     /** Полоса модов Claude Code сессии: снимок на каждую перерисовку. */

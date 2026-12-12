@@ -50,7 +50,12 @@ sealed interface RemoteEvent {
     data class Ready(val hostId: String, val generation: Long) : RemoteEvent
 
     @Serializable
-    data class MessageDelta(val sessionId: String, val delta: String, val baseline: Boolean = false) : RemoteEvent
+    data class MessageDelta(
+        val sessionId: String,
+        val delta: String,
+        val baseline: Boolean = false,
+        val requestId: String? = null,
+    ) : RemoteEvent
     data class ReasoningDelta(val sessionId: String, val delta: String, val baseline: Boolean = false) : RemoteEvent
     /** Изменение запуска workflow (каждое событие несёт полный снимок). */
     data class WorkflowRunUpdated(
@@ -466,6 +471,7 @@ interface SessionsApi {
      * Последние сырые кадры сессии (диагностика), до 500, по времени.
      * @param sessionId id сессии.
      */
+    fun rawSessionFrames(hostId: String, sessionId: String): List<SessionRawFrame> = rawSessionFrames(sessionId)
     fun rawSessionFrames(sessionId: String): List<SessionRawFrame>
 
     /** Эфемерный поток `session/btw`: 0 записей в Session log, переиспользует контекст сессии. */

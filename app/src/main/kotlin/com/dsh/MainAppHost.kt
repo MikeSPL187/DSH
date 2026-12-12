@@ -193,9 +193,10 @@ fun MainAppHost(
 
     val catalogInfo by dshRepository.hostSettings.modelCatalogFlow.collectAsState()
     val catalogHostId by dshRepository.hostSettings.modelCatalogHostIdFlow.collectAsState()
-    val effectiveCatalogGroups = remember(catalogInfo, catalogHostId, ui.activeHostId) {
-        if (catalogHostId == ui.activeHostId) catalogInfo.groups else emptyList()
+    val effectiveCatalogInfo = remember(catalogInfo, catalogHostId, ui.activeHostId) {
+        if (catalogHostId == ui.activeHostId) catalogInfo else com.dsh.core.model.ModelCatalogInfo(emptyList(), emptyList(), "")
     }
+    val effectiveCatalogGroups = effectiveCatalogInfo.groups
     val hostModels = remember(effectiveCatalogGroups) { effectiveCatalogGroups.flatMap { it.models } }
     val hostModelNames = remember(hostModels) { hostModels.map { it.name } }
     val hostModelIdByName = remember(hostModels) { hostModels.associate { it.name to it.id } }
@@ -354,9 +355,11 @@ fun MainAppHost(
         val targetContext = listOf(ui.activeHostId, ui.selectedSessionId, ui.pendingChatId, ui.chatMode, runtimeUi.activeWorkspaceName)
         val workspaceDir = File(activeWorkspace, runtimeUi.activeWorkspaceName)
         scope.launch {
-            val (added, skipped) = Wave6MediaExport.importAttachments(context, workspaceDir, uris, isIncognito, afterImport)
-            val sameTarget = targetContext == listOf(ui.activeHostId, ui.selectedSessionId, ui.pendingChatId, ui.chatMode, runtimeUi.activeWorkspaceName)
-            if (sameTarget) {
+            val isStillSame: () -> Boolean = {
+                targetContext == listOf(ui.activeHostId, ui.selectedSessionId, ui.pendingChatId, ui.chatMode, runtimeUi.activeWorkspaceName)
+            }
+            val (added, skipped) = Wave6MediaExport.importAttachments(context, workspaceDir, uris, isIncognito, afterImport, isStillValid = isStillSame)
+            if (isStillSame()) {
                 added.forEach { item -> if (chatAttachments.none { it.workspaceRelativePath == item.workspaceRelativePath }) chatAttachments.add(item) }
             }
             if (!isIncognito) runtimeUi.workspaceRevision += 1
@@ -648,7 +651,7 @@ fun MainAppHost(
                                             chatTopBar = chatTopBar, userName = accountState.profile?.name,
                                             hasApiKey = accountState.hasApiKey, sessions = sessions, activeSession = activeSession,
                                             runningSessionIds = runningSessionIds, messages = messages,
-                                            chatApproval = resolvedApprovals.chatApproval, catalogInfo = catalogInfo,
+                                            chatApproval = resolvedApprovals.chatApproval, catalogInfo = effectiveCatalogInfo,
                                             cachedModelGroups = activeCachedModels?.groups.orEmpty(), availableModelNames = availableModelNames,
                                             effectiveModelIdByName = effectiveModelIdByName, activeWorkspace = activeWorkspace,
                                             activeWorkspaceFolderPath = activeWorkspaceFolderPath,

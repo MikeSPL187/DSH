@@ -69,7 +69,17 @@ internal class SessionsClient(internal val conn: HostConnection) : SessionsApi {
     internal val desiredFollows = LinkedHashSet<SessionKey>()
 
     internal val workflowRuns = BoundedLruCache<SessionKey, ConcurrentHashMap<String, WorkflowRunInfo>>(maxSize = MAX_CACHED_SESSIONS)
-    internal val rawFrames = BoundedLruCache<SessionKey, ConcurrentLinkedDeque<SessionRawFrame>>(maxSize = MAX_CACHED_SESSIONS)
+    internal val rawFrames = BoundedLruCache<SessionKey, ConcurrentLinkedDeque<SessionRawFrame>>(maxSize = MAX_CACHED_SESSIONS) { _, evicted ->
+        var freed = 0L
+        while (true) {
+            val f = evicted.pollFirst() ?: break
+            freed += f.text.length.toLong() * 2L
+        }
+        if (freed > 0L) {
+            val updated = totalRawFrameBytes.addAndGet(-freed)
+            if (updated < 0L) totalRawFrameBytes.set(0L)
+        }
+    }
     internal val rawFrameCounters = BoundedLruCache<SessionKey, AtomicInteger>(maxSize = MAX_CACHED_SESSIONS)
     internal val totalRawFrameBytes = AtomicLong(0L)
     internal val rawFramesBudgetLock = Any()
@@ -566,7 +576,7 @@ internal class SessionsClient(internal val conn: HostConnection) : SessionsApi {
             })
         }.toString()
 
-        startSessionFollow(sessionId, hostId)
+        startSessionFollowImpl(sessionId, hostId)
         val promptUrl = HostUrls.apiUrl(baseUrl, "session", "prompt")
             ?: return@withContext RemoteResult.Failure("dsh/remote/error", "Invalid baseUrl")
         val buildRequest = {
@@ -619,8 +629,11 @@ internal class SessionsClient(internal val conn: HostConnection) : SessionsApi {
         }
     }
 
+    override fun rawSessionFrames(hostId: String, sessionId: String): List<SessionRawFrame> =
+        rawFrames.get(SessionKey(hostId, sessionId))?.toList() ?: emptyList()
+
     override fun rawSessionFrames(sessionId: String): List<SessionRawFrame> =
-        rawFrames.get(SessionKey(conn.currentActiveHostId(), sessionId))?.toList() ?: emptyList()
+        rawSessionFrames(conn.currentActiveHostId(), sessionId)
 
     override suspend fun loadOlderHistory(
         hostId: String,

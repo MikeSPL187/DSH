@@ -65,6 +65,7 @@ class RemoteHostRegistry(
 
     suspend fun addGateway(record: RemoteHostRecord, token: String): Result<RemoteHostRecord> = mutex.withLock {
         ensureLoadedLocked()
+        if (isCorrupted) return@withLock Result.failure(IllegalStateException("Remote host registry is corrupted"))
         val validationError = validateGateway(record, token)
         if (validationError != null) return@withLock Result.failure(IllegalArgumentException(validationError))
 
@@ -113,6 +114,7 @@ class RemoteHostRegistry(
 
     suspend fun addSsh(record: RemoteHostRecord): Result<RemoteHostRecord> = mutex.withLock {
         ensureLoadedLocked()
+        if (isCorrupted) return@withLock Result.failure(IllegalStateException("Remote host registry is corrupted"))
         val validationError = validateSsh(record)
         if (validationError != null) return@withLock Result.failure(IllegalArgumentException(validationError))
 
@@ -148,6 +150,7 @@ class RemoteHostRegistry(
 
     suspend fun remove(hostId: String): Boolean = mutex.withLock {
         ensureLoadedLocked()
+        if (isCorrupted) return@withLock false
         if (!isSafeRemoteHostId(hostId)) return@withLock false
         val target = _state.value.hosts.firstOrNull { it.id == hostId }
         val remaining = _state.value.hosts.filterNot { it.id == hostId }
@@ -164,6 +167,7 @@ class RemoteHostRegistry(
 
     suspend fun replaceToken(hostId: String, token: String): Boolean = mutex.withLock {
         ensureLoadedLocked()
+        if (isCorrupted) return@withLock false
         if (!isSafeRemoteHostId(hostId)) return@withLock false
         val target = _state.value.hosts.firstOrNull { it.id == hostId } ?: return@withLock false
         val trimmed = token.trim()
@@ -189,6 +193,7 @@ class RemoteHostRegistry(
 
     suspend fun setActiveHost(hostId: String): Boolean = mutex.withLock {
         ensureLoadedLocked()
+        if (isCorrupted) return@withLock false
         val validTarget = hostId == HostDescriptor.Local().id || _state.value.hosts.any { it.id == hostId }
         val nextId = if (validTarget) hostId else HostDescriptor.Local().id
         val now = System.currentTimeMillis()

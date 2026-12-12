@@ -8,6 +8,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import com.dsh.core.data.DshRepository
 import com.dsh.core.protocol.ForwardedWaterfall
 import com.dsh.core.model.ChatMode
@@ -209,13 +210,16 @@ internal fun AppWave6PreGateEffects(
                 if (!inc.text.isNullOrBlank()) ui.pendingComposerText = inc.text
             }
             Incoming.Target.NEW_CHAT -> {
-                ui.selectedSessionId = null
+                if (ui.selectedSessionId != null) ui.selectedSessionId = null
                 ui.chatMode = ChatMode.DIRECT
                 ui.escalatedToAgent = false
                 ui.activePage = ActivePage.CHAT
                 if (inc.files.isEmpty() && inc.skipped.isEmpty()) {
                     IncomingShare.consume(inc)
-                    if (!inc.text.isNullOrBlank()) ui.pendingComposerText = inc.text
+                    if (!inc.text.isNullOrBlank()) {
+                        val prev = ui.pendingComposerText
+                        ui.pendingComposerText = if (prev.isNullOrBlank()) inc.text else "$prev\n\n${inc.text}"
+                    }
                 }
             }
         }
@@ -322,26 +326,35 @@ internal fun AppWave6PostGateEffects(
 
     val incomingQueue by IncomingShare.pendingQueue.collectAsState()
     val incomingSingle by IncomingShare.pending.collectAsState()
-    val incoming = incomingQueue.firstOrNull() ?: incomingSingle
-    LaunchedEffect(incoming) {
-        val inc = incoming ?: return@LaunchedEffect
-        if (inc.target != Incoming.Target.NEW_CHAT || (inc.files.isEmpty() && inc.skipped.isEmpty())) {
-            return@LaunchedEffect
-        }
-        IncomingShare.consume(inc)
-        ui.selectedSessionId = null
+    val fileShareBatch = remember(incomingQueue, incomingSingle) {
+        val queued = incomingQueue.filter { it.target == Incoming.Target.NEW_CHAT && (it.files.isNotEmpty() || it.skipped.isNotEmpty()) }
+        if (queued.isNotEmpty()) queued
+        else listOfNotNull(incomingSingle?.takeIf { it.target == Incoming.Target.NEW_CHAT && (it.files.isNotEmpty() || it.skipped.isNotEmpty()) })
+    }
+    LaunchedEffect(fileShareBatch) {
+        if (fileShareBatch.isEmpty()) return@LaunchedEffect
+        // Склеиваем одновременные NEW_CHAT элементы в один пакет, не вращая pendingChatId посреди импорта (DSH-060, DSH-139).
+        fileShareBatch.forEach { IncomingShare.consume(it) }
+        if (ui.selectedSessionId != null) ui.selectedSessionId = null
         ui.chatMode = ChatMode.DIRECT
         ui.activePage = ActivePage.CHAT
-        if (inc.files.isNotEmpty()) {
-            importAttachments(inc.files.map { Uri.fromFile(it) }) {
-                inc.files.forEach { it.delete() }
+        val allFiles = fileShareBatch.flatMap { it.files }
+        val allTexts = fileShareBatch.mapNotNull { it.text?.takeIf { t -> t.isNotBlank() } }
+        val allSkipped = fileShareBatch.flatMap { it.skipped }
+        if (allFiles.isNotEmpty()) {
+            importAttachments(allFiles.map { Uri.fromFile(it) }) {
+                allFiles.forEach { it.delete() }
             }
         }
-        if (!inc.text.isNullOrBlank()) ui.pendingComposerText = inc.text
-        if (inc.skipped.isNotEmpty()) {
+        if (allTexts.isNotEmpty()) {
+            val joined = allTexts.joinToString("\n\n")
+            val prev = ui.pendingComposerText
+            ui.pendingComposerText = if (prev.isNullOrBlank()) joined else "$prev\n\n$joined"
+        }
+        if (allSkipped.isNotEmpty()) {
             Toast.makeText(
                 context,
-                context.resources.getQuantityString(R.plurals.share_skipped, inc.skipped.size, inc.skipped.size),
+                context.resources.getQuantityString(R.plurals.share_skipped, allSkipped.size, allSkipped.size),
                 Toast.LENGTH_LONG,
             ).show()
         }

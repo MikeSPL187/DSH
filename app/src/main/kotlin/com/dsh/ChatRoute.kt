@@ -100,6 +100,9 @@ internal fun ChatRoute(d: ChatDeps) {
     val stats by remember(hostId, sessionId) { repository.getStatsForSession(hostId, sessionId.orEmpty()) }
         .collectAsState(initial = ComposerStats())
 
+    val defaultProvider = if (d.hasApiKey) "deepseek-official" else "deepseek-account"
+    val directGroups = remember(ui.chatMode, ui.activePage) { DirectProfileResolver.availableDirectModelGroups() }
+    val modelScopeKey = "${ui.effectiveChatHostId}|${sessionId ?: "new:${ui.pendingChatId}"}"
     val model = rememberChatModelSelection(
         catalog = d.catalog,
         cachedGroups = d.cachedModelGroups,
@@ -109,16 +112,11 @@ internal fun ChatRoute(d: ChatDeps) {
         hostSessionModel = sessionId?.let { hostSessionModels[it] },
         defaultModel = ui.currentAppSettings.defaultModel,
         hasActiveSession = sessionId != null,
+        hostId = ui.effectiveChatHostId,
+        chatScopeKey = modelScopeKey,
+        extraGroups = if (ui.chatMode != ChatMode.AGENT) directGroups else emptyList(),
     )
-    val defaultProvider = if (d.hasApiKey) "deepseek-official" else "deepseek-account"
-    val directGroups = remember(ui.chatMode, ui.activePage) { DirectProfileResolver.availableDirectModelGroups() }
-    val effectiveModelGroups = remember(ui.chatMode, directGroups, model.groups) {
-        if (ui.chatMode != ChatMode.AGENT && directGroups.isNotEmpty()) {
-            (directGroups + model.groups).distinctBy { it.id }
-        } else {
-            model.groups
-        }
-    }
+    val effectiveModelGroups = model.groups
     val effectiveAvailableModels = remember(ui.chatMode, directGroups, d.availableModels) {
         if (ui.chatMode != ChatMode.AGENT && directGroups.isNotEmpty()) {
             (directGroups.flatMap { grp -> grp.models.map { it.name } } + d.availableModels).distinct()
@@ -255,14 +253,19 @@ internal fun ChatRoute(d: ChatDeps) {
         } else {
             val view = ui.subagentView
             if (view != null && view.mode == com.dsh.core.model.SubagentInfo.Mode.CONTINUABLE) {
-                // Для продолжаемого субагента передаём картинки как @-ссылки на файлы рабочей папки и уведомляем (DSH-061).
-                val imageRefs = d.attachments.filter { it.displayName.substringAfterLast('.', "").lowercase() in setOf("png", "jpg", "jpeg", "webp", "gif") }
-                d.attachments.clear()
+                val imageRefs = directAttachments.filter { it.isImageAttachment() }
+                val isRemoteHttpsHost = hostId != com.dsh.core.model.HostDescriptor.Local().id && !hostId.startsWith("ssh_")
+                if (imageRefs.isNotEmpty() && isRemoteHttpsHost) {
+                    // На удалённом HTTPS Host локальные файлы телефона недоступны — сохраняем вложения и сообщаем (DSH-061).
+                    directAttachments.forEach { item -> if (d.attachments.none { it.workspaceRelativePath == item.workspaceRelativePath }) d.attachments.add(item) }
+                    toast(context.getString(R.string.subagent_images_remote_unsupported), long = true)
+                    return
+                }
                 val textWithImages = if (imageRefs.isEmpty()) {
                     finalText
                 } else {
                     toast(context.getString(R.string.subagent_images_as_path), long = true)
-                    val refsBlock = imageRefs.joinToString(" ") { "@${it.workspaceRelativePath}" }
+                    val refsBlock = imageRefs.joinToString(" ") { it.asMessageReference() }
                     if (finalText.isBlank()) refsBlock else "$finalText\n$refsBlock"
                 }
                 scope.launch {
@@ -283,8 +286,10 @@ internal fun ChatRoute(d: ChatDeps) {
             launchBtw(btwPrompt)
         } else {
             val isDirect = ui.chatMode != ChatMode.AGENT
+            val isContinuableSubagent = !isDirect && ui.subagentView?.mode == com.dsh.core.model.SubagentInfo.Mode.CONTINUABLE
             val quote = if (isDirect) ui.activeDirectQuote.also { ui.activeDirectQuote = null } else null
-            val directAttachments = if (isDirect) d.attachments.toList().also { d.attachments.clear() } else emptyList()
+            // Синхронно снапшотим вложения до async expandOutgoingRichMentions и для Direct, и для CONTINUABLE субагента (DSH-061).
+            val capturedAttachments = if (isDirect || isContinuableSubagent) d.attachments.toList().also { d.attachments.clear() } else emptyList()
             val clipText = if (text.contains("@clipboard", ignoreCase = true)) {
                 val captured = capturedClipboardText
                 capturedClipboardText = ""
@@ -294,7 +299,7 @@ internal fun ChatRoute(d: ChatDeps) {
                 ""
             }
             if (!containsRichMentions(text)) {
-                dispatchResolvedSend(text, isDirect, quote, directAttachments)
+                dispatchResolvedSend(text, isDirect, quote, capturedAttachments)
             } else {
                 val blockedPorts = setOf(
                     app.localHostPort,
@@ -317,7 +322,7 @@ internal fun ChatRoute(d: ChatDeps) {
                         blockedPorts = blockedPorts,
                         okHttpClient = app.okHttpClient,
                     )
-                    dispatchResolvedSend(expanded, isDirect, quote, directAttachments)
+                    dispatchResolvedSend(expanded, isDirect, quote, capturedAttachments)
                 }
             }
         }
@@ -428,9 +433,16 @@ internal fun ChatRoute(d: ChatDeps) {
             }
         },
         onHostCommand = { line ->
+            val capturedHost = hostId
             withSession { sid ->
-                val result = repository.commands.executeHostCommand(hostId, sid, line)
-                toast(result?.text ?: result?.kind ?: context.getString(R.string.cmd_unknown))
+                when (val outcome = repository.commands.executeHostCommandOutcome(capturedHost, sid, line)) {
+                    is com.dsh.core.data.CommandExecuteOutcome.Executed ->
+                        toast(outcome.result.text ?: outcome.result.kind)
+                    is com.dsh.core.data.CommandExecuteOutcome.UnknownCommand ->
+                        toast(context.getString(R.string.cmd_unknown))
+                    is com.dsh.core.data.CommandExecuteOutcome.TransportError ->
+                        toast(outcome.message.ifBlank { context.getString(R.string.send_failed_toast, "").trimEnd(' ', ':') }, long = true)
+                }
             }
         },
         onLoadOlder = { if (ui.chatMode == ChatMode.AGENT) withSession { repository.loadOlderMessages(hostId, it) } },
@@ -510,6 +522,7 @@ internal fun ChatRoute(d: ChatDeps) {
         },
         selectedModel = activeSelectedModel,
         selectedModelId = activeSelectedModelId,
+        selectedProviderId = activeProviderId,
         onNativeModelSelect = { provider, modelId, effort ->
             com.dsh.core.model.runSuspendCatching {
                 val sid = ui.selectedSessionId ?: error(context.getString(R.string.no_active_session_fast))

@@ -32,6 +32,7 @@ internal fun resolveChatSheet(
     availableModels: List<String>,
     selectedModel: String,
     selectedModelId: String,
+    selectedProviderId: String = "",
     defaultModelId: String?,
     reasoningOptions: List<ReasoningOption>,
     selectedReasoningId: String,
@@ -85,6 +86,7 @@ internal fun resolveChatSheet(
                 onReasoning = onReasoningSelected,
                 defaultModelId = defaultModelId,
                 selectedModelId = selectedModelId,
+                selectedProviderId = selectedProviderId,
             )
         }
     }

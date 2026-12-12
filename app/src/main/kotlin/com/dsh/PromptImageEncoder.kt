@@ -20,8 +20,8 @@ internal object PromptImageEncoder {
     /** Небольшие изображения отправляются как есть (сохраняются прозрачность и анимация). */
     const val PASS_THROUGH_BYTES = 1L * 1024 * 1024
     const val MAX_SOURCE_BYTES = 40L * 1024 * 1024
-    /** Порог для попытки даунскейлинга крупных исходных изображений через inSampleSize (DSH-141). */
-    const val MAX_DECODE_SOURCE_BYTES = 100L * 1024 * 1024
+    /** Порог для потокового даунскейлинга крупных исходных изображений через inSampleSize, согласован с AttachmentImporter (DSH-141). */
+    const val MAX_DECODE_SOURCE_BYTES = AttachmentImporter.MAX_FILE_BYTES
 
     sealed interface EncodeResult {
         data class Ok(val part: PromptImagePart) : EncodeResult

@@ -102,11 +102,15 @@ fun ColumnScope.ModelSheetBody(
     onReasoning: (ReasoningOption) -> Unit,
     defaultModelId: String? = null,
     selectedModelId: String = "",
+    selectedProviderId: String = "",
 ) {
     val c = Dsh.colors
-    val hasIdMatch = remember(groups, selectedModelId) {
+    val hasIdMatch = remember(groups, selectedModelId, selectedProviderId) {
         selectedModelId.isNotBlank() && groups.any { grp ->
-            grp.models.any { it.id == selectedModelId || "${grp.id}/${it.id}" == selectedModelId }
+            grp.models.any {
+                if (selectedProviderId.isNotBlank()) grp.id == selectedProviderId && it.id == selectedModelId
+                else it.id == selectedModelId || "${grp.id}/${it.id}" == selectedModelId
+            }
         }
     }
     DshSheetTitle(stringResource(R.string.model_menu_model))
@@ -124,7 +128,8 @@ fun ColumnScope.ModelSheetBody(
             )
             g.models.forEach { m ->
                 val selected = if (hasIdMatch) {
-                    m.id == selectedModelId || "${g.id}/${m.id}" == selectedModelId
+                    if (selectedProviderId.isNotBlank()) g.id == selectedProviderId && m.id == selectedModelId
+                    else m.id == selectedModelId || "${g.id}/${m.id}" == selectedModelId
                 } else {
                     m.name == selectedModel
                 }

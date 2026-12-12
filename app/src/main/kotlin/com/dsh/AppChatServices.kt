@@ -68,11 +68,15 @@ class AppChatServices(
         ui.selectedSessionId?.let { repository.loadAttachmentImage(host, it, ref.attachmentId) }
 
     override val workflowRuns: Flow<List<WorkflowRunInfo>> =
-        repository.workflowRunsByKeyFlow.map { runs ->
-            ui.selectedSessionId?.let { sid -> runs[com.dsh.core.data.SessionKey(ui.activeHostId, sid)] }.orEmpty()
+        kotlinx.coroutines.flow.combine(
+            repository.workflowRunsByKeyFlow,
+            androidx.compose.runtime.snapshotFlow { ui.activeHostId to ui.selectedSessionId },
+        ) { runs, (activeHost, sid) ->
+            sid?.let { runs[com.dsh.core.data.SessionKey(activeHost, it)] }.orEmpty()
         }
 
-    override fun sessionFrames(): List<SessionRawFrame> = ui.selectedSessionId?.let(repository::rawSessionFrames).orEmpty()
+    override fun sessionFrames(): List<SessionRawFrame> =
+        ui.selectedSessionId?.let { repository.rawSessionFrames(host, it) }.orEmpty()
 
     override fun forkAt(seq: Int) = withSession { sid ->
         scope.launch {

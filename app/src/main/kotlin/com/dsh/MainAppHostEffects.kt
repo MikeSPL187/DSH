@@ -128,8 +128,8 @@ internal fun MainAppHostPreGateEffects(
         ui.activeHostId = loaded.activeHostId
     }
 
-    // При смене сессии неотправленные вложения и цитаты очищаются, чтобы не уйти в другую сессию.
-    LaunchedEffect(ui.selectedSessionId, ui.chatMode) {
+    // При смене хоста, сессии, нового чата, режима или проекта неотправленные вложения и цитаты очищаются (DSH-060).
+    LaunchedEffect(ui.activeHostId, ui.selectedSessionId, ui.pendingChatId, ui.chatMode, runtimeUi.activeWorkspaceName) {
         chatAttachments.clear()
         ui.activeDirectQuote = null
         if (ui.selectedSessionId != null) ui.pendingPermissionPreset = null
@@ -152,6 +152,7 @@ internal fun MainAppHostPreGateEffects(
     var previousSessionIds by remember(ui.activeHostId) { mutableStateOf<Set<String>>(emptySet()) }
     LaunchedEffect(ui.activeHostId, sessions) {
         val currentIds = sessions.mapTo(HashSet()) { it.sessionId }
+        application.chatRunJournal.onLiveSessions(ui.activeHostId, currentIds)
         if (previousSessionIds.isNotEmpty() && currentIds.isNotEmpty()) {
             (previousSessionIds - currentIds).forEach { removedSid ->
                 TerminalHub.dropSession(ui.activeHostId, removedSid)
@@ -289,9 +290,9 @@ internal fun MainAppHostPreGateEffects(
             dshRepository.claudeCodeBand(ui.activeHostId, sid).collect { snapshot -> runtimeUi.bandSnapshot = snapshot }
         }
     }
-    LaunchedEffect(ui.sessionInspectorOpen, ui.selectedSessionId) {
+    LaunchedEffect(ui.sessionInspectorOpen, ui.activeHostId, ui.selectedSessionId) {
         while (ui.sessionInspectorOpen) {
-            runtimeUi.rawSessionFrames = ui.selectedSessionId?.let { dshRepository.rawSessionFrames(it) } ?: emptyList()
+            runtimeUi.rawSessionFrames = ui.selectedSessionId?.let { dshRepository.rawSessionFrames(ui.activeHostId, it) } ?: emptyList()
             delay(1_000)
         }
     }
@@ -334,7 +335,8 @@ internal fun MainAppHostPreGateEffects(
         val text = ui.pendingComposerText
         if (text != null && ui.activePage == ActivePage.CHAT) {
             runtimeUi.voiceTranscriptTarget = null
-            runtimeUi.voiceTranscript = text
+            val existing = runtimeUi.voiceTranscript
+            runtimeUi.voiceTranscript = if (existing.isNullOrBlank()) text else "$existing\n\n$text"
             ui.pendingComposerText = null
         }
     }

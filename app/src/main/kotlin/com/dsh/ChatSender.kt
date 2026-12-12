@@ -54,11 +54,12 @@ class ChatSender(
      */
     fun compactNow() {
         val sid = ui.selectedSessionId ?: return
+        val hostId = ui.activeHostId
         toast(context.getString(com.dsh.feature.chat.R.string.ctx_compacting))
         scope.launch {
-            val result = repository.commands.executeHostCommand(ui.activeHostId, sid, "/compact")
+            val result = repository.commands.executeHostCommand(hostId, sid, "/compact")
             toast(result?.let { it.text ?: it.kind } ?: context.getString(com.dsh.feature.chat.R.string.ctx_compact_failed))
-            repository.refreshSessionStats(ui.activeHostId, sid)
+            repository.refreshSessionStats(hostId, sid)
         }
     }
 
@@ -118,7 +119,7 @@ class ChatSender(
         // Разрешение относительных путей через File.isFile вынесено в deliver() на Dispatchers.IO.
         val images = attachments.mapNotNull { attachment ->
             val mediaType = imageTypeOf(attachment.displayName) ?: return@mapNotNull null
-            SavedImage(attachment.workspaceRelativePath, mediaType, attachment.displayName, attachment.localPath)
+            SavedImage(attachment.workspaceRelativePath, mediaType, attachment.displayName, attachment.localPath.orEmpty())
         }
         attachments.clear()
         dispatch(SavedPrompt(quotedText, prompt, images, model, ui.pendingPermissionPreset.takeIf { ui.selectedSessionId == null }))

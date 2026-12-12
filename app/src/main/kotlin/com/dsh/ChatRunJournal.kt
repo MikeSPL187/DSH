@@ -130,6 +130,7 @@ class ChatRunJournal(private val file: File, private val checkpointScope: Corout
     private val recovering = mutable.value.filter { it.status in ACTIVE }.mapTo(mutableSetOf()) { it.id }
     private val snapshots = mutableSetOf<Pair<String, String>>()
     private val catalogs = mutableMapOf<String, Set<String>>()
+    private val liveSessionsByHost = mutableMapOf<String, Set<String>>()
     private val lastSessionSeq = mutableMapOf<Pair<String, String>, Long>()
     private val partials = mutableMapOf<String, JournalPartialBuffer>()
     private var lastPartialCheckpoint: Long? = null
@@ -200,6 +201,11 @@ class ChatRunJournal(private val file: File, private val checkpointScope: Corout
         }
     }
 
+    @Synchronized fun onLiveSessions(host: String, ids: Set<String>) {
+        liveSessionsByHost[host] = ids
+        reconcileRecovery()
+    }
+
     private fun recordSeq(host: String, sessionId: String, seq: Long) {
         if (seq <= 0L) return
         val key = host to sessionId
@@ -228,7 +234,10 @@ class ChatRunJournal(private val file: File, private val checkpointScope: Corout
                                 else (event.at == 0L || event.at >= it.createdAt)
                         }
                     }
-                    if (first != null) update(first.id) { it.copy(status = RunStatus.RUNNING, startedSeq = event.seq) }
+                    if (first != null) {
+                        update(first.id) { it.copy(status = RunStatus.RUNNING, startedSeq = event.seq) }
+                        recovering.remove(first.id)
+                    }
                 }
             }
             is RemoteEvent.TurnCompleted -> {
@@ -250,15 +259,21 @@ class ChatRunJournal(private val file: File, private val checkpointScope: Corout
                 }
             }
             is RemoteEvent.MessageDelta -> {
-                // Пишем MessageDelta строго в реально выполняющуюся RUNNING-запись (DSH-145), не в чужую QUEUED.
-                val runningMatches = mutable.value.filter {
-                    it.hostId == host && it.sessionId == event.sessionId && it.status == RunStatus.RUNNING
+                // Пишем MessageDelta строго по requestId либо в единственную RUNNING-запись (DSH-145), не в чужую QUEUED.
+                val reqId = event.requestId?.takeIf { it.isNotBlank() }
+                val request = if (reqId != null) {
+                    mutable.value.firstOrNull {
+                        it.hostId == host && it.sessionId == event.sessionId && it.id == reqId && it.status in ACTIVE
+                    }
+                } else {
+                    val runningMatches = mutable.value.filter {
+                        it.hostId == host && it.sessionId == event.sessionId && it.status == RunStatus.RUNNING
+                    }
+                    runningMatches.singleOrNull()
+                        ?: mutable.value.filter {
+                            it.hostId == host && it.sessionId == event.sessionId && it.id in recovering && it.status in ACTIVE
+                        }.singleOrNull()
                 }
-                val request = runningMatches.singleOrNull()
-                    ?: runningMatches.firstOrNull()
-                    ?: mutable.value.filter {
-                        it.hostId == host && it.sessionId == event.sessionId && it.id in recovering && it.status in ACTIVE
-                    }.singleOrNull()
                 if (request != null) {
                     // A restarted Host may replay an active attempt with no in-memory stream.
                     // That empty baseline cannot erase the checkpoint saved before process death.
@@ -282,8 +297,11 @@ class ChatRunJournal(private val file: File, private val checkpointScope: Corout
         // A replay can stream many deltas before its catalog/snapshot arrives.
         // Do not materialize a growing tail until metadata can actually resolve a request.
         val canReconcile = mutable.value.any { request ->
-            request.id in recovering && (request.sessionId == null ||
-                (request.hostId to request.sessionId) in snapshots && request.hostId in catalogs)
+            val missingFromLive = request.sessionId != null &&
+                request.hostId in catalogs &&
+                liveSessionsByHost[request.hostId]?.let { request.sessionId !in it } == true
+            request.id in recovering && (request.sessionId == null || missingFromLive ||
+                ((request.hostId to request.sessionId) in snapshots && request.hostId in catalogs))
         }
         if (!canReconcile) return
         // Historical events have now replayed; only a current Host catalog can establish interruption.
@@ -302,18 +320,27 @@ class ChatRunJournal(private val file: File, private val checkpointScope: Corout
         }
         val resolved = mutableSetOf<String>()
         val replacements = current.map { request ->
+            val missingFromLive = request.sessionId != null &&
+                request.hostId in catalogs &&
+                liveSessionsByHost[request.hostId]?.let { request.sessionId !in it } == true
             if (request.id !in recovering) request
-            else if (request.sessionId == null) {
+            else if (request.sessionId == null || missingFromLive) {
                 resolved += request.id
                 request.copy(status = RunStatus.INTERRUPTED, error = interruptedText())
             } else if ((request.hostId to request.sessionId) in snapshots && request.hostId in catalogs) {
-                resolved += request.id
                 val key = request.hostId to request.sessionId
                 val runningOnHost = request.sessionId in catalogs.getValue(request.hostId)
                 when {
-                    runningOnHost && runningPrimaryBySession[key] == request.id -> request.copy(status = RunStatus.RUNNING)
+                    runningOnHost && runningPrimaryBySession[key] == request.id -> {
+                        resolved += request.id
+                        request.copy(status = RunStatus.RUNNING)
+                    }
+                    // Не убираем QUEUED из recovering пока активный ход ещё идёт на Host (C-23/DSH-146).
                     runningOnHost && request.status == RunStatus.QUEUED -> request
-                    else -> request.copy(status = RunStatus.INTERRUPTED, error = interruptedText())
+                    else -> {
+                        resolved += request.id
+                        request.copy(status = RunStatus.INTERRUPTED, error = interruptedText())
+                    }
                 }
             } else request
         }

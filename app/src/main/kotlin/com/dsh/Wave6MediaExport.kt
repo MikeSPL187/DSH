@@ -146,6 +146,7 @@ object Wave6MediaExport {
         uris: List<android.net.Uri>,
         incognito: Boolean,
         afterImport: () -> Unit = {},
+        isStillValid: () -> Boolean = { true },
     ): Pair<List<ChatAttachment>, List<String>> = withContext(Dispatchers.IO) {
         if (!incognito) {
             val result = AttachmentImporter.import(context, workspaceDir, uris).also { afterImport() }
@@ -154,6 +155,7 @@ object Wave6MediaExport {
         val imported = mutableListOf<ChatAttachment>()
         val skipped = mutableListOf<String>()
         for (uri in uris) {
+            if (!isStillValid()) break
             val (name, size) = AttachmentImporter.meta(context, uri)
                 ?: ("file-${System.currentTimeMillis()}" to 0L)
             if (size > IncognitoStore.MAX_RAM_BYTES) {
@@ -176,6 +178,8 @@ object Wave6MediaExport {
                 }
             }.getOrNull()
             val safeName = safeAttachmentName(name)
+            // Не пишем RAM-вложение обратно в IncognitoStore, если пользователь уже вышел из Инкогнито (DSH-060).
+            if (!isStillValid()) break
             if (bytes != null && IncognitoStore.addRamAttachment(safeName, "application/octet-stream", bytes)) {
                 val ramId = IncognitoStore.state.value.attachments.lastOrNull()?.id.orEmpty()
                 imported += ChatAttachment(
@@ -190,6 +194,6 @@ object Wave6MediaExport {
             }
         }
         afterImport()
-        imported to skipped
+        if (!isStillValid()) emptyList<ChatAttachment>() to emptyList() else imported to skipped
     }
 }

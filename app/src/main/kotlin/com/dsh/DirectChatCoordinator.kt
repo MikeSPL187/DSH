@@ -169,7 +169,13 @@ class DirectChatCoordinator(
         }
         val parentBeforeSend = historyMessages.lastOrNull()?.messageId
 
-        val encodedImages = encodeAttachmentsForDirect(attachments, workspaceDir, isIncognito)
+        val (encodedImages, hadTooLargeImage) = encodeAttachmentsForDirect(attachments, workspaceDir, isIncognito)
+        if (hadTooLargeImage) {
+            withContext(Dispatchers.Main) {
+                android.widget.Toast.makeText(context, context.getString(R.string.send_image_too_large), android.widget.Toast.LENGTH_LONG).show()
+            }
+            if (trimmed.isEmpty() && encodedImages.isEmpty()) return
+        }
         val nonImageSummary = buildNonImagePromptContext(attachments, workspaceDir, isIncognito)
         val effectiveUserPrompt = listOfNotNull(trimmed.takeIf { it.isNotEmpty() }, nonImageSummary)
             .joinToString("\n\n")

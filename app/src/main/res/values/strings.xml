@@ -262,5 +262,6 @@
     <string name="send_image_too_large">Image is too large to send. Reduce its size and retry.</string>
     <string name="send_image_invalid">Could not read the attached image. Choose another file.</string>
     <string name="subagent_images_as_path">Images were attached as workspace file references for the subagent</string>
+    <string name="subagent_images_remote_unsupported">Image attachments are not supported for remote Host subagents</string>
     <string name="host_switch_failed">Could not switch Host</string>
 </resources>

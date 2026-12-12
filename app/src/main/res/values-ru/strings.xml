@@ -260,5 +260,6 @@
     <string name="send_image_too_large">Изображение слишком большое для отправки. Уменьшите файл и повторите.</string>
     <string name="send_image_invalid">Не удалось прочитать прикреплённое изображение. Выберите другой файл.</string>
     <string name="subagent_images_as_path">Изображения переданы субагенту как ссылки на файлы в рабочей папке</string>
+    <string name="subagent_images_remote_unsupported">Отправка изображений субагентам на удалённом Host не поддерживается</string>
     <string name="host_switch_failed">Не удалось переключить Host</string>
 </resources>
