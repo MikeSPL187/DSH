@@ -234,6 +234,7 @@ class DirectChatCoordinator(
             throw cancelled
         } finally {
             takenRamAttachments.forEach { it.bytes.fill(0) }
+            if (isIncognito) attachments.forEach { it.inMemoryBytes?.fill(0) }
             clearStreaming(isIncognito)
         }
     }

@@ -337,6 +337,7 @@ internal fun rememberWave6ChatPresentation(
             directCoordinator.stopStreaming()
             arenaCoordinator.cancel()
             IncognitoStore.clear()
+            attachments.forEach { it.inMemoryBytes?.fill(0) }
             attachments.clear()
             ui.activeDirectQuote = null
             Toast.makeText(context, context.getString(R.string.direct_incognito_cleared), Toast.LENGTH_SHORT).show()

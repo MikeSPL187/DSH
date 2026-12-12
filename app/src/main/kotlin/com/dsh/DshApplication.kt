@@ -7,6 +7,7 @@ import com.dsh.runtime.host.HostRuntimeHolder
 import com.dsh.runtime.host.HostRuntimeManager
 import com.dsh.runtime.host.RuntimeLayout
 import androidx.room.Room
+import androidx.room.RoomDatabase
 import com.dsh.core.data.DefaultSettingsRepository
 import com.dsh.core.data.DshDatabase
 import com.dsh.core.data.DshRepository

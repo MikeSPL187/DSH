@@ -183,9 +183,13 @@ class SafeWebFetcher internal constructor(
                     sb.append(current, pos, search).append(' ')
                     val openEnd = current.indexOf('>', afterNameIdx)
                     if (openEnd < 0) return sb.toString()
-                    val closeStart = current.indexOf(closeToken, openEnd + 1, ignoreCase = true)
-                    if (closeStart < 0) return sb.toString()
-                    pos = closeStart + closeToken.length
+                    if (openEnd > afterNameIdx && current[openEnd - 1] == '/') {
+                        pos = openEnd + 1
+                    } else {
+                        val closeStart = current.indexOf(closeToken, openEnd + 1, ignoreCase = true)
+                        if (closeStart < 0) return sb.toString()
+                        pos = closeStart + closeToken.length
+                    }
                     search = current.indexOf(openToken, pos, ignoreCase = true)
                 }
                 sb.append(current, pos, current.length)

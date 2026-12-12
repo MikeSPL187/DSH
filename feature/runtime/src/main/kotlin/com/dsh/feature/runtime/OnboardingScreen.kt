@@ -124,7 +124,7 @@ data class LinuxInstall(
 private val Languages = listOf("ru" to "Русский", "en" to "English")
 
 /** Локальный адрес Ollama на loopback (`http://127.0.0.1...` / `http://localhost...`). */
-internal fun isLocalOllamaBaseUrl(raw: String): Boolean {
+fun isLocalOllamaBaseUrl(raw: String): Boolean {
     val clean = raw.trim()
     val valid = com.dsh.core.model.PublicNetGuard.validateRemoteHttpUrl(clean, allowLoopback = true) ?: return false
     val uri = runCatching { java.net.URI(valid) }.getOrNull() ?: return false
