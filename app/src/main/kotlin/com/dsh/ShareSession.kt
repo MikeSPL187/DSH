@@ -8,8 +8,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import com.dsh.core.data.DshRepository
 import com.dsh.core.model.ChatMessage
+import com.dsh.core.model.runSuspendCatching
 import com.dsh.feature.chat.ShareSessionSheetBody
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -36,8 +40,10 @@ internal fun ColumnScope.ShareSessionSheet(
 ) {
     // null — ещё загружается. Ранняя история догружается страницами: делиться половиной разговора нельзя.
     val messages by produceState<List<ChatMessage>?>(null, hostId, sessionId) {
-        runCatching { repeat(MAX_PAGES) { if (!repository.loadOlderMessages(hostId, sessionId)) return@runCatching } }
-        value = runCatching { repository.getMessages(hostId, sessionId).first() }.getOrDefault(emptyList())
+        runSuspendCatching {
+            repeat(MAX_PAGES) { if (!repository.loadOlderMessages(hostId, sessionId)) return@runSuspendCatching }
+        }
+        value = runSuspendCatching { repository.getMessages(hostId, sessionId).first() }.getOrDefault(emptyList())
     }
     val date = java.time.LocalDate.now().format(DateTimeFormatter.ofPattern("d MMM yyyy", Locale.getDefault()))
     ShareSessionSheetBody(
@@ -55,17 +61,42 @@ internal fun ColumnScope.ShareSessionSheet(
 }
 
 internal fun shareMarkdown(context: Context, title: String, text: String, name: String) {
-    val send = Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_SUBJECT, title)
     if (text.length <= MAX_SHARE_TEXT) {
-        send.setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
-    } else {
-        val dir = File(context.cacheDir, "shared").apply { mkdirs() }
-        // Прошлые выгрузки не копятся: в папке только последняя.
-        dir.listFiles()?.forEach { it.delete() }
-        val file = File(dir, name).apply { writeText(text) }
-        val uri = androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file)
-        send.setType("text/markdown").putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        val send = Intent(Intent.ACTION_SEND)
+            .putExtra(Intent.EXTRA_SUBJECT, title)
+            .setType("text/plain")
+            .putExtra(Intent.EXTRA_TEXT, text)
+        launchShareIntent(context, send, title)
+        return
     }
+    // Запись большого `.md` файла и очистка каталога `cacheDir/shared` строго на Dispatchers.IO.
+    val scope = (context.applicationContext as? DshApplication)?.applicationScope
+        ?: kotlinx.coroutines.CoroutineScope(Dispatchers.Main)
+    scope.launch {
+        val uri = withContext(Dispatchers.IO) {
+            runCatching {
+                val dir = File(context.cacheDir, "shared").apply { mkdirs() }
+                // Прошлые выгрузки не копятся: в папке только последняя.
+                dir.listFiles()?.forEach { it.delete() }
+                val safeName = name.substringAfterLast('/').substringAfterLast('\\').ifBlank { "session.md" }
+                val file = File(dir, safeName).apply { writeText(text) }
+                androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file)
+            }.getOrNull()
+        }
+        if (uri == null) {
+            android.widget.Toast.makeText(context, context.getString(R.string.share_failed), android.widget.Toast.LENGTH_LONG).show()
+            return@launch
+        }
+        val send = Intent(Intent.ACTION_SEND)
+            .putExtra(Intent.EXTRA_SUBJECT, title)
+            .setType("text/markdown")
+            .putExtra(Intent.EXTRA_STREAM, uri)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        launchShareIntent(context, send, title)
+    }
+}
+
+private fun launchShareIntent(context: Context, send: Intent, title: String) {
     runCatching { context.startActivity(Intent.createChooser(send, title).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
         .onFailure { android.widget.Toast.makeText(context, context.getString(R.string.share_failed), android.widget.Toast.LENGTH_LONG).show() }
 }

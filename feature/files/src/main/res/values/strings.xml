@@ -114,6 +114,9 @@
     <string name="fs_cm_msg_label">Commit message</string>
     <string name="fs_cm_ai">Write from the changes</string>
     <string name="fs_cm_all">all changes</string>
+    <string name="fs_cm_staged">staged only</string>
+    <string name="fs_cm_scope_all">All changes</string>
+    <string name="fs_cm_scope_staged">Staged only</string>
     <string name="fs_cm_author">Author</string>
     <string name="fs_cm_as">As</string>
     <string name="fs_cm_change">Change</string>
@@ -232,6 +235,8 @@
     <string name="fs_hunk_lines">Lines %1$d–%2$d</string>
     <string name="fs_hunk_del">Deletion after line %1$d</string>
     <string name="fs_hunk_revert">Revert</string>
+    <string name="fs_hunk_revert_confirm">Revert this hunk? Changes in this block will be lost.</string>
+    <string name="fs_hunk_revert_go">Revert hunk</string>
     <string name="fs_hunk_done">Fragment reverted</string>
     <string name="fs_hunk_stale">The file changed — refresh the changes and try again</string>
     <string name="fs_empty_file">The file is empty</string>

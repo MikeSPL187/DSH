@@ -34,11 +34,13 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -188,10 +190,65 @@ fun AutomationHomeScreen(
                     newFrom = { i -> draft = fromTemplate(templates[i], i, projects, defaultModel); stack.push(AuPage.New) })
                 AuPage.New -> draft?.let { d -> AutoEdit(d, true, projects, clock, actions, toast, onChange = { draft = it }, onSheet = { sheet = it }, onDuplicate = {}, onDeleted = {}) }
                 is AuPage.Edit -> items.find { it.id == p.id }?.let { a ->
+                    var editDraft by remember(a.id) { mutableStateOf(a) }
+                    var lastPersisted by remember(a.id) { mutableStateOf(a) }
+                    LaunchedEffect(a) {
+                        // Подтягиваем внешние обновления (история запусков, переключатель on, модель/проект из шита),
+                        // сохраняя несохранённый локальный ввод имени/промпта.
+                        if (a != lastPersisted) {
+                            val nameDirty = editDraft.name != lastPersisted.name
+                            val promptDirty = editDraft.prompt != lastPersisted.prompt
+                            editDraft = a.copy(
+                                name = if (nameDirty) editDraft.name else a.name,
+                                prompt = if (promptDirty) editDraft.prompt else a.prompt,
+                            )
+                            lastPersisted = a
+                        }
+                    }
+                    fun flushPending(target: Automation = editDraft) {
+                        val trimmedName = target.name.trim()
+                        if (trimmedName.isEmpty()) return
+                        val normalized = target.copy(name = trimmedName)
+                        if (normalized != lastPersisted) {
+                            if (actions.save(normalized)) lastPersisted = normalized
+                        }
+                    }
+                    val latestDraft by rememberUpdatedState(editDraft)
+                    val latestPersisted by rememberUpdatedState(lastPersisted)
+                    LaunchedEffect(editDraft.name, editDraft.prompt) {
+                        if (editDraft.name == lastPersisted.name && editDraft.prompt == lastPersisted.prompt) return@LaunchedEffect
+                        delay(500)
+                        flushPending(editDraft)
+                    }
+                    DisposableEffect(a.id) {
+                        onDispose {
+                            val trimmed = latestDraft.name.trim()
+                            if (trimmed.isNotEmpty()) {
+                                val normalized = latestDraft.copy(name = trimmed)
+                                if (normalized != latestPersisted) actions.save(normalized)
+                            }
+                        }
+                    }
                     AutoEdit(
-                        a, false, projects, clock, actions, toast, onChange = actions::save, onSheet = { sheet = it },
-                        onDuplicate = { copy -> draft = copy; stack.replaceTop(AuPage.New) },
+                        editDraft,
+                        false,
+                        projects,
+                        clock,
+                        actions,
+                        toast,
+                        onChange = { next ->
+                            val textOnly = next.copy(name = editDraft.name, prompt = editDraft.prompt) == editDraft
+                            editDraft = next
+                            if (!textOnly) {
+                                // Мгновенно сохраняем переключатели/расписание (вместе с накопленным текстом),
+                                // а ввод символов в текстовые поля уходит с задержкой, не дёргая диск на каждый символ.
+                                flushPending(next)
+                            }
+                        },
+                        onSheet = { flushPending(); sheet = it },
+                        onDuplicate = { copy -> flushPending(); draft = copy; stack.replaceTop(AuPage.New) },
                         onDeleted = { stack.pop() },
+                        onBeforeRun = { flushPending() },
                     )
                 }
             }
@@ -448,6 +505,7 @@ private fun AutoEdit(
     onSheet: (String) -> Unit,
     onDuplicate: (Automation) -> Unit,
     onDeleted: () -> Unit,
+    onBeforeRun: () -> Unit = {},
 ) {
     val c = Dsh.colors
     val arm = rememberArm()
@@ -550,7 +608,7 @@ private fun AutoEdit(
         }
         if (!isNew) {
             KBtn(
-                stringResource(if (running) R.string.au_running else R.string.au_run_now), { a.runNow(x.id) },
+                stringResource(if (running) R.string.au_running else R.string.au_run_now), { onBeforeRun(); a.runNow(x.id) },
                 Modifier.fillMaxWidth().padding(top = 20.dp), kind = BtnKind.Primary, icon = DshGlyphs.Play, height = 50.dp, radius = 16.dp, busy = running,
             )
             FsSec(stringResource(R.string.au_history), count = x.history.size.toString())

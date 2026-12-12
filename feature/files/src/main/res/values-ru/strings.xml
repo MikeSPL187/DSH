@@ -113,6 +113,9 @@
     <string name="fs_cm_msg_label">Сообщение коммита</string>
     <string name="fs_cm_ai">Написать по изменениям</string>
     <string name="fs_cm_all">все изменения</string>
+    <string name="fs_cm_staged">только в индексе</string>
+    <string name="fs_cm_scope_all">Все изменения</string>
+    <string name="fs_cm_scope_staged">Только в индексе</string>
     <string name="fs_cm_author">Автор</string>
     <string name="fs_cm_as">От имени</string>
     <string name="fs_cm_change">Изменить</string>
@@ -233,6 +236,8 @@
     <string name="fs_hunk_lines">Строки %1$d–%2$d</string>
     <string name="fs_hunk_del">Удаление после строки %1$d</string>
     <string name="fs_hunk_revert">Отменить</string>
+    <string name="fs_hunk_revert_confirm">Откатить этот ханк? Изменения в блоке будут потеряны.</string>
+    <string name="fs_hunk_revert_go">Откатить ханк</string>
     <string name="fs_hunk_done">Фрагмент отменён</string>
     <string name="fs_hunk_stale">Файл изменился — обновите изменения и попробуйте снова</string>
     <string name="fs_empty_file">Файл пуст</string>

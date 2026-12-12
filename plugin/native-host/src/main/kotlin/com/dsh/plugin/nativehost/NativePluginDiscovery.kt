@@ -38,6 +38,10 @@ data class InstalledNativePlugin(
     val declaredCapabilities: Set<String> = emptySet(),
     val allowedUrlHosts: Set<String> = emptySet(),
 ) {
+    /** true для устаревшего v1-компаньона (`apiVersion < 2`) без IPC Bound Service (INCOMPATIBLE_V1). */
+    val isIncompatibleV1: Boolean
+        get() = apiVersion < NativeAbi.MIN_SUPPORTED
+
     /**
      * - READY: пользователь одобрил, имя пакета и подпись совпадают с одобренными — можно привязать сервис по IPC.
      * - UNTRUSTED: найден впервые, не одобрен; привязка не выполняется.
@@ -90,15 +94,14 @@ class NativePluginDiscovery(private val context: Context) {
             val versionCode = pkgInfo?.let { androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(it).toInt() } ?: 0
             val lastUpdateTime = pkgInfo?.lastUpdateTime ?: 0L
 
-            val status = when {
-                apiVersion > supportedApiVersion -> InstalledNativePlugin.Status.ABI_TOO_NEW
-                minAppVersion > appVersionCode -> InstalledNativePlugin.Status.APP_TOO_OLD
-                else -> when (NativePluginTrustPolicy.evaluate(packageName, fingerprint, pins[pluginId])) {
-                    NativePluginTrustPolicy.Verdict.TRUSTED -> InstalledNativePlugin.Status.READY
-                    NativePluginTrustPolicy.Verdict.UNTRUSTED -> InstalledNativePlugin.Status.UNTRUSTED
-                    NativePluginTrustPolicy.Verdict.MISMATCH -> InstalledNativePlugin.Status.SIGNATURE_MISMATCH
-                }
-            }
+            val trustVerdict = NativePluginTrustPolicy.evaluate(packageName, fingerprint, pins[pluginId])
+            val status = resolveStatus(
+                apiVersion = apiVersion,
+                supportedApiVersion = supportedApiVersion,
+                minAppVersion = minAppVersion,
+                appVersionCode = appVersionCode,
+                trustVerdict = trustVerdict,
+            )
 
             InstalledNativePlugin(
                 pluginId = pluginId,
@@ -123,6 +126,28 @@ class NativePluginDiscovery(private val context: Context) {
         private val HOST_REGEX = Regex("^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$")
 
         fun isValidPluginId(id: String): Boolean = PLUGIN_ID_REGEX.matches(id)
+
+        /**
+         * Вычислить статус компаньона: v1-плагины (`apiVersion < NativeAbi.MIN_SUPPORTED`, INCOMPATIBLE_V1)
+         * и слишком новые ABI отклоняются fail-closed со статусом [InstalledNativePlugin.Status.ABI_TOO_NEW]
+         * («Обновите плагин»), сохраняя обратную совместимость enum с модулем `app`.
+         */
+        fun resolveStatus(
+            apiVersion: Int,
+            supportedApiVersion: Int,
+            minAppVersion: Int,
+            appVersionCode: Int,
+            trustVerdict: NativePluginTrustPolicy.Verdict,
+        ): InstalledNativePlugin.Status = when {
+            apiVersion < NativeAbi.MIN_SUPPORTED -> InstalledNativePlugin.Status.ABI_TOO_NEW
+            apiVersion > supportedApiVersion -> InstalledNativePlugin.Status.ABI_TOO_NEW
+            minAppVersion > appVersionCode -> InstalledNativePlugin.Status.APP_TOO_OLD
+            else -> when (trustVerdict) {
+                NativePluginTrustPolicy.Verdict.TRUSTED -> InstalledNativePlugin.Status.READY
+                NativePluginTrustPolicy.Verdict.UNTRUSTED -> InstalledNativePlugin.Status.UNTRUSTED
+                NativePluginTrustPolicy.Verdict.MISMATCH -> InstalledNativePlugin.Status.SIGNATURE_MISMATCH
+            }
+        }
 
         fun parseCapabilities(raw: String?): Set<String> {
             if (raw.isNullOrBlank()) return emptySet()

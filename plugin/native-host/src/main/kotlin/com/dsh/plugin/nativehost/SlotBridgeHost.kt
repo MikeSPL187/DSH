@@ -1,5 +1,6 @@
 package com.dsh.plugin.nativehost
 
+import com.dsh.core.model.runSuspendCatching
 import com.dsh.core.protocol.parseHostJson
 import com.deepseek.dsh.plugin.nativesdk.host.PluginHostApi
 import com.deepseek.dsh.plugin.nativesdk.host.PluginModelHost
@@ -9,6 +10,7 @@ import com.deepseek.dsh.plugin.nativesdk.theme.PluginTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
@@ -26,30 +28,52 @@ internal class SlotBridgeHost(
 ) : PluginHostApi, PluginRpcHost, PluginModelHost {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    @Volatile
+    private var closed = false
+
+    val isClosed: Boolean
+        get() = closed
+
+    fun close() {
+        closed = true
+        scope.cancel()
+    }
+
     override fun selectModel(
         provider: String,
         model: String,
         reasoningEffort: String?,
         onResult: (Result<Unit>) -> Unit,
     ) {
+        if (closed) return
         scope.launch {
             val handler = NativeHost.modelSelectHandler
             if (handler == null) {
-                onResult(Result.failure(IllegalStateException(com.dsh.core.model.Tr.t("This page does not support switching models", "На этой странице нельзя сменить модель"))))
+                if (!closed) {
+                    onResult(Result.failure(IllegalStateException(com.dsh.core.model.Tr.t("This page does not support switching models", "На этой странице нельзя сменить модель"))))
+                }
                 return@launch
             }
-            onResult(handler(provider, model, reasoningEffort))
+            val result = runSuspendCatching { handler(provider, model, reasoningEffort).getOrThrow() }
+            if (!closed) onResult(result)
         }
     }
 
     override fun callRpc(method: String, payload: JsonObject, onResult: (Result<JsonElement>) -> Unit) {
+        if (closed) return
         scope.launch {
             val handler = NativeHost.rpcHandler
             if (handler == null) {
-                onResult(Result.failure(IllegalStateException(com.dsh.core.model.Tr.t("Host is not connected", "Host не подключён"))))
+                if (!closed) {
+                    onResult(Result.failure(IllegalStateException(com.dsh.core.model.Tr.t("Host is not connected", "Host не подключён"))))
+                }
                 return@launch
             }
-            onResult(handler(method, payload).map { Json.parseHostJson(it) })
+            val result = runSuspendCatching {
+                val raw = handler(method, payload).getOrThrow()
+                Json.parseHostJson(raw)
+            }
+            if (!closed) onResult(result)
         }
     }
 

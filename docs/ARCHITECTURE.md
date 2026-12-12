@@ -1,7 +1,14 @@
 # Архитектура DSH (Android)
 
-Клиент для агента DSH, который работает в Linux (proot) прямо на телефоне. Интерфейс —
-Jetpack Compose, данные — через локальный Host (HTTP/WebSocket на 127.0.0.1) и Room.
+Единый APK (`app.dsh.mobile`) для повседневного общения и программирования с локальным агентом
+DeepSeek Harness (`MikeSPL187/DSH-agent`, Debian 13 + Node 24 под `proot`) и удалёнными хостами
+(HTTPS с TLS SHA-256 пиннингом / SSH). Интерфейс — Jetpack Compose («Фарфор / Графит»),
+данные — через мультиплексор `/api/remote.mux` (HTTP/WS на 127.0.0.1 или удалённый Host) и Room v5 (с FTS5 и ветвлением).
+
+## Процессы и изоляция безопасности
+- **Основной процесс** (`app.dsh.mobile`): Compose UI, `DshRepository`, Room v5, `ApiKeyVault` (Android Keystore + AES-GCM AAD), `BridgeServer`, `AgentNetworkProxy` и управление `proot`-контейнером.
+- **Изолированный процесс `:browser`** (`BrowserActivity`): встроенный браузер, `Live Canvas` и `DevTools Mini` со своим `WebView.setDataDirectorySuffix("browser")`, строгим CSP/CORP и блокировкой внутренних портов (`localHostPort`, `bridgePort`, `proxyPort`).
+- **Нативные APK-плагины**: подключаются строго через IPC `Bound Service` (`${bindPluginPermission}` + TOFU SHA-256 сертификата + декларативный `DshUiSpec` JSON), без `PathClassLoader` в адресном пространстве DSH.
 
 ## Слои и модули
 

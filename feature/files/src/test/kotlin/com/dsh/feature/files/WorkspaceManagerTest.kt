@@ -38,4 +38,34 @@ class WorkspaceManagerTest {
 
         tempDir.deleteRecursively()
     }
+
+    @Test
+    fun testFiltersSymlinksAndGitDirectory() {
+        val tempDir = java.nio.file.Files.createTempDirectory("dsh_ws_filter_test").toFile()
+        try {
+            val ws = File(tempDir, "workspace").apply { mkdirs() }
+            val outside = File(tempDir, "outside").apply { mkdirs(); File(this, "secret.txt").writeText("secret") }
+            File(ws, ".git").apply { mkdirs(); File(this, "HEAD").writeText("ref: refs/heads/main") }
+            File(ws, "src").apply { mkdirs() }
+            File(ws, "README.md").writeText("hello")
+            java.nio.file.Files.createSymbolicLink(File(ws, "link_dir").toPath(), outside.toPath())
+            java.nio.file.Files.createSymbolicLink(File(ws, "link_file").toPath(), File(outside, "secret.txt").toPath())
+
+            val manager = WorkspaceManager(
+                preferredPublicDir = ws,
+                appPrivateDir = File(tempDir, "private_app"),
+            )
+            val listedNames = manager.listFiles(ws).map { it.name }.toSet()
+            assertEquals(setOf("src", "README.md"), listedNames)
+
+            val rootDirs = File(tempDir, "projects").apply { mkdirs() }
+            File(rootDirs, "projA").mkdirs()
+            File(rootDirs, ".git").mkdirs()
+            java.nio.file.Files.createSymbolicLink(File(rootDirs, "symProj").toPath(), outside.toPath())
+            val dirNames = manager.listWorkspaceDirectories(rootDirs).map { it.name }
+            assertEquals(listOf("projA"), dirNames)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

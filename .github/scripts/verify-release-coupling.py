@@ -108,8 +108,19 @@ def main() -> None:
     if not bridge_repo:
         fail(f"repository в bridge-plugin.json — не репозиторий GitHub: {bridge.get('repository')!r}")
     archive = f"{bridge.get('packageName')}-{version}.zip"
-    if archive not in {a["name"] for a in release(bridge_repo.group(1), f"bridge-plugin-v{version}").get("assets", [])}:
-        fail(f"в релизе bridge-plugin-v{version} нет {archive}")
+    bridge_tag = f"bridge-plugin-v{version}"
+    bridge_assets = {a["name"]: a for a in release(bridge_repo.group(1), bridge_tag).get("assets", [])}
+    bridge_asset = bridge_assets.get(archive)
+    if bridge_asset is None:
+        fail(f"в релизе {bridge_tag} нет {archive}")
+    bridge_archive_digest = parse_sha256_digest(bridge_asset.get("digest"), archive)
+    expected_archive_sha = str(bridge.get("archiveSha256", "")).strip().lower()
+    if expected_archive_sha:
+        if not re.fullmatch(r"[0-9a-f]{64}", expected_archive_sha):
+            fail(f"archiveSha256 в bridge-plugin.json некорректен: {bridge.get('archiveSha256')!r}")
+        if bridge_archive_digest != expected_archive_sha:
+            fail(f"{archive}: SHA-256 архива {bridge_archive_digest} не совпадает с APK {expected_archive_sha}")
+    print(f"bridge: {bridge_repo.group(1)}@{bridge_tag}/{archive} — SHA-256 {bridge_archive_digest[:12]}… проверен")
 
     print(f"образ {tag} и плагин {version} совпадают с APK")
 

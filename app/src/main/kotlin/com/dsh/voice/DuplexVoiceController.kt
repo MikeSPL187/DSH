@@ -59,14 +59,20 @@ class DuplexVoiceController(
             running.set(false)
             return false
         }
-        if (audio.state != AudioRecord.STATE_INITIALIZED) {
-            audio.release()
+        if (audio.state != AudioRecord.STATE_INITIALIZED || audio.audioFormat != AudioFormat.ENCODING_PCM_16BIT) {
+            runCatching { audio.release() }
             running.set(false)
             return false
         }
         vad.reset()
+        try {
+            audio.startRecording()
+        } catch (_: Exception) {
+            runCatching { audio.release() }
+            running.set(false)
+            return false
+        }
         recorder = audio
-        audio.startRecording()
         worker = Thread({
             val frame = ByteArray(vad.frameBytes)
             val utterancePcm = ByteArrayOutputStream()
@@ -79,7 +85,7 @@ class DuplexVoiceController(
                 }
                 if (read == 0) continue
                 val ttsNow = isTtsSpeaking()
-                val decision = vad.processPcm16(frame, read, ttsPlaying = ttsNow)
+                val decision = safeProcessPcm16(vad, frame, read, ttsPlaying = ttsNow)
                 onLevel((decision.rms * 4.0).coerceIn(0.0, 1.0).toFloat())
                 if (decision.bargeInTriggered) {
                     // Немедленная остановка TTS на том же 20ms фрейме (<20ms barge-in).
@@ -109,20 +115,23 @@ class DuplexVoiceController(
         running.set(false)
         val audio = recorder
         recorder = null
-        // Сначала останавливаем AudioRecord, чтобы разблокировать audio.read() в рабочем потоке,
-        // затем дожидаемся завершения потока и только после этого вызываем audio.release().
-        if (audio != null) {
-            runCatching { audio.stop() }
-        }
         val t = worker
         worker = null
-        runCatching { t?.join(250) }
-        if (audio != null) {
-            runCatching { audio.release() }
+        try {
+            // Сначала останавливаем AudioRecord, чтобы разблокировать audio.read() в рабочем потоке,
+            // затем дожидаемся завершения потока и гарантированно вызываем audio.release() в finally.
+            if (audio != null) {
+                runCatching { audio.stop() }
+            }
+            runCatching { t?.join(250) }
+        } finally {
+            if (audio != null) {
+                runCatching { audio.release() }
+            }
+            runCatching { onBargeInStopTts() }
+            vad.reset()
+            onLevel(0f)
         }
-        runCatching { onBargeInStopTts() }
-        vad.reset()
-        onLevel(0f)
     }
 
     /** Обязательный teardown микрофона и TTS при уходе экрана/приложения в `ON_STOP`. */
@@ -132,6 +141,30 @@ class DuplexVoiceController(
 
     companion object {
         private const val MAX_UTTERANCE_SECONDS = 60
+
+        /**
+         * Безопасная обёртка над [VoiceVad.processPcm16]: проверяет `length >= 0` (защита от
+         * отрицательных кодов ошибок `AudioRecord.read`, таких как `ERROR_INVALID_OPERATION`).
+         */
+        internal fun safeProcessPcm16(
+            vad: VoiceVad,
+            bytes: ByteArray,
+            length: Int = bytes.size,
+            ttsPlaying: Boolean = false,
+        ): VoiceVad.VadDecision {
+            if (length <= 0) {
+                return VoiceVad.VadDecision(
+                    rms = 0.0,
+                    zcr = 0.0,
+                    noiseFloor = vad.noiseFloor,
+                    speechActive = vad.inSpeech,
+                    bargeInTriggered = false,
+                    utteranceStarted = false,
+                    utteranceEnded = false,
+                )
+            }
+            return vad.processPcm16(bytes, length.coerceAtMost(bytes.size), ttsPlaying = ttsPlaying)
+        }
         internal fun encodeWav(data: ByteArray, sampleRate: Int): ByteArray {
             val total = data.size
             val header = ByteArray(44)

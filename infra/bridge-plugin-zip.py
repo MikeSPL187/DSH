@@ -32,11 +32,16 @@ name = f"{manifest['packageName']}-{version}"
 path = os.path.join(out_dir, name + ".zip")
 files = []
 for dirpath, dirnames, names in os.walk(source):
+    # Синхронизировано с scripts/bridge-plugin-digest.py: исключаем node_modules, симлинки и не-файлы.
+    dirnames[:] = sorted(d for d in dirnames if d != "node_modules")
     for n in names:
         full = os.path.join(dirpath, n)
-        files.append((os.path.relpath(full, source).replace(os.sep, "/"), full))
+        if os.path.islink(full) or not os.path.isfile(full):
+            continue
+        rel = os.path.relpath(full, source).replace(os.sep, "/")
+        files.append((rel.encode("utf-8"), rel, full))
 with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
-    for rel, full in sorted(files):
+    for _, rel, full in sorted(files, key=lambda item: item[0]):
         info = zipfile.ZipInfo(f"{name}/{rel}", date_time=(1980, 1, 1, 0, 0, 0))
         info.external_attr = 0o644 << 16
         info.compress_type = zipfile.ZIP_DEFLATED

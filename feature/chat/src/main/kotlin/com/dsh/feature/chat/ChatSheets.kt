@@ -101,23 +101,35 @@ fun ColumnScope.ModelSheetBody(
     onModel: (provider: String, modelId: String, name: String) -> Unit,
     onReasoning: (ReasoningOption) -> Unit,
     defaultModelId: String? = null,
+    selectedModelId: String = "",
 ) {
     val c = Dsh.colors
+    val hasIdMatch = remember(groups, selectedModelId) {
+        selectedModelId.isNotBlank() && groups.any { grp ->
+            grp.models.any { it.id == selectedModelId || "${grp.id}/${it.id}" == selectedModelId }
+        }
+    }
     DshSheetTitle(stringResource(R.string.model_menu_model))
     Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         if (groups.isEmpty() && flatModels.isEmpty()) {
             Text(stringResource(R.string.model_none_available), style = ckBody(14.sp), color = c.t3, modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp))
         }
         if (groups.isEmpty()) flatModels.forEach { name ->
-            ModelRadio(name, null, name == selectedModel) { onModel("", name, name) }
+            val selected = (selectedModelId.isNotBlank() && name == selectedModelId) || name == selectedModel
+            ModelRadio(name, null, selected) { onModel("", name, name) }
         } else groups.forEach { g ->
             if (groups.size > 1) Text(
                 g.name.uppercase(), style = ckBody(12.sp, 15.sp).copy(letterSpacing = 0.06.em), color = c.t3,
                 modifier = Modifier.padding(start = 4.dp, top = 8.dp, bottom = 2.dp),
             )
             g.models.forEach { m ->
+                val selected = if (hasIdMatch) {
+                    m.id == selectedModelId || "${g.id}/${m.id}" == selectedModelId
+                } else {
+                    m.name == selectedModel
+                }
                 ModelRadio(
-                    m.name, m.description, m.name == selectedModel,
+                    m.name, m.description, selected,
                     tag = if (m.id == defaultModelId) stringResource(R.string.ck_model_default) else null,
                 ) { onModel(g.id, m.id, m.name) }
             }

@@ -45,9 +45,15 @@ internal class ChatModelSelection(
 
     /** Запомнить модель как последнюю выбранную (для следующей новой сессии). */
     fun rememberChoice(name: String) = lastUsed.set(name, available)
+
+    /** Запомнить выбранный уровень усилий модели (defaultReasoningEffort, отдельно от defaultReasoningLevel). */
+    fun rememberEffort(effortId: String) {
+        reasoningId = effortId
+        lastUsed.setEffort(id, effortId)
+    }
 }
 
-/** Последняя выбранная модель; хранится в SharedPreferences. */
+/** Последняя выбранная модель и усилие рассуждения; хранятся в SharedPreferences. */
 @Stable
 internal class LastUsedModel(context: Context) {
     private val prefs = context.getSharedPreferences("dsh_model_prefs", Context.MODE_PRIVATE)
@@ -61,8 +67,22 @@ internal class LastUsedModel(context: Context) {
         }
     }
 
+    fun effortFor(modelId: String): String? =
+        prefs.getString(effortKey(modelId), null)?.takeIf { it.isNotBlank() }
+            ?: prefs.getString(KEY_DEFAULT_EFFORT, null)?.takeIf { it.isNotBlank() }
+
+    fun setEffort(modelId: String, effortId: String) {
+        if (effortId.isBlank()) return
+        prefs.edit()
+            .putString(KEY_DEFAULT_EFFORT, effortId)
+            .apply { if (modelId.isNotBlank()) putString(effortKey(modelId), effortId) }
+            .apply()
+    }
+
     private companion object {
         const val KEY = "last_model_name"
+        const val KEY_DEFAULT_EFFORT = "default_reasoning_effort"
+        fun effortKey(modelId: String): String = "effort_$modelId"
     }
 }
 
@@ -107,16 +127,20 @@ internal fun rememberChatModelSelection(
     val group = groups.firstOrNull { g -> g.models.any { it.name == current } }
     val meta: ModelItem? = group?.models?.firstOrNull { it.name == current }
     val efforts = meta?.reasoningEfforts?.map { ReasoningOption(it.id, it.name, it.description) }.orEmpty()
-    val defaultEffort = meta?.defaultReasoningEffort ?: efforts.firstOrNull()?.id.orEmpty()
+    val modelId = idByName[current] ?: current
+    val savedEffort = remember(modelId, efforts) {
+        lastUsed.effortFor(modelId)?.takeIf { saved -> efforts.any { it.id == saved } }
+    }
+    val defaultEffort = savedEffort ?: meta?.defaultReasoningEffort ?: efforts.firstOrNull()?.id.orEmpty()
 
     val reasoning = remember(current) { mutableStateOf(defaultEffort) }
-    // Уровень, которого у модели нет (каталог ещё не пришёл), заменяется её уровнем по умолчанию.
-    LaunchedEffect(current, meta) {
+    // Уровень, которого у модели нет (каталог ещё не пришёл), заменяется сохранённым или уровнем по умолчанию.
+    LaunchedEffect(current, meta, savedEffort) {
         if (efforts.none { it.id == reasoning.value }) reasoning.value = defaultEffort
     }
     return ChatModelSelection(
         name = current,
-        id = idByName[current] ?: current,
+        id = modelId,
         providerGroup = group,
         groups = groups,
         efforts = efforts,

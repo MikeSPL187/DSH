@@ -526,7 +526,14 @@ internal fun revertHunk(text: String, hunk: List<DiffRow>): String? {
  * и отрезок строки для показа: без отступа, а если совпадение далеко — с «…» за [GREP_LEAD] знаков до него.
  * [start]..[end] — найденное внутри [snippet].
  */
-data class TextHit(val line: Int, val offset: Int, val snippet: String, val start: Int, val end: Int)
+data class TextHit(
+    val line: Int,
+    val offset: Int,
+    val snippet: String,
+    val start: Int,
+    val end: Int,
+    val colStart: Int = -1,
+)
 
 /** Найденное в одном файле: путь от корня, первые строки (не больше [GREP_KEEP]) и сколько всего. */
 data class FileHits(val path: String, val hits: List<TextHit>, val total: Int)
@@ -656,7 +663,7 @@ internal fun grepText(text: String, query: String, keep: Int = GREP_KEEP, limit:
             val snippet = cut + line.substring(from, tailEnd) + if (tailEnd < line.length) "…" else ""
             val s = (cut.length + col - from).coerceIn(0, snippet.length)
             val e = (s + cleanQuery.length).coerceIn(s, snippet.length)
-            out += TextHit(no, k, snippet, s, e)
+            out += TextHit(no, k, snippet, s, e, colStart = col)
         }
         // Одна строка — одна находка: дальше ищем со следующей.
         pos = le + 1

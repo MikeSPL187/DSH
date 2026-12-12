@@ -576,13 +576,38 @@ fun ChatFade(modifier: Modifier = Modifier) {
 fun rememberOnline(): Boolean {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val cm = remember { ctx.getSystemService(android.net.ConnectivityManager::class.java) }
-    fun now(): Boolean = cm?.activeNetwork?.let { cm.getNetworkCapabilities(it) }
-        ?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) ?: true
+    fun now(excludeLost: android.net.Network? = null): Boolean {
+        if (cm == null) return true
+        val active = cm.activeNetwork ?: return false
+        if (excludeLost != null && active == excludeLost) return false
+        val caps = cm.getNetworkCapabilities(active) ?: return false
+        return caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
     val state = remember { androidx.compose.runtime.mutableStateOf(now()) }
     androidx.compose.runtime.DisposableEffect(cm) {
+        state.value = now()
         val cb = object : android.net.ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: android.net.Network) { state.value = true }
-            override fun onLost(network: android.net.Network) { state.value = now() }
+            override fun onAvailable(network: android.net.Network) {
+                val hasInternet = cm?.getNetworkCapabilities(network)
+                    ?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    ?: true
+                state.value = hasInternet || now()
+            }
+
+            override fun onCapabilitiesChanged(
+                network: android.net.Network,
+                networkCapabilities: android.net.NetworkCapabilities,
+            ) {
+                state.value = networkCapabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) || now()
+            }
+
+            override fun onLost(network: android.net.Network) {
+                state.value = now(excludeLost = network)
+            }
+
+            override fun onUnavailable() {
+                state.value = false
+            }
         }
         runCatching { cm?.registerDefaultNetworkCallback(cb) }
         onDispose { runCatching { cm?.unregisterNetworkCallback(cb) } }

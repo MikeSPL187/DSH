@@ -87,4 +87,48 @@ class GfmAlertsAndTexTest {
         assertTrue("math" in CANVAS_LANGS)
         assertFalse("kotlin" in CANVAS_LANGS)
     }
+
+    @Test
+    fun `inline dollar parser ignores currency prices and shell env vars`() {
+        val prices = inlineMarkdownOf(
+            "Стоимость \$0.14 за 1M токенов или \$100 в месяц и **жирный**",
+            Color.Blue,
+            Color.Gray,
+            Color.LightGray,
+        )
+        assertEquals("Стоимость \$0.14 за 1M токенов или \$100 в месяц и жирный", prices.text)
+
+        val envVars = inlineMarkdownOf(
+            "Переменные \$HOME/bin и \$PATH **важны**",
+            Color.Blue,
+            Color.Gray,
+            Color.LightGray,
+        )
+        assertEquals("Переменные \$HOME/bin и \$PATH важны", envVars.text)
+
+        assertFalse(isLikelyInlineDollarMath("0.14 за 1M токенов или "))
+        assertFalse(isLikelyInlineDollarMath("HOME/bin и "))
+        assertTrue(isLikelyInlineDollarMath("\\alpha^2 + \\beta_1"))
+        assertTrue(isLikelyInlineDollarMath("x^2 + y^2 = r^2"))
+    }
+
+    @Test
+    fun `TexUnicodeFallback preserves newlines across multiline formulas`() {
+        assertEquals(
+            "α² + 1\nβᵢ ≤ ∞",
+            TexUnicodeFallback.render("\\alpha^2 + 1\n\\beta_i \\le \\infty"),
+        )
+    }
+
+    @Test
+    fun `ChatAttachment asMessageReference quotes paths with spaces or special chars`() {
+        val simple = ChatAttachment("photo.png", "attachments/photo.png", 1024)
+        assertEquals("@attachments/photo.png", simple.asMessageReference())
+
+        val withSpaces = ChatAttachment("my report.pdf", "attachments/my report.pdf", 2048)
+        assertEquals("@\"attachments/my report.pdf\"", withSpaces.asMessageReference())
+
+        val withSpecial = ChatAttachment("a(1).txt", "docs/a(1)\"b.txt", 512)
+        assertEquals("@\"docs/a(1)\\\"b.txt\"", withSpecial.asMessageReference())
+    }
 }

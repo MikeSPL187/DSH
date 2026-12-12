@@ -25,6 +25,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -90,25 +91,24 @@ fun SurfaceSheet(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            AndroidView(
-                factory = { ctx ->
-                    WebIslandContainer(
-                        context = ctx,
-                        allowedPort = hostPort
-                    ).apply {
-                        loadSurface(surfaceSlot = item.slot, pluginId = item.pluginId, isolated = true, token = token)
-                    }
-                },
-                onRelease = { web ->
-                    runCatching {
-                        web.stopLoading()
-                        web.destroy()
-                    }
-                },
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clip(RoundedCornerShape(8.dp))
-            )
+            key(item.pluginId, item.slot, hostPort, token) {
+                AndroidView(
+                    factory = { ctx ->
+                        WebIslandContainer(
+                            context = ctx,
+                            allowedPort = hostPort
+                        ).apply {
+                            loadSurface(surfaceSlot = item.slot, pluginId = item.pluginId, isolated = true, token = token)
+                        }
+                    },
+                    onRelease = { web ->
+                        runCatching { web.release() }
+                    },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(RoundedCornerShape(8.dp))
+                )
+            }
         }
     }
 }
@@ -127,9 +127,9 @@ fun PluginOverlayContainer(
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var offsetX by remember { mutableFloatStateOf(100f) }
-    var offsetY by remember { mutableFloatStateOf(300f) }
-    var isMinimized by remember { mutableStateOf(false) }
+    var offsetX by remember(item.pluginId, item.slot) { mutableFloatStateOf(100f) }
+    var offsetY by remember(item.pluginId, item.slot) { mutableFloatStateOf(300f) }
+    var isMinimized by remember(item.pluginId, item.slot) { mutableStateOf(false) }
 
     val colors = dshPanelColors()
     val popupShape = RoundedCornerShape(16.dp)
@@ -138,12 +138,12 @@ fun PluginOverlayContainer(
 
     Box(
         modifier = modifier
-            .offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) }
-            .pointerInput(Unit) {
+            .offset { IntOffset(safeRoundOffset(offsetX, 100), safeRoundOffset(offsetY, 300)) }
+            .pointerInput(item.pluginId, item.slot) {
                 detectDragGestures { change, dragAmount ->
                     change.consume()
-                    offsetX += dragAmount.x
-                    offsetY += dragAmount.y
+                    if (dragAmount.x.isFinite()) offsetX = sanitizeFiniteFloat(offsetX + dragAmount.x, offsetX)
+                    if (dragAmount.y.isFinite()) offsetY = sanitizeFiniteFloat(offsetY + dragAmount.y, offsetY)
                 }
             }
     ) {
@@ -215,27 +215,32 @@ fun PluginOverlayContainer(
                     PanelCloseButton(onClick = onClose, label = "Close")
                 }
 
-                AndroidView(
-                    factory = { ctx ->
-                        WebIslandContainer(
-                            context = ctx,
-                            allowedPort = hostPort
-                        ).apply {
-                            loadSurface(surfaceSlot = item.slot, pluginId = item.pluginId, isolated = true, token = token)
-                        }
-                    },
-                    onRelease = { web ->
-                        runCatching {
-                            web.stopLoading()
-                            web.destroy()
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize()
-                )
+                key(item.pluginId, item.slot, hostPort, token) {
+                    AndroidView(
+                        factory = { ctx ->
+                            WebIslandContainer(
+                                context = ctx,
+                                allowedPort = hostPort
+                            ).apply {
+                                loadSurface(surfaceSlot = item.slot, pluginId = item.pluginId, isolated = true, token = token)
+                            }
+                        },
+                        onRelease = { web ->
+                            runCatching { web.release() }
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
             }
         }
     }
 }
+
+internal fun sanitizeFiniteFloat(value: Float, fallback: Float = 0f): Float =
+    if (value.isFinite()) value else fallback
+
+internal fun safeRoundOffset(value: Float, fallback: Int = 0): Int =
+    if (value.isFinite()) value.roundToInt() else fallback
 
 /** Закрыть окно: квадратная зона 28dp и значок ic_close 14dp цвета labelSecondary. */
 @Composable

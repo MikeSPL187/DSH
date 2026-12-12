@@ -106,13 +106,35 @@ internal class FileEditor {
 
     fun reset(p: String) {
         path = p; doc = null; value = TextFieldValue(""); problem = null; saving = false
-        findOpen = false; pendingFind = null; pendingJump = null; seekVersion = 0; jumpVersion = 0
+        findOpen = false; pendingFind = null; pendingFindLine = null; pendingJump = null; seekVersion = 0; jumpVersion = 0
         diagnostics = emptyList(); clearHistory()
     }
 
     /** Открыть из поиска по проекту: после загрузки — «Найти» с [query] и выделенным совпадением у [offset]. */
-    fun findAt(query: String, offset: Int) { pendingFind = query to offset }
+    fun findAt(query: String, offset: Int) {
+        pendingFindLine = null
+        pendingFind = query to offset
+    }
+
+    /**
+     * Открыть из поиска по проекту по 1-based номеру строки [line] и (опционально) 0-based UTF-16 [colStart].
+     * Корректно работает для Unicode-файлов, где байтовый `absolute_offset` из ripgrep отличается от UTF-16 индекса.
+     */
+    fun findAtLine(query: String, line: Int, colStart: Int = -1, snippet: String = "", snippetStart: Int = 0) {
+        pendingFind = null
+        pendingFindLine = PendingLineFind(query, line, colStart, snippet, snippetStart)
+    }
+
+    private data class PendingLineFind(
+        val query: String,
+        val line: Int,
+        val colStart: Int,
+        val snippet: String,
+        val snippetStart: Int,
+    )
+
     private var pendingFind: Pair<String, Int>? = null
+    private var pendingFindLine: PendingLineFind? = null
     private var pendingJump: Pair<Int, Int>? = null
 
     /** Запланировать переход к `(line, col)` сразу после загрузки файла. */
@@ -150,6 +172,20 @@ internal class FileEditor {
                 pendingFind?.let { (q, at) ->
                     pendingFind = null
                     query = q; findOpen = true
+                    value = value.copy(selection = TextRange(at.coerceIn(0, it.text.length)))
+                    seek(0)
+                }
+                pendingFindLine?.let { target ->
+                    pendingFindLine = null
+                    query = target.query; findOpen = true
+                    val at = resolveLineMatchOffset(
+                        text = it.text,
+                        line = target.line,
+                        colStart = target.colStart,
+                        query = target.query,
+                        snippet = target.snippet,
+                        snippetStart = target.snippetStart,
+                    )
                     value = value.copy(selection = TextRange(at.coerceIn(0, it.text.length)))
                     seek(0)
                 }
@@ -316,6 +352,52 @@ internal class FileEditor {
             var i = 0
             while (i < limit && a[i] == b[i]) i++
             return i
+        }
+
+        /**
+         * Вычислить UTF-16 смещение совпадения в [text] по 1-based [line] и (если известен) 0-based [colStart].
+         * Если [colStart] < 0 (например, из `rg` без отдельного поля колонки), ищет [query] в пределах указанной строки.
+         */
+        internal fun resolveLineMatchOffset(
+            text: String,
+            line: Int,
+            colStart: Int = -1,
+            query: String = "",
+            snippet: String = "",
+            snippetStart: Int = 0,
+        ): Int {
+            if (text.isEmpty()) return 0
+            val targetLine = line.coerceAtLeast(1)
+            var currentLine = 1
+            var lineStart = 0
+            var i = 0
+            while (i < text.length && currentLine < targetLine) {
+                if (text[i] == '\n') {
+                    currentLine++
+                    lineStart = i + 1
+                }
+                i++
+            }
+            val lineEnd = text.indexOf('\n', lineStart).let { if (it < 0) text.length else it }
+            if (colStart >= 0) {
+                return (lineStart + colStart).coerceIn(lineStart, lineEnd)
+            }
+            if (query.isNotEmpty()) {
+                val lineText = text.substring(lineStart, lineEnd)
+                val hits = findAll(lineText, query)
+                if (hits.size == 1) return lineStart + hits[0]
+                if (hits.size > 1) {
+                    val leadContext = snippet.substring(0, snippetStart.coerceIn(0, snippet.length)).removePrefix("…")
+                    val matched = if (leadContext.isNotEmpty()) {
+                        hits.firstOrNull { h ->
+                            val start = (h - leadContext.length).coerceAtLeast(0)
+                            lineText.substring(start, h) == leadContext
+                        }
+                    } else null
+                    return lineStart + (matched ?: hits[0])
+                }
+            }
+            return lineStart.coerceIn(0, text.length)
         }
     }
 }

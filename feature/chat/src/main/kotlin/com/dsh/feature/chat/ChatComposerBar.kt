@@ -1,0 +1,402 @@
+package com.dsh.feature.chat
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.deepseek.dsh.plugin.nativesdk.slots.NativeSlot
+import com.dsh.core.data.ClaudeCodeBandSnapshot
+import com.dsh.core.designsystem.Dsh
+import com.dsh.core.designsystem.DshGlyphs
+import com.dsh.core.designsystem.DshMotion
+import com.dsh.core.model.GoalInfo
+import com.dsh.core.model.QueuedMessageInfo
+import com.dsh.core.model.SubagentInfo
+import com.dsh.core.model.TodoEntryInfo
+import com.dsh.plugin.nativehost.NativeSlotInline
+import com.dsh.plugin.nativehost.OfficialSlot
+import com.dsh.plugin.nativehost.SlotArrangement
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+
+private val MULTI_SPACE_REGEX = Regex(" {2,}")
+
+/** Название текстовой слэш-команды на языке интерфейса (для метки в поле ввода); не текстовая — null. */
+internal fun commandLabelRes(token: String): Int? = when (token) {
+    "goal" -> R.string.cmd_goal
+    "feedback" -> R.string.cmd_feedback
+    "compact" -> R.string.cmd_compact
+    "export" -> R.string.cmd_export
+    else -> null
+}
+
+/** Подсказка аргумента текстовой слэш-команды (placeholder после выбора команды). */
+internal fun commandHintRes(token: String): Int? = when (token) {
+    "goal" -> R.string.cmd_goal_hint
+    "feedback" -> R.string.cmd_feedback_hint
+    "compact" -> R.string.cmd_compact_hint
+    "export" -> R.string.cmd_export_hint
+    else -> null
+}
+
+@Composable
+internal fun ChatComposerArea(
+    modifier: Modifier,
+    listState: LazyListState,
+    hasMessages: Boolean,
+    readerSpeaking: Boolean,
+    onStopReading: () -> Unit,
+    onJumpBottom: () -> Unit,
+    queuedMessages: List<QueuedMessageInfo>,
+    isThinking: Boolean,
+    onQueueAction: (id: String, kind: String, text: String?) -> Unit,
+    goal: GoalInfo?,
+    todos: List<TodoEntryInfo>,
+    onGoalAction: suspend (GoalAction, String?) -> Result<Unit>,
+    composerFocused: Boolean,
+    onComposerFocusChange: (Boolean) -> Unit,
+    filesBadge: Int,
+    dockCompact: Boolean,
+    onOpenFiles: () -> Unit,
+    onOpenTerminal: (() -> Unit)?,
+    subagentsCount: Int,
+    onOpenSubagents: () -> Unit,
+    destructive: Boolean,
+    pendingApproval: ChatApproval?,
+    dangerInfo: DangerInfo?,
+    onDecide: (ChatApproval, Boolean) -> Unit,
+    subagentView: SubagentView?,
+    btwState: BtwState?,
+    onDismissBtw: () -> Unit,
+    planMode: Boolean,
+    onPlanModeChange: (Boolean) -> Unit,
+    bandSnapshot: ClaudeCodeBandSnapshot?,
+    bandPressing: Boolean,
+    onBandPress: (Long, String) -> Unit,
+    voiceEnabled: Boolean,
+    voiceRecording: Boolean,
+    voiceSeconds: Int,
+    voiceLevel: Float,
+    voiceBusy: Boolean,
+    voiceError: String?,
+    onVoiceStart: () -> Unit,
+    onVoiceStop: () -> Unit,
+    onVoiceCancel: () -> Unit,
+    inputValue: TextFieldValue,
+    onUpdateInputValue: (TextFieldValue) -> Unit,
+    onUpdateInputText: (String) -> Unit,
+    canSend: Boolean,
+    onPlus: () -> Unit,
+    onSend: () -> Unit,
+    onStopClick: () -> Unit,
+    composerFocusTick: Int,
+    activeCommandToken: String?,
+    onClearActiveCommand: () -> Unit,
+    mention: MentionQuery?,
+    mentionUi: MentionUi,
+    onRetryMention: () -> Unit,
+    attachments: List<ChatAttachment>,
+    onRemoveAttachment: (ChatAttachment) -> Unit,
+    availableModels: List<String>,
+    selectedModel: String,
+    selectedModelId: String,
+    selectedReasoningId: String,
+    reasoningLevel: ReasoningLevel,
+    effortLabelOverride: String?,
+    currentPermission: PermissionPreset,
+    agentPresetLabel: String,
+    onOpenModelMenu: () -> Unit,
+    onOpenPermissionMenu: () -> Unit,
+    onOpenAgentPresetMenu: () -> Unit,
+    onComposerHeightChanged: (Int) -> Unit,
+) {
+    val activeCommandLabel = activeCommandToken?.let { token -> commandLabelRes(token)?.let { stringResource(it) } }
+    val activeCommandHint = activeCommandToken?.let { token -> commandHintRes(token)?.let { stringResource(it) } }
+    val c = Dsh.colors
+    val mentionStyles = remember(c) {
+        MentionTransformation(
+            fileStyle = SpanStyle(color = c.accent),
+            sessionStyle = SpanStyle(color = c.ok, fontWeight = FontWeight.Medium),
+        )
+    }
+
+    val showJump by remember(listState) {
+        derivedStateOf {
+            val li = listState.layoutInfo
+            val last = li.visibleItemsInfo.lastOrNull()
+            when {
+                li.totalItemsCount == 0 || last == null -> false
+                last.index < li.totalItemsCount - 1 -> true
+                else -> last.offset + last.size - li.viewportEndOffset > (li.viewportEndOffset - li.viewportStartOffset) / 2
+            }
+        }
+    }
+    val jumpScope = rememberCoroutineScope()
+
+    Column(
+        modifier
+            .fillMaxWidth()
+            .testTag("chat-composer")
+            .onSizeChanged { onComposerHeightChanged(it.height) }
+            .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars).only(WindowInsetsSides.Vertical)),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 10.dp)) {
+            AnimatedVisibility(
+                visible = readerSpeaking,
+                modifier = Modifier.align(Alignment.CenterStart),
+                enter = fadeIn() + scaleIn(DshMotion.snappy(), initialScale = 0.9f),
+                exit = fadeOut() + scaleOut(DshMotion.snappy(), targetScale = 0.9f),
+            ) { ReadingPill(onStop = onStopReading) }
+            AnimatedVisibility(
+                visible = showJump && hasMessages,
+                modifier = Modifier.align(Alignment.CenterEnd),
+                enter = fadeIn() + scaleIn(DshMotion.snappy(), initialScale = 0.9f) + slideInVertically { it / 4 },
+                exit = fadeOut() + scaleOut(DshMotion.snappy(), targetScale = 0.9f) + slideOutVertically { it / 4 },
+            ) {
+                JumpButton {
+                    onJumpBottom()
+                    jumpScope.launch {
+                        listState.animateScrollToItem(listState.layoutInfo.totalItemsCount.coerceAtLeast(1) - 1, Int.MAX_VALUE / 2)
+                    }
+                }
+            }
+        }
+        if (queuedMessages.isNotEmpty()) {
+            QueuedMessagesDock(
+                messages = queuedMessages,
+                running = isThinking,
+                onEdit = { message, text -> onQueueAction(message.id, "edit", text) },
+                onRemove = { message -> onQueueAction(message.id, "remove", null) },
+                onSteer = { message -> onQueueAction(message.id, "steer", null) },
+            )
+        }
+        if (goal != null || todos.isNotEmpty()) PlanDock(goal, todos, onGoalAction)
+        AnimatedVisibility(
+            visible = !composerFocused,
+            enter = fadeIn() + scaleIn(DshMotion.snappy(), initialScale = 0.94f) + slideInVertically { it / 3 },
+            exit = fadeOut() + scaleOut(DshMotion.snappy(), targetScale = 0.94f) + slideOutVertically { it / 3 },
+        ) {
+            ChatDock(
+                filesBadge = filesBadge,
+                compact = dockCompact,
+                onFiles = onOpenFiles,
+                onTerminal = onOpenTerminal,
+                agents = subagentsCount,
+                onAgents = onOpenSubagents,
+                modifier = Modifier.padding(bottom = 10.dp),
+            )
+        }
+        Box(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, bottom = 10.dp)) {
+            AnimatedContent(
+                targetState = if (destructive) pendingApproval else null,
+                transitionSpec = {
+                    (fadeIn(DshMotion.lively()) + slideInVertically { it / 4 }) togetherWith
+                        (fadeOut(DshMotion.snappy()) + slideOutVertically { it / 4 })
+                },
+                label = "decide",
+            ) { a ->
+                if (a != null) DecidePanel(a, dangerInfo, onDecided = { allowed -> onDecide(a, allowed) })
+                else if (subagentView != null && subagentView.mode != SubagentInfo.Mode.CONTINUABLE) ReadOnlyComposer(stringResource(R.string.subagents_read_only))
+                else Column {
+                    if (btwState != null) {
+                        val btwCtx = LocalContext.current
+                        val btwCopied = stringResource(R.string.ck_copied)
+                        BtwOverlayCard(
+                            state = btwState,
+                            onCopy = {
+                                (btwCtx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager)
+                                    .setPrimaryClip(android.content.ClipData.newPlainText("btw", btwState.answer))
+                                android.widget.Toast.makeText(btwCtx, btwCopied, android.widget.Toast.LENGTH_SHORT).show()
+                            },
+                            onDismiss = onDismissBtw,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                    }
+                    if (planMode) PlanModeBar(onExit = { onPlanModeChange(false) })
+                    ClaudeCodeModsPluginUi.BandView(snapshot = bandSnapshot, pressing = bandPressing, onPress = onBandPress)
+                    if (voiceRecording) VoiceBar(voiceSeconds, voiceLevel, voiceBusy, onVoiceCancel, onVoiceStop)
+                    if (voiceEnabled && voiceError != null) {
+                        Text(voiceError, style = ckBody(12.sp), color = c.danger, modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp))
+                    }
+                    OfficialSlot(slot = NativeSlot.COMPOSER_BAR, arrangement = SlotArrangement.BLOCK) {
+                        ChatComposer(
+                            text = inputValue.text,
+                            onText = onUpdateInputText,
+                            textFieldValue = inputValue,
+                            onTextFieldValueChange = onUpdateInputValue,
+                            placeholder = activeCommandHint
+                                ?: if (subagentView != null) stringResource(R.string.subagents_placeholder)
+                                else if (planMode) stringResource(R.string.chat_input_placeholder_plan)
+                                else stringResource(R.string.ck_placeholder),
+                            mode = when {
+                                isThinking && !canSend -> SendMode.Stop
+                                canSend -> SendMode.Send
+                                voiceEnabled && !voiceRecording && !voiceBusy -> SendMode.Mic
+                                else -> SendMode.Idle
+                            },
+                            onPlus = onPlus,
+                            onSend = {
+                                when {
+                                    isThinking && !canSend -> onStopClick()
+                                    canSend -> onSend()
+                                    voiceEnabled -> onVoiceStart()
+                                }
+                            },
+                            chipsOpen = (composerFocused || canSend) && mention == null,
+                            visualTransformation = mentionStyles,
+                            focusRequest = composerFocusTick,
+                            onFocus = onComposerFocusChange,
+                            chips = {
+                                OfficialSlot(slot = NativeSlot.COMPOSER_MODEL) {
+                                    ComposerChip(
+                                        text = if (availableModels.isEmpty()) selectedModel.ifBlank { stringResource(R.string.chat_select_model) }
+                                        else listOf(selectedModel, effortLabelOverride ?: stringResource(reasoningLevel.labelResId))
+                                            .filter { it.isNotBlank() }.joinToString(" · "),
+                                        icon = DshGlyphs.Cpu,
+                                        accent = true,
+                                        chevron = true,
+                                        onClick = onOpenModelMenu,
+                                    )
+                                }
+                                OfficialSlot(slot = NativeSlot.COMPOSER_PERMISSION) {
+                                    ComposerChip(stringResource(currentPermission.titleResId), DshGlyphs.Shield, onClick = onOpenPermissionMenu)
+                                }
+                                ComposerChip(agentPresetLabel, DshGlyphs.Spark, onClick = onOpenAgentPresetMenu)
+                                NativeSlotInline(
+                                    slot = NativeSlot.COMPOSER_RIGHT,
+                                    spec = buildJsonObject {
+                                        put("modelId", selectedModelId)
+                                        put("reasoningEffort", selectedReasoningId)
+                                    },
+                                )
+                                OfficialSlot(slot = NativeSlot.COMPOSER_PLAN) {}
+                            },
+                            above = {
+                                AnimatedVisibility(
+                                    visible = mention != null && composerFocused,
+                                    enter = expandVertically(DshMotion.snappy()) + fadeIn(),
+                                    exit = shrinkVertically(DshMotion.snappy()) + fadeOut(),
+                                ) {
+                                    val q = mention
+                                    if (q != null) Column {
+                                        MentionPanel(
+                                            query = q,
+                                            state = mentionUi,
+                                            onPick = { onUpdateInputValue(applyMention(inputValue, q, it)) },
+                                            onDrill = { dir -> onUpdateInputValue(drillMention(inputValue, q, dir)) },
+                                            onRetry = onRetryMention,
+                                        )
+                                        Box(Modifier.fillMaxWidth().padding(bottom = 4.dp).height(1.dp).background(c.line))
+                                    }
+                                }
+                                val secrets = remember(inputValue.text) { SecretMask.ranges(inputValue.text) }
+                                if (secrets.isNotEmpty()) SecretWarning(SecretMask.shown(inputValue.text.substring(secrets.first()))) {
+                                    var t = inputValue.text
+                                    secrets.reversed().forEach { r -> t = t.removeRange(r) }
+                                    onUpdateInputText(t.replace(MULTI_SPACE_REGEX, " "))
+                                }
+                                if (activeCommandLabel != null) Row(Modifier.padding(start = 6.dp, top = 4.dp, bottom = 2.dp)) {
+                                    ComposerChip("/$activeCommandLabel", DshGlyphs.X, accent = true, onClick = onClearActiveCommand)
+                                }
+                                if (attachments.isNotEmpty()) AttachmentRail(attachments, onRemoveAttachment)
+                            },
+                            leading = {
+                                OfficialSlot(slot = NativeSlot.COMPOSER_LEFT) {}
+                                OfficialSlot(slot = NativeSlot.COMPOSER_ATTACHMENTS) {}
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Полоса записи голоса: уровень, время, «Отмена» и «Распознать». */
+@Composable
+internal fun VoiceBar(seconds: Int, level: Float, busy: Boolean, onCancel: () -> Unit, onStop: () -> Unit) {
+    val c = Dsh.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 10.dp, end = 10.dp, bottom = 8.dp)
+            .floatShadow(RoundedCornerShape(22.dp), c.isDark)
+            .clip(RoundedCornerShape(22.dp))
+            .background(c.glass.compositeOn(c.bg))
+            .border(1.dp, c.glassLine, RoundedCornerShape(22.dp))
+            .padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            repeat(8) { index ->
+                val on = level >= (index + 1) / 8f
+                Box(Modifier.width(3.dp).height(if (on) 16.dp else 8.dp).clip(RoundedCornerShape(2.dp)).background(if (on) c.accent else c.s3))
+            }
+            Spacer(Modifier.width(6.dp))
+            Text(stringResource(R.string.chat_recording, seconds), style = ckBody(13.sp), color = c.t2)
+        }
+        Box(
+            Modifier.height(40.dp).clip(RoundedCornerShape(12.dp)).clickable(onClick = onCancel).padding(horizontal = 12.dp),
+            contentAlignment = Alignment.Center,
+        ) { Text(stringResource(R.string.action_cancel), style = ckBody(14.sp), color = c.t2) }
+        Box(
+            Modifier.height(40.dp).clip(RoundedCornerShape(12.dp)).background(c.accent).clickable(enabled = !busy, onClick = onStop).padding(horizontal = 14.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                stringResource(if (busy) R.string.chat_voice_recognizing else R.string.chat_voice_stop_recognize),
+                style = ckBody(14.sp, weight = FontWeight.Medium),
+                color = c.onAccent,
+            )
+        }
+    }
+}

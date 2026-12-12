@@ -18,11 +18,21 @@ data class ChatAttachment(
 )
 
 /**
- * Ссылка на вложение для агента: `@attachments/photo.png` —
+ * Ссылка на вложение для агента: `@attachments/photo.png` или `@"attachments/my file.png"` —
  * как «@ файл или диалог» в веб-клиенте: модель читает путь после @
- * как файл рабочей папки.
+ * как файл рабочей папки. Пути с пробелами или спецсимволами берутся в кавычки `"..."`.
  */
-fun ChatAttachment.asMessageReference(): String = "@$workspaceRelativePath"
+fun ChatAttachment.asMessageReference(): String {
+    val needsQuotes = workspaceRelativePath.any { ch ->
+        ch.isWhitespace() || ch in "\"'()[]{}<>|;&$`*?!"
+    }
+    return if (needsQuotes) {
+        val escaped = workspaceRelativePath.replace("\\", "\\\\").replace("\"", "\\\"")
+        "@\"$escaped\""
+    } else {
+        "@$workspaceRelativePath"
+    }
+}
 
 /**
  * Уходит ли картинка частью image внутри prompt.

@@ -158,6 +158,9 @@ class TermBlock(val id: Long, val cmd: String, val startedAt: Long) {
     /** Последний процент в выводе (`.prog`), если программа его пишет. */
     var progress by mutableStateOf<Int?>(null)
         internal set
+    /** Во время выполнения блока вводились скрытые данные (пароль / `echo=false`): не передавать в `@terminal`. */
+    var hadMaskedInput: Boolean = false
+        internal set
 }
 
 /**
@@ -195,6 +198,8 @@ class TermModel(
     private var discarding = false
     private var setupAt = 0L
     private var echoPending = false
+    private val pendingEchoLines = ArrayDeque<String>()
+    private val echoLineBuffer = StringBuilder()
     private var pending = ""
     private var nextId = 1L
 
@@ -213,6 +218,7 @@ class TermModel(
 
     /** Сбросить эвристику запроса пароля после отправки строки на `stdin` работающей программе. */
     fun markStdinSubmitted() {
+        if (maskInput) live?.hadMaskedInput = true
         passwordPrompt = false
     }
 
@@ -221,17 +227,24 @@ class TermModel(
         if (discarding && !integrated && now - setupAt > SETUP_TIMEOUT_MS) discarding = false
     }
 
-    /** Пользователь отправил команду: новый блок, эхо команды от оболочки пропускается. */
+    /** Пользователь отправил команду: новый блок, эхо команды (включая многострочную вставку) пропускается. */
     fun submit(cmd: String): TermBlock {
         live?.let { finish(it, null) }
         passwordPrompt = false
-        val b = TermBlock(nextId++, cmd, clock())
+        val normalized = TermPaste.normalizeNewlines(cmd).trimEnd('\n')
+        val b = TermBlock(nextId++, normalized, clock())
+        if (!echoEnabled) b.hadMaskedInput = true
         if (!integrated) b.state = BlockState.Plain
         blocks.add(b)
         // H-3: блоки вкладки не копятся без предела (каждый — до 3000 строк); самые старые уходят.
         if (blocks.size > MAX_BLOCKS) blocks.removeRange(0, blocks.size - MAX_BLOCKS)
         trimTabBudget()
         echoPending = true
+        pendingEchoLines.clear()
+        echoLineBuffer.setLength(0)
+        if ('\n' in normalized) {
+            normalized.split('\n').drop(1).forEach { pendingEchoLines.addLast(it) }
+        }
         return b
     }
 
@@ -292,6 +305,48 @@ class TermModel(
                 i++
                 continue
             }
+            if (pendingEchoLines.isNotEmpty() && !discarding) {
+                val expected = pendingEchoLines.first()
+                if (ch == '\r') {
+                    i++
+                    continue
+                }
+                if (ch == '\n') {
+                    val line = echoLineBuffer.toString()
+                    echoLineBuffer.setLength(0)
+                    if (line == expected || line.endsWith(expected)) {
+                        pendingEchoLines.removeFirst()
+                        i++
+                        continue
+                    } else {
+                        pendingEchoLines.clear()
+                        val b = sink()
+                        if (b != null) {
+                            line.forEach { b.out.put(it) }
+                            b.out.lf()
+                            textOutputChanged = true
+                            touched = b
+                        }
+                        i++
+                        continue
+                    }
+                }
+                if (echoLineBuffer.length <= expected.length + 64) {
+                    echoLineBuffer.append(ch)
+                    i++
+                    continue
+                } else {
+                    val flushed = echoLineBuffer.toString()
+                    echoLineBuffer.setLength(0)
+                    pendingEchoLines.clear()
+                    val b = sink()
+                    if (b != null) {
+                        flushed.forEach { b.out.put(it) }
+                        textOutputChanged = true
+                        touched = b
+                    }
+                }
+            }
             val b = sink()
             if (b != null) {
                 val out = b.out
@@ -312,6 +367,7 @@ class TermModel(
             b.progress = if (b.state == BlockState.Live) lastPercent(b.out) else null
             if (b.state == BlockState.Live && textOutputChanged) {
                 passwordPrompt = PASSWORD_PROMPT_REGEX.containsMatchIn(b.out.currentLine())
+                if (passwordPrompt || !echoEnabled) b.hadMaskedInput = true
             }
             if (textOutputChanged) trimTabBudget()
         }
@@ -321,6 +377,7 @@ class TermModel(
     fun reset() {
         closed()
         setupSent = false; integrated = false; discarding = false; echoPending = false; pending = ""
+        pendingEchoLines.clear(); echoLineBuffer.setLength(0)
         echoEnabled = true; passwordPrompt = false
     }
 
@@ -364,9 +421,11 @@ class TermModel(
                     cwd = if (home.length > 1 && (pwd == home || pwd.startsWith("$home/"))) "~" + pwd.removePrefix(home) else pwd
                 }
                 integrated = true
-                if (discarding) { discarding = false; echoPending = false; return false }
+                if (discarding) { discarding = false; echoPending = false; pendingEchoLines.clear(); echoLineBuffer.setLength(0); return false }
                 live?.let { finish(it, code) }
                 echoPending = false
+                pendingEchoLines.clear()
+                echoLineBuffer.setLength(0)
             }
             return false
         }
@@ -463,10 +522,17 @@ class TermModel(
 
 /**
  * Ввод для оболочки без управляющих символов: вставленный текст с `ESC`, `^C` и т. п. уходил в PTY как есть.
- * Переводы строк (`\r\n`, `\r`) сводятся к `\n` и остаются — их показывает [TermPaste.lines].
+ * Переводы строк (`\r\n`, `\r`, Unicode NEL/LS/PS) сводятся к `\n` и остаются — их показывает [TermPaste.lines].
  */
 object TermPaste {
-    fun clean(text: String): String = text.replace("\r\n", "\n").replace('\r', '\n')
+    internal fun normalizeNewlines(text: String): String = text
+        .replace("\r\n", "\n")
+        .replace('\r', '\n')
+        .replace('\u0085', '\n')
+        .replace('\u2028', '\n')
+        .replace('\u2029', '\n')
+
+    fun clean(text: String): String = normalizeNewlines(text)
         .filter { it == '\n' || it == '\t' || !(it.isISOControl() || it.code in 0x80..0x9f) }
         .trimEnd('\n')
 
@@ -476,5 +542,8 @@ object TermPaste {
      */
     fun needsConfirm(text: String): Boolean = '\n' in clean(text)
 
-    fun lines(text: String): List<String> = clean(text).split('\n')
+    fun lines(text: String): List<String> = clean(text).let { if (it.isEmpty()) emptyList() else it.split('\n') }
+
+    /** Преобразовать очищенный (возможно многострочный) ввод в последовательность для записи в PTY. */
+    fun toPtyPayload(text: String): String = clean(text).replace('\n', '\r') + "\r"
 }

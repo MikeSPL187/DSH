@@ -6,6 +6,10 @@ import android.net.Uri
 import android.provider.MediaStore
 import android.widget.Toast
 import com.dsh.core.data.DshRepository
+import com.dsh.core.model.runSuspendCatching
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Скачать журнал текущей сессии и сохранить в Download (`/api/session.export`).
@@ -24,26 +28,32 @@ suspend fun performSessionExport(
     hostId: String,
     sessionId: String,
 ) {
-    val bytes = runCatching { repository.exportSessionLog(hostId, sessionId) }.getOrNull()
+    val bytes = runSuspendCatching { repository.exportSessionLog(hostId, sessionId) }.getOrNull()
     if (bytes == null || bytes.isEmpty()) {
-        Toast.makeText(
-            context,
-            context.getString(R.string.session_export_failed),
-            Toast.LENGTH_LONG,
-        ).show()
+        withContext(Dispatchers.Main.immediate) {
+            Toast.makeText(
+                context,
+                context.getString(R.string.session_export_failed),
+                Toast.LENGTH_LONG,
+            ).show()
+        }
         return
     }
-    val saved = runCatching { saveZip(context, sessionId, bytes) }.getOrDefault(false)
-    Toast.makeText(
-        context,
-        context.getString(
-            if (saved) R.string.session_export_saved else R.string.session_export_failed,
-        ),
-        Toast.LENGTH_LONG,
-    ).show()
+    val saved = withContext(Dispatchers.IO) {
+        runCatching { saveZip(context, sessionId, bytes) }.getOrDefault(false)
+    }
+    withContext(Dispatchers.Main.immediate) {
+        Toast.makeText(
+            context,
+            context.getString(
+                if (saved) R.string.session_export_saved else R.string.session_export_failed,
+            ),
+            Toast.LENGTH_LONG,
+        ).show()
+    }
 }
 
-/** Запись в Download через MediaStore; true — uri получен. */
+/** Запись в Download через MediaStore на `Dispatchers.IO`; при сбое удаляет незавершённую запись (`IS_PENDING`). */
 private fun saveZip(context: Context, sessionId: String, bytes: ByteArray): Boolean {
     val name = "dsh-session-" + sessionId.replace(Regex("[^A-Za-z0-9_-]"), "_") + ".zip"
     if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) {
@@ -64,11 +74,21 @@ private fun saveZip(context: Context, sessionId: String, bytes: ByteArray): Bool
     val resolver = context.contentResolver
     val uri: Uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
         ?: return false
-    resolver.openOutputStream(uri)?.use { it.write(bytes) } ?: return false
-    values.clear()
-    values.put(MediaStore.Downloads.IS_PENDING, 0)
-    resolver.update(uri, values, null, null)
-    return true
+    return try {
+        val stream = resolver.openOutputStream(uri)
+        if (stream == null) {
+            runCatching { resolver.delete(uri, null, null) }
+            return false
+        }
+        stream.use { it.write(bytes) }
+        values.clear()
+        values.put(MediaStore.Downloads.IS_PENDING, 0)
+        resolver.update(uri, values, null, null)
+        true
+    } catch (error: Throwable) {
+        runCatching { resolver.delete(uri, null, null) }
+        throw error
+    }
 }
 
 /**
@@ -91,7 +111,10 @@ fun shareArchive(context: Context, result: Result<java.io.File>, chooserTitle: S
         ).show()
         return
     }
-    pruneOldArchives(file.parentFile, keep = 3)
+    val parent = file.parentFile
+    val ioScope = (context.applicationContext as? DshApplication)?.applicationScope
+        ?: kotlinx.coroutines.CoroutineScope(Dispatchers.IO)
+    ioScope.launch(Dispatchers.IO) { pruneOldArchives(parent, keep = 3) }
     try {
         val uri = androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file)
         val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {

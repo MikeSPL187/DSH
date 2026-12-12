@@ -160,7 +160,7 @@ internal fun PluginSettingsSection(
                     patch[field.key] = when (field.kind) {
                         PluginFieldKind.NUMBER -> {
                             val number = text.trim().toDoubleOrNull()
-                            if (number == null) {
+                            if (number == null || !number.isFinite()) {
                                 status = numberRequiredLabel + field.label
                                 saving = false
                                 return@LaunchedEffect
@@ -170,7 +170,7 @@ internal fun PluginSettingsSection(
                         PluginFieldKind.TEXT, PluginFieldKind.CHOICE -> JsonPrimitive(text)
                     }
                 }
-                val ok = runCatching { hooks.saveDocument(namespace, JsonObject(patch), doc.revision) }.getOrDefault(false)
+                val ok = com.dsh.core.model.runSuspendCatching { hooks.saveDocument(namespace, JsonObject(patch), doc.revision) }.getOrDefault(false)
                 saving = false
                 status = if (ok) { edits.clear(); reload += 1; savedLabel } else rejectedLabel
             }

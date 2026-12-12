@@ -43,6 +43,9 @@ fun NativePluginComponentPane(
             dispatch = dispatchEvent ?: { _, _, _ -> },
         )
     }
+    DisposableEffect(pageHost) {
+        onDispose { pageHost?.close() }
+    }
     val mounted = remember { mutableStateOf(false) }
     DisposableEffect(componentId) {
         mounted.value = true

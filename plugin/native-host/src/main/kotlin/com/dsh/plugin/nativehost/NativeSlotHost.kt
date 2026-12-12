@@ -56,6 +56,9 @@ fun OfficialSlot(
     }
     val contributions = SlotRegistry.resolve(slot)
     val slotHost = androidx.compose.runtime.remember(host) { SlotBridgeHost(host) }
+    androidx.compose.runtime.DisposableEffect(slotHost) {
+        onDispose { slotHost.close() }
+    }
     val override = contributions.firstOrNull { it.mode == RenderMode.OVERRIDE && !it.isOfficial }
     if (override != null) {
         NativeSlotGuard(pluginLabel = override.javaClass.simpleName, theme = theme) {
@@ -127,6 +130,9 @@ fun NativeSlotHost(
     // Вклады в слоты и нативные страницы делят RPC Host: базовый мост превращается
     // в PluginRpcHost, иначе плагин не прочитает своё состояние (лимиты, аккаунт и т. п.).
     val slotHost = androidx.compose.runtime.remember(host) { SlotBridgeHost(host) }
+    androidx.compose.runtime.DisposableEffect(slotHost) {
+        onDispose { slotHost.close() }
+    }
     if (inline) {
         Row(
             modifier = if (scrollable) {
@@ -167,7 +173,7 @@ fun NativeSlotHost(
  */
 @Composable
 internal fun NativeSlotGuard(pluginLabel: String, theme: PluginTheme, content: @Composable () -> Unit) {
-    val failed = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    val failed = androidx.compose.runtime.remember(pluginLabel) { androidx.compose.runtime.mutableStateOf(false) }
     if (failed.value) {
         Text(
             text = androidx.compose.ui.res.stringResource(com.dsh.plugin.nativehost.R.string.native_slot_load_failed, pluginLabel),
@@ -181,7 +187,7 @@ internal fun NativeSlotGuard(pluginLabel: String, theme: PluginTheme, content: @
     // Надёжно — дочерняя композиция с ключом и колбэк «сообщить о сбое» через CompositionLocal:
     // исключение композиции всплывает через обработку ошибок Compose и обрабатывается
     // на уровне приложения; здесь главное — после сбоя не перекомпоновывать, чтобы не падать снова.
-    val onCrash = androidx.compose.runtime.remember {
+    val onCrash = androidx.compose.runtime.remember(pluginLabel) {
         { failed.value = true }
     }
     androidx.compose.runtime.key(pluginLabel) {

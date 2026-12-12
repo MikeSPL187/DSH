@@ -1,6 +1,33 @@
-# 更新日志
+# Журнал изменений DSH (Android)
 
-本文件记录 DSH 手机端（Android App）的版本变化。bridge 插件与 rootfs 镜像有各自的版本线，不在此文件里展开；发版顺序见 [RELEASING.md](RELEASING.md)。
+В этом файле фиксируются изменения мобильного приложения DSH (`app.dsh.mobile`).
+Версии `bridge-plugin` и образа `rootfs` ведутся отдельными тегами — см. [RELEASING.md](RELEASING.md).
+
+## Unreleased (Waves 5.5 — 5.7)
+
+### Безопасность и изоляция (Wave 5.5)
+- Полная изоляция встроенного браузера и `Live Canvas` в процессе `:browser` (`WebView.setDataDirectorySuffix("browser")`, строгий CSP/CORP, изолированный SVG-рендер, `WebMessageChannel` вместо `addJavascriptInterface`).
+- Нативные APK-плагины переведены на строгий IPC `Bound Service` (`${bindPluginPermission}` + TOFU SHA-256 + `DshUiSpec` JSON, без `PathClassLoader`).
+- Усилены `android-consent-policy.mjs`, `ToolPolicyEffect`, `ApprovalRisk`, `GitConfigGuard`, `WorkspacePathGuard`, `SafeFiles`/`SafeZip`, `AgentNetworkProxy`, `ApiKeyVault`/`SecretCipher` (AES-GCM AAD), `BiometricGate` (блокировка Compose Dialogs и `VISIBILITY_PRIVATE`), `third_party/bridge-plugin` и `DSH-agent`.
+
+### Multi-Host, надёжность и OOM-защита (Wave 5.6)
+- Полная изоляция `Local ⇄ Remote Host` в `RemoteStreamMux`, `HostConnection`, `SessionsClient`, `HostEventsClient`, `DshRepository`, `HostDataSync` и `DshSettingsRoute`.
+- Атомарные и устойчивые к повреждениям хранилища (`HooksStore`, `AutomationStore`, `SubagentsStore`, `SkillsStore`, `ChatRunJournal`, `ModelCatalogCacheState`, `McpServers`, `ProjectCheckpoints`, `UsageLedger`).
+- Потоковые лимиты против OOM во всех сетевых/файловых клиентах (`BridgeClient`, `HostConnection`, `ChangesClient`, `MessageBlocksCodec`, `StreamingTextBuffer`, `MessageImages`, `TermEngine`, `HostProcessRunner`, `RootfsInstaller`, `AttachmentImporter`).
+- Улучшения `DefaultHostRuntimeManager` (параллельный DNS, остановка `networkProxy` и `HostService` при сбое старта), `LspServers`/`StdioLspClient`/`WorkspaceCodeIntel`, `WorkspaceSearch`/`CtagsRunner` и `WorkspaceGit`.
+
+### UI/UX, нулевой Main-Thread I/O, декомпозиция и CI (Wave 5.7)
+- Вынесены все оставшиеся файловые/системные операции с Main Thread, включён `StrictMode` в debug, сужена область `installTransportEofGuard`.
+- Исправлены дефекты редактора/диффа/поиска (`commitStaged`, Unicode `ripgrep` jump, `LazyColumn` в `MultiFileDiffReviewScreen`, `PdfDoc` lock), терминала, дуплексного голоса (`DuplexVoiceController`), TeX-парсера и нативных плагинов.
+- Декомпозированы 9 крупнейших файлов (`< 700` строк каждый), очищен `proguard-rules.pro` от устаревших широких `-keep`, включён `Predictive Back`, добавлен корневой `LICENSE`, в релизный CI добавлены `:app:lintRelease`, проверка монотонности `versionCode`, SHA-256 и CycloneDX SBOM.
+
+## 2.0.0 — Waves 0 — 5
+- Консолидация веток и вынос агента в `MikeSPL187/DSH-agent`.
+- Мультиплексор `/api/remote.mux`, Room v5 (FTS5, закладки, папки, ветвление), 120 Гц UI, Multi-Host/SSH и локальные модели (`Ollama`), `ripgrep`/`ctags`/`LSP`, Tier-1 Agentic IDE (`Live Canvas`, `DevTools Mini`, Split-Screen IDE, `@`-контексты, Subagents/Hooks/Skills/MCP, Multi-File Diff & Worktrees, `/btw`).
+
+---
+
+## Исторические релизы (1.0.0 — 1.0.6)
 
 ## 1.0.6 — 2026-10-23
 

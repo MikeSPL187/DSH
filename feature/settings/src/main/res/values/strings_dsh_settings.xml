@@ -31,6 +31,10 @@
         <item>mcp server tools connect model context protocol</item>
         <item>memory remember forget facts about me preferences память</item>
         <item>lsp language server diagnostics outline go to definition typescript python kotlin rust go clangd</item>
+        <item>subagents субагенты agents агенты custom roles роли .dsh/agents</item>
+        <item>hooks хуки lifecycle pretooluse posttooluse triggers триггеры events события .dsh/hooks.json</item>
+        <item>skills навыки скиллы slash commands слэш команды skill.md .dsh/skills</item>
+        <item>github гитхаб git push pull request pr oauth sign in вход repo репозиторий</item>
     </string-array>
     <string name="st_prof_key">Own %1$s key · API</string>
     <string name="st_prof_nokey">No key connected — tap to add one</string>

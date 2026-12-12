@@ -7,7 +7,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,11 +27,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
@@ -41,6 +42,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -57,6 +59,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -120,14 +123,10 @@ fun DshPushDrawer(state: DshDrawerState, drawer: @Composable () -> Unit, content
             if (open) state.open() else state.close()
             scope.launch { prog.animateTo(if (open) 1f else 0f, DshMotion.smooth()) }
         }
-        val drag = Modifier.pointerInput(Unit) {
-            detectHorizontalDragGestures(
-                onDragStart = { dragging = true },
-                onDragEnd = { settle(prog.value > 0.5f) },
-                onDragCancel = { settle(state.isOpen) },
-            ) { _, dx -> scope.launch { prog.snapTo((prog.value + dx / w).coerceIn(0f, 1f)) } }
-        }
+        val currentWidthPx by rememberUpdatedState(w)
+        val currentState by rememberUpdatedState(state)
         val p = prog.value
+        val openOrVisible = state.isOpen || p > 0f
         Box(
             Modifier.width(maxWidth * 0.86f).fillMaxHeight()
                 .graphicsLayer { translationX = -0.3f * size.width * (1f - p); alpha = p },
@@ -145,14 +144,66 @@ fun DshPushDrawer(state: DshDrawerState, drawer: @Composable () -> Unit, content
                 },
         ) {
             content()
-            // Сдвинутый чат: касание закрывает, свайп влево тянет обратно.
-            if (state.isOpen || p > 0f) Box(
-                Modifier.fillMaxSize()
-                    .clickable(remember { MutableInteractionSource() }, null) { settle(false) }
-                    .then(drag),
+            // Постоянный узел pointerInput: не пересоздаётся при переходе p 0 -> >0 во время свайпа от левого края.
+            Box(
+                Modifier
+                    .align(Alignment.CenterStart)
+                    .fillMaxHeight()
+                    .width(if (openOrVisible) maxWidth else 24.dp)
+                    .pointerInput(Unit) {
+                        val touchSlop = viewConfiguration.touchSlop
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            val wasOpen = currentState.isOpen || prog.value > 0f
+                            var totalDx = 0f
+                            var totalDy = 0f
+                            var isDragging = false
+                            var cancelled = false
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!change.pressed) {
+                                    if (isDragging) {
+                                        settle(prog.value > 0.5f)
+                                    } else if (wasOpen && !cancelled) {
+                                        change.consume()
+                                        settle(false)
+                                    }
+                                    break
+                                }
+                                val delta = change.positionChange()
+                                if (!isDragging) {
+                                    totalDx += delta.x
+                                    totalDy += delta.y
+                                    if (kotlin.math.abs(totalDx) > touchSlop && kotlin.math.abs(totalDx) > kotlin.math.abs(totalDy)) {
+                                        if (wasOpen || totalDx > 0f) {
+                                            isDragging = true
+                                            dragging = true
+                                            change.consume()
+                                            val widthPx = currentWidthPx
+                                            if (widthPx > 0f) {
+                                                scope.launch { prog.snapTo((prog.value + totalDx / widthPx).coerceIn(0f, 1f)) }
+                                            }
+                                        } else {
+                                            cancelled = true
+                                        }
+                                    } else if (kotlin.math.abs(totalDy) > touchSlop) {
+                                        cancelled = true
+                                    }
+                                } else {
+                                    change.consume()
+                                    val widthPx = currentWidthPx
+                                    if (widthPx > 0f) {
+                                        scope.launch { prog.snapTo((prog.value + delta.x / widthPx).coerceIn(0f, 1f)) }
+                                    }
+                                }
+                            }
+                            if (isDragging && dragging) {
+                                settle(currentState.isOpen)
+                            }
+                        }
+                    },
             )
-            // Край слева (24 dp): свайп вправо открывает меню.
-            if (!state.isOpen && p == 0f) Box(Modifier.width(24.dp).fillMaxHeight().then(drag))
         }
     }
 }
@@ -295,59 +346,108 @@ fun DshDrawerContent(
         if (activeHost != null && onHostSwitch != null) {
             HostSwitcherRow(activeHost, onHostSwitch, Modifier.rise(i++))
         }
-        // `.dscroll`
-        Column(Modifier.weight(1f).padding(horizontal = 0.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            if (updateVersion != null) DLink(DshGlyphs.Down, stringResource(R.string.dw_update, updateVersion), null, Modifier.rise(i++), accent = true, onClick = onUpdate)
-            DLink(
-                DshGlyphs.Puzzle, stringResource(R.string.dw_plugins), pluginsOn.takeIf { it > 0 }?.toString(), Modifier.rise(i++),
-                attention = pluginsAwaitingTrust.takeIf { it > 0 }?.let { stringResource(R.string.dw_plugins_trust, it) },
-                onClick = onPlugins,
-            )
-            DLink(DshGlyphs.Clock, stringResource(R.string.dw_automation), automationsOn.takeIf { it > 0 }?.toString(), Modifier.rise(i++), onClick = onAutomation)
-            extra()
-            if (query.isNotBlank()) {
+        val searchState = remember(query, sessions, searchHits) {
+            if (query.isBlank()) null else {
                 val q = query.trim().lowercase()
                 val local = sessions.filter { it.title.lowercase().contains(q) }
                 val hits = searchHits.filter { (id, _) -> local.none { it.id == id } }
-                Group(stringResource(R.string.dw_found))
-                if (local.isEmpty() && hits.isEmpty()) Text(stringResource(R.string.dw_nothing), style = body(14.sp), color = c.t3, modifier = Modifier.padding(10.dp))
-                local.forEach { s -> SessRow(s, s.id == selectedId, s.preview, onSelect, onSessionMenu) }
-                hits.forEach { (id, snippet) ->
+                local to hits
+            }
+        }
+        val groupedState = remember(sessions, showArchived) {
+            val now = java.util.Calendar.getInstance()
+            fun dayStart(offsetDays: Int): Long = (now.clone() as java.util.Calendar).apply {
+                set(java.util.Calendar.HOUR_OF_DAY, 0)
+                set(java.util.Calendar.MINUTE, 0)
+                set(java.util.Calendar.SECOND, 0)
+                set(java.util.Calendar.MILLISECOND, 0)
+                add(java.util.Calendar.DAY_OF_YEAR, -offsetDays)
+            }.timeInMillis
+            val visible = sessions.filter { it.archived == showArchived }
+            val pinned = visible.filter { it.pinned }
+            val rest = visible.filterNot { it.pinned }.sortedByDescending { it.updatedAt }
+            val groups = listOf(
+                R.string.dw_pinned to pinned,
+                R.string.dw_today to rest.filter { it.updatedAt >= dayStart(0) },
+                R.string.dw_yesterday to rest.filter { it.updatedAt in dayStart(1) until dayStart(0) },
+                R.string.dw_week to rest.filter { it.updatedAt in dayStart(7) until dayStart(1) },
+                R.string.dw_earlier to rest.filter { it.updatedAt < dayStart(7) },
+            ).filter { it.second.isNotEmpty() }
+            visible.isEmpty() to groups
+        }
+        val baseRise = i
+        // `.dscroll` — виртуализированный LazyColumn вместо Column + verticalScroll.
+        LazyColumn(
+            Modifier.weight(1f).fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(1.dp),
+        ) {
+            if (updateVersion != null) {
+                item(key = "update") {
+                    DLink(DshGlyphs.Down, stringResource(R.string.dw_update, updateVersion), null, Modifier.rise(baseRise), accent = true, onClick = onUpdate)
+                }
+            }
+            item(key = "plugins") {
+                DLink(
+                    DshGlyphs.Puzzle, stringResource(R.string.dw_plugins), pluginsOn.takeIf { it > 0 }?.toString(), Modifier.rise(baseRise + 1),
+                    attention = pluginsAwaitingTrust.takeIf { it > 0 }?.let { stringResource(R.string.dw_plugins_trust, it) },
+                    onClick = onPlugins,
+                )
+            }
+            item(key = "automation") {
+                DLink(DshGlyphs.Clock, stringResource(R.string.dw_automation), automationsOn.takeIf { it > 0 }?.toString(), Modifier.rise(baseRise + 2), onClick = onAutomation)
+            }
+            item(key = "extra") { Column(Modifier.fillMaxWidth()) { extra() } }
+            if (searchState != null) {
+                val (local, hits) = searchState
+                item(key = "found-hdr") { Group(stringResource(R.string.dw_found)) }
+                if (local.isEmpty() && hits.isEmpty()) {
+                    item(key = "found-empty") {
+                        Text(stringResource(R.string.dw_nothing), style = body(14.sp), color = c.t3, modifier = Modifier.padding(10.dp))
+                    }
+                }
+                itemsIndexed(local, key = { _, s -> "search-local-${s.id}" }) { _, s ->
+                    SessRow(s, s.id == selectedId, s.preview, onSelect, onSessionMenu)
+                }
+                itemsIndexed(hits, key = { idx, (id, _) -> "search-hit-$id-$idx" }) { _, (id, snippet) ->
                     SessRow(DrawerSession(id, snippet.substringBefore(" · "), "", 0), id == selectedId, snippet.substringAfter(" · ", ""), onSelect, {})
                 }
             } else {
-                val now = java.util.Calendar.getInstance()
-                fun dayStart(offsetDays: Int): Long = (now.clone() as java.util.Calendar).apply {
-                    set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0); set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0)
-                    add(java.util.Calendar.DAY_OF_YEAR, -offsetDays)
-                }.timeInMillis
-                val visible = sessions.filter { it.archived == showArchived }
-                val pinned = visible.filter { it.pinned }
-                val rest = visible.filterNot { it.pinned }.sortedByDescending { it.updatedAt }
-                val groups = listOf(
-                    R.string.dw_pinned to pinned,
-                    R.string.dw_today to rest.filter { it.updatedAt >= dayStart(0) },
-                    R.string.dw_yesterday to rest.filter { it.updatedAt in dayStart(1) until dayStart(0) },
-                    R.string.dw_week to rest.filter { it.updatedAt in dayStart(7) until dayStart(1) },
-                    R.string.dw_earlier to rest.filter { it.updatedAt < dayStart(7) },
-                )
-                if (visible.isEmpty()) Text(
-                    stringResource(if (showArchived) R.string.dw_no_archived else R.string.dw_empty), style = body(14.sp, 20.sp), color = c.t3,
-                    modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 14.dp),
-                )
-                groups.forEach { (label, list) ->
-                    if (list.isNotEmpty()) {
-                        Group(stringResource(label), Modifier.rise(i++))
-                        list.forEach { s -> SessRow(s, s.id == selectedId, s.preview, onSelect, onSessionMenu, Modifier.rise(i++)) }
+                val (isEmpty, groups) = groupedState
+                if (isEmpty) {
+                    item(key = "sessions-empty") {
+                        Text(
+                            stringResource(if (showArchived) R.string.dw_no_archived else R.string.dw_empty),
+                            style = body(14.sp, 20.sp),
+                            color = c.t3,
+                            modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 14.dp),
+                        )
                     }
                 }
-                if (archivedCount > 0 || showArchived) Box(
-                    Modifier.padding(top = 10.dp).fillMaxWidth().clip(RoundedCornerShape(13.dp)).clickable(role = Role.Button, onClick = onToggleArchived).padding(10.dp),
-                ) {
-                    Text(
-                        if (showArchived) stringResource(R.string.dw_back_to_sessions) else stringResource(R.string.dw_archive, archivedCount),
-                        style = body(13.5.sp, 17.sp), color = c.accent,
-                    )
+                var riseCursor = baseRise + 3
+                groups.forEach { (labelRes, list) ->
+                    val hdrIdx = riseCursor++
+                    item(key = "grp-$labelRes") {
+                        Group(stringResource(labelRes), Modifier.rise(hdrIdx))
+                    }
+                    val startIdx = riseCursor
+                    riseCursor += list.size
+                    itemsIndexed(list, key = { _, s -> "sess-${s.id}" }) { offset, s ->
+                        SessRow(s, s.id == selectedId, s.preview, onSelect, onSessionMenu, Modifier.rise((startIdx + offset).coerceAtMost(12)))
+                    }
+                }
+                if (archivedCount > 0 || showArchived) {
+                    item(key = "archive-toggle") {
+                        Box(
+                            Modifier.padding(top = 10.dp).fillMaxWidth().clip(RoundedCornerShape(13.dp))
+                                .clickable(role = Role.Button, onClick = onToggleArchived).padding(10.dp),
+                        ) {
+                            Text(
+                                if (showArchived) stringResource(R.string.dw_back_to_sessions) else stringResource(R.string.dw_archive, archivedCount),
+                                style = body(13.5.sp, 17.sp),
+                                color = c.accent,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -375,7 +475,8 @@ fun DshDrawerContent(
 @Composable
 private fun Modifier.rise(index: Int): Modifier {
     val p = remember { Animatable(0f) }
-    LaunchedEffect(Unit) { kotlinx.coroutines.delay(30L + index * 18L); p.animateTo(1f, DshMotion.smooth()) }
+    val clamped = index.coerceIn(0, 12)
+    LaunchedEffect(Unit) { kotlinx.coroutines.delay(30L + clamped * 18L); p.animateTo(1f, DshMotion.smooth()) }
     return graphicsLayer { alpha = p.value; translationX = -(1f - p.value) * 14.dp.toPx() }
 }
 

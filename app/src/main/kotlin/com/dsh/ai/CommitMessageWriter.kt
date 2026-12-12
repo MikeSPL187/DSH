@@ -35,7 +35,7 @@ object CommitMessageWriter {
         for (ch in info.changes.take(MAX_FILES)) {
             if (length > MAX_CHARS) break
             appendLine("--- ${ch.path} (${ch.kind.name.lowercase()}, +${ch.added} -${ch.deleted})")
-            val rows = runCatching { git.diff(ch.path) }.getOrDefault(emptyList())
+            val rows = com.dsh.core.model.runSuspendCatching { git.diff(ch.path) }.getOrDefault(emptyList())
             rows.filter { it is DiffRow.Hunk || (it is DiffRow.Line && it.sign != ' ') }
                 .take(MAX_LINES_PER_FILE)
                 .forEach { row ->
@@ -49,10 +49,24 @@ object CommitMessageWriter {
         if (info.changes.size > MAX_FILES) appendLine("… +${info.changes.size - MAX_FILES} files")
     }.take(MAX_CHARS)
 
-    /** Без обёртки ``` (с языком после неё), кавычек и пустых строк по краям. */
+    /** Без внешней обёртки ``` (с языком после неё), кавычек и пустых строк по краям; многострочные сообщения сохраняются. */
     internal fun clean(raw: String): String? {
         var t = raw.trim()
-        if (t.startsWith("```")) t = t.substringAfter('\n', "").substringBeforeLast("```")
+        if (t.startsWith("```")) {
+            val fenceLen = t.takeWhile { it == '`' }.length
+            val fence = "`".repeat(fenceLen)
+            val rest = t.substring(fenceLen)
+            val newlineIdx = rest.indexOf('\n')
+            t = if (newlineIdx >= 0) {
+                rest.substring(newlineIdx + 1)
+            } else {
+                rest
+            }
+            val trimmedEnd = t.trimEnd()
+            if (trimmedEnd.endsWith(fence)) {
+                t = trimmedEnd.removeSuffix(fence)
+            }
+        }
         return t.trim().trim('"', '«', '»', '“', '”').trim().takeIf { it.isNotEmpty() }
     }
 }

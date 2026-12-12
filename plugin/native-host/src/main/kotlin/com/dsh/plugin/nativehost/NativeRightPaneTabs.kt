@@ -1,6 +1,7 @@
 package com.dsh.plugin.nativehost
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import com.deepseek.dsh.plugin.nativesdk.slots.NativeSlot
 import com.deepseek.dsh.plugin.nativesdk.slots.SlotContribution
@@ -48,6 +49,9 @@ fun nativeRightPaneTabs(): List<NativeRightPaneTab> {
     val theme = NativeHost.LocalTheme.current ?: return emptyList()
     val contributions = SlotRegistry.resolve(NativeSlot.RIGHT_PANEL)
     val slotHost = remember(host) { SlotBridgeHost(host) }
+    DisposableEffect(slotHost) {
+        onDispose { slotHost.close() }
+    }
     val descriptors = remember(contributions) { rightPaneTabDescriptors(contributions) }
     if (descriptors.isEmpty()) return emptyList()
     // contributions и descriptors соответствуют один к одному (тот же фильтр и порядок).
@@ -104,6 +108,9 @@ fun nativeGuideEntries(): List<NativeGuideEntry> {
     val theme = NativeHost.LocalTheme.current ?: return emptyList()
     val contributions = SlotRegistry.resolve(NativeSlot.RIGHT_PANEL_GUIDE_ENTRY)
     val slotHost = remember(host) { SlotBridgeHost(host) }
+    DisposableEffect(slotHost) {
+        onDispose { slotHost.close() }
+    }
     val descriptors = remember(contributions) { guideEntryDescriptors(contributions) }
     if (descriptors.isEmpty()) return emptyList()
     val titled = remember(contributions) {

@@ -154,7 +154,10 @@ object TerminalHub {
                             val writable = (frame["writable"] as? JsonPrimitive)?.booleanOrNull
                                 ?: (frame["writable"]?.toString() == "true")
                             val exited = infoState == "exited"
-                            echo?.let { session.model.echoEnabled = it }
+                            echo?.let { enabled ->
+                                session.model.echoEnabled = enabled
+                                if (!enabled) session.model.live?.hadMaskedInput = true
+                            }
                             session.state.update {
                                 it.copy(writable = writable, closed = exited, failed = false)
                             }
@@ -183,7 +186,10 @@ object TerminalHub {
                             val writable = (frame["writable"] as? JsonPrimitive)?.booleanOrNull
                                 ?: (frame["writable"]?.toString() == "true")
                             val exited = infoState == "exited"
-                            echo?.let { session.model.echoEnabled = it }
+                            echo?.let { enabled ->
+                                session.model.echoEnabled = enabled
+                                if (!enabled) session.model.live?.hadMaskedInput = true
+                            }
                             session.state.update {
                                 it.copy(writable = writable, closed = if (exited) true else it.closed)
                             }
@@ -276,7 +282,12 @@ object TerminalHub {
     }
 
     fun drop(host: String, sid: String, id: String) {
-        val removed = synchronized(lock) { sessions.remove(keyFor(host, sid, id)) } ?: return
+        val removed = synchronized(lock) {
+            val s = sessions.remove(keyFor(host, sid, id))
+            if (s != null) s.attachSerial++
+            if (lastActive["$host/$sid"] == id) lastActive.remove("$host/$sid")
+            s
+        } ?: return
         removed.collectJob?.cancel()
         removed.timeoutJob?.cancel()
         runCatching { removed.conn?.close() }
@@ -289,7 +300,7 @@ object TerminalHub {
         val removed = synchronized(lock) {
             lastActive.remove("$host/$sid")
             val keys = sessions.keys.filter { it.startsWith(prefix) }
-            keys.mapNotNull { sessions.remove(it) }
+            keys.mapNotNull { key -> sessions.remove(key)?.also { it.attachSerial++ } }
         }
         removed.forEach { s ->
             s.collectJob?.cancel()
@@ -300,15 +311,56 @@ object TerminalHub {
         }
     }
 
+    /** Закрыть все PTY вкладки сессии на Host (без утечки процессов) и очистить локальные подключения. */
+    fun closeAndDropSession(
+        appScope: CoroutineScope,
+        repository: DshRepository,
+        host: String,
+        sid: String,
+    ) {
+        val prefix = "$host/$sid/"
+        val tabIds = synchronized(lock) {
+            sessions.entries
+                .filter { it.key.startsWith(prefix) }
+                .map { it.value.model.id }
+        }
+        dropSession(host, sid)
+        if (tabIds.isNotEmpty()) {
+            appScope.launch(Dispatchers.IO) {
+                tabIds.forEach { tabId ->
+                    runSuspendCatching { repository.terminals.closeTerminal(host, sid, tabId) }
+                }
+            }
+        }
+    }
+
     fun active(host: String, sid: String): String? = synchronized(lock) { lastActive["$host/$sid"] }
 
-    /** Последняя команда с ошибкой во вкладках сессии — для «Вывод терминала» в чате. */
+    /**
+     * Последняя команда с ошибкой в активной вкладке (или других вкладках этой же сессии) — для `@terminal`.
+     * Строго изолирована по `(host, sid)` и исключает блоки с паролями, скрытым вводом или секретами.
+     */
     fun lastFailed(host: String, sid: String): TermBlock? {
         val prefix = "$host/$sid/"
-        val models = synchronized(lock) {
-            sessions.entries.filter { it.key.startsWith(prefix) }.map { it.value.model }
+        val activeTabId: String?
+        val activeModel: TermModel?
+        val otherModels: List<TermModel>
+        synchronized(lock) {
+            activeTabId = lastActive["$host/$sid"]
+            activeModel = activeTabId?.let { sessions[keyFor(host, sid, it)]?.model }
+            otherModels = sessions.entries
+                .filter { it.key.startsWith(prefix) && it.value.model !== activeModel }
+                .map { it.value.model }
         }
-        return models.flatMap { it.blocks }.filter { it.state == BlockState.Err }.maxByOrNull { it.startedAt }
+        fun TermBlock.isShareableFailed(): Boolean {
+            if (state != BlockState.Err) return false
+            if (hadMaskedInput) return false
+            if (TermHistory.containsSensitiveSecret(cmd)) return false
+            if (TermHistory.containsSensitiveSecret(out.plain())) return false
+            return true
+        }
+        activeModel?.blocks?.filter { it.isShareableFailed() }?.maxByOrNull { it.startedAt }?.let { return it }
+        return otherModels.flatMap { it.blocks }.filter { it.isShareableFailed() }.maxByOrNull { it.startedAt }
     }
 
     fun setActive(host: String, sid: String, id: String) = synchronized(lock) {
@@ -603,11 +655,14 @@ fun DshTerminalRoute(
             }
         },
         onCloseTab = { id ->
-            if (sid != null) scope.launch {
-                runSuspendCatching { repository.terminals.closeTerminal(hostId, sid, id) }
+            if (sid != null) {
                 TerminalHub.drop(hostId, sid, id)
                 if (activeId == id) activeId = null
-                loadSerial++
+                // Закрываем PTY на appScope, чтобы уход с экрана не отменил запрос и не оставил процесс в Host.
+                appScope.launch {
+                    runSuspendCatching { repository.terminals.closeTerminal(hostId, sid, id) }
+                    withContext(Dispatchers.Main.immediate) { loadSerial++ }
+                }
             }
         },
         onRun = { rawCmd ->
@@ -615,21 +670,22 @@ fun DshTerminalRoute(
             val a = active ?: return@TerminalScreen
             val m = model ?: return@TerminalScreen
             if (!TerminalHub.isConnected(hostId, s, a.id)) return@TerminalScreen
-            val cmd = rawCmd.trim()
+            val cleaned = TermPaste.clean(rawCmd)
+            val cmd = cleaned.trim()
             if (cmd.isEmpty()) return@TerminalScreen
-            TermHistory.add(context, rawCmd, scope = appScope, echoEnabled = m.echoEnabled)
+            TermHistory.add(context, cleaned, scope = appScope, echoEnabled = m.echoEnabled)
             if (cmd == "clear") {
                 m.clearLocal(true)
                 TerminalHub.write(hostId, s, a.id, "clear\r")
                 return@TerminalScreen
             }
             m.submit(cmd)
-            TerminalHub.write(hostId, s, a.id, rawCmd + "\r")
+            TerminalHub.write(hostId, s, a.id, TermPaste.toPtyPayload(cleaned))
         },
         onStdin = { text ->
             val s = sid ?: return@TerminalScreen
             val a = active ?: return@TerminalScreen
-            if (TerminalHub.write(hostId, s, a.id, text + "\r")) {
+            if (TerminalHub.write(hostId, s, a.id, TermPaste.toPtyPayload(text))) {
                 model?.markStdinSubmitted()
             }
         },
@@ -671,13 +727,24 @@ fun DshTerminalRoute(
     )
 }
 
-/** Оболочка ждёт команду (а не занята программой) — можно тихо настроить метки. */
+/** Оболочка ждёт команду (а не занята программой и не пустой экран) — можно тихо настроить метки. */
 internal fun looksIdle(screen: String): Boolean {
     // Без escape-последовательностей: bash печатает `ESC[?2004h` (bracketed paste) вокруг приглашения,
     // и строка «…# ESC[?2004h» не считалась ожиданием — настройка меток не уходила, у блоков не было кода.
     val plain = screen.replace(ANSI_CSI, "").replace(ANSI_OSC, "").replace("\r", "")
-    val last = plain.lines().lastOrNull { it.isNotBlank() }?.trimEnd() ?: return true
-    return last.endsWith("$") || last.endsWith("#") || last.endsWith(">") || last.endsWith("%")
+    val last = plain.lines().lastOrNull { it.isNotBlank() }?.trimEnd() ?: return false
+    if (last.endsWith("%")) {
+        // Прогресс-бары вроде «Downloading 45%» — не приглашение zsh.
+        val prev = last.getOrNull(last.length - 2)
+        if (prev != null && prev.isDigit()) return false
+        return true
+    }
+    if (last.endsWith(">")) {
+        // HTML/XML-теги (`</div>`) — не приглашение оболочки.
+        if (last.contains("</")) return false
+        return true
+    }
+    return last.endsWith("$") || last.endsWith("#")
 }
 
 /** Вывод кончается приглашением bash/sh: «…$ » или «…# » (с пробелом после знака). */

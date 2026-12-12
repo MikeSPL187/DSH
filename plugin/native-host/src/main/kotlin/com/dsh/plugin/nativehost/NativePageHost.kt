@@ -1,5 +1,6 @@
 package com.dsh.plugin.nativehost
 
+import com.dsh.core.model.runSuspendCatching
 import com.dsh.core.protocol.parseHostJson
 import com.deepseek.dsh.plugin.nativesdk.host.PluginHostApi
 import com.deepseek.dsh.plugin.nativesdk.host.PluginRpcHost
@@ -9,6 +10,7 @@ import com.deepseek.dsh.plugin.nativesdk.theme.PluginTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 
@@ -25,18 +27,34 @@ internal class NativePageHost(
 ) : PluginHostApi, PluginRpcHost {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    @Volatile
+    private var closed = false
+
+    val isClosed: Boolean
+        get() = closed
+
+    fun close() {
+        closed = true
+        scope.cancel()
+    }
+
     override fun callRpc(method: String, payload: JsonObject, onResult: (Result<JsonElement>) -> Unit) {
+        if (closed) return
         scope.launch {
-            val result = pluginRpc(method, payload).map { text ->
-                kotlinx.serialization.json.Json.parseHostJson(text)
+            val result = runSuspendCatching {
+                val raw = pluginRpc(method, payload).getOrThrow()
+                kotlinx.serialization.json.Json.parseHostJson(raw)
             }
-            onResult(result)
+            if (!closed) onResult(result)
         }
     }
 
     override fun dispatchEvent(componentId: String, event: String, payload: JsonObject) {
         require(componentId == this.componentId) { com.dsh.core.model.Tr.t("A native page may only send events to its own component", "Нативная страница может отправлять события только своему компоненту") }
-        scope.launch { dispatch(componentId, event, payload) }
+        if (closed) return
+        scope.launch {
+            runSuspendCatching { dispatch(componentId, event, payload) }
+        }
     }
 
     override fun openUrl(url: String) = delegate.openUrl(url)

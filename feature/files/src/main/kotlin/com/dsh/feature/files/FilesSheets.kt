@@ -1,0 +1,329 @@
+package com.dsh.feature.files
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.dsh.core.designsystem.Dsh
+import com.dsh.core.designsystem.DshButton
+import com.dsh.core.designsystem.DshButtonKind
+import com.dsh.core.designsystem.DshFonts
+import com.dsh.core.designsystem.DshGlyphs
+import com.dsh.core.designsystem.DshSheetHint
+import com.dsh.core.designsystem.DshSheetItem
+import com.dsh.core.designsystem.DshSheetList
+import com.dsh.core.designsystem.DshSheetTitle
+import com.dsh.core.designsystem.DshSourceTiles
+import com.dsh.core.designsystem.kit.DeviceSignInSheetBody
+import com.dsh.core.model.WorkspacePathGuard
+import com.dsh.core.model.runSuspendCatching
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+@Composable
+internal fun ColumnScope.SheetBody(
+    sheet: Sheet,
+    root: File,
+    changed: Map<String, GitChange>,
+    file: (String) -> File?,
+    onDone: () -> Unit,
+    onSheet: (Sheet) -> Unit,
+    git: FilesGit?,
+    onAsk: (File) -> Unit,
+    onAttach: (File) -> Unit,
+    onShare: (File) -> Unit,
+    onDownload: ((File) -> Unit)?,
+    onImport: (File) -> Unit,
+    onToast: (String) -> Unit,
+    refresh: () -> Unit,
+    currentDir: String,
+    commitMessage: (suspend (GitInfo) -> Result<String>)?,
+    gitHub: FilesGitHub?,
+    afterLogin: () -> Unit,
+    pullText: (suspend (List<String>) -> Result<String>)?,
+    onMoved: () -> Unit,
+    onPullCreated: (PullInfo) -> Unit,
+    onPullLogin: (auth: Boolean) -> Unit,
+    onPullExists: () -> Unit,
+    onEditDrop: () -> Unit,
+    onEditKeep: () -> Unit,
+    onEditReload: () -> Unit,
+    onEditOverwrite: () -> Unit,
+    onEdit: (String) -> Unit,
+    diagnostics: List<EditorDiagnostic>,
+    outlineSymbols: List<OutlineSymbol>,
+    outlineBusy: Boolean,
+    onJumpDiagnostic: (EditorDiagnostic) -> Unit,
+    onJumpOutline: (OutlineSymbol) -> Unit,
+    onJumpDefinition: (DefinitionTarget) -> Unit,
+) {
+    val c = Dsh.colors
+    val scope = rememberCoroutineScope()
+    val resources = LocalContext.current.resources
+    when (sheet) {
+        Sheet.EditDiscard -> EditDiscardSheet(onEditDrop, onEditKeep)
+        Sheet.EditConflict -> EditConflictSheet(onEditReload, onEditOverwrite)
+        Sheet.EditDiagnostics -> DiagnosticsSheet(diagnostics, onJumpDiagnostic)
+        Sheet.EditOutline -> OutlineSheet(outlineSymbols, outlineBusy, onJumpOutline)
+        is Sheet.EditDefinitions -> DefinitionsSheet(sheet.targets, onJumpDefinition)
+        Sheet.BranchesWorktrees -> if (git != null) BranchesAndWorktreesSheet(git, onChanged = refresh, onToast = onToast, onDismiss = onDone)
+        is Sheet.Branch -> if (git != null) BranchSheetBody(sheet.suggested, sheet.base, git, onCancel = onDone, onMoved = { onDone(); onMoved() })
+        is Sheet.Pull -> if (git != null) PullSheetBody(
+            sheet.state, git, pullText, onCancel = onDone, onCreated = onPullCreated, onNeedLogin = onPullLogin, onExists = onPullExists, onToast = onToast,
+        )
+        Sheet.GitHubLogin -> if (gitHub != null) {
+            DeviceSignInSheetBody(
+                begin = gitHub::begin,
+                await = gitHub::await,
+                errorOf = gitHub::errorOf,
+                onSignedIn = { login ->
+                    onToast(resources.getString(R.string.fs_gh_signed, login))
+                    onDone()
+                    afterLogin()
+                },
+                onToast = onToast,
+            )
+        }
+        is Sheet.Commit -> {
+            if (git != null) CommitSheetBody(
+                sheet.info,
+                git,
+                commitMessage,
+                onCancel = onDone,
+                onCommitted = { _, subject ->
+                    onToast(resources.getString(R.string.fs_cm_done, sheet.info.branch.ifEmpty { "git" }, subject))
+                    refresh()
+                    onDone()
+                },
+                onToast = onToast,
+            )
+        }
+        is Sheet.Actions -> {
+            val f = file(sheet.path) ?: run { onDone(); return }
+            val meta by produceState<Triple<Boolean, Long, Long>?>(null, f) {
+                value = withContext(Dispatchers.IO) { Triple(f.isDirectory, f.length(), f.lastModified()) }
+            }
+            val isDir = meta?.first ?: false
+            val subtitle = when {
+                meta == null -> sheet.path
+                isDir -> sheet.path
+                else -> formatFileMeta(meta!!.second, meta!!.third)
+            }
+            Row(
+                Modifier.padding(start = 4.dp, end = 4.dp, bottom = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                FileTile(f.name, isDir)
+                Column(Modifier.weight(1f)) {
+                    Text(f.name, style = Mono.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium), color = c.t1, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(subtitle, style = TextStyle(fontFamily = DshFonts.body, fontSize = 12.5.sp), color = c.t3, maxLines = 1)
+                }
+            }
+            DshSheetList {
+                DshSheetItem(DshGlyphs.Spark, stringResource(R.string.fs_fa_ask), { onDone(); onAsk(f) }, first = true)
+                DshSheetItem(DshGlyphs.At, stringResource(R.string.fs_fa_attach), { onDone(); onAttach(f) })
+                if (!isDir && onDownload != null) DshSheetItem(DshGlyphs.Down, stringResource(R.string.fs_fa_download), { onDone(); onDownload(f) })
+                if (!isDir) DshSheetItem(DshGlyphs.Share, stringResource(R.string.fs_fa_share), { onDone(); onShare(f) })
+                if (!isDir && editable(sheet.path)) DshSheetItem(DshGlyphs.Code, stringResource(R.string.fe_edit), { onEdit(sheet.path) })
+                DshSheetItem(DshGlyphs.Pencil, stringResource(R.string.fs_fa_rename), { onSheet(Sheet.Rename(sheet.path)) })
+            }
+            DshSheetList(Modifier.padding(top = 10.dp)) {
+                DshSheetItem(DshGlyphs.Trash, stringResource(R.string.fs_fa_delete), { onSheet(Sheet.Delete(sheet.path)) }, first = true, danger = true)
+            }
+        }
+        Sheet.Add -> {
+            DshSheetTitle(stringResource(R.string.fs_add_title))
+            DshSourceTiles(
+                listOf(
+                    DshGlyphs.File to stringResource(R.string.fs_add_file),
+                    DshGlyphs.Folder to stringResource(R.string.fs_add_folder),
+                    DshGlyphs.Down to stringResource(R.string.fs_add_import),
+                    DshGlyphs.Git to stringResource(R.string.fs_add_clone),
+                ),
+                onClick = { i ->
+                    when (i) {
+                        0 -> onSheet(Sheet.NewItem(folder = false))
+                        1 -> onSheet(Sheet.NewItem(folder = true))
+                        2 -> { onDone(); file(currentDir)?.let(onImport) }
+                        else -> onSheet(Sheet.Clone)
+                    }
+                },
+                modifier = Modifier.padding(bottom = 4.dp),
+            )
+            DshSheetHint(stringResource(R.string.fs_add_hint))
+        }
+        is Sheet.NewItem -> {
+            val parentDir = file(currentDir) ?: run { onDone(); return }
+            NameForm(
+                title = stringResource(if (sheet.folder) R.string.fs_new_folder else R.string.fs_new_file),
+                initial = "",
+                action = stringResource(R.string.fs_create),
+                dir = parentDir,
+            ) { name ->
+                val rel = if (currentDir.isEmpty()) name else "$currentDir/$name"
+                scope.launch {
+                    val ok = withContext(Dispatchers.IO) {
+                        val target = WorkspacePathGuard.resolveInside(root, rel, allowRoot = false)
+                        target != null && runCatching { if (sheet.folder) target.mkdirs() else target.createNewFile() }.getOrDefault(false)
+                    }
+                    when {
+                        !ok -> onToast(resources.getString(R.string.fs_create_failed, name))
+                        sheet.folder -> { refresh(); onDone() }
+                        else -> { refresh(); onEdit(rel) }
+                    }
+                }
+            }
+        }
+        is Sheet.Rename -> {
+            val f = file(sheet.path) ?: run { onDone(); return }
+            val parent = f.parentFile ?: root
+            NameForm(stringResource(R.string.fs_rename_title), f.name, stringResource(R.string.fs_rename), parent, except = f.name) { name ->
+                scope.launch {
+                    val ok = withContext(Dispatchers.IO) {
+                        val target = if (WorkspacePathGuard.isSafeSegment(name)) {
+                            WorkspacePathGuard.resolveInside(root, relPath(root, File(parent, name)), allowRoot = false)
+                        } else null
+                        target != null && runCatching { f.renameTo(target) }.getOrDefault(false)
+                    }
+                    if (ok) { refresh(); onDone() }
+                    else onToast(resources.getString(R.string.fs_rename_failed, f.name))
+                }
+            }
+        }
+        is Sheet.Delete -> {
+            val f = file(sheet.path) ?: run { onDone(); return }
+            val isDir by produceState(false, f) { value = withContext(Dispatchers.IO) { f.isDirectory } }
+            DshSheetTitle(stringResource(R.string.fs_delete_title, f.name))
+            Text(
+                stringResource(if (isDir) R.string.fs_delete_dir_lead else R.string.fs_delete_lead),
+                style = TextStyle(fontFamily = DshFonts.body, fontSize = 14.5.sp, lineHeight = 21.75.sp),
+                color = c.t2,
+                modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 14.dp),
+            )
+            val deleted = stringResource(R.string.fs_deleted)
+            val deleteFailed = stringResource(R.string.fs_delete_failed, f.name)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                DshButton(stringResource(R.string.fs_cancel), onDone, Modifier.weight(1f), kind = DshButtonKind.Ghost)
+                DshButton(stringResource(R.string.fs_delete), {
+                    scope.launch {
+                        val ok = withContext(Dispatchers.IO) { deleteTree(f, root = root) }
+                        refresh()
+                        onToast(if (ok) deleted else deleteFailed)
+                        onDone()
+                    }
+                }, Modifier.weight(1f), kind = DshButtonKind.Danger, icon = DshGlyphs.Trash)
+            }
+        }
+        Sheet.Clone -> {
+            var url by remember { mutableStateOf("") }
+            var busy by remember { mutableStateOf(false) }
+            var error by remember { mutableStateOf<String?>(null) }
+            val cloned = stringResource(R.string.fs_cloned)
+            DshSheetTitle(stringResource(R.string.fs_clone_title))
+            Field(url, { url = it; error = null }, stringResource(R.string.fs_url_ph), mono = true)
+            if (error != null) Text(error!!, style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.sp), color = c.danger, modifier = Modifier.padding(start = 4.dp, top = 8.dp))
+            DshButton(
+                stringResource(if (busy) R.string.fs_cloning else R.string.fs_clone),
+                {
+                    val dirName = url.trim().trimEnd('/').substringAfterLast('/').removeSuffix(".git")
+                    busy = true
+                    scope.launch {
+                        val target = if (currentDir.isEmpty()) dirName else "$currentDir/$dirName"
+                        val r = runSuspendCatching {
+                            git?.clone(url.trim(), target) ?: Result.failure(IllegalStateException("Linux"))
+                        }.getOrElse { Result.failure(it) }
+                        busy = false
+                        r.onSuccess { onToast(cloned); refresh(); onDone() }
+                            .onFailure { error = resources.getString(R.string.fs_clone_failed, it.message.orEmpty()) }
+                    }
+                },
+                Modifier.padding(top = 14.dp).fillMaxWidth(),
+                enabled = !busy && git != null && url.trim().let { it.startsWith("https://") || it.startsWith("git@") },
+                big = true,
+            )
+        }
+    }
+}
+
+/** Лист с полем имени: создать файл/папку или переименовать. */
+@Composable
+private fun NameForm(title: String, initial: String, action: String, dir: File, except: String? = null, onSubmit: (String) -> Unit) {
+    val c = Dsh.colors
+    var name by remember { mutableStateOf(initial) }
+    val clean = name.trim()
+    val bad = clean.contains('/')
+    val existingNames by produceState(emptySet<String>(), dir) {
+        value = withContext(Dispatchers.IO) { dir.list()?.toSet().orEmpty() }
+    }
+    val taken = clean.isNotEmpty() && clean != except && clean in existingNames
+    DshSheetTitle(title)
+    Field(name, { name = it }, stringResource(R.string.fs_name_ph), mono = true)
+    if (bad || taken) {
+        Text(
+            stringResource(if (bad) R.string.fs_name_bad else R.string.fs_name_taken),
+            style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.sp),
+            color = c.danger,
+            modifier = Modifier.padding(start = 4.dp, top = 8.dp),
+        )
+    }
+    DshButton(action, { onSubmit(clean) }, Modifier.padding(top = 14.dp).fillMaxWidth(), enabled = clean.isNotEmpty() && !bad && !taken && clean != except, big = true)
+}
+
+/** Поле ввода 54 dp, как `.ob-in`. */
+@Composable
+private fun Field(value: String, onValue: (String) -> Unit, placeholder: String, mono: Boolean = false) {
+    val c = Dsh.colors
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    val style = TextStyle(fontFamily = if (mono) DshFonts.mono else DshFonts.body, fontSize = 15.sp, color = c.t1)
+    Box(
+        Modifier.fillMaxWidth().height(54.dp).clip(RoundedCornerShape(16.dp)).background(c.s2).border(1.5.dp, c.accent, RoundedCornerShape(16.dp)).padding(horizontal = 14.dp),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        if (value.isEmpty()) Text(placeholder, style = style.copy(color = c.t3), maxLines = 1)
+        BasicTextField(
+            value,
+            onValue,
+            singleLine = true,
+            textStyle = style,
+            cursorBrush = SolidColor(c.accent),
+            keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done),
+            modifier = Modifier.fillMaxWidth().focusRequester(focus),
+        )
+    }
+}

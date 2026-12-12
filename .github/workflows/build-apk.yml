@@ -65,8 +65,8 @@ jobs:
       - name: Android consent policy tests
         run: node --test scripts/tests/android-consent-policy.test.mjs
 
-      - name: Unit tests and Android Lint
-        run: gradle test :app:lintDebug --no-daemon --stacktrace
+      - name: Unit tests and Android Lint (Debug & Release)
+        run: gradle test :app:lintDebug :app:lintRelease --no-daemon --stacktrace
 
       - name: Build debug and R8-checked release APKs
         env:
@@ -92,7 +92,8 @@ jobs:
 
   release:
     needs: build
-    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
+    # Защита release job: запуск только по тегам или ручной запуск строго с ветки main.
+    if: startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -101,8 +102,10 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
 
-      - name: Verify app-v* tag matches versionName
+      - name: Verify app-v* tag matches versionName and versionCode is strictly monotonic
         if: startsWith(github.ref, 'refs/tags/app-v')
         run: |
           VERSION=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts | head -n1)
@@ -111,9 +114,19 @@ jobs:
             echo "::error::Tag $GITHUB_REF_NAME does not match versionName $VERSION (expected $EXPECTED)"
             exit 1
           fi
+          CURRENT_CODE=$(grep -oP 'versionCode\s*=\s*\K\d+' app/build.gradle.kts | head -n1)
+          PREV_TAG=$(git tag --list 'app-v*' 'android-v*' --sort=-v:refname | grep -Fxv "$GITHUB_REF_NAME" | head -n1 || true)
+          if [ -n "$PREV_TAG" ]; then
+            PREV_CODE=$(git show "${PREV_TAG}:app/build.gradle.kts" 2>/dev/null | grep -oP 'versionCode\s*=\s*\K\d+' | head -n1 || true)
+            if [ -n "$PREV_CODE" ] && [ "$CURRENT_CODE" -le "$PREV_CODE" ]; then
+              echo "::error::versionCode $CURRENT_CODE must be strictly greater than $PREV_TAG ($PREV_CODE)"
+              exit 1
+            fi
+          fi
+          echo "Verified monotonic versionCode=$CURRENT_CODE (prev=${PREV_TAG:-none})"
 
       - name: Verify rootfs and bridge against APK hashes
-        if: startsWith(github.ref, 'refs/tags/')
+        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -163,14 +176,55 @@ jobs:
           DSH_GITHUB_CLIENT_ID: ${{ vars.DSH_GITHUB_CLIENT_ID }}
         run: gradle :app:assembleRelease --no-daemon --stacktrace
 
-      - name: Prepare release artifact
+      - name: Prepare release artifact, SHA-256 and SBOM
         if: env.SIGNED_BUILD == 'true'
         id: apk
         run: |
           VERSION=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts | head -n1)
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           mkdir -p dist
-          cp app/build/outputs/apk/release/app-release.apk "dist/dsh-mobile-${VERSION}-release.apk"
+          APK_FILE="dist/dsh-mobile-${VERSION}-release.apk"
+          cp app/build/outputs/apk/release/app-release.apk "$APK_FILE"
+          (cd dist && sha256sum "dsh-mobile-${VERSION}-release.apk" > "dsh-mobile-${VERSION}-release.apk.sha256")
+          python3 - "$VERSION" "$APK_FILE" "dist/dsh-mobile-${VERSION}-sbom.cdx.json" <<'PY'
+          import hashlib, json, sys, xml.etree.ElementTree as ET
+          from datetime import datetime, timezone
+          version, apk_path, out_path = sys.argv[1], sys.argv[2], sys.argv[3]
+          with open(apk_path, "rb") as f:
+              apk_sha = hashlib.sha256(f.read()).hexdigest()
+          components = []
+          tree = ET.parse("gradle/verification-metadata.xml")
+          ns = {"v": "https://schema.gradle.org/dependency-verification"}
+          for comp in tree.findall(".//v:components/v:component", ns):
+              group = comp.attrib.get("group", "")
+              name = comp.attrib.get("name", "")
+              ver = comp.attrib.get("version", "")
+              if group and name and ver:
+                  components.append({
+                      "type": "library",
+                      "group": group,
+                      "name": name,
+                      "version": ver,
+                      "purl": f"pkg:maven/{group}/{name}@{ver}",
+                  })
+          sbom = {
+              "bomFormat": "CycloneDX",
+              "specVersion": "1.5",
+              "version": 1,
+              "metadata": {
+                  "timestamp": datetime.now(timezone.utc).isoformat(),
+                  "component": {
+                      "type": "application",
+                      "name": "app.dsh.mobile",
+                      "version": version,
+                      "hashes": [{"alg": "SHA-256", "content": apk_sha}],
+                  },
+              },
+              "components": components,
+          }
+          with open(out_path, "w", encoding="utf-8") as out:
+              json.dump(sbom, out, indent=2)
+          PY
           ls -lh dist
 
       - name: Upload signed release APK artifact
@@ -178,17 +232,17 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dsh-mobile-release-${{ steps.apk.outputs.version }}
-          path: dist/*.apk
+          path: dist/*
           if-no-files-found: error
           retention-days: 30
 
-      - name: Publish APK to GitHub Release
+      - name: Publish APK, SHA-256 and SBOM to GitHub Release
         if: startsWith(github.ref, 'refs/tags/') && env.SIGNED_BUILD == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes
-          gh release upload "$GITHUB_REF_NAME" dist/*.apk --clobber
+          gh release upload "$GITHUB_REF_NAME" dist/* --clobber
 
       - name: Clean up signing material
         if: always()

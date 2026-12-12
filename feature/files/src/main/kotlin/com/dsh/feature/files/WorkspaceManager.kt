@@ -1,6 +1,7 @@
 package com.dsh.feature.files
 
 import java.io.File
+import java.nio.file.Files
 
 /**
  * Рабочие папки на телефоне и модель путей.
@@ -56,15 +57,18 @@ class WorkspaceManager(
     fun listFiles(dir: File): List<FileItem> {
         if (!dir.exists() || !dir.isDirectory) return emptyList()
 
-        return dir.listFiles()?.map { f ->
-            FileItem(
-                name = f.name,
-                absolutePath = f.absolutePath,
-                isDirectory = f.isDirectory,
-                sizeBytes = if (f.isFile) f.length() else 0L,
-                lastModified = f.lastModified()
-            )
-        }?.sortedWith(compareByDescending<FileItem> { it.isDirectory }.thenBy { it.name })
+        return dir.listFiles()
+            ?.filter { f -> f.name != ".git" && !isSymlink(f) }
+            ?.map { f ->
+                FileItem(
+                    name = f.name,
+                    absolutePath = f.absolutePath,
+                    isDirectory = f.isDirectory,
+                    sizeBytes = if (f.isFile) f.length() else 0L,
+                    lastModified = f.lastModified()
+                )
+            }
+            ?.sortedWith(compareByDescending<FileItem> { it.isDirectory }.thenBy { it.name })
             ?: emptyList()
     }
 
@@ -73,8 +77,14 @@ class WorkspaceManager(
      */
     fun listWorkspaceDirectories(baseDir: File): List<File> {
         if (!baseDir.exists() || !baseDir.isDirectory) return listOf(baseDir)
-        val children = baseDir.listFiles()?.filter { it.isDirectory }?.toList() ?: emptyList()
+        val children = baseDir.listFiles()
+            ?.filter { f -> f.name != ".git" && !isSymlink(f) && f.isDirectory }
+            ?.toList()
+            ?: emptyList()
         return if (children.isEmpty()) listOf(baseDir) else children
     }
+
+    private fun isSymlink(file: File): Boolean =
+        runCatching { Files.isSymbolicLink(file.toPath()) }.getOrDefault(false)
 }
 
