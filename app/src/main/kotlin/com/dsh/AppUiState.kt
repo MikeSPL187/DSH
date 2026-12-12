@@ -2,11 +2,17 @@ package com.dsh
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import com.dsh.core.bridge.BridgeNativeCompanion
 import com.dsh.core.model.AppSettings
+import com.dsh.core.model.ChameleonPolicy
+import com.dsh.core.model.ChatMode
+import com.dsh.core.model.DIRECT_HOST_ID
+import com.dsh.core.model.INCOGNITO_HOST_ID
+import com.dsh.core.model.QuotedReply
 import com.dsh.core.model.SurfaceItem
 
 /**
@@ -81,6 +87,37 @@ class AppUiState(
     var browser by mutableStateOf<BrowserTarget?>(null)
     /** Открытый экран плагина («Открыть» в карточке плагина): id плагина. */
     var pluginUiOpen by mutableStateOf<String?>(null)
+
+    /** Режим Wave 6: Direct SSE («Общение»), Инкогнито (RAM) или Агент (Linux/Host). */
+    var chatMode by mutableStateOf(ChatMode.DIRECT)
+    var isCodingWorkspace by mutableStateOf(false)
+    var escalatedToAgent by mutableStateOf(false)
+    var selectedFolderId by mutableStateOf<String?>(null)
+    var showBookmarksInDrawer by mutableStateOf(false)
+    var pendingVoiceRecord by mutableStateOf(false)
+    var needsLinuxDataInterpreter by mutableStateOf(false)
+    var chatSearchOpen by mutableStateOf(false)
+    var chatSearchQuery by mutableStateOf("")
+    var chatOutlineOpenTick by mutableIntStateOf(0)
+    var activeDirectQuote by mutableStateOf<QuotedReply?>(null)
+    var showIncognitoEscalateConfirm by mutableStateOf(false)
+
+    val effectiveChatHostId: String
+        get() = when (chatMode) {
+            ChatMode.DIRECT -> DIRECT_HOST_ID
+            ChatMode.INCOGNITO -> INCOGNITO_HOST_ID
+            ChatMode.AGENT -> activeHostId
+        }
+
+    val requiresLinuxRuntime: Boolean
+        get() = chatMode == ChatMode.AGENT || activePage == ActivePage.TERMINAL || activePage == ActivePage.FILES
+
+    val effectiveCodingMode: Boolean
+        get() = ChameleonPolicy.isCodingMode(
+            showCodingView = currentAppSettings.showCodingView || escalatedToAgent,
+            chatMode = chatMode,
+            isCodingWorkspace = isCodingWorkspace,
+        )
 }
 
 /** Создать состояние; начальные значения — из сохранённых настроек, рабочей папки и разрешений. */
@@ -91,7 +128,20 @@ fun rememberAppUiState(
     initialAllFilesAccess: Boolean,
 ): AppUiState = androidx.compose.runtime.saveable.rememberSaveable(
     saver = androidx.compose.runtime.saveable.listSaver(
-        save = { state: AppUiState -> listOf(state.activePage.name, state.activeHostId, state.selectedSessionId.orEmpty(), state.settingsInitialSection?.name.orEmpty(), state.filesDir.absolutePath, state.pendingChatId, state.pluginsReturnPage.name) },
+        save = { state: AppUiState ->
+            val safeMode = if (state.chatMode == ChatMode.INCOGNITO) ChatMode.DIRECT else state.chatMode
+            listOf(
+                state.activePage.name,
+                state.activeHostId,
+                state.selectedSessionId.orEmpty(),
+                state.settingsInitialSection?.name.orEmpty(),
+                state.filesDir.absolutePath,
+                state.pendingChatId,
+                state.pluginsReturnPage.name,
+                safeMode.name,
+                state.selectedFolderId.orEmpty(),
+            )
+        },
         restore = { saved -> AppUiState(initialSettings, initialWorkspace, initialAllFilesAccess).apply {
             activePage = runCatching { ActivePage.valueOf(saved[0]) }.getOrDefault(ActivePage.CHAT)
             activeHostId = saved[1]
@@ -100,6 +150,11 @@ fun rememberAppUiState(
             filesDir = java.io.File(saved[4])
             saved.getOrNull(5)?.let { pendingChatId = it }
             saved.getOrNull(6)?.let { pluginsReturnPage = ActivePage.valueOf(it) }
+            saved.getOrNull(7)?.let { rawMode ->
+                val parsed = runCatching { ChatMode.valueOf(rawMode) }.getOrDefault(ChatMode.DIRECT)
+                chatMode = if (parsed == ChatMode.INCOGNITO) ChatMode.DIRECT else parsed
+            }
+            saved.getOrNull(8)?.takeIf { it.isNotBlank() }?.let { selectedFolderId = it }
         } },
     ),
 ) { AppUiState(initialSettings, initialWorkspace, initialAllFilesAccess) }

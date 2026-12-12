@@ -50,6 +50,82 @@ internal object PromptImageEncoder {
         )
     }
 
+    /**
+     * Кодирует изображение строго в RAM (для режима Инкогнито без диска),
+     * удаляя GPS EXIF и масштабируя до [MAX_SIDE] при необходимости.
+     */
+    fun encodeBytes(bytes: ByteArray, mediaType: String, name: String): PromptImagePart? {
+        if (bytes.isEmpty() || bytes.size.toLong() > MAX_SOURCE_BYTES) return null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        val longest = maxOf(bounds.outWidth, bounds.outHeight)
+        val hasGpsExif = hasSensitiveExifBytes(bytes)
+        val small = bytes.size.toLong() <= PASS_THROUGH_BYTES && longest in 1..MAX_SIDE && !hasGpsExif
+        if (small || (mediaType == "image/gif" && bytes.size.toLong() <= PASS_THROUGH_BYTES)) {
+            return PromptImagePart(mediaType = mediaType, base64 = base64(bytes), name = name)
+        }
+        if (longest <= 0) return null
+        var sample = 1
+        while (longest / (sample * 2) >= MAX_SIDE) sample *= 2
+        val bitmap = BitmapFactory.decodeByteArray(
+            bytes,
+            0,
+            bytes.size,
+            BitmapFactory.Options().apply { inSampleSize = sample },
+        ) ?: return null
+        val scaled = rotateByExifBytes(bytes, scaleDown(bitmap))
+        val out = ByteArrayOutputStream()
+        scaled.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
+        scaled.recycle()
+        if (!bitmap.isRecycled) bitmap.recycle()
+        return PromptImagePart(
+            mediaType = "image/jpeg",
+            base64 = base64(out.toByteArray()),
+            name = name.substringBeforeLast('.') + ".jpg",
+        )
+    }
+
+    @android.annotation.SuppressLint("ExifInterface")
+    private fun hasSensitiveExifBytes(bytes: ByteArray): Boolean = runCatching {
+        java.io.ByteArrayInputStream(bytes).use { stream ->
+            val exif = android.media.ExifInterface(stream)
+            EXIF_GPS_TAGS.any { tag -> !exif.getAttribute(tag).isNullOrBlank() }
+        }
+    }.getOrDefault(false)
+
+    @android.annotation.SuppressLint("ExifInterface")
+    private fun rotateByExifBytes(bytes: ByteArray, bitmap: Bitmap): Bitmap {
+        val orientation = runCatching {
+            java.io.ByteArrayInputStream(bytes).use { stream ->
+                android.media.ExifInterface(stream).getAttributeInt(
+                    android.media.ExifInterface.TAG_ORIENTATION,
+                    android.media.ExifInterface.ORIENTATION_NORMAL,
+                )
+            }
+        }.getOrDefault(android.media.ExifInterface.ORIENTATION_NORMAL)
+        val degrees = when (orientation) {
+            android.media.ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+            android.media.ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+            android.media.ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+            else -> return bitmap
+        }
+        val rotated = Bitmap.createBitmap(
+            bitmap, 0, 0, bitmap.width, bitmap.height,
+            android.graphics.Matrix().apply { postRotate(degrees) }, true,
+        )
+        if (rotated !== bitmap) bitmap.recycle()
+        return rotated
+    }
+
+    private val EXIF_GPS_TAGS = listOf(
+        android.media.ExifInterface.TAG_GPS_LATITUDE,
+        android.media.ExifInterface.TAG_GPS_LONGITUDE,
+        android.media.ExifInterface.TAG_GPS_ALTITUDE,
+        android.media.ExifInterface.TAG_GPS_PROCESSING_METHOD,
+        android.media.ExifInterface.TAG_GPS_TIMESTAMP,
+        android.media.ExifInterface.TAG_GPS_DATESTAMP,
+    )
+
     /** Есть ли в EXIF геолокация GPS или метаданные камеры, которые нужно удалить перекодированием. */
     @android.annotation.SuppressLint("ExifInterface")
     private fun hasSensitiveExif(file: File): Boolean = runCatching {

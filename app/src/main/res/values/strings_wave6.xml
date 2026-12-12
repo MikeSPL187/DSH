@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="process_text_label">Ask DSH</string>
+    <string name="process_text_title">DSH Quick Answer</string>
+    <string name="process_text_explain">Explain</string>
+    <string name="process_text_translate">Translate</string>
+    <string name="process_text_summarize">Summarize</string>
+    <string name="process_text_reply">Reply</string>
+    <string name="process_text_copy">Copy</string>
+    <string name="process_text_replace">Replace</string>
+    <string name="process_text_open_dsh">Open in DSH</string>
+    <string name="process_text_copied">Copied</string>
+    <string name="process_text_unlock_hint">Unlock DSH to view and use API keys</string>
+    <string name="process_text_unlock_btn">Unlock</string>
+    <string name="process_text_no_key">Configure an API key or local Ollama in DSH first</string>
+
+    <string name="widget_desc">Quick launch: New Chat, Voice, Incognito, Code</string>
+    <string name="widget_new_chat">New chat</string>
+    <string name="widget_voice">Voice</string>
+    <string name="widget_incognito">Incognito</string>
+    <string name="widget_code">Code</string>
+
+    <string name="tile_quick_chat_label">DSH Chat</string>
+    <string name="tile_quick_chat_sub">Quick chat</string>
+
+    <string name="notify_progress_channel_name">Agent live progress</string>
+    <string name="notify_progress_channel_desc">Active task progress and inline actions</string>
+    <string name="notify_progress_running">Agent is working</string>
+    <string name="notify_progress_approval_title">Agent requests permission</string>
+    <string name="notify_progress_locked_body">Open and unlock DSH to review action details</string>
+    <string name="notify_action_approve">Approve</string>
+    <string name="notify_action_stop">Stop</string>
+
+    <string name="direct_no_key">Add any API key (DeepSeek, Claude, OpenAI, Gemini, OpenRouter) or configure local Ollama to chat instantly</string>
+    <string name="direct_bad_key">API key was rejected by provider</string>
+    <string name="direct_no_balance">Insufficient provider balance</string>
+    <string name="direct_offline">Could not reach provider</string>
+    <string name="direct_escalate_title">Open in Linux Agent</string>
+    <string name="direct_escalate_incognito_warn">Incognito messages live only in RAM. Moving to Linux Agent will save this conversation into a persistent session.</string>
+    <string name="direct_escalate_confirm">Continue with Agent</string>
+    <string name="direct_escalate_failed">Could not create Linux Agent session</string>
+    <string name="direct_incognito_cleared">Incognito session wiped from memory</string>
+    <string name="direct_gallery_saved">Saved to gallery (Pictures/DSH)</string>
+    <string name="direct_gallery_failed">Could not save image to gallery</string>
+    <string name="direct_search_no_key">Configure a web search key (DeepSeek, Perplexity, Exa, Tavily) or SearXNG URL in Settings</string>
+    <string name="direct_image_no_key">Configure an OpenAI or Gemini API key to generate images</string>
+    <string name="direct_interpreter_needs_linux">Install or start Linux (Python) for deep PDF analytics</string>
+</resources>

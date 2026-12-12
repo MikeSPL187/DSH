@@ -13,10 +13,13 @@ import androidx.compose.ui.platform.LocalContext
 import com.dsh.core.data.DefaultSettingsRepository
 import com.dsh.core.data.DshRepository
 import com.dsh.core.model.ChatMessage
+import com.dsh.core.model.ChatMode
 import com.dsh.core.model.ComposerStats
+import com.dsh.core.model.MessageRole
 import com.dsh.core.model.ModelCatalogInfo
 import com.dsh.core.model.ModelProviderGroup
 import com.dsh.core.model.SessionInfo
+import com.dsh.core.model.visibleText
 import com.dsh.feature.chat.ChatApproval
 import com.dsh.feature.chat.ChatAttachment
 import com.dsh.feature.chat.ChatResume
@@ -56,6 +59,8 @@ internal class ChatDeps(
     val workspaceLabel: String,
     val workspaceNames: List<String>,
     val sender: ChatSender,
+    val directCoordinator: DirectChatCoordinator,
+    val arenaCoordinator: ArenaCoordinator,
     val runtimeManager: com.dsh.runtime.host.HostRuntimeManager,
     val voice: VoiceInput,
     val voiceEnabled: Boolean,
@@ -105,6 +110,61 @@ internal fun ChatRoute(d: ChatDeps) {
         hostSessionModel = sessionId?.let { hostSessionModels[it] },
     )
     val defaultProvider = if (d.hasApiKey) "deepseek-official" else "deepseek-account"
+    val directGroups = remember(ui.chatMode, ui.activePage) { DirectProfileResolver.availableDirectModelGroups() }
+    val effectiveModelGroups = remember(ui.chatMode, directGroups, model.groups) {
+        if (ui.chatMode != ChatMode.AGENT && directGroups.isNotEmpty()) {
+            (directGroups + model.groups).distinctBy { it.id }
+        } else {
+            model.groups
+        }
+    }
+    val effectiveAvailableModels = remember(ui.chatMode, directGroups, d.availableModels) {
+        if (ui.chatMode != ChatMode.AGENT && directGroups.isNotEmpty()) {
+            (directGroups.flatMap { grp -> grp.models.map { it.name } } + d.availableModels).distinct()
+        } else {
+            d.availableModels
+        }
+    }
+    val activeSelectedModel = if (ui.chatMode != ChatMode.AGENT && model.name.isBlank()) {
+        directGroups.firstOrNull()?.models?.firstOrNull()?.name.orEmpty()
+    } else {
+        model.name
+    }
+    val activeSelectedModelId = if (ui.chatMode != ChatMode.AGENT && model.id.isBlank()) {
+        directGroups.firstOrNull()?.models?.firstOrNull()?.id.orEmpty()
+    } else {
+        model.id
+    }
+    val activeProviderId = if (ui.chatMode != ChatMode.AGENT) {
+        model.providerGroup?.id ?: directGroups.firstOrNull()?.id ?: defaultProvider
+    } else {
+        model.providerGroup?.id ?: defaultProvider
+    }
+    val workspaceDir = remember(d.workspace, runtimeUi.activeWorkspaceName) {
+        File(d.workspace, runtimeUi.activeWorkspaceName).takeIf { it.isDirectory } ?: d.workspace
+    }
+    val activeSessionTitle = d.sessions.find { it.sessionId == sessionId }?.title
+    val lastUserPrompt = remember(d.messages) {
+        d.messages.lastOrNull { it.role == MessageRole.USER }?.visibleText()
+    }
+    val wave6 = rememberWave6ChatPresentation(
+        ui = ui,
+        runtimeUi = runtimeUi,
+        repository = repository,
+        runtimeManager = d.runtimeManager,
+        directCoordinator = d.directCoordinator,
+        arenaCoordinator = d.arenaCoordinator,
+        agentMessages = d.messages,
+        agentRunning = sessionId != null && sessionId in d.runningSessionIds,
+        workspaceDir = workspaceDir,
+        attachments = d.attachments,
+        currentProviderId = activeProviderId,
+        currentModelId = activeSelectedModelId,
+        currentModelLabel = activeSelectedModel,
+        sessionTitle = activeSessionTitle,
+        lastUserPrompt = lastUserPrompt,
+        scope = scope,
+    )
     var reasoningLevel by remember {
         mutableStateOf(
             runCatching { ReasoningLevel.valueOf(ui.currentAppSettings.defaultReasoningLevel) }
@@ -137,7 +197,7 @@ internal fun ChatRoute(d: ChatDeps) {
         btwJob?.cancel()
         btwState = com.dsh.feature.chat.BtwState(prompt = question, streaming = true)
         btwJob = scope.launch {
-            val sid = ui.selectedSessionId
+            val sid = if (ui.chatMode == ChatMode.AGENT) ui.selectedSessionId else null
             val acc = StringBuilder()
             var rpcSucceeded = false
             if (!sid.isNullOrBlank()) {
@@ -195,6 +255,19 @@ internal fun ChatRoute(d: ChatDeps) {
         val btwPrompt = extractBtwPrompt(text, d.attachments)
         if (btwPrompt != null) {
             launchBtw(btwPrompt)
+        } else if (ui.chatMode != ChatMode.AGENT) {
+            val quote = ui.activeDirectQuote
+            ui.activeDirectQuote = null
+            val snapshot = d.attachments.toList()
+            d.attachments.clear()
+            d.directCoordinator.send(
+                text = text,
+                preferredProviderId = activeProviderId,
+                preferredModelId = activeSelectedModelId,
+                attachments = snapshot,
+                workspaceDir = workspaceDir,
+                quote = quote,
+            )
         } else {
             val view = ui.subagentView
             if (view != null && view.mode == com.dsh.core.model.SubagentInfo.Mode.CONTINUABLE) {
@@ -215,23 +288,25 @@ internal fun ChatRoute(d: ChatDeps) {
     ModernChatScreen(
         topBar = d.topBar,
         userName = d.userName,
-        resume = d.sessions
-            .filter { it.sessionId in d.runningSessionIds && it.sessionId != sessionId }
-            .maxByOrNull { it.updatedAt }
-            ?.let { ChatResume(it.sessionId, it.title) },
+        resume = if (ui.chatMode == ChatMode.AGENT) {
+            d.sessions
+                .filter { it.sessionId in d.runningSessionIds && it.sessionId != sessionId }
+                .maxByOrNull { it.updatedAt }
+                ?.let { ChatResume(it.sessionId, it.title) }
+        } else null,
         onResume = { r -> ui.selectedSessionId = r.sessionId },
-        filesBadge = changes?.files?.size ?: 0,
+        filesBadge = if (ui.effectiveCodingMode) (changes?.files?.size ?: 0) else 0,
         onOpenFiles = { ui.activePage = ActivePage.FILES },
-        onOpenTerminal = d.onOpenTerminal,
-        approval = d.approval,
+        onOpenTerminal = if (ui.effectiveCodingMode) d.onOpenTerminal else null,
+        approval = if (ui.chatMode == ChatMode.AGENT) d.approval else null,
         defaultModelId = d.catalog.defaultModel.ifBlank { null },
         sessionId = sessionId,
-        sessionTitle = d.sessions.find { it.sessionId == sessionId }?.title,
-        messages = d.messages,
-        streamingTextFlow = repository.streamingTextFlow,
-        streamingReasoningFlow = repository.streamingReasoningFlow,
-        hostCommands = hostCommands,
-        skills = hostSkills,
+        sessionTitle = activeSessionTitle,
+        messages = wave6.messages,
+        streamingTextFlow = wave6.streamingTextFlow,
+        streamingReasoningFlow = wave6.streamingReasoningFlow,
+        hostCommands = if (ui.effectiveCodingMode) hostCommands else emptyList(),
+        skills = if (ui.effectiveCodingMode) hostSkills else emptyList(),
         loadSkills = { ui.selectedSessionId?.let { repository.commands.listSkills(hostId, it) }.orEmpty() },
         onRefreshSkills = { withSession { com.dsh.core.model.runSuspendCatching { repository.commands.refreshHostSkills(hostId, it) } } },
         todos = todos,
@@ -297,7 +372,7 @@ internal fun ChatRoute(d: ChatDeps) {
                 toast(result?.text ?: result?.kind ?: context.getString(R.string.cmd_unknown))
             }
         },
-        onLoadOlder = { withSession { repository.loadOlderMessages(hostId, it) } },
+        onLoadOlder = { if (ui.chatMode == ChatMode.AGENT) withSession { repository.loadOlderMessages(hostId, it) } },
         onAnswerUserQuestion = { callId, questionId, selected ->
             withSession {
                 // Сбой — сказать: агент ждёт ответа, а вопрос остаётся, чтобы ответить ещё раз.
@@ -305,8 +380,40 @@ internal fun ChatRoute(d: ChatDeps) {
             }
         },
         onSendMessage = send,
-        onRetryMessage = d.sender::retry,
-        hostDenied = runtimeUi.hostAuthFailed,
+        onRetryMessage = { msgId ->
+            if (ui.chatMode != ChatMode.AGENT) {
+                val target = wave6.messages.firstOrNull { it.messageId == msgId }
+                if (target != null) {
+                    when (target.role) {
+                        MessageRole.ASSISTANT -> scope.launch {
+                            d.directCoordinator.regenerateAssistantReply(
+                                assistantMessage = target,
+                                preferredProviderId = activeProviderId,
+                                preferredModelId = activeSelectedModelId,
+                                workspaceDir = workspaceDir,
+                            )
+                        }
+                        MessageRole.USER -> {
+                            val retryText = target.visibleText().trim()
+                            if (retryText.isNotEmpty()) {
+                                d.directCoordinator.send(
+                                    text = retryText,
+                                    preferredProviderId = activeProviderId,
+                                    preferredModelId = activeSelectedModelId,
+                                    attachments = emptyList(),
+                                    workspaceDir = workspaceDir,
+                                    quote = target.quoteJson?.let { com.dsh.core.model.Wave6CardCodec.decodeQuote(it) },
+                                )
+                            }
+                        }
+                        else -> Unit
+                    }
+                }
+            } else {
+                d.sender.retry(msgId)
+            }
+        },
+        hostDenied = ui.chatMode == ChatMode.AGENT && runtimeUi.hostAuthFailed,
         onRestartHost = {
             scope.launch {
                 runtimeUi.hostAuthFailed = false
@@ -314,7 +421,7 @@ internal fun ChatRoute(d: ChatDeps) {
                 d.runtimeManager.start(d.workspace.absolutePath)
             }
         },
-        isSending = runtimeUi.isSending,
+        isSending = if (ui.chatMode == ChatMode.AGENT) runtimeUi.isSending else wave6.isThinking,
         workspaceName = d.workspaceLabel,
         workspaceNames = d.workspaceNames,
         onWorkspaceSelected = { name -> runtimeUi.activeWorkspaceName = name },
@@ -323,8 +430,12 @@ internal fun ChatRoute(d: ChatDeps) {
             runtimeUi.showAddWorkspaceDialog = true
         },
         onWorkspaceClick = d.onOpenDrawer,
-        isThinking = sessionId != null && sessionId in d.runningSessionIds,
+        isThinking = wave6.isThinking,
         onStopClick = {
+            if (ui.chatMode != ChatMode.AGENT) {
+                d.directCoordinator.stopStreaming()
+                return@ModernChatScreen
+            }
             val view = ui.subagentView
             if (view != null) scope.launch {
                 if (repository.context.stopSubagent(hostId, view.parentSessionId, view.childSessionId).isFailure) toast(context.getString(R.string.stop_failed), long = true)
@@ -336,15 +447,15 @@ internal fun ChatRoute(d: ChatDeps) {
                 if (!repository.cancelSession(hostId, it, since)) toast(context.getString(R.string.stop_failed), long = true)
             }
         },
-        selectedModel = model.name,
-        selectedModelId = model.id,
+        selectedModel = activeSelectedModel,
+        selectedModelId = activeSelectedModelId,
         onNativeModelSelect = { provider, modelId, effort ->
             com.dsh.core.model.runSuspendCatching {
                 val sid = ui.selectedSessionId ?: error(context.getString(R.string.no_active_session_fast))
                 repository.selectModel(hostId, sid, modelId, provider, effort).getOrThrow()
             }
         },
-        availableModels = d.availableModels,
+        availableModels = effectiveAvailableModels,
         agentPresetLabel = agentPresetLabel(agentPreset, dynamicPresets),
         agentPresetSelectedId = agentPreset,
         agentPresets = dynamicPresets,
@@ -360,22 +471,24 @@ internal fun ChatRoute(d: ChatDeps) {
             ui.pendingAgentPreset = preset
             scope.launch { d.settingsRepository.updateSettings { it.copy(transcriptView = preset) } }
         },
-        modelGroups = model.groups,
+        modelGroups = effectiveModelGroups,
         onModelSelected = { provider, modelId, name ->
             // Провайдер и id — из группы каталога Host, а не по названию (иначе Claude/Kimi
             // записались бы как deepseek-*). У новой сессии id ещё нет: выбор станет моделью
             // по умолчанию и уйдёт с первым сообщением.
             val displayName = name.ifBlank { modelId }
             model.rememberChoice(displayName)
-            withSession { sid ->
-                repository.selectModel(
-                    hostId,
-                    sid,
-                    modelId.ifBlank { d.modelIdByName[displayName] ?: displayName },
-                    provider.ifBlank { defaultProvider },
-                    displayName = displayName,
-                ).onFailure { error ->
-                    toast(context.getString(R.string.model_switch_failed, error.message.orEmpty()), long = true)
+            if (ui.chatMode == ChatMode.AGENT) {
+                withSession { sid ->
+                    repository.selectModel(
+                        hostId,
+                        sid,
+                        modelId.ifBlank { d.modelIdByName[displayName] ?: displayName },
+                        provider.ifBlank { defaultProvider },
+                        displayName = displayName,
+                    ).onFailure { error ->
+                        toast(context.getString(R.string.model_switch_failed, error.message.orEmpty()), long = true)
+                    }
                 }
             }
         },
@@ -467,6 +580,8 @@ internal fun ChatRoute(d: ChatDeps) {
         },
         planMode = runtimeUi.chatPlanMode,
         onPlanModeChange = { enabled -> runtimeUi.chatPlanMode = enabled },
+        wave6State = wave6.wave6State,
+        wave6Actions = wave6.wave6Actions,
     )
 }
 

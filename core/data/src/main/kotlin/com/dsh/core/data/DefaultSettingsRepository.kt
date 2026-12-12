@@ -1,14 +1,16 @@
 package com.dsh.core.data
 
+import android.content.Context
 import com.dsh.core.model.AppSettings
 import com.dsh.core.model.SettingsRepository
 import com.dsh.core.model.runSuspendCatching
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -18,14 +20,53 @@ import kotlinx.coroutines.withContext
 /**
  * @param secretCipher шифрование токена удалённого Host (аудит F-04/N-14); null — хранить открыто,
  *   только для тестов.
+ * @param context опциональный контекст приложения для хранения настроек Wave 6 (`directSearchProvider`,
+ *   `directSearchCustomUrl`, `imageGenProvider`) в `SharedPreferences` без изменения схемы Room v6.
  */
 class DefaultSettingsRepository(
     private val dao: DshDao,
     private val scope: CoroutineScope,
     private val secretCipher: SecretCipher? = null,
+    private val context: Context? = null,
 ) : SettingsRepository {
 
+    private data class Wave6ExtraSettings(
+        val directSearchProvider: String = "DEEPSEEK_SEARCH",
+        val directSearchCustomUrl: String = "",
+        val imageGenProvider: String = "OPENAI",
+    )
+
     private val mutex = Mutex()
+    private val extraFlow = MutableStateFlow(Wave6ExtraSettings())
+    @Volatile
+    private var extraLoaded = context == null
+
+    private fun ensureExtraLoadedLocked(): Wave6ExtraSettings {
+        if (!extraLoaded && context != null) {
+            val prefs = context.getSharedPreferences(WAVE6_PREFS_NAME, Context.MODE_PRIVATE)
+            val loaded = Wave6ExtraSettings(
+                directSearchProvider = prefs.getString(KEY_DIRECT_SEARCH_PROVIDER, null)
+                    ?.takeIf { it.isNotBlank() } ?: "DEEPSEEK_SEARCH",
+                directSearchCustomUrl = prefs.getString(KEY_DIRECT_SEARCH_CUSTOM_URL, null).orEmpty(),
+                imageGenProvider = prefs.getString(KEY_IMAGE_GEN_PROVIDER, null)
+                    ?.takeIf { it.isNotBlank() } ?: "OPENAI",
+            )
+            extraFlow.value = loaded
+            extraLoaded = true
+        }
+        return extraFlow.value
+    }
+
+    private fun saveExtraLocked(extra: Wave6ExtraSettings) {
+        extraLoaded = true
+        extraFlow.value = extra
+        context?.getSharedPreferences(WAVE6_PREFS_NAME, Context.MODE_PRIVATE)
+            ?.edit()
+            ?.putString(KEY_DIRECT_SEARCH_PROVIDER, extra.directSearchProvider)
+            ?.putString(KEY_DIRECT_SEARCH_CUSTOM_URL, extra.directSearchCustomUrl)
+            ?.putString(KEY_IMAGE_GEN_PROVIDER, extra.imageGenProvider)
+            ?.apply()
+    }
 
     /** Прочитать токен: шифр расшифровывается, старый открытый текст — как есть; не расшифровать (ключ утерян) — токена нет. */
     private fun revealToken(stored: String): String =
@@ -37,7 +78,7 @@ class DefaultSettingsRepository(
         return runCatching { cipher.encrypt(plain) }.getOrDefault("")
     }
 
-    private fun AppSettingsEntity.toModel(): AppSettings = AppSettings(
+    private fun AppSettingsEntity.toModel(extra: Wave6ExtraSettings): AppSettings = AppSettings(
         defaultModel = defaultModel,
         defaultReasoningLevel = defaultReasoningLevel,
         idleStopMinutes = idleStopMinutes,
@@ -53,6 +94,9 @@ class DefaultSettingsRepository(
         remoteHostUrl = remoteHostUrl,
         remoteHostToken = revealToken(remoteHostToken),
         workspacePath = workspacePath,
+        directSearchProvider = extra.directSearchProvider,
+        directSearchCustomUrl = extra.directSearchCustomUrl,
+        imageGenProvider = extra.imageGenProvider,
     )
 
     private fun AppSettings.toEntity(sealedToken: String): AppSettingsEntity = AppSettingsEntity(
@@ -79,19 +123,24 @@ class DefaultSettingsRepository(
      * Если найден незашифрованный токен при включённом [secretCipher], сразу выполняет атомарную миграцию под тем же [mutex].
      */
     private suspend fun readCurrentLocked(): AppSettings {
-        val entity = dao.getAppSettingsOnce() ?: return AppSettings()
+        val extra = ensureExtraLoadedLocked()
+        val entity = dao.getAppSettingsOnce() ?: return AppSettings(
+            directSearchProvider = extra.directSearchProvider,
+            directSearchCustomUrl = extra.directSearchCustomUrl,
+            imageGenProvider = extra.imageGenProvider,
+        )
         if (secretCipher != null) {
             val stored = entity.remoteHostToken
             if (stored.isNotEmpty() && !secretCipher.isEncrypted(stored)) {
                 dao.saveAppSettings(entity.copy(remoteHostToken = sealToken(stored)))
             }
         }
-        return entity.toModel()
+        return entity.toModel(extra)
     }
 
     init {
-        // Разовая миграция старого открытого токена — сериализована через тот же mutex, что и updateSettings.
-        if (secretCipher != null) {
+        // Разовая миграция старого открытого токена и загрузка Wave 6 prefs на Dispatchers.IO под mutex.
+        if (secretCipher != null || context != null) {
             scope.launch(Dispatchers.IO) {
                 runSuspendCatching {
                     mutex.withLock { readCurrentLocked() }
@@ -100,8 +149,13 @@ class DefaultSettingsRepository(
         }
     }
 
-    val settingsFlow: StateFlow<AppSettings> = dao.getAppSettings()
-        .map { entity -> entity?.toModel() ?: AppSettings() }
+    val settingsFlow: StateFlow<AppSettings> = combine(dao.getAppSettings(), extraFlow) { entity, extra ->
+        entity?.toModel(extra) ?: AppSettings(
+            directSearchProvider = extra.directSearchProvider,
+            directSearchCustomUrl = extra.directSearchCustomUrl,
+            imageGenProvider = extra.imageGenProvider,
+        )
+    }
         .flowOn(Dispatchers.IO)
         .stateIn(
             scope = scope,
@@ -118,7 +172,21 @@ class DefaultSettingsRepository(
             val current = readCurrentLocked()
             val updated = transform(current)
             dao.saveAppSettings(updated.toEntity(sealToken(updated.remoteHostToken)))
+            saveExtraLocked(
+                Wave6ExtraSettings(
+                    directSearchProvider = updated.directSearchProvider,
+                    directSearchCustomUrl = updated.directSearchCustomUrl,
+                    imageGenProvider = updated.imageGenProvider,
+                ),
+            )
         }
+    }
+
+    private companion object {
+        const val WAVE6_PREFS_NAME = "dsh_wave6_settings"
+        const val KEY_DIRECT_SEARCH_PROVIDER = "direct_search_provider"
+        const val KEY_DIRECT_SEARCH_CUSTOM_URL = "direct_search_custom_url"
+        const val KEY_IMAGE_GEN_PROVIDER = "image_gen_provider"
     }
 }
 

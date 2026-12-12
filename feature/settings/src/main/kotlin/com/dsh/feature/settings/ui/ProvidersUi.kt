@@ -41,8 +41,10 @@ import androidx.compose.ui.unit.sp
 import com.dsh.core.designsystem.Dsh
 import com.dsh.core.designsystem.DshFonts
 import com.dsh.core.designsystem.DshGlyphs
+import com.dsh.core.designsystem.DshHeadlessModal
 import com.dsh.core.designsystem.kit.BtnKind
 import com.dsh.core.designsystem.kit.FsView
+import com.dsh.core.designsystem.kit.GLabel
 import com.dsh.core.designsystem.kit.Gl
 import com.dsh.core.designsystem.kit.KBtn
 import com.dsh.core.designsystem.kit.SheetTitle
@@ -53,8 +55,11 @@ import com.dsh.core.designsystem.kit.ToastState
 import com.dsh.core.designsystem.kit.body
 import com.dsh.core.designsystem.kit.small
 import com.dsh.feature.settings.R
+import com.dsh.feature.settings.logic.ApiKeyVault
 import com.dsh.feature.settings.logic.ProviderCatalog
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Провайдеры моделей по API-ключу (Claude, OpenAI, Gemini, OpenRouter): выбор, ключ с проверкой у провайдера,
@@ -64,10 +69,10 @@ import kotlinx.coroutines.launch
 
 /** Цвет плитки и описание провайдера каталога (`PCAT` прототипа). */
 private fun tileOf(id: String): Color = when (id) {
-    "anthropic" -> Si.c2
-    "openai" -> Si.c4
+    "anthropic", "exa" -> Si.c2
+    "openai", "tavily" -> Si.c4
     "google" -> Si.c3
-    "openrouter" -> Si.c7
+    "openrouter", "perplexity" -> Si.c7
     else -> Si.c6
 }
 
@@ -116,10 +121,50 @@ internal fun isCustomProviderId(id: String): Boolean =
 internal fun isCatalogProviderRow(row: ProviderRow): Boolean =
     row.catalog && !row.id.startsWith("custom-") && ProviderCatalog.spec(row.id) != null
 
-/** «Добавить провайдера» (`provadd`): четыре провайдера по API-ключу, свой адрес и плашка «Только API-ключи». */
+internal data class SearchKeyPreset(
+    val id: String,
+    val name: String,
+    val vaultRef: String,
+    val site: String,
+    val placeholder: String,
+    val tileColor: Color,
+    val subRes: Int,
+)
+
+internal val Wave6SearchKeyPresets = listOf(
+    SearchKeyPreset("perplexity", "Perplexity", "PERPLEXITY_API_KEY", "perplexity.ai/settings/api", "pplx-…", Si.c7, R.string.w6_st_pv_perplexity_sub),
+    SearchKeyPreset("exa", "Exa", "EXA_API_KEY", "dashboard.exa.ai/api-keys", "exa-…", Si.c2, R.string.w6_st_pv_exa_sub),
+    SearchKeyPreset("tavily", "Tavily", "TAVILY_API_KEY", "app.tavily.com/home", "tvly-…", Si.c4, R.string.w6_st_pv_tavily_sub),
+)
+
+/** «Добавить провайдера» (`provadd`): модели по API-ключу, локальная Ollama, ключи веб-поиска и свой адрес. */
 @Composable
-internal fun ProviderAddPage(ui: SettingsUi, onPick: (String) -> Unit, onCustom: () -> Unit) {
+internal fun ProviderAddPage(
+    ui: SettingsUi,
+    onPick: (String) -> Unit,
+    onCustom: () -> Unit,
+    onOllama: () -> Unit = {},
+) {
     val c = Dsh.colors
+    var searchKeyDialog by remember { mutableStateOf<SearchKeyPreset?>(null) }
+    var searchKeyLast4 by remember { mutableStateOf<Map<String, String?>>(emptyMap()) }
+    var refreshTick by remember { mutableStateOf(0) }
+    LaunchedEffect(refreshTick) {
+        searchKeyLast4 = withContext(Dispatchers.IO) {
+            Wave6SearchKeyPresets.associate { it.id to ApiKeyVault.last4(it.vaultRef) }
+        }
+    }
+    val activePreset = searchKeyDialog
+    if (activePreset != null) {
+        DshHeadlessModal(onDismiss = { searchKeyDialog = null }) {
+            SearchProviderKeySheet(
+                preset = activePreset,
+                existingLast4 = searchKeyLast4[activePreset.id],
+                onChanged = { refreshTick++; searchKeyDialog = null },
+                onDismiss = { searchKeyDialog = null },
+            )
+        }
+    }
     FsView {
         Gl {
             ProviderCatalog.all.forEach { spec ->
@@ -131,7 +176,34 @@ internal fun ProviderAddPage(ui: SettingsUi, onPick: (String) -> Unit, onCustom:
                     )
                 }
             }
+            row {
+                StRow(
+                    stringResource(R.string.w6_st_pv_ollama),
+                    icon = DshGlyphs.Server,
+                    tile = Si.c3,
+                    sub = stringResource(R.string.w6_st_pv_ollama_sub),
+                    chevron = true,
+                    onClick = onOllama,
+                )
+            }
             row { StRow(stringResource(R.string.st_custom), icon = DshGlyphs.Server, tile = Si.c6, sub = stringResource(R.string.st_pv_custom_sub), chevron = true, onClick = onCustom) }
+        }
+        GLabel(stringResource(R.string.w6_st_pv_search_group))
+        Gl {
+            Wave6SearchKeyPresets.forEach { preset ->
+                row {
+                    val last4 = searchKeyLast4[preset.id]
+                    StRow(
+                        title = preset.name,
+                        sub = stringResource(preset.subRes),
+                        leading = { ProviderTile(preset.name, preset.id) },
+                        value = if (last4 != null) stringResource(R.string.w6_st_pv_key_set, last4) else stringResource(R.string.w6_st_pv_key_unset),
+                        valueColor = if (last4 != null) c.ok else c.t3,
+                        chevron = true,
+                        onClick = { searchKeyDialog = preset },
+                    )
+                }
+            }
         }
         // `.pv-safe`
         Row(
@@ -144,6 +216,86 @@ internal fun ProviderAddPage(ui: SettingsUi, onPick: (String) -> Unit, onCustom:
                 Text(stringResource(R.string.st_pv_safe_body), style = small(13.sp, 19.5.sp), color = c.t2, modifier = Modifier.padding(top = 2.dp))
             }
         }
+    }
+}
+
+@Composable
+private fun ColumnScope.SearchProviderKeySheet(
+    preset: SearchKeyPreset,
+    existingLast4: String?,
+    onChanged: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val c = Dsh.colors
+    val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboardManager.current
+    var key by remember(preset.id) { mutableStateOf("") }
+    var shown by remember(preset.id) { mutableStateOf(false) }
+    var saving by remember(preset.id) { mutableStateOf(false) }
+    val trimmed = key.trim()
+    val isSubscription = ProviderCatalog.isSubscriptionToken(trimmed)
+    SheetTitle(preset.name)
+    Text(
+        stringResource(R.string.w6_st_pv_search_lead),
+        style = body(14.sp, 20.sp),
+        color = c.t2,
+        modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 12.dp),
+    )
+    ObField(
+        stringResource(R.string.st_key_field),
+        key,
+        { key = it },
+        preset.placeholder,
+        mono = true,
+        icon = DshGlyphs.Key,
+        secret = !shown,
+        keyboard = KeyboardType.Password,
+        verdict = if (isSubscription) false else null,
+    ) {
+        val label = stringResource(if (shown) R.string.st_key_hide else R.string.st_key_show)
+        Box(
+            Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button) { shown = !shown }.semantics { contentDescription = label },
+            contentAlignment = Alignment.Center,
+        ) { Icon(DshGlyphs.Eye, null, tint = if (shown) c.accent else c.t3, modifier = Modifier.size(18.dp)) }
+        KBtn(
+            stringResource(R.string.st_key_paste),
+            { clipboard.getText()?.text?.trim()?.takeIf { it.isNotEmpty() }?.let { key = it; clipboard.setText(AnnotatedString("")) } },
+            height = 40.dp, radius = 12.dp, fontSize = 14.sp, horizontal = 14.dp, ink = c.accent,
+        )
+    }
+    Text(preset.site, style = small(12.5.sp, 17.sp), color = c.t3, modifier = Modifier.padding(start = 4.dp, top = 8.dp))
+    Row(Modifier.fillMaxWidth().padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (existingLast4 != null) {
+            KBtn(
+                stringResource(R.string.st_pv_delete),
+                {
+                    if (saving) return@KBtn
+                    saving = true
+                    scope.launch {
+                        withContext(Dispatchers.IO) { ApiKeyVault.delete(preset.vaultRef) }
+                        saving = false
+                        onChanged()
+                    }
+                },
+                Modifier.weight(1f), kind = BtnKind.Ghost, ink = c.danger, height = 48.dp, radius = 14.dp, enabled = !saving,
+            )
+        } else {
+            KBtn(stringResource(R.string.st_cancel), onDismiss, Modifier.weight(1f), height = 48.dp, radius = 14.dp)
+        }
+        KBtn(
+            stringResource(R.string.st_save),
+            {
+                if (saving || trimmed.isBlank() || isSubscription) return@KBtn
+                saving = true
+                scope.launch {
+                    withContext(Dispatchers.IO) { ApiKeyVault.save(preset.vaultRef, trimmed) }
+                    saving = false
+                    onChanged()
+                }
+            },
+            Modifier.weight(1.2f), kind = BtnKind.Primary, height = 48.dp, radius = 14.dp,
+            enabled = trimmed.isNotBlank() && !isSubscription && !saving, busy = saving,
+        )
     }
 }
 
@@ -201,7 +353,7 @@ internal fun ProviderKeyPage(id: String, a: SettingsActions, toast: ToastState, 
         // `#pvState`: состояние ключа; ошибка формата и токен подписки — до обращения к провайдеру.
         val (msg, color) = when {
             issue == ProviderCatalog.Issue.SUBSCRIPTION -> subscriptionWhy(id) to c.danger
-            issue == ProviderCatalog.Issue.FORMAT -> stringResource(R.string.st_pv_format, spec.name, spec.keyPrefixes.first()) to c.danger
+            issue == ProviderCatalog.Issue.FORMAT -> stringResource(R.string.st_pv_format, spec.name, spec.keyPrefixes.firstOrNull().orEmpty()) to c.danger
             busy -> stringResource(R.string.st_pv_checking, spec.by) to c.t3
             state == KeyState.Ok -> (models?.let { pluralStringResource(R.plurals.st_pv_works, it, it) } ?: stringResource(R.string.st_key_works)) to c.ok
             state == KeyState.Bad -> stringResource(R.string.st_key_rejected) to c.danger

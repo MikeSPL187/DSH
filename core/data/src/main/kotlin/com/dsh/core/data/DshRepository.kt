@@ -106,22 +106,7 @@ class DshRepository(
     internal var workspaceRefreshJob: Job? = null
 
     fun getSessions(hostId: String): Flow<List<SessionInfo>> =
-        dao.getSessionsForHost(hostId).map { entities ->
-            entities.map { entity ->
-                SessionInfo(
-                    hostId = entity.hostId,
-                    sessionId = entity.sessionId,
-                    title = entity.title ?: Tr.t("Untitled session", "Сессия без названия"),
-                    workspacePath = entity.workspacePath,
-                    status = entity.status ?: "idle",
-                    updatedAt = entity.updatedAt ?: System.currentTimeMillis(),
-                    archived = entity.archived != 0,
-                    pinned = entity.pinned != 0,
-                    model = entity.model,
-                    permissionPreset = entity.permissionPreset,
-                )
-            }
-        }
+        dao.getSessionsForHost(hostId).map { entities -> entities.map { it.toSessionInfo() } }
 
     suspend fun refreshSessions(hostId: String) {
         val sessions = (client.listSessions(hostId) as? RemoteResult.Success)?.data ?: return
@@ -386,21 +371,8 @@ class DshRepository(
                 previous = entity
                 prev == null || !isLegacyEchoPair(prev, entity)
             }.map { entity ->
-                val role = runCatching { MessageRole.valueOf(entity.role ?: "USER") }.getOrDefault(MessageRole.USER)
-                val blocks = MessageBlocksCodec.decode(entity.contentJson, role)
-                val visible = MessageBlocksCodec.visibleText(blocks)
                 val reqId = messageRequestIds.get(Triple(entity.hostId, entity.sessionId, entity.messageId))
-                ChatMessage(
-                    hostId = entity.hostId,
-                    sessionId = entity.sessionId,
-                    messageId = entity.messageId,
-                    role = role,
-                    content = visible,
-                    seq = entity.seq ?: 0L,
-                    createdAt = entity.createdAt ?: System.currentTimeMillis(),
-                    retryMessageId = reqId,
-                    blocks = blocks,
-                )
+                entity.toChatMessage(reqId)
             }
         }
 

@@ -264,6 +264,7 @@ fun ColumnScope.PlusSheetBody(
     onGoal: () -> Unit,
     onCompact: () -> Unit,
     commands: List<PlusCommand>,
+    isCodingMode: Boolean = true,
 ) {
     val c = Dsh.colors
     // `.recent` / `.pick2`: камера и системный выбор фото — две широкие плитки на всю строку (без доступа к галерее).
@@ -271,52 +272,62 @@ fun ColumnScope.PlusSheetBody(
         if (onCamera != null) PhotoTile(com.dsh.core.designsystem.DshGlyphs.Camera, stringResource(R.string.ck_camera), onCamera, Modifier.weight(1f))
         PhotoTile(com.dsh.core.designsystem.DshGlyphs.Image, stringResource(R.string.ck_photos), onPhotos, Modifier.weight(1f))
     }
-    com.dsh.core.designsystem.DshSourceTiles(
-        listOf(
-            com.dsh.core.designsystem.DshGlyphs.File to stringResource(R.string.ck_src_file),
-            com.dsh.core.designsystem.DshGlyphs.Folder to stringResource(R.string.ck_src_project),
-            com.dsh.core.designsystem.DshGlyphs.Copy to stringResource(R.string.ck_src_paste),
-            com.dsh.core.designsystem.DshGlyphs.Link to stringResource(R.string.ck_src_link),
-        ),
-        onClick = { i -> when (i) { 0 -> onFile(); 1 -> onProject(); 2 -> onPaste(); else -> onLink() } },
-    )
-    // `.ctx` / `.crow2`: «Файл или сессия» — начать ссылку «@» в поле ввода.
-    Row(
-        Modifier.padding(top = 10.dp).fillMaxWidth().height(48.dp).clip(RoundedCornerShape(16.dp)).background(c.s2)
-            .clickable(role = Role.Button, onClick = onReference).padding(horizontal = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        androidx.compose.material3.Icon(com.dsh.core.designsystem.DshGlyphs.At, null, tint = c.t2, modifier = Modifier.size(18.dp))
-        Text(stringResource(R.string.plus_reference), style = ckBody(14.5.sp, 18.sp), color = c.t1, modifier = Modifier.weight(1f), maxLines = 1)
-    }
-    if (terminal != null) {
-        // `.ctx` / `.crow2`
+    if (isCodingMode) {
+        com.dsh.core.designsystem.DshSourceTiles(
+            listOf(
+                com.dsh.core.designsystem.DshGlyphs.File to stringResource(R.string.ck_src_file),
+                com.dsh.core.designsystem.DshGlyphs.Folder to stringResource(R.string.ck_src_project),
+                com.dsh.core.designsystem.DshGlyphs.Copy to stringResource(R.string.ck_src_paste),
+                com.dsh.core.designsystem.DshGlyphs.Link to stringResource(R.string.ck_src_link),
+            ),
+            onClick = { i -> when (i) { 0 -> onFile(); 1 -> onProject(); 2 -> onPaste(); else -> onLink() } },
+        )
+        // `.ctx` / `.crow2`: «Файл или сессия» — начать ссылку «@» в поле ввода.
         Row(
             Modifier.padding(top = 10.dp).fillMaxWidth().height(48.dp).clip(RoundedCornerShape(16.dp)).background(c.s2)
-                .clickable(role = Role.Button, onClick = onTerminal).padding(horizontal = 14.dp),
+                .clickable(role = Role.Button, onClick = onReference).padding(horizontal = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            androidx.compose.material3.Icon(com.dsh.core.designsystem.DshGlyphs.Term, null, tint = c.t2, modifier = Modifier.size(18.dp))
-            Text(stringResource(R.string.ck_terminal_output), style = ckBody(14.5.sp, 18.sp), color = c.t1, modifier = Modifier.weight(1f), maxLines = 1)
-            if (terminal.code != null && terminal.code != 0) Text(
-                stringResource(R.string.ck_code_n, terminal.code), style = ckBody(11.sp, 14.sp, FontWeight.Medium), color = c.warn,
-                modifier = Modifier.clip(CircleShape).background(c.warnSoft).padding(horizontal = 8.dp, vertical = 3.dp),
-            )
+            androidx.compose.material3.Icon(com.dsh.core.designsystem.DshGlyphs.At, null, tint = c.t2, modifier = Modifier.size(18.dp))
+            Text(stringResource(R.string.plus_reference), style = ckBody(14.5.sp, 18.sp), color = c.t1, modifier = Modifier.weight(1f), maxLines = 1)
         }
+        if (terminal != null) {
+            Row(
+                Modifier.padding(top = 10.dp).fillMaxWidth().height(48.dp).clip(RoundedCornerShape(16.dp)).background(c.s2)
+                    .clickable(role = Role.Button, onClick = onTerminal).padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                androidx.compose.material3.Icon(com.dsh.core.designsystem.DshGlyphs.Term, null, tint = c.t2, modifier = Modifier.size(18.dp))
+                Text(stringResource(R.string.ck_terminal_output), style = ckBody(14.5.sp, 18.sp), color = c.t1, modifier = Modifier.weight(1f), maxLines = 1)
+                if (terminal.code != null && terminal.code != 0) Text(
+                    stringResource(R.string.ck_code_n, terminal.code), style = ckBody(11.sp, 14.sp, FontWeight.Medium), color = c.warn,
+                    modifier = Modifier.clip(CircleShape).background(c.warnSoft).padding(horizontal = 8.dp, vertical = 3.dp),
+                )
+            }
+        }
+        // `.modes`
+        Row(Modifier.padding(top = 10.dp).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            ModeChip(com.dsh.core.designsystem.DshGlyphs.Tasks, stringResource(R.string.ck_mode_plan), planMode, Modifier.weight(1f), onPlan)
+            ModeChip(com.dsh.core.designsystem.DshGlyphs.Flow, stringResource(R.string.ck_mode_goal), false, Modifier.weight(1f), onGoal)
+            ModeChip(com.dsh.core.designsystem.DshGlyphs.Box, stringResource(R.string.ck_mode_compact), false, Modifier.weight(1f), onCompact)
+        }
+        Text(
+            stringResource(if (planMode) R.string.ck_plan_hint else R.string.ck_plus_hint),
+            style = ckBody(12.5.sp, 17.sp), color = c.t3, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 10.dp, bottom = 2.dp),
+        )
+    } else {
+        com.dsh.core.designsystem.DshSourceTiles(
+            listOf(
+                com.dsh.core.designsystem.DshGlyphs.File to stringResource(R.string.ck_src_file),
+                com.dsh.core.designsystem.DshGlyphs.Copy to stringResource(R.string.ck_src_paste),
+                com.dsh.core.designsystem.DshGlyphs.Link to stringResource(R.string.ck_src_link),
+            ),
+            onClick = { i -> when (i) { 0 -> onFile(); 1 -> onPaste(); else -> onLink() } },
+        )
     }
-    // `.modes`
-    Row(Modifier.padding(top = 10.dp).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        ModeChip(com.dsh.core.designsystem.DshGlyphs.Tasks, stringResource(R.string.ck_mode_plan), planMode, Modifier.weight(1f), onPlan)
-        ModeChip(com.dsh.core.designsystem.DshGlyphs.Flow, stringResource(R.string.ck_mode_goal), false, Modifier.weight(1f), onGoal)
-        ModeChip(com.dsh.core.designsystem.DshGlyphs.Box, stringResource(R.string.ck_mode_compact), false, Modifier.weight(1f), onCompact)
-    }
-    Text(
-        stringResource(if (planMode) R.string.ck_plan_hint else R.string.ck_plus_hint),
-        style = ckBody(12.5.sp, 17.sp), color = c.t3, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-        modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 10.dp, bottom = 2.dp),
-    )
     if (commands.isNotEmpty()) {
         Text(
             stringResource(R.string.ck_commands).uppercase(), style = ckBody(12.sp, 15.sp).copy(letterSpacing = 0.06.em), color = c.t3,

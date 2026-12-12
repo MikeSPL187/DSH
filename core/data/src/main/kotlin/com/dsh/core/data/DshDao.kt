@@ -5,6 +5,8 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
+import com.dsh.core.model.FtsSearchHit
+import com.dsh.core.model.INCOGNITO_HOST_ID
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -124,6 +126,164 @@ interface DshDao {
     suspend fun insertHistoryBatch(messages: List<MessageEntity>) {
         if (messages.isEmpty()) return
         messages.chunked(200).forEach { insertMessages(it) }
+    }
+
+    // ── Папки и теги сессий (Wave 6) ─────────────────────────────────────────
+
+    @Query("SELECT * FROM chat_folders ORDER BY sortOrder ASC, createdAt ASC")
+    fun getFolders(): Flow<List<ChatFolderEntity>>
+
+    @Query("SELECT * FROM chat_folders ORDER BY sortOrder ASC, createdAt ASC")
+    suspend fun getFoldersOnce(): List<ChatFolderEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertFolder(folder: ChatFolderEntity)
+
+    @Query("DELETE FROM chat_folders WHERE id = :folderId")
+    suspend fun deleteFolderById(folderId: String)
+
+    @Query("UPDATE sessions SET folderId = NULL WHERE folderId = :folderId")
+    suspend fun clearFolderFromSessions(folderId: String)
+
+    @Transaction
+    suspend fun deleteFolder(folderId: String) {
+        clearFolderFromSessions(folderId)
+        deleteFolderById(folderId)
+    }
+
+    @Query("UPDATE sessions SET folderId = :folderId WHERE hostId = :hostId AND sessionId = :sessionId")
+    suspend fun setSessionFolder(hostId: String, sessionId: String, folderId: String?)
+
+    @Query("UPDATE sessions SET tagsJson = :tagsJson WHERE hostId = :hostId AND sessionId = :sessionId")
+    suspend fun setSessionTags(hostId: String, sessionId: String, tagsJson: String)
+
+    @Query("UPDATE sessions SET title = :title WHERE hostId = :hostId AND sessionId = :sessionId")
+    suspend fun updateSessionTitle(hostId: String, sessionId: String, title: String)
+
+    @Query("UPDATE sessions SET pinned = :pinned WHERE hostId = :hostId AND sessionId = :sessionId")
+    suspend fun updateSessionPinned(hostId: String, sessionId: String, pinned: Int)
+
+    @Query("DELETE FROM sessions WHERE hostId = :hostId AND sessionId = :sessionId")
+    suspend fun deleteSession(hostId: String, sessionId: String)
+
+    @Query("DELETE FROM messages WHERE hostId = :hostId AND sessionId = :sessionId")
+    suspend fun deleteMessagesForSession(hostId: String, sessionId: String)
+
+    @Query("DELETE FROM bookmarks WHERE hostId = :hostId AND sessionId = :sessionId")
+    suspend fun deleteBookmarksForSession(hostId: String, sessionId: String)
+
+    @Query("DELETE FROM messages_fts WHERE hostId = :hostId AND sessionId = :sessionId")
+    suspend fun deleteFtsForSession(hostId: String, sessionId: String)
+
+    @Transaction
+    suspend fun deleteSessionCascade(hostId: String, sessionId: String) {
+        deleteFtsForSession(hostId, sessionId)
+        deleteMessagesForSession(hostId, sessionId)
+        deleteBookmarksForSession(hostId, sessionId)
+        deleteSession(hostId, sessionId)
+    }
+
+    // ── Закладки (Wave 6) ────────────────────────────────────────────────────
+
+    @Query("SELECT * FROM bookmarks ORDER BY createdAt DESC")
+    fun getBookmarks(): Flow<List<BookmarkEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertBookmark(bookmark: BookmarkEntity)
+
+    @Query("DELETE FROM bookmarks WHERE hostId = :hostId AND sessionId = :sessionId AND messageId = :messageId")
+    suspend fun deleteBookmark(hostId: String, sessionId: String, messageId: String)
+
+    @Query("SELECT messageId FROM bookmarks WHERE hostId = :hostId AND sessionId = :sessionId")
+    fun getBookmarkKeysForSession(hostId: String, sessionId: String): Flow<List<String>>
+
+    @Query("SELECT EXISTS(SELECT 1 FROM bookmarks WHERE hostId = :hostId AND sessionId = :sessionId AND messageId = :messageId)")
+    suspend fun isBookmarked(hostId: String, sessionId: String, messageId: String): Boolean
+
+    // ── Ветвление сообщений (Wave 6) ─────────────────────────────────────────
+
+    @Query("SELECT * FROM messages WHERE hostId = :hostId AND sessionId = :sessionId ORDER BY createdAt ASC, seq ASC, messageId ASC")
+    suspend fun getAllSessionMessagesOnce(hostId: String, sessionId: String): List<MessageEntity>
+
+    @Query("SELECT * FROM messages WHERE hostId = :hostId AND sessionId = :sessionId ORDER BY createdAt ASC, seq ASC, messageId ASC")
+    fun observeAllSessionMessages(hostId: String, sessionId: String): Flow<List<MessageEntity>>
+
+    @Query("UPDATE messages SET isActiveBranch = :active WHERE hostId = :hostId AND sessionId = :sessionId AND messageId = :messageId")
+    suspend fun setMessageActiveBranch(hostId: String, sessionId: String, messageId: String, active: Int)
+
+    @Query("UPDATE messages SET isActiveBranch = 0 WHERE hostId = :hostId AND sessionId = :sessionId AND messageId IN (:siblingIds)")
+    suspend fun deactivateSiblingBranchesChunk(hostId: String, sessionId: String, siblingIds: List<String>)
+
+    @Transaction
+    suspend fun switchBranch(
+        hostId: String,
+        sessionId: String,
+        siblingIds: List<String>,
+        activeMessageId: String,
+    ) {
+        siblingIds.chunked(SQL_IN_CHUNK_SIZE).forEach { chunk ->
+            if (chunk.isNotEmpty()) deactivateSiblingBranchesChunk(hostId, sessionId, chunk)
+        }
+        setMessageActiveBranch(hostId, sessionId, activeMessageId, 1)
+    }
+
+    // ── FTS4 оффлайн-поиск (Wave 6) ─────────────────────────────────────────
+
+    @Insert
+    suspend fun insertFts(rows: List<MessageFtsEntity>)
+
+    @Query("DELETE FROM messages_fts WHERE hostId = :hostId AND sessionId = :sessionId AND messageId = :messageId")
+    suspend fun deleteFtsForMessage(hostId: String, sessionId: String, messageId: String)
+
+    @Query("DELETE FROM messages_fts WHERE hostId = :hostId AND sessionId = :sessionId AND messageId IN (:messageIds)")
+    suspend fun deleteFtsBatchChunk(hostId: String, sessionId: String, messageIds: List<String>)
+
+    suspend fun deleteFtsBatch(hostId: String, sessionId: String, messageIds: List<String>) {
+        messageIds.chunked(SQL_IN_CHUNK_SIZE).forEach { chunk ->
+            if (chunk.isNotEmpty()) deleteFtsBatchChunk(hostId, sessionId, chunk)
+        }
+    }
+
+    @Query(
+        "SELECT hostId, sessionId, messageId, role, " +
+            "snippet(messages_fts, '«', '»', '…', 4, 24) AS snippet " +
+            "FROM messages_fts WHERE messages_fts MATCH :query LIMIT :limit",
+    )
+    suspend fun searchMessagesFts(query: String, limit: Int = 50): List<FtsSearchHit>
+
+    @Query("SELECT COUNT(*) FROM messages_fts")
+    suspend fun countFtsRows(): Int
+
+    @Query(
+        "SELECT m.* FROM messages m WHERE m.hostId != :incognitoHostId " +
+            "AND m.role IN ('USER', 'ASSISTANT') " +
+            "AND NOT EXISTS (SELECT 1 FROM messages_fts f WHERE f.hostId = m.hostId AND f.sessionId = m.sessionId AND f.messageId = m.messageId) " +
+            "ORDER BY m.createdAt ASC, m.seq ASC, m.messageId ASC LIMIT :limit OFFSET :offset",
+    )
+    suspend fun listMessagesWithoutFts(
+        limit: Int = 250,
+        offset: Int = 0,
+        incognitoHostId: String = INCOGNITO_HOST_ID,
+    ): List<MessageEntity>
+
+    /**
+     * Атомарная запись сообщений и их видимого текста в FTS4.
+     * Всегда удаляет старые FTS-строки до вставки (т. к. REPLACE в SQLite не вызывает AFTER DELETE триггер при recursive_triggers=OFF)
+     * и строго исключает [INCOGNITO_HOST_ID].
+     */
+    @Transaction
+    suspend fun upsertMessagesWithFts(
+        messages: List<MessageEntity>,
+        ftsRows: List<MessageFtsEntity>,
+    ) {
+        val safeMessages = messages.filter { it.hostId != INCOGNITO_HOST_ID }
+        if (safeMessages.isEmpty()) return
+        safeMessages.chunked(200).forEach { insertMessages(it) }
+        safeMessages.groupBy { it.hostId to it.sessionId }.forEach { (key, group) ->
+            deleteFtsBatch(key.first, key.second, group.map { it.messageId })
+        }
+        val safeFts = ftsRows.filter { it.hostId != INCOGNITO_HOST_ID && it.plainText.isNotBlank() }
+        safeFts.chunked(200).forEach { insertFts(it) }
     }
 }
 

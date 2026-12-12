@@ -7,14 +7,16 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -29,15 +31,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dsh.core.designsystem.Dsh
+import com.dsh.core.designsystem.DshButton
+import com.dsh.core.designsystem.DshButtonKind
 import com.dsh.core.designsystem.DshGlyphs
 
 /**
@@ -178,17 +184,50 @@ internal fun plainText(markdown: String): String = markdown
     .replace(Regex("(\\*\\*|__|~~)(\\S[^*_~\\n]*?)\\1"), "$2")
     .trim()
 
-/** Лист «Выделить текст»: весь текст сообщения, выделение пальцем. */
+/** Лист «Выделить текст»: выбор фрагмента пальцем + кнопка «Уточнить это». */
 @Composable
-internal fun ColumnScope.SelectTextBody(text: String) {
+internal fun ColumnScope.SelectTextBody(
+    text: String,
+    onQuoteFragment: ((String) -> Unit)? = null,
+) {
     val c = Dsh.colors
     com.dsh.core.designsystem.DshSheetTitle(stringResource(R.string.select_title))
+    val clean = remember(text) { plainText(text) }
+    var fieldValue by remember(clean) { mutableStateOf(TextFieldValue(clean)) }
     val shape = RoundedCornerShape(18.dp)
-    SelectionContainer {
-        Text(
-            remember(text) { plainText(text) }, style = ckBody(15.5.sp, 24.sp), color = c.t1,
-            modifier = Modifier.fillMaxWidth().heightIn(max = 460.dp).clip(shape).background(c.s1).border(1.dp, c.line, shape)
-                .verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 14.dp),
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(max = 420.dp)
+            .clip(shape)
+            .background(c.s1)
+            .border(1.dp, c.line, shape)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+    ) {
+        BasicTextField(
+            value = fieldValue,
+            onValueChange = { next ->
+                fieldValue = next.copy(text = clean)
+            },
+            readOnly = true,
+            textStyle = ckBody(15.5.sp, 24.sp).copy(color = c.t1),
+            cursorBrush = SolidColor(c.accent),
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+    if (onQuoteFragment != null && clean.isNotBlank()) {
+        val sel = fieldValue.selection
+        val hasSelection = !sel.collapsed && sel.min in 0..clean.length && sel.max in sel.min..clean.length
+        val selectedSlice = if (hasSelection) clean.substring(sel.min, sel.max).trim() else ""
+        val fragment = selectedSlice.ifBlank { clean.trim() }.take(280)
+        Spacer(Modifier.height(12.dp))
+        DshButton(
+            text = stringResource(if (selectedSlice.isNotBlank()) R.string.w6_quote_selection else R.string.w6_quote_action),
+            onClick = { onQuoteFragment(fragment) },
+            icon = DshGlyphs.Msg,
+            kind = DshButtonKind.Primary,
+            modifier = Modifier.fillMaxWidth(),
         )
     }
     Text(

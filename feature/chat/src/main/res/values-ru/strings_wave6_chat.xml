@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="w6_sources_title">Источники</string>
+    <string name="w6_source_open_browser">Открыть в браузере</string>
+    <string name="w6_source_fetch_failed">Превью недоступно</string>
+    <string name="w6_dr_phase_decomposing">Декомпозиция запроса…</string>
+    <string name="w6_dr_phase_searching">Поиск по вебу…</string>
+    <string name="w6_dr_phase_reading">Изучение источников %1$d/%2$d</string>
+    <string name="w6_dr_phase_synthesizing">Синтез отчёта…</string>
+    <string name="w6_dr_phase_done">Исследование готово · %1$d ист.</string>
+    <string name="w6_dr_phase_failed">Ошибка исследования</string>
+    <string name="w6_dr_phase_cancelled">Исследование остановлено</string>
+    <string name="w6_dr_stop">Остановить</string>
+
+    <string name="w6_quote_reply_to">Уточнить · %1$s</string>
+    <string name="w6_quote_clear">Убрать цитату</string>
+    <string name="w6_quote_action">Уточнить это</string>
+    <string name="w6_quote_selection">Уточнить выделенное</string>
+    <string name="w6_quote_sub">Ответить с цитатой в следующем сообщении</string>
+    <string name="w6_bookmark_add">В избранное</string>
+    <string name="w6_bookmark_remove">Убрать из избранного</string>
+    <string name="w6_branch_prev">Предыдущая ветка</string>
+    <string name="w6_branch_next">Следующая ветка</string>
+    <string name="w6_branch_counter">%1$d / %2$d</string>
+    <string name="w6_search_placeholder">Поиск в чате</string>
+    <string name="w6_search_prev">Предыдущее совпадение</string>
+    <string name="w6_search_next">Следующее совпадение</string>
+    <string name="w6_search_close">Закрыть поиск</string>
+    <string name="w6_outline_title">Вопросы в этом чате</string>
+    <string name="w6_outline_empty">В этом чате пока нет вопросов</string>
+    <string name="w6_author_you">Вы</string>
+    <string name="w6_author_assistant">DSH</string>
+
+    <string name="w6_arena_title">Сравнение моделей</string>
+    <string name="w6_arena_choose_best">Выбрать лучший</string>
+    <string name="w6_arena_selected">Выбрано</string>
+    <string name="w6_arena_waiting">Ожидание ответа…</string>
+    <string name="w6_arena_pick_model">Выберите 2-ю модель для Arena</string>
+    <string name="w6_arena_change_model">Сменить 2-ю модель</string>
+
+    <string name="w6_markup_title">Разметка</string>
+    <string name="w6_markup_cancel">Отмена</string>
+    <string name="w6_markup_undo">Отменить шаг</string>
+    <string name="w6_markup_done">Готово</string>
+    <string name="w6_markup_tool_pen">Маркер</string>
+    <string name="w6_markup_tool_arrow">Стрелка</string>
+    <string name="w6_markup_tool_rect">Рамка</string>
+    <string name="w6_markup_loading">Загрузка изображения…</string>
+    <string name="w6_markup_exporting">Сохранение…</string>
+
+    <string name="w6_table_tab_table">Таблица</string>
+    <string name="w6_table_tab_chart">График</string>
+    <string name="w6_table_filter">Фильтр строк</string>
+    <string name="w6_table_rows_count">%1$d строк</string>
+    <string name="w6_table_truncated">Показаны первые %1$d из %2$d строк</string>
+    <string name="w6_table_needs_linux">Установите или запустите Linux для полного анализа Python и PDF</string>
+    <string name="w6_table_install_linux">Установить / Запустить Linux</string>
+    <string name="w6_table_no_chart">Нет данных графика</string>
+
+    <string name="w6_gen_img_gallery">В галерею</string>
+    <string name="w6_gen_img_markup">Разметить</string>
+    <string name="w6_gen_img_edit">Изменить</string>
+    <string name="w6_gen_img_retry">Повторить</string>
+    <string name="w6_gen_img_sheet_title">Создать картинку</string>
+    <string name="w6_gen_img_edit_title">Изменить картинку</string>
+    <string name="w6_gen_img_prompt_hint">Опишите, что нарисовать или изменить</string>
+    <string name="w6_gen_img_create">Создать</string>
+
+    <string name="w6_mode_direct">Общение</string>
+    <string name="w6_mode_incognito">Инкогнито</string>
+    <string name="w6_mode_agent">Агент</string>
+    <string name="w6_pill_search">Поиск</string>
+    <string name="w6_pill_deep_research">Deep Research</string>
+    <string name="w6_pill_arena">Arena</string>
+    <string name="w6_pill_image">Картинка</string>
+    <string name="w6_incognito_clear">Очистить и закрыть</string>
+    <string name="w6_incognito_banner">Инкогнито · только в памяти, на диск не пишется</string>
+    <string name="w6_escalate_agent">Продолжить с Агентом / Открыть в Linux</string>
+    <string name="w6_att_markup">Разметить</string>
+    <string name="w6_att_analyze">Анализ</string>
+    <string name="w6_cmd_search_chat">Поиск по чату</string>
+    <string name="w6_cmd_outline">Оглавление вопросов</string>
+    <string name="w6_cmd_gen_image">Создать картинку</string>
+</resources>

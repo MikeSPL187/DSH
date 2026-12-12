@@ -18,6 +18,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshots.SnapshotStateMap
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -29,12 +30,20 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dsh.core.data.AgentMemory
 import com.dsh.core.data.MemoryProposal
+import com.dsh.core.designsystem.Dsh
+import com.dsh.core.designsystem.DshGlyphs
 import com.dsh.core.designsystem.kit.BtnKind
 import com.dsh.core.designsystem.kit.KBtn
 import com.dsh.core.model.ChatMessage
+import com.dsh.core.model.CitationSource
+import com.dsh.core.model.DeepResearchPhase
+import com.dsh.core.model.GeneratedImageArtifact
+import com.dsh.core.model.MessageBlock
 import com.dsh.core.model.MessageFeedbackInfo
 import com.dsh.core.model.MessageRole
+import com.dsh.core.model.Wave6CardCodec
 import com.dsh.core.model.WorkflowRunInfo
+import com.dsh.core.model.resolvedBlocks
 import com.dsh.core.model.visibleText
 import com.dsh.core.protocol.ChangesSummaryInfo
 import com.dsh.core.protocol.PresentedFileInfo
@@ -91,6 +100,12 @@ internal fun ChatMessageList(
     workflowRuns: List<WorkflowRunInfo>,
     pendingPlan: PlanReviewInfo?,
     deliverables: List<PresentedFileInfo>,
+    wave6State: ChatWave6State = ChatWave6State(),
+    wave6Actions: ChatWave6Actions = ChatWave6Actions(),
+    onInspectCitation: (CitationSource) -> Unit = {},
+    onMarkupArtifact: (GeneratedImageArtifact) -> Unit = {},
+    onEditArtifact: (GeneratedImageArtifact) -> Unit = {},
+    onOpenArenaPicker: () -> Unit = {},
 ) {
     val localContext = LocalContext.current
     val lastAssistantHostId = remember(messages) {
@@ -141,6 +156,8 @@ internal fun ChatMessageList(
                 is ChatRow.Single -> {
                     val m = row.message
                     val normalizedId = hostMessageIdOf(m.messageId)
+                    val quote = remember(m.quoteJson) { m.quoteJson?.let { Wave6CardCodec.decodeQuote(it) } }
+                    val branch = wave6State.branchesByMessageId[m.messageId] ?: wave6State.branchesByMessageId[normalizedId]
                     Column(
                         modifier = Modifier.combinedClickable(onClick = {}, onLongClick = { onActionMessage(m) }),
                     ) {
@@ -148,12 +165,27 @@ internal fun ChatMessageList(
                             MessageRole.USER -> {
                                 val refs = messageImages[m.messageId] ?: messageImages[normalizedId]
                                 if (!refs.isNullOrEmpty()) MessageImagesRow(images = refs, modifier = Modifier.padding(start = 16.dp))
+                                if (quote != null) {
+                                    QuotedBubbleBlock(
+                                        quote = quote,
+                                        modifier = Modifier.align(Alignment.End).padding(top = 4.dp),
+                                    )
+                                }
                                 UserBubble(
                                     m.content,
-                                    Modifier.padding(top = 6.dp, bottom = 22.dp),
+                                    Modifier.padding(top = 6.dp, bottom = if (branch != null && branch.siblingCount > 1) 4.dp else 22.dp),
                                     onRetry = if (m.failed) ({ onRetryMessage(m.retryMessageId ?: m.messageId) }) else null,
                                     failureReason = m.failureReason,
                                 )
+                                if (branch != null && branch.siblingCount > 1) {
+                                    ChatBranchControls(
+                                        branchIndex = branch.branchIndex,
+                                        siblingCount = branch.siblingCount,
+                                        onPrevBranch = { wave6Actions.onSelectBranch(m.messageId, branch.branchIndex - 1) },
+                                        onNextBranch = { wave6Actions.onSelectBranch(m.messageId, branch.branchIndex + 1) },
+                                        modifier = Modifier.align(Alignment.End).padding(bottom = 14.dp),
+                                    )
+                                }
                             }
 
                             MessageRole.ASSISTANT -> {
@@ -161,6 +193,29 @@ internal fun ChatMessageList(
                                     ChangedFilesCard(summary = ch, onOpenDiff = onOpenChangeDiff)
                                 }
                                 val answer = m.visibleText()
+                                val cards = remember(m.blocks, m.content, m.role) {
+                                    m.resolvedBlocks().filterIsInstance<MessageBlock.Card>()
+                                }
+                                val citations = remember(cards, wave6State.citationsByMessageId, m.messageId, normalizedId) {
+                                    val fromCards = cards.filter { it.kind == Wave6CardCodec.CARD_CITATIONS }
+                                        .flatMap { Wave6CardCodec.decodeCitations(it.json) }
+                                    val fromState = wave6State.citationsByMessageId[m.messageId]
+                                        ?: wave6State.citationsByMessageId[normalizedId].orEmpty()
+                                    (fromCards + fromState).distinctBy { it.index to it.url }
+                                }
+                                val tables = remember(cards, wave6State.dataTables, m.messageId, normalizedId) {
+                                    val fromCards = cards.filter { it.kind == Wave6CardCodec.CARD_DATA_TABLE }
+                                        .mapNotNull { Wave6CardCodec.decodeDataTable(it.json) }
+                                    val fromState = wave6State.dataTables[m.messageId] ?: wave6State.dataTables[normalizedId]
+                                    if (fromState != null) fromCards + fromState else fromCards
+                                }
+                                val generatedImages = remember(cards, wave6State.generatedImagesByMessageId, m.messageId, normalizedId) {
+                                    val fromCards = cards.filter { it.kind == Wave6CardCodec.CARD_GENERATED_IMAGE }
+                                        .mapNotNull { Wave6CardCodec.decodeGeneratedImage(it.json) }
+                                    val fromState = wave6State.generatedImagesByMessageId[m.messageId]
+                                        ?: wave6State.generatedImagesByMessageId[normalizedId].orEmpty()
+                                    (fromCards + fromState).distinctBy { it.id }
+                                }
                                 if (answer.trimStart().startsWith("⚠️")) {
                                     RunErrorCard(answer.trimStart().removePrefix("⚠️").trim())
                                     KBtn(
@@ -176,8 +231,40 @@ internal fun ChatMessageList(
                                     )
                                     Spacer(Modifier.height(18.dp))
                                 } else {
-                                    AiAnswer(answer)
-                                    if (memoryEnabled) {
+                                    if (quote != null) {
+                                        QuotedBubbleBlock(quote = quote, modifier = Modifier.padding(bottom = 6.dp))
+                                    }
+                                    AiAnswer(
+                                        text = answer,
+                                        citations = citations,
+                                        onCitationClick = onInspectCitation,
+                                    )
+                                    if (citations.isNotEmpty()) {
+                                        SourceCarouselRow(
+                                            sources = citations,
+                                            onOpenSourceUrl = wave6Actions.onOpenSourceUrl,
+                                        )
+                                    }
+                                    tables.forEach { table ->
+                                        DataTableView(
+                                            payload = table,
+                                            needsLinuxPython = wave6State.needsLinuxDataInterpreter,
+                                            onInstallLinux = wave6Actions.onInstallLinux,
+                                        )
+                                    }
+                                    generatedImages.forEach { artifact ->
+                                        GeneratedImageCard(
+                                            artifact = artifact,
+                                            onSaveToGallery = wave6Actions.onSaveGeneratedImageToGallery,
+                                            onMarkup = onMarkupArtifact,
+                                            onEdit = { art ->
+                                                wave6Actions.onEditGeneratedImage(art)
+                                                onEditArtifact(art)
+                                            },
+                                            onRegenerate = wave6Actions.onRegenerateImage,
+                                        )
+                                    }
+                                    if (memoryEnabled && !wave6State.isIncognito) {
                                         memProposals[normalizedId]?.forEach { p ->
                                             MemoryProposalCard(normalizedId, p, memProject, onOpenMemory)
                                         }
@@ -190,6 +277,7 @@ internal fun ChatMessageList(
                                         },
                                     )
                                     val copied = stringResource(R.string.ck_copied)
+                                    val bookmarked = m.messageId in wave6State.bookmarkedMessageIds || normalizedId in wave6State.bookmarkedMessageIds
                                     AnswerActions(
                                         onCopy = {
                                             val cm = localContext.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
@@ -208,6 +296,14 @@ internal fun ChatMessageList(
                                             )
                                         },
                                     ) {
+                                        if (!wave6State.isIncognito && answer.isNotBlank()) {
+                                            ChatIconBtn(
+                                                icon = DshGlyphs.Pin,
+                                                description = stringResource(if (bookmarked) R.string.w6_bookmark_remove else R.string.w6_bookmark_add),
+                                                tint = if (bookmarked) Dsh.colors.accent else Dsh.colors.t3,
+                                                iconSize = 18.dp,
+                                            ) { wave6Actions.onToggleBookmark(m) }
+                                        }
                                         if (feedbackEnabled) MessageFeedbackActions(
                                             current = feedback[normalizedId],
                                             onRating = { rating ->
@@ -217,6 +313,14 @@ internal fun ChatMessageList(
                                             onNote = { note ->
                                                 services.rate(normalizedId, feedback[normalizedId]?.rating ?: "positive", note)
                                             },
+                                        )
+                                    }
+                                    if (branch != null && branch.siblingCount > 1) {
+                                        ChatBranchControls(
+                                            branchIndex = branch.branchIndex,
+                                            siblingCount = branch.siblingCount,
+                                            onPrevBranch = { wave6Actions.onSelectBranch(m.messageId, branch.branchIndex - 1) },
+                                            onNextBranch = { wave6Actions.onSelectBranch(m.messageId, branch.branchIndex + 1) },
                                         )
                                     }
                                     if (normalizedId == lastAssistantHostId) {
@@ -234,6 +338,25 @@ internal fun ChatMessageList(
 
         item(key = "streaming_assistant") {
             StreamingAssistantLeaf(streamingTextFlow, streamingText)
+        }
+        val drProgress = wave6State.deepResearchProgress
+        if (drProgress != null && drProgress.phase != DeepResearchPhase.IDLE) {
+            item(key = "deep_research") {
+                DeepResearchCard(
+                    progress = drProgress,
+                    onCancel = wave6Actions.onCancelDeepResearch,
+                )
+            }
+        }
+        val arena = wave6State.arenaState
+        if (arena != null) {
+            item(key = "arena_comparison") {
+                ArenaComparisonView(
+                    state = arena,
+                    onSelectWinner = wave6Actions.onSelectArenaWinner,
+                    onPickSecondModel = onOpenArenaPicker,
+                )
+            }
         }
         if (pendingApproval != null && runningWorkKey == null) {
             item(key = "approval_${pendingApproval.eventId}") {

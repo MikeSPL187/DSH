@@ -29,7 +29,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import com.dsh.core.data.DshRepository
-import com.dsh.core.data.PendingWaterfall
+import com.dsh.core.protocol.ForwardedWaterfall
 import com.dsh.core.designsystem.Dsh
 import com.dsh.core.designsystem.DshMotion
 import com.dsh.core.model.ChatMessage
@@ -58,7 +58,7 @@ import java.util.Locale
 
 internal data class ResolvedApprovals(
     val chatApproval: ChatApproval?,
-    val bannerWaterfall: PendingWaterfall?,
+    val bannerWaterfall: ForwardedWaterfall?,
 )
 
 /**
@@ -74,7 +74,7 @@ internal fun rememberResolvedApprovals(
     activeWorkspace: File,
     sessions: List<SessionInfo>,
     messages: List<ChatMessage>,
-    pendingApprovalWaterfalls: List<PendingWaterfall>,
+    pendingApprovalWaterfalls: List<ForwardedWaterfall>,
     scope: CoroutineScope,
 ): ResolvedApprovals {
     val interactiveApprovals = pendingApprovalWaterfalls.filterNot { AutomationRunner.ownsSession(it.hostId, it.agentId) }
@@ -156,8 +156,8 @@ internal fun MainAppHostApprovalOverlays(
     ui: AppUiState,
     dshRepository: DshRepository,
     sessions: List<SessionInfo>,
-    bannerWaterfall: PendingWaterfall?,
-    pendingQuestions: List<PendingWaterfall>,
+    bannerWaterfall: ForwardedWaterfall?,
+    pendingQuestions: List<ForwardedWaterfall>,
     scope: CoroutineScope,
 ) {
     if (bannerWaterfall != null) {

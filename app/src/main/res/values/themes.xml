@@ -6,4 +6,11 @@
         <item name="android:navigationBarColor">#FBFBFB</item>
         <item name="android:windowLightStatusBar">true</item>
     </style>
+
+    <style name="Theme.DSH.TranslucentOverlay" parent="@android:style/Theme.Translucent.NoTitleBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:backgroundDimEnabled">true</item>
+        <item name="android:backgroundDimAmount">0.35</item>
+    </style>
 </resources>

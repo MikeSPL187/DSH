@@ -102,14 +102,14 @@ internal fun MainAppHostPreGateEffects(
     }
 
     // Подготовка рабочей папки и прогрев Host выполняются на Dispatchers.IO.
-    LaunchedEffect(activeWorkspace) {
+    LaunchedEffect(activeWorkspace, ui.requiresLinuxRuntime) {
         withContext(Dispatchers.IO) {
             runCatching {
                 activeWorkspace.mkdirs()
                 migrateDefaultWorkspace(activeWorkspace, File(context.filesDir, HOST_SESSIONS_DIR))
                 File(activeWorkspace, DEFAULT_WORKSPACE_DIR_NAME).mkdirs()
             }
-            if (File(context.filesDir, "rootfs/etc/os-release").exists()) {
+            if (ui.requiresLinuxRuntime && File(context.filesDir, "rootfs/etc/os-release").exists()) {
                 runSuspendCatching { runtimeManager.warmUp(activeWorkspace.absolutePath) }
             }
         }
@@ -120,9 +120,10 @@ internal fun MainAppHostPreGateEffects(
         ui.activeHostId = loaded.activeHostId
     }
 
-    // При смене сессии неотправленные вложения очищаются, чтобы не уйти в другую сессию.
-    LaunchedEffect(ui.selectedSessionId) {
+    // При смене сессии неотправленные вложения и цитаты очищаются, чтобы не уйти в другую сессию.
+    LaunchedEffect(ui.selectedSessionId, ui.chatMode) {
         chatAttachments.clear()
+        ui.activeDirectQuote = null
         if (ui.selectedSessionId != null) ui.pendingPermissionPreset = null
     }
 
@@ -153,7 +154,8 @@ internal fun MainAppHostPreGateEffects(
         }
     }
 
-    LaunchedEffect(sessions, liveSessionIds) {
+    LaunchedEffect(sessions, liveSessionIds, ui.chatMode) {
+        if (ui.chatMode != com.dsh.core.model.ChatMode.AGENT) return@LaunchedEffect
         val journal = application.chatRunJournal
         if (ui.resumePendingConversation(journal)) {
             runtimeUi.didInitialResume = true
@@ -325,29 +327,6 @@ internal fun MainAppHostPostGateEffects(
     }
     LaunchedEffect(activeWorkspaceFolderPath) {
         withContext(Dispatchers.IO) { com.dsh.core.data.AgentMemory.setProject(File(activeWorkspaceFolderPath)) }
-    }
-
-    val incoming by IncomingShare.pending.collectAsState()
-    LaunchedEffect(incoming) {
-        val inc = incoming ?: return@LaunchedEffect
-        IncomingShare.pending.value = null
-        when (inc.target) {
-            Incoming.Target.TERMINAL -> ui.activePage = ActivePage.TERMINAL
-            Incoming.Target.FILES -> ui.activePage = ActivePage.FILES
-            Incoming.Target.NEW_CHAT -> {
-                ui.selectedSessionId = null
-                ui.activePage = ActivePage.CHAT
-                if (inc.files.isNotEmpty()) {
-                    importAttachments(inc.files.map { Uri.fromFile(it) }) { inc.files.forEach { it.delete() } }
-                }
-                if (!inc.text.isNullOrBlank()) ui.pendingComposerText = inc.text
-                if (inc.skipped.isNotEmpty()) android.widget.Toast.makeText(
-                    context,
-                    context.resources.getQuantityString(R.plurals.share_skipped, inc.skipped.size, inc.skipped.size),
-                    android.widget.Toast.LENGTH_LONG,
-                ).show()
-            }
-        }
     }
 
     LaunchedEffect(ui.browser) {

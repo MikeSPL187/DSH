@@ -138,30 +138,45 @@ internal fun ModelsPage(
     }
 }
 
+internal fun isLoopbackOllamaUrl(url: String): Boolean {
+    val clean = url.trim().lowercase()
+    return clean.startsWith("http://127.0.0.1:") || clean == "http://127.0.0.1" ||
+        clean.startsWith("http://localhost:") || clean == "http://localhost"
+}
+
 /** Лист «Заменить ключ» / «Свой провайдер»: поле скрыто точками, «Показать», «Вставить», проверка у провайдера. */
 @Composable
-internal fun KeySheet(custom: Boolean, a: SettingsActions, toast: ToastState, close: () -> Unit) {
+internal fun KeySheet(
+    custom: Boolean,
+    a: SettingsActions,
+    toast: ToastState,
+    initialName: String = "",
+    initialUrl: String = "https://",
+    close: () -> Unit,
+) {
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val clipboard = LocalClipboardManager.current
-    var name by rememberSaveable { mutableStateOf("") }
-    var url by rememberSaveable { mutableStateOf("https://") }
+    var name by rememberSaveable(initialName) { mutableStateOf(initialName) }
+    var url by rememberSaveable(initialUrl) { mutableStateOf(initialUrl) }
     var key by remember { mutableStateOf("") }
     var shown by remember { mutableStateOf(false) }
     var state by remember { mutableStateOf<KeyState?>(null) }
     var busy by remember { mutableStateOf(false) }
     var checked by remember { mutableStateOf<Pair<String?, String>?>(null) }
-    var committedUrl by rememberSaveable { mutableStateOf("") }
+    var committedUrl by rememberSaveable(initialUrl) { mutableStateOf(if (initialUrl != "https://") initialUrl.trim() else "") }
+    val isLoopback = custom && isLoopbackOllamaUrl(url)
     LaunchedEffect(key, url, committedUrl) {
         state = null
         checked = null
         busy = false
-        if (key.isBlank()) return@LaunchedEffect
+        if (key.isBlank() && !isLoopback) return@LaunchedEffect
         if (custom && url.trim() != committedUrl) return@LaunchedEffect
         delay(400)
         busy = true
-        val input = (if (custom) committedUrl else null) to key.trim()
+        val effectiveKey = key.trim().ifEmpty { if (isLoopback) "ollama" else "" }
+        val input = (if (custom) committedUrl else null) to effectiveKey
         val result = try {
             runSuspendCatching { a.checkKey(input.first, input.second) }.getOrDefault(KeyState.Offline)
         } finally {
@@ -180,7 +195,9 @@ internal fun KeySheet(custom: Boolean, a: SettingsActions, toast: ToastState, cl
         Spacer(Modifier.height(8.dp))
     }
     Field(
-        key, { key = it }, stringResource(R.string.st_key_field), secret = !shown, keyboard = KeyboardType.Password,
+        key, { key = it },
+        stringResource(if (isLoopback) R.string.w6_st_pv_ollama_hint else R.string.st_key_field),
+        secret = !shown, keyboard = KeyboardType.Password,
         onCommit = { keyboard?.hide() },
         trailing = {
             IconBtn(DshGlyphs.Eye, stringResource(if (shown) R.string.st_key_hide else R.string.st_key_show), size = 40.dp, iconSize = 18.dp, tint = Dsh.colors.t3) { shown = !shown }
@@ -200,9 +217,14 @@ internal fun KeySheet(custom: Boolean, a: SettingsActions, toast: ToastState, cl
         if (busy) Spinner(color, 13.dp) else Icon(if (state == KeyState.Ok) DshGlyphs.Check else if (state == KeyState.Bad) DshGlyphs.Alert else DshGlyphs.Lock, null, tint = color, modifier = Modifier.size(15.dp))
         Text(msg, style = small(12.5.sp, 17.sp), color = color)
     }
-    fun accepted(): Boolean = !busy && checked == ((if (custom) url.trim() else null) to key.trim()) &&
-        (state == KeyState.Ok || (state == KeyState.Offline && key.trim().length >= 16)) &&
-        (!custom || (name.isNotBlank() && committedUrl == url.trim() && url.startsWith("https://") && url.length > 9))
+    fun accepted(): Boolean {
+        val urlTrimmed = url.trim()
+        val effectiveKey = key.trim().ifEmpty { if (isLoopback) "ollama" else "" }
+        val urlValid = !custom || (name.isNotBlank() && committedUrl == urlTrimmed && ((urlTrimmed.startsWith("https://") && urlTrimmed.length > 9) || isLoopbackOllamaUrl(urlTrimmed)))
+        val keyValid = isLoopback || (!busy && checked == ((if (custom) urlTrimmed else null) to effectiveKey) &&
+            (state == KeyState.Ok || (state == KeyState.Offline && effectiveKey.length >= 16)))
+        return !busy && urlValid && keyValid
+    }
     val saved = stringResource(R.string.st_key_saved)
     val failed = stringResource(R.string.st_key_save_failed)
     var saving by remember { mutableStateOf(false) }
@@ -213,7 +235,7 @@ internal fun KeySheet(custom: Boolean, a: SettingsActions, toast: ToastState, cl
                 focus.clearFocus()
                 keyboard?.hide()
                 if (saving || !accepted()) return@KBtn
-                val savedKey = key.trim()
+                val savedKey = key.trim().ifEmpty { if (isLoopback) "ollama" else "" }
                 val savedUrl = url.trim()
                 val savedName = name.trim()
                 saving = true
@@ -301,7 +323,10 @@ internal fun BigWithNote(big: String, note: String?) {
 
 @Composable
 internal fun LookPage(ui: SettingsUi, a: SettingsActions, toast: ToastState) {
+    val scope = rememberCoroutineScope()
     var size by remember(ui.codeSize) { mutableStateOf(ui.codeSize.toFloat()) }
+    var codingView by remember(ui.showCodingView) { mutableStateOf(ui.showCodingView) }
+    val modeSaved = stringResource(R.string.w6_st_coding_saved)
     FsView {
         GLabel(stringResource(R.string.st_theme), top = 4.dp)
         Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -335,6 +360,25 @@ internal fun LookPage(ui: SettingsUi, a: SettingsActions, toast: ToastState) {
         }
         Gl(Modifier.padding(top = 12.dp)) { row { StToggle(stringResource(R.string.st_haptics), ui.haptics, a::setHaptics, DshGlyphs.Phone, Si.c6) } }
         SubNote(stringResource(R.string.st_chat_size_note))
+        GLabel(stringResource(R.string.w6_st_coding_group))
+        Gl {
+            row {
+                StToggle(
+                    title = stringResource(R.string.w6_st_coding_view),
+                    checked = codingView,
+                    onChange = { on ->
+                        codingView = on
+                        scope.launch {
+                            val ok = runSuspendCatching { a.setShowCodingView(on) }.getOrDefault(false)
+                            if (ok) toast.show(modeSaved) else codingView = ui.showCodingView
+                        }
+                    },
+                    icon = DshGlyphs.Code,
+                    tile = Si.c1,
+                    sub = stringResource(R.string.w6_st_coding_view_sub),
+                )
+            }
+        }
     }
 }
 

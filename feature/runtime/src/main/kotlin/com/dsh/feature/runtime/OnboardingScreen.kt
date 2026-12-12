@@ -123,9 +123,19 @@ data class LinuxInstall(
 /** Языки интерфейса в переключателе сверху: тег и самоназвание. */
 private val Languages = listOf("ru" to "Русский", "en" to "English")
 
-/** Автокоммит адреса «Свой API» без нажатия Done: валидный HTTPS URL с доменом или хостом. */
+/** Локальный адрес Ollama на loopback (`http://127.0.0.1...` / `http://localhost...`). */
+internal fun isLocalOllamaBaseUrl(raw: String): Boolean {
+    val clean = raw.trim().lowercase()
+    return clean == "http://127.0.0.1" || clean.startsWith("http://127.0.0.1:") ||
+        clean.startsWith("http://127.0.0.1/") ||
+        clean == "http://localhost" || clean.startsWith("http://localhost:") ||
+        clean.startsWith("http://localhost/")
+}
+
+/** Автокоммит адреса «Свой API» без нажатия Done: валидный HTTPS URL с доменом или локальная Ollama. */
 internal fun isPlausibleCustomBaseUrl(raw: String): Boolean {
     val trimmed = raw.trim()
+    if (isLocalOllamaBaseUrl(trimmed)) return true
     if (!trimmed.startsWith("https://")) return false
     val uri = runCatching { URI(trimmed) }.getOrNull() ?: return false
     val host = uri.host?.takeIf { it.isNotBlank() } ?: return false
@@ -155,6 +165,8 @@ fun OnboardingScreen(
     modifier: Modifier = Modifier,
     onRestoreBackup: (() -> Unit)? = null,
     onCopyReport: (() -> Unit)? = null,
+    onSkipLinux: ((OnboardingKey?) -> Unit)? = null,
+    onEnterLinuxStep: (() -> Unit)? = null,
 ) {
     val c = Dsh.colors
     var step by rememberSaveable { mutableStateOf(0) }
@@ -182,6 +194,9 @@ fun OnboardingScreen(
             screenFocus.clearFocus(force = true)
             screenKeyboard?.hide()
         }
+        if (step == 3) {
+            onEnterLinuxStep?.invoke()
+        }
     }
 
     fun go(to: Int) {
@@ -189,7 +204,8 @@ fun OnboardingScreen(
         step = to
     }
 
-    val urlOk = provider == OnboardingProvider.DEEPSEEK || baseUrl.trim().startsWith("https://")
+    val isOllamaUrl = provider == OnboardingProvider.CUSTOM && isLocalOllamaBaseUrl(baseUrl)
+    val urlOk = provider == OnboardingProvider.DEEPSEEK || baseUrl.trim().startsWith("https://") || isOllamaUrl
     var committedUrl by rememberSaveable { mutableStateOf("") }
 
     // Автокоммит адреса «Свой API» после паузы, чтобы введённый baseUrl не терялся без нажатия Done.
@@ -206,7 +222,7 @@ fun OnboardingScreen(
         check = null
         checkedInput = null
         checking = false
-        if (key.isBlank() || !urlOk || (provider == OnboardingProvider.CUSTOM && baseUrl.isBlank())) return@LaunchedEffect
+        if ((key.isBlank() && !isOllamaUrl) || !urlOk || (provider == OnboardingProvider.CUSTOM && baseUrl.isBlank())) return@LaunchedEffect
         if (provider == OnboardingProvider.CUSTOM && baseUrl.trim() != committedUrl) return@LaunchedEffect
         delay(400)
         checking = true
@@ -218,9 +234,23 @@ fun OnboardingScreen(
         check = result
         checking = false
     }
-    fun acceptsCurrentKey(): Boolean = checkedInput == Triple(provider, baseUrl.trim(), key.trim()) &&
-        !checking && (check is KeyCheck.Ok || (check == KeyCheck.Offline && key.trim().length >= 16))
+    fun acceptsCurrentKey(): Boolean {
+        val trimmedKey = key.trim()
+        if (isOllamaUrl && urlOk && baseUrl.trim() == committedUrl) {
+            return !checking && checkedInput == Triple(provider, baseUrl.trim(), trimmedKey) &&
+                (check is KeyCheck.Ok || check == KeyCheck.Offline)
+        }
+        return checkedInput == Triple(provider, baseUrl.trim(), trimmedKey) &&
+            !checking && (check is KeyCheck.Ok || (check == KeyCheck.Offline && trimmedKey.length >= 16))
+    }
     val keyAccepted = acceptsCurrentKey()
+
+    fun currentOnboardingKeyOrNull(): OnboardingKey? {
+        if (!acceptsCurrentKey()) return null
+        val trimmedKey = key.trim()
+        if (trimmedKey.isEmpty() && !isOllamaUrl) return null
+        return OnboardingKey(provider, baseUrl.trim(), trimmedKey, (check as? KeyCheck.Ok)?.models.orEmpty())
+    }
 
     LaunchedEffect(sharedAccessGranted, waitingShared) {
         if (waitingShared && sharedAccessGranted && step == 2) {
@@ -262,9 +292,7 @@ fun OnboardingScreen(
                 if (install.error != null) {
                     onRetryInstall()
                 } else {
-                    val saved = key.trim().takeIf { it.isNotEmpty() && acceptsCurrentKey() }?.let {
-                        OnboardingKey(provider, baseUrl.trim(), it, (check as? KeyCheck.Ok)?.models.orEmpty())
-                    }
+                    val saved = currentOnboardingKeyOrNull()
                     OnboardingKeyDraft.clear()
                     onFinish(saved)
                 }
@@ -310,12 +338,29 @@ fun OnboardingScreen(
             primaryText = primaryText,
             primaryEnabled = primaryEnabled,
             onPrimary = onPrimary,
-            altText = when (step) {
-                0 -> if (onRestoreBackup != null) stringResource(R.string.ob_restore) else null
-                1 -> stringResource(R.string.ob_skip_key)
+            altText = when {
+                step == 0 -> if (onRestoreBackup != null) stringResource(R.string.ob_restore) else null
+                step == 1 && keyAccepted && onSkipLinux != null -> stringResource(R.string.ob_skip_linux)
+                step == 1 -> stringResource(R.string.ob_skip_key)
+                (step == 2 || (step == 3 && !install.done)) && onSkipLinux != null -> stringResource(R.string.ob_skip_linux)
                 else -> null
             },
-            onAlt = { if (step == 0) onRestoreBackup?.invoke() else { key = ""; go(2) } },
+            onAlt = {
+                when {
+                    step == 0 -> onRestoreBackup?.invoke()
+                    step == 1 && keyAccepted && onSkipLinux != null -> {
+                        val saved = currentOnboardingKeyOrNull()
+                        OnboardingKeyDraft.clear()
+                        onSkipLinux(saved)
+                    }
+                    step == 1 -> { key = ""; go(2) }
+                    (step == 2 || (step == 3 && !install.done)) && onSkipLinux != null -> {
+                        val saved = currentOnboardingKeyOrNull()
+                        OnboardingKeyDraft.clear()
+                        onSkipLinux(saved)
+                    }
+                }
+            },
         )
     }
 }

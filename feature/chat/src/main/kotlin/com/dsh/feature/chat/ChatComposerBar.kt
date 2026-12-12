@@ -156,6 +156,11 @@ internal fun ChatComposerArea(
     onOpenPermissionMenu: () -> Unit,
     onOpenAgentPresetMenu: () -> Unit,
     onComposerHeightChanged: (Int) -> Unit,
+    wave6State: ChatWave6State = ChatWave6State(),
+    wave6Actions: ChatWave6Actions = ChatWave6Actions(),
+    onOpenArenaPicker: () -> Unit = {},
+    onOpenImageGen: () -> Unit = {},
+    onMarkupAttachment: (ChatAttachment) -> Unit = wave6Actions.onMarkupAttachment,
 ) {
     val activeCommandLabel = activeCommandToken?.let { token -> commandLabelRes(token)?.let { stringResource(it) } }
     val activeCommandHint = activeCommandToken?.let { token -> commandHintRes(token)?.let { stringResource(it) } }
@@ -218,9 +223,9 @@ internal fun ChatComposerArea(
                 onSteer = { message -> onQueueAction(message.id, "steer", null) },
             )
         }
-        if (goal != null || todos.isNotEmpty()) PlanDock(goal, todos, onGoalAction)
+        if (wave6State.isCodingMode && (goal != null || todos.isNotEmpty())) PlanDock(goal, todos, onGoalAction)
         AnimatedVisibility(
-            visible = !composerFocused,
+            visible = wave6State.isCodingMode && !composerFocused,
             enter = fadeIn() + scaleIn(DshMotion.snappy(), initialScale = 0.94f) + slideInVertically { it / 3 },
             exit = fadeOut() + scaleOut(DshMotion.snappy(), targetScale = 0.94f) + slideOutVertically { it / 3 },
         ) {
@@ -260,8 +265,16 @@ internal fun ChatComposerArea(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                         )
                     }
-                    if (planMode) PlanModeBar(onExit = { onPlanModeChange(false) })
-                    ClaudeCodeModsPluginUi.BandView(snapshot = bandSnapshot, pressing = bandPressing, onPress = onBandPress)
+                    if (wave6State.isCodingMode && planMode) PlanModeBar(onExit = { onPlanModeChange(false) })
+                    if (wave6State.isCodingMode) ClaudeCodeModsPluginUi.BandView(snapshot = bandSnapshot, pressing = bandPressing, onPress = onBandPress)
+                    ChatWave6ComposerStrip(
+                        state = wave6State,
+                        hasMessages = hasMessages,
+                        actions = wave6Actions,
+                        onOpenArenaPicker = onOpenArenaPicker,
+                        onOpenImageGen = onOpenImageGen,
+                        modifier = Modifier.padding(bottom = 6.dp),
+                    )
                     if (voiceRecording) VoiceBar(voiceSeconds, voiceLevel, voiceBusy, onVoiceCancel, onVoiceStop)
                     if (voiceEnabled && voiceError != null) {
                         Text(voiceError, style = ckBody(12.sp), color = c.danger, modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp))
@@ -306,10 +319,12 @@ internal fun ChatComposerArea(
                                         onClick = onOpenModelMenu,
                                     )
                                 }
-                                OfficialSlot(slot = NativeSlot.COMPOSER_PERMISSION) {
-                                    ComposerChip(stringResource(currentPermission.titleResId), DshGlyphs.Shield, onClick = onOpenPermissionMenu)
+                                if (wave6State.isCodingMode) {
+                                    OfficialSlot(slot = NativeSlot.COMPOSER_PERMISSION) {
+                                        ComposerChip(stringResource(currentPermission.titleResId), DshGlyphs.Shield, onClick = onOpenPermissionMenu)
+                                    }
+                                    ComposerChip(agentPresetLabel, DshGlyphs.Spark, onClick = onOpenAgentPresetMenu)
                                 }
-                                ComposerChip(agentPresetLabel, DshGlyphs.Spark, onClick = onOpenAgentPresetMenu)
                                 NativeSlotInline(
                                     slot = NativeSlot.COMPOSER_RIGHT,
                                     spec = buildJsonObject {
@@ -346,7 +361,20 @@ internal fun ChatComposerArea(
                                 if (activeCommandLabel != null) Row(Modifier.padding(start = 6.dp, top = 4.dp, bottom = 2.dp)) {
                                     ComposerChip("/$activeCommandLabel", DshGlyphs.X, accent = true, onClick = onClearActiveCommand)
                                 }
-                                if (attachments.isNotEmpty()) AttachmentRail(attachments, onRemoveAttachment)
+                                if (wave6State.activeQuote != null) {
+                                    QuotedReplyBanner(
+                                        quote = wave6State.activeQuote,
+                                        onClear = { wave6Actions.onQuoteSelection(null) },
+                                    )
+                                }
+                                if (attachments.isNotEmpty()) {
+                                    AttachmentRail(attachments, onRemoveAttachment)
+                                    Wave6AttachmentActionsRow(
+                                        attachments = attachments,
+                                        onMarkupAttachment = onMarkupAttachment,
+                                        onAnalyzeAttachment = wave6Actions.onAnalyzeAttachment,
+                                    )
+                                }
                             },
                             leading = {
                                 OfficialSlot(slot = NativeSlot.COMPOSER_LEFT) {}

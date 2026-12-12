@@ -6,34 +6,58 @@ import android.net.Uri
 import java.io.File
 
 /**
- * Что пришло в DSH снаружи: «Поделиться → DSH» из другого приложения (текст, ссылка, картинки, файлы)
- * или ярлык на иконке. Хранится, пока главный экран его не заберёт (после запуска Host и входа).
+ * Что пришло в DSH снаружи: «Поделиться → DSH» из другого приложения, виджет, Quick Settings Tile,
+ * системное меню `ACTION_PROCESS_TEXT` или ярлык на иконке.
  */
-data class Incoming(val target: Target, val text: String? = null, val files: List<File> = emptyList(), val skipped: List<String> = emptyList()) {
-    enum class Target { NEW_CHAT, TERMINAL, FILES }
+data class Incoming(
+    val target: Target,
+    val text: String? = null,
+    val files: List<File> = emptyList(),
+    val skipped: List<String> = emptyList(),
+) {
+    enum class Target { NEW_CHAT, TERMINAL, FILES, VOICE, INCOGNITO, CODE }
 }
 
 object IncomingShare {
     val pending = kotlinx.coroutines.flow.MutableStateFlow<Incoming?>(null)
 
-    /** Действия ярлыков на иконке (ShortcutManager). */
+    /** Действия ярлыков, виджета и QS Tile. */
     const val ACTION_NEW_CHAT = "app.dsh.action.NEW_CHAT"
     const val ACTION_TERMINAL = "app.dsh.action.TERMINAL"
     const val ACTION_FILES = "app.dsh.action.FILES"
+    const val ACTION_VOICE = "app.dsh.action.VOICE"
+    const val ACTION_INCOGNITO = "app.dsh.action.INCOGNITO"
+    const val ACTION_CODE = "app.dsh.action.CODE"
 
     /** Больше — не копируем (телефон не должен забиться одним «поделиться»). */
     const val MAX_FILE_BYTES = 250L shl 20
     private const val MAX_FILES = 20
 
-    /** Ярлык из [intent] → в ожидание; true — это был ярлык. */
+    /** Ярлык или действие виджета/плитки/ACTION_PROCESS_TEXT из [intent] → в ожидание; true — обработано. */
     fun fromShortcut(intent: Intent?): Boolean {
-        val target = when (intent?.action) {
+        val action = intent?.action
+        if (action == Intent.ACTION_PROCESS_TEXT) {
+            val processText = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()?.trim()?.takeIf { it.isNotBlank() }
+            if (processText != null) {
+                pending.value = Incoming(Incoming.Target.NEW_CHAT, text = processText)
+                return true
+            }
+            return false
+        }
+        val target = when (action) {
             ACTION_NEW_CHAT -> Incoming.Target.NEW_CHAT
             ACTION_TERMINAL -> Incoming.Target.TERMINAL
             ACTION_FILES -> Incoming.Target.FILES
+            ACTION_VOICE -> Incoming.Target.VOICE
+            ACTION_INCOGNITO -> Incoming.Target.INCOGNITO
+            ACTION_CODE -> Incoming.Target.CODE
             else -> return false
         }
-        pending.value = Incoming(target)
+        val extraText = intent?.getStringExtra(Intent.EXTRA_TEXT)?.takeIf { it.isNotBlank() }
+        val current = pending.value
+        if (extraText != null || current == null || current.target != target || (current.text.isNullOrBlank() && current.files.isEmpty())) {
+            pending.value = Incoming(target, text = extraText)
+        }
         return true
     }
 
@@ -63,7 +87,6 @@ object IncomingShare {
             val ok = runCatching {
                 context.contentResolver.openInputStream(uri)?.use { input ->
                     target.outputStream().use { out ->
-                        // Размер мог быть неизвестен заранее — предел проверяем по ходу копирования.
                         val buf = ByteArray(64 * 1024)
                         var total = 0L
                         while (true) {

@@ -114,6 +114,11 @@ fun ModernTopAppBar(
     onOpenInspector: () -> Unit = {},
     /** Панели нативных плагинов; null — ни один плагин их не добавил. */
     onToggleRightPane: (() -> Unit)? = null,
+    /** Поиск по сообщениям открытого чата (верхний бар обычного чата). */
+    onSearchChat: (() -> Unit)? = null,
+    searchActive: Boolean = false,
+    /** Оглавление (вопросы) открытого чата (верхний бар обычного чата). */
+    onOutlineChat: (() -> Unit)? = null,
     /** Заполненность контекста сессии; null — неизвестна или не сессия. */
     context: com.dsh.feature.chat.ChatContextChip? = null,
     onMenuClick: () -> Unit
@@ -134,6 +139,21 @@ fun ModernTopAppBar(
             context = context,
         ) {
             // Дополнительные действия сессии — те же круглые кнопки шапки.
+            if (onSearchChat != null) {
+                com.dsh.feature.chat.ChatIconBtn(
+                    com.dsh.core.designsystem.DshGlyphs.Search,
+                    stringResource(com.dsh.feature.chat.R.string.w6_cmd_search_chat),
+                    tint = if (searchActive) c.accent else c.t1,
+                    onClick = onSearchChat,
+                )
+            }
+            if (onOutlineChat != null) {
+                com.dsh.feature.chat.ChatIconBtn(
+                    com.dsh.core.designsystem.DshGlyphs.Tasks,
+                    stringResource(com.dsh.feature.chat.R.string.w6_cmd_outline),
+                    onClick = onOutlineChat,
+                )
+            }
             if (onToggleRightPane != null) {
                 com.dsh.feature.chat.ChatIconBtn(
                     com.dsh.core.designsystem.DshGlyphs.Puzzle, stringResource(R.string.plugin_panes_title),

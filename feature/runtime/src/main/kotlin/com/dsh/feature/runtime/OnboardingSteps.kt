@@ -248,6 +248,24 @@ internal fun ModelStep(
                 }
             },
         )
+        if (custom && !isLocalOllamaBaseUrl(baseUrl)) {
+            Row(
+                Modifier
+                    .padding(top = 8.dp)
+                    .heightIn(min = 40.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(role = Role.Button) {
+                        onBaseUrl("http://127.0.0.1:11434/v1")
+                        onBaseUrlCommit()
+                    }
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(DshGlyphs.Server, null, tint = c.accent, modifier = Modifier.size(16.dp))
+                Text(stringResource(R.string.ob_ollama_preset), style = TextStyle(fontFamily = DshFonts.body, fontWeight = FontWeight.Medium, fontSize = 13.5.sp), color = c.accent)
+            }
+        }
     }
     val bad = check == KeyCheck.Bad || check == KeyCheck.Subscription || (custom && baseUrl.isNotBlank() && !urlOk)
     val stateColor = when {

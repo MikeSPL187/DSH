@@ -8,7 +8,10 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import com.dsh.core.designsystem.DshTheme
 import com.dsh.feature.files.WorkspaceManager
@@ -146,8 +149,15 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     val locked = biometricGateActive()
-                    val protectRecents = com.dsh.feature.settings.logic.DshUserPrefs.biometric
-                    // Миниатюра в «Недавних» при включённой блокировке не показывает переписку:
+                    val incognitoState by IncognitoStore.state.collectAsState()
+                    var incognitoModeActive by remember { mutableStateOf(false) }
+                    val hasIncognitoData = incognitoState.messages.isNotEmpty() ||
+                        incognitoState.attachments.isNotEmpty() ||
+                        incognitoState.isStreaming ||
+                        incognitoState.arenaState != null
+                    val protectRecents = com.dsh.feature.settings.logic.DshUserPrefs.biometric ||
+                        incognitoModeActive || hasIncognitoData
+                    // Миниатюра в «Недавних» при включённой блокировке или активном Инкогнито не показывает переписку:
                     // Android 13+ (API 33) — setRecentsScreenshotEnabled, Android 8–12 (API 26–32) — FLAG_SECURE.
                     androidx.compose.runtime.SideEffect {
                         applyRecentsProtection(this@MainActivity, protectRecents)
@@ -164,6 +174,7 @@ class MainActivity : ComponentActivity() {
                         dshRepository = app.dshRepository,
                         settingsRepository = app.settingsRepository,
                         nativePluginRescanFlow = nativePluginRescanFlow,
+                        onIncognitoModeChanged = { incognitoModeActive = it },
                     )
                     // Отстающий bridge-плагин — окно после запуска; необязательное обновление rootfs — только в настройках.
                     BridgeUpdatePrompt()

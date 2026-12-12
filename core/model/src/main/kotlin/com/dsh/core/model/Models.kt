@@ -103,7 +103,10 @@ data class SessionInfo(
     val archived: Boolean = false,
     val pinned: Boolean = false,
     val model: String? = null,
-    val permissionPreset: String? = null
+    val permissionPreset: String? = null,
+    val folderId: String? = null,
+    val tags: List<String> = emptyList(),
+    val isDirectChat: Boolean = false,
 )
 
 @Serializable
@@ -155,7 +158,10 @@ data class AppSettings(
     val notifyOnError: Boolean = true,
     val remoteHostUrl: String = "",
     val remoteHostToken: String = "",
-    val workspacePath: String = "/storage/emulated/0/Documents/DSH-Workspace"
+    val workspacePath: String = "/storage/emulated/0/Documents/DSH-Workspace",
+    val directSearchProvider: String = "DEEPSEEK_SEARCH",
+    val directSearchCustomUrl: String = "",
+    val imageGenProvider: String = "OPENAI",
 )
 
 interface SettingsRepository {
@@ -185,6 +191,9 @@ data class ChatMessage(
     val failureReason: String? = null,
     val retryMessageId: String? = null,
     val blocks: List<MessageBlock> = emptyList(),
+    val parentMessageId: String? = null,
+    val branchIndex: Int = 0,
+    val quoteJson: String? = null,
 )
 
 /** Типизированные блоки сообщения (с автоматическим разбором старого формата [ChatMessage.content]). */

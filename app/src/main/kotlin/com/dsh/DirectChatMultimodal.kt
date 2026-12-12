@@ -1,0 +1,425 @@
+package com.dsh
+
+import android.util.Base64
+import com.dsh.core.model.ChatMessage
+import com.dsh.core.model.ChatMode
+import com.dsh.core.model.CitationSource
+import com.dsh.core.model.CsvTableParser
+import com.dsh.core.model.DeepResearchPhase
+import com.dsh.core.model.DeepResearchProgress
+import com.dsh.core.model.GeneratedImageArtifact
+import com.dsh.core.model.MessageBlock
+import com.dsh.core.model.SecretScrubber
+import com.dsh.core.model.Tr
+import com.dsh.core.model.Wave6CardCodec
+import com.dsh.core.protocol.DeepResearchUpdate
+import com.dsh.core.protocol.DirectLlmProfile
+import com.dsh.core.protocol.ImageGenProviderKind
+import com.dsh.core.protocol.PromptImagePart
+import com.dsh.core.protocol.WebSearchProviderKind
+import com.dsh.core.protocol.WebSearchResult
+import com.dsh.feature.chat.ChatAttachment
+import com.dsh.feature.chat.isImageAttachment
+import com.dsh.runtime.host.DataInterpreterResult
+import com.dsh.runtime.host.LocalDataInterpreter
+import com.dsh.runtime.host.OOXmlQuickReader
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayInputStream
+import java.io.File
+import java.util.UUID
+
+/**
+ * Мультимодальные и исследовательские операции для [DirectChatCoordinator]:
+ * - [analyzeAttachment]: анализ CSV/TSV/XLSX/DOCX/PDF через [LocalDataInterpreter] или строго в RAM в Инкогнито;
+ * - [generateImage]: генерация и редактирование изображений через [ImageGenClient];
+ * - [runDeepResearchTurn]: многоэтапный глубокий поиск со сносками `[1]`;
+ * - кодирование изображений и текстовых вложений для Direct/Incognito.
+ */
+suspend fun DirectChatCoordinator.analyzeAttachment(
+    attachment: ChatAttachment,
+    workspaceDir: File,
+) {
+    val isIncognito = ui.chatMode == ChatMode.INCOGNITO
+    val ext = attachment.displayName.substringAfterLast('.', "").lowercase()
+    val result: DataInterpreterResult = withContext(Dispatchers.IO) {
+        val ramBytes = attachment.inMemoryBytes ?: resolveIncognitoRamBytes(attachment.workspaceRelativePath)
+        if (isIncognito && ramBytes != null) {
+            analyzeRamBytesOnly(attachment.displayName, ext, ramBytes)
+        } else {
+            val file = resolveAttachmentFile(attachment, workspaceDir)
+            if (file == null || !file.isFile) {
+                DataInterpreterResult.Failed(
+                    Tr.t("Attachment file not found", "Файл вложения не найден"),
+                )
+            } else {
+                LocalDataInterpreter.analyze(
+                    file = file,
+                    layout = layout,
+                    attachmentsDir = if (isIncognito) null else File(workspaceDir, "attachments"),
+                    allowDiskExecution = !isIncognito,
+                )
+            }
+        }
+    }
+
+    val sessionId = ensureTargetSessionId(isIncognito, attachment.displayName)
+    val history = loadActiveBranchHistory(isIncognito)
+    val allMsgs = if (!isIncognito) loadAllMessages(false, sessionId) else history
+    val parentId = history.lastOrNull()?.messageId
+    val nextSeq = nextSequenceFor(isIncognito, allMsgs)
+
+    when (result) {
+        is DataInterpreterResult.TableReady -> {
+            needsLinuxDataInterpreterFlow.value = false
+            val msgId = newMessageId(isIncognito, "tbl")
+            dataTablesFlow.update { it + (msgId to result.payload) }
+            val summary = result.payload.summary.ifBlank { attachment.displayName }
+            val blocks = listOf(
+                MessageBlock.Text(summary),
+                MessageBlock.Card(Wave6CardCodec.CARD_DATA_TABLE, Wave6CardCodec.encodeDataTable(result.payload)),
+            )
+            persistAssistantMessage(isIncognito, sessionId, parentId, blocks, nextSeq, msgId)
+        }
+        is DataInterpreterResult.DocumentText -> {
+            val preview = result.text.take(8_000)
+            val blocks = listOf(MessageBlock.Text("### ${result.title}\n\n$preview"))
+            persistAssistantMessage(isIncognito, sessionId, parentId, blocks, nextSeq)
+        }
+        is DataInterpreterResult.NeedsLinuxPython -> {
+            needsLinuxDataInterpreterFlow.value = true
+            val blocks = buildList {
+                add(MessageBlock.Text(result.message))
+                result.partialTable?.let { tbl ->
+                    add(MessageBlock.Card(Wave6CardCodec.CARD_DATA_TABLE, Wave6CardCodec.encodeDataTable(tbl)))
+                }
+            }
+            persistAssistantMessage(isIncognito, sessionId, parentId, blocks, nextSeq)
+        }
+        is DataInterpreterResult.Failed -> {
+            statusNoticeFlow.value = result.message
+        }
+    }
+}
+
+suspend fun DirectChatCoordinator.generateImage(
+    prompt: String,
+    workspaceDir: File,
+    editingArtifact: GeneratedImageArtifact? = null,
+) {
+    val cleanPrompt = SecretScrubber.scrub(prompt.trim())
+    if (cleanPrompt.isEmpty()) return
+
+    val target = imageTargetResolver(ui.currentAppSettings.imageGenProvider)
+    if (target == null) {
+        statusNoticeFlow.value = context.getString(R.string.direct_image_no_key)
+        return
+    }
+    val (kind, baseUrl, refs) = target
+    val isIncognito = ui.chatMode == ChatMode.INCOGNITO
+    pendingImageGenFlow.value = true
+
+    try {
+        val model = when (kind) {
+            ImageGenProviderKind.OPENAI_COMPAT -> "gpt-image-1"
+            ImageGenProviderKind.GEMINI_IMAGEN -> "gemini-2.0-flash-preview-image-generation"
+        }
+        val result = withContext(Dispatchers.IO) {
+            keyAccessor.withFirstKey(refs) { key ->
+                if (editingArtifact != null) {
+                    val srcBytes = Wave6MediaExport.readImageBytes(
+                        editingArtifact.localPath,
+                        editingArtifact.inMemoryPngBase64,
+                    ) ?: return@withFirstKey Result.failure(IllegalStateException("Source image unavailable"))
+                    imageGenClient.edit(
+                        provider = kind,
+                        baseUrl = baseUrl,
+                        apiKey = key,
+                        model = model,
+                        prompt = cleanPrompt,
+                        imagePngBytes = srcBytes,
+                    )
+                } else {
+                    imageGenClient.generate(
+                        provider = kind,
+                        baseUrl = baseUrl,
+                        apiKey = key,
+                        model = model,
+                        prompt = cleanPrompt,
+                    )
+                }
+            }
+        }
+        if (result == null) {
+            statusNoticeFlow.value = context.getString(R.string.direct_image_no_key)
+            return
+        }
+        result.fold(
+            onSuccess = { img ->
+                val (w, h) = withContext(Dispatchers.Default) { Wave6MediaExport.imageDimensions(img.pngBytes) }
+                val artifactId = "img_${UUID.randomUUID().toString().take(8)}"
+                val artifact = if (isIncognito) {
+                    val b64 = withContext(Dispatchers.Default) {
+                        Base64.encodeToString(img.pngBytes, Base64.NO_WRAP)
+                    }
+                    GeneratedImageArtifact(
+                        id = artifactId,
+                        prompt = cleanPrompt,
+                        model = model,
+                        localPath = null,
+                        inMemoryPngBase64 = b64,
+                        width = w,
+                        height = h,
+                        createdAt = System.currentTimeMillis(),
+                    )
+                } else {
+                    val savedPath = withContext(Dispatchers.IO) {
+                        val dir = File(workspaceDir, "attachments").apply { mkdirs() }
+                        val file = File(dir, "$artifactId.png")
+                        file.writeBytes(img.pngBytes)
+                        file.absolutePath
+                    }
+                    GeneratedImageArtifact(
+                        id = artifactId,
+                        prompt = cleanPrompt,
+                        model = model,
+                        localPath = savedPath,
+                        inMemoryPngBase64 = null,
+                        width = w,
+                        height = h,
+                        createdAt = System.currentTimeMillis(),
+                    )
+                }
+                val sid = ensureTargetSessionId(isIncognito, cleanPrompt)
+                val history = loadActiveBranchHistory(isIncognito)
+                val allMsgs = if (!isIncognito) loadAllMessages(false, sid) else history
+                val userMsg = persistUserMessage(
+                    isIncognito = isIncognito,
+                    sessionId = sid,
+                    displayText = cleanPrompt,
+                    parentMessageId = history.lastOrNull()?.messageId,
+                    quote = null,
+                    nextSeq = nextSequenceFor(isIncognito, allMsgs),
+                )
+                val caption = img.revisedPrompt?.takeIf { it.isNotBlank() } ?: cleanPrompt
+                val blocks = listOf(
+                    MessageBlock.Text(caption),
+                    MessageBlock.Card(Wave6CardCodec.CARD_GENERATED_IMAGE, Wave6CardCodec.encodeGeneratedImage(artifact)),
+                )
+                persistAssistantMessage(isIncognito, sid, userMsg.messageId, blocks, userMsg.seq + 1L)
+            },
+            onFailure = { err ->
+                statusNoticeFlow.value = SecretScrubber.scrub(err.message ?: context.getString(R.string.direct_offline))
+            },
+        )
+    } finally {
+        pendingImageGenFlow.value = false
+    }
+}
+
+internal suspend fun DirectChatCoordinator.runDeepResearchTurn(
+    question: String,
+    profile: DirectLlmProfile,
+    llmRefs: List<String>,
+    isIncognito: Boolean,
+    sessionId: String,
+    userMsg: ChatMessage,
+) {
+    val (searchProvider, customUrl) = currentSearchSettings()
+    val searchRefs = searchVaultRefsResolver(searchProvider)
+    val searchKey = keyAccessor.withFirstKey(searchRefs) { it }.orEmpty()
+    if (searchKey.isBlank() && searchProvider != WebSearchProviderKind.SEARXNG) {
+        val msg = "⚠️ ${context.getString(R.string.direct_search_no_key)}"
+        persistAssistantMessage(isIncognito, sessionId, userMsg.messageId, listOf(MessageBlock.Text(msg)), userMsg.seq + 1L)
+        return
+    }
+
+    val llmKey = keyAccessor.withFirstKey(llmRefs) { it }.orEmpty()
+    if (llmKey.isBlank() && !profile.isLocalOllama) {
+        val msg = "⚠️ ${context.getString(R.string.direct_no_key)}"
+        persistAssistantMessage(isIncognito, sessionId, userMsg.messageId, listOf(MessageBlock.Text(msg)), userMsg.seq + 1L)
+        return
+    }
+
+    val acc = StringBuilder()
+    var completedSources: List<CitationSource> = emptyList()
+    var failureText: String? = null
+
+    deepResearchOrchestrator.run(
+        question = question,
+        profile = profile,
+        llmApiKey = llmKey,
+        searchProvider = searchProvider,
+        searchApiKey = searchKey,
+        searchCustomUrl = customUrl,
+    ).collect { update ->
+        when (update) {
+            is DeepResearchUpdate.Stage -> deepResearchProgressFlow.value = update.progress
+            is DeepResearchUpdate.Delta -> {
+                acc.append(update.text)
+                publishStreaming(isIncognito, acc.toString(), "")
+            }
+            is DeepResearchUpdate.Completed -> {
+                if (update.reportMarkdown.isNotBlank()) {
+                    acc.clear()
+                    acc.append(update.reportMarkdown)
+                }
+                completedSources = update.sources
+                deepResearchProgressFlow.value = DeepResearchProgress(
+                    phase = DeepResearchPhase.DONE,
+                    completedSources = update.sources.size,
+                    totalSources = update.sources.size,
+                )
+            }
+            is DeepResearchUpdate.Failed -> {
+                failureText = update.message
+                deepResearchProgressFlow.value = DeepResearchProgress(
+                    phase = DeepResearchPhase.FAILED,
+                    message = update.message,
+                )
+            }
+        }
+    }
+
+    val blocks = buildAssistantBlocks("", acc.toString(), failureText, completedSources)
+    persistAssistantMessage(isIncognito, sessionId, userMsg.messageId, blocks, userMsg.seq + 1L)
+}
+
+internal suspend fun DirectChatCoordinator.encodeAttachmentsForDirect(
+    attachments: List<ChatAttachment>,
+    workspaceDir: File,
+    isIncognito: Boolean,
+): List<PromptImagePart> = withContext(Dispatchers.IO) {
+    attachments.mapNotNull { att ->
+        if (!att.isImageAttachment()) return@mapNotNull null
+        val mime = mimeTypeForImage(att.displayName)
+        val ram = att.inMemoryBytes ?: resolveIncognitoRamBytes(att.workspaceRelativePath)
+        if (ram != null) {
+            PromptImageEncoder.encodeBytes(ram, mime, att.displayName)
+        } else if (!isIncognito) {
+            val file = resolveAttachmentFile(att, workspaceDir) ?: return@mapNotNull null
+            PromptImageEncoder.encode(file, mime, att.displayName)
+        } else {
+            null
+        }
+    }
+}
+
+internal suspend fun DirectChatCoordinator.buildNonImagePromptContext(
+    attachments: List<ChatAttachment>,
+    workspaceDir: File,
+    isIncognito: Boolean,
+): String? = withContext(Dispatchers.IO) {
+    val docs = attachments.filterNot { it.isImageAttachment() }
+    if (docs.isEmpty()) return@withContext null
+    val parts = docs.mapNotNull { att ->
+        val ext = att.displayName.substringAfterLast('.', "").lowercase()
+        val ram = att.inMemoryBytes ?: resolveIncognitoRamBytes(att.workspaceRelativePath)
+        if (isIncognito && ram != null) {
+            when (ext) {
+                "csv", "tsv" -> {
+                    val payload = CsvTableParser.parse(
+                        text = ram.decodeToString(),
+                        title = att.displayName,
+                        preferredDelimiter = if (ext == "tsv") '\t' else null,
+                    )
+                    "[File ${att.displayName}]\n${payload.summary}"
+                }
+                "xlsx" -> runCatching {
+                    val payload = OOXmlQuickReader.readXlsx(ByteArrayInputStream(ram), att.displayName)
+                    "[File ${att.displayName}]\n${payload.summary}"
+                }.getOrNull()
+                "docx" -> runCatching {
+                    "[File ${att.displayName}]\n${OOXmlQuickReader.readDocx(ByteArrayInputStream(ram)).take(4000)}"
+                }.getOrNull()
+                else -> "[Attached: ${att.displayName}]"
+            }
+        } else if (!isIncognito) {
+            val file = resolveAttachmentFile(att, workspaceDir) ?: return@mapNotNull "[Attached: ${att.displayName}]"
+            when (val res = LocalDataInterpreter.analyze(file, layout, attachmentsDir = null, allowDiskExecution = false)) {
+                is DataInterpreterResult.TableReady -> "[File ${att.displayName}]\n${res.payload.summary}"
+                is DataInterpreterResult.DocumentText -> "[File ${att.displayName}]\n${res.text.take(4000)}"
+                else -> "[Attached: ${att.displayName}]"
+            }
+        } else {
+            "[Attached: ${att.displayName}]"
+        }
+    }
+    parts.takeIf { it.isNotEmpty() }?.joinToString("\n\n")
+}
+
+internal fun analyzeRamBytesOnly(name: String, ext: String, bytes: ByteArray): DataInterpreterResult = when (ext) {
+    "csv", "tsv" -> DataInterpreterResult.TableReady(
+        payload = CsvTableParser.parse(
+            text = bytes.decodeToString(),
+            title = name,
+            preferredDelimiter = if (ext == "tsv") '\t' else null,
+        ),
+        usedPython = false,
+    )
+    "xlsx" -> runCatching {
+        DataInterpreterResult.TableReady(
+            payload = OOXmlQuickReader.readXlsx(ByteArrayInputStream(bytes), name),
+            usedPython = false,
+        )
+    }.getOrElse { err ->
+        DataInterpreterResult.Failed(SecretScrubber.scrub(err.message ?: "Failed to read .xlsx"))
+    }
+    "docx" -> runCatching {
+        DataInterpreterResult.DocumentText(
+            title = name,
+            text = OOXmlQuickReader.readDocx(ByteArrayInputStream(bytes)),
+        )
+    }.getOrElse { err ->
+        DataInterpreterResult.Failed(SecretScrubber.scrub(err.message ?: "Failed to read .docx"))
+    }
+    "pdf" -> DataInterpreterResult.NeedsLinuxPython(
+        partialTable = null,
+        message = Tr.t(
+            "Incognito mode keeps files strictly in RAM without writing PDFs to Linux disk.",
+            "Режим Инкогнито не записывает PDF на диск Linux. Для глубокого разбора PDF перейдите в обычный чат.",
+        ),
+    )
+    else -> DataInterpreterResult.Failed(Tr.t("Unsupported file format: .$ext", "Неподдерживаемый формат файла: .$ext"))
+}
+
+internal fun resolveIncognitoRamBytes(relativePath: String): ByteArray? {
+    if (!relativePath.startsWith("ram://")) return null
+    val id = relativePath.removePrefix("ram://")
+    return IncognitoStore.state.value.attachments.firstOrNull { it.id == id }?.bytes
+}
+
+internal fun resolveAttachmentFile(att: ChatAttachment, workspaceDir: File): File? =
+    listOfNotNull(
+        att.localPath?.let(::File),
+        File(workspaceDir, att.workspaceRelativePath),
+        att.workspaceRelativePath.takeIf { it.isNotBlank() }?.let { File(workspaceDir.parentFile, it) },
+    ).firstOrNull { it.isFile }
+
+internal fun buildSearchAugmentedPrompt(question: String, results: List<WebSearchResult>): String = buildString {
+    appendLine("Web search results:")
+    results.forEachIndexed { idx, r ->
+        appendLine("[${idx + 1}] ${r.title} (${r.domain}) — ${r.url}")
+        if (r.snippet.isNotBlank()) appendLine("    ${r.snippet.take(400)}")
+    }
+    appendLine()
+    append("User question: ")
+    append(question)
+}
+
+internal fun WebSearchResult.toCitation(index: Int): CitationSource = CitationSource(
+    index = index,
+    url = url,
+    domain = domain,
+    title = title,
+    snippet = snippet,
+    fetchedOk = true,
+)
+
+internal fun mimeTypeForImage(name: String): String = when (name.substringAfterLast('.', "").lowercase()) {
+    "png" -> "image/png"
+    "webp" -> "image/webp"
+    "gif" -> "image/gif"
+    else -> "image/jpeg"
+}

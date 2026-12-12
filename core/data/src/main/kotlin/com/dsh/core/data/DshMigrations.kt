@@ -37,5 +37,74 @@ object DshMigrations {
         }
     }
 
-    val ALL: Array<Migration> = arrayOf(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+    /** v5 → v6: папки, теги, прямые сессии, ветвление, цитирование, закладки и оффлайн FTS4-поиск. */
+    val MIGRATION_5_6 = object : Migration(5, 6) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `sessions` ADD COLUMN `folderId` TEXT")
+            db.execSQL("ALTER TABLE `sessions` ADD COLUMN `tagsJson` TEXT NOT NULL DEFAULT '[]'")
+            db.execSQL("ALTER TABLE `sessions` ADD COLUMN `isDirectChat` INTEGER NOT NULL DEFAULT 0")
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_sessions_hostId_folderId_updatedAt` " +
+                    "ON `sessions` (`hostId`, `folderId`, `updatedAt`)",
+            )
+
+            db.execSQL("ALTER TABLE `messages` ADD COLUMN `parentMessageId` TEXT")
+            db.execSQL("ALTER TABLE `messages` ADD COLUMN `branchIndex` INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE `messages` ADD COLUMN `isActiveBranch` INTEGER NOT NULL DEFAULT 1")
+            db.execSQL("ALTER TABLE `messages` ADD COLUMN `quoteJson` TEXT")
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_messages_hostId_sessionId_parentMessageId_branchIndex` " +
+                    "ON `messages` (`hostId`, `sessionId`, `parentMessageId`, `branchIndex`)",
+            )
+
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `bookmarks` (" +
+                    "`hostId` TEXT NOT NULL, " +
+                    "`sessionId` TEXT NOT NULL, " +
+                    "`messageId` TEXT NOT NULL, " +
+                    "`sessionTitle` TEXT NOT NULL, " +
+                    "`excerpt` TEXT NOT NULL, " +
+                    "`role` TEXT NOT NULL, " +
+                    "`createdAt` INTEGER NOT NULL, " +
+                    "PRIMARY KEY(`hostId`, `sessionId`, `messageId`))",
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_bookmarks_createdAt` ON `bookmarks` (`createdAt`)")
+
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `chat_folders` (" +
+                    "`id` TEXT NOT NULL, " +
+                    "`name` TEXT NOT NULL, " +
+                    "`colorHex` TEXT NOT NULL DEFAULT '', " +
+                    "`iconName` TEXT NOT NULL DEFAULT 'folder', " +
+                    "`sortOrder` INTEGER NOT NULL DEFAULT 0, " +
+                    "`createdAt` INTEGER NOT NULL, " +
+                    "PRIMARY KEY(`id`))",
+            )
+
+            db.execSQL(
+                "CREATE VIRTUAL TABLE IF NOT EXISTS `messages_fts` USING FTS4(" +
+                    "`hostId` TEXT NOT NULL, " +
+                    "`sessionId` TEXT NOT NULL, " +
+                    "`messageId` TEXT NOT NULL, " +
+                    "`role` TEXT NOT NULL, " +
+                    "`plainText` TEXT NOT NULL, " +
+                    "tokenize=unicode61, " +
+                    "notindexed=`hostId`, " +
+                    "notindexed=`sessionId`, " +
+                    "notindexed=`messageId`, " +
+                    "notindexed=`role`)",
+            )
+
+            db.execSQL(CREATE_MESSAGES_FTS_DELETE_TRIGGER_SQL)
+        }
+    }
+
+    const val CREATE_MESSAGES_FTS_DELETE_TRIGGER_SQL =
+        "CREATE TRIGGER IF NOT EXISTS `trg_messages_ad_fts` " +
+            "AFTER DELETE ON `messages` BEGIN " +
+            "DELETE FROM `messages_fts` " +
+            "WHERE `hostId` = old.`hostId` AND `sessionId` = old.`sessionId` AND `messageId` = old.`messageId`; " +
+            "END"
+
+    val ALL: Array<Migration> = arrayOf(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
 }

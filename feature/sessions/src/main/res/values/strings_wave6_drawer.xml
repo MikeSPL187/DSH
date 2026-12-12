@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="w6_dw_folder_all">All</string>
+    <string name="w6_dw_bookmarks">Bookmarks</string>
+    <string name="w6_dw_folder_add">+ Folder</string>
+    <string name="w6_dw_folder_new_title">New folder</string>
+    <string name="w6_dw_folder_edit_title">Edit folder</string>
+    <string name="w6_dw_folder_name_hint">Folder name</string>
+    <string name="w6_dw_folder_save">Save</string>
+    <string name="w6_dw_folder_delete">Delete</string>
+    <string name="w6_dw_cancel">Cancel</string>
+    <string name="w6_dw_folder_assign">Move to folder</string>
+    <string name="w6_dw_folder_none">No folder</string>
+    <string name="w6_dw_tags">Tags</string>
+    <string name="w6_dw_tags_hint">Comma-separated tags</string>
+    <string name="w6_dw_incognito_new">New Incognito chat</string>
+    <string name="w6_dw_fts_header">Messages</string>
+    <string name="w6_dw_role_you">You</string>
+    <string name="w6_dw_role_ai">DSH</string>
+    <string name="w6_dw_bookmarks_empty">No bookmarks yet. Long-press any message to save it here.</string>
+    <string name="w6_dw_bookmark_remove">Remove bookmark</string>
+</resources>

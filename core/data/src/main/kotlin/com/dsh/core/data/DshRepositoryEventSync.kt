@@ -230,18 +230,10 @@ internal suspend fun DshRepository.onSessionEventImpl(hostId: String, event: Rem
                     message.retryMessageId?.takeIf { it.isNotBlank() }?.let { reqId ->
                         messageRequestIds.put(Triple(message.hostId, message.sessionId, message.messageId), reqId)
                     }
-                    MessageEntity(
-                        hostId = message.hostId,
-                        sessionId = message.sessionId,
-                        messageId = message.messageId,
-                        role = message.role.name,
-                        seq = message.seq,
-                        contentJson = storedContent(message),
-                        createdAt = message.createdAt,
-                        status = "done",
-                    )
+                    message.toEntity()
                 }
                 dao.insertHistoryBatch(entities)
+                indexFtsBestEffort(dao, entities)
             }
         }
         is RemoteEvent.MessageDone -> {
@@ -262,16 +254,9 @@ internal suspend fun DshRepository.onSessionEventImpl(hostId: String, event: Rem
             }
             _doneMessages.tryEmit(message)
             dao.touchSession(message.hostId, message.sessionId, System.currentTimeMillis())
-            dao.insertMessages(listOf(MessageEntity(
-                hostId = message.hostId,
-                sessionId = message.sessionId,
-                messageId = message.messageId,
-                role = message.role.name,
-                seq = message.seq,
-                contentJson = storedContent(message),
-                createdAt = message.createdAt,
-                status = "done",
-            )))
+            val entity = message.toEntity()
+            dao.insertMessages(listOf(entity))
+            indexFtsBestEffort(dao, listOf(entity))
         }
         is RemoteEvent.SessionUpdated -> upsertSessions(event.session.hostId, listOf(event.session))
         else -> Unit

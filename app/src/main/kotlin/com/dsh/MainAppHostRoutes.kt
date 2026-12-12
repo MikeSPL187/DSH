@@ -23,13 +23,14 @@ import com.dsh.core.data.DefaultSettingsRepository
 import com.dsh.core.data.DshRepository
 import com.dsh.core.model.ChatMessage
 import com.dsh.core.model.HostDescriptor
+import com.dsh.core.model.AgentTeamSummary
 import com.dsh.core.model.ModelCatalogInfo
+import com.dsh.core.model.PluginSlotEntry
 import com.dsh.core.model.SessionInfo
+import com.dsh.core.model.TeamTaskItem
 import com.dsh.core.model.runSuspendCatching
-import com.dsh.core.protocol.AgentTeamSnapshot
 import com.dsh.core.protocol.DeepSeekOAuthManager
 import com.dsh.core.protocol.HostJobInfo
-import com.dsh.core.protocol.TeamTaskInfo
 import com.dsh.feature.chat.ChatApproval
 import com.dsh.feature.chat.ChatAttachment
 import com.dsh.feature.chat.ChatContextChip
@@ -58,7 +59,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-/** Верхняя шапка чата с `ModernTopAppBar` и официальным слотом `SESSION_HEADER_CORNER`. */
+/** Верхняя шапка чата с `ModernTopAppBar`, поиском/оглавлением Wave 6 и политикой «Хамелеон». */
 @Composable
 internal fun MainAppHostChatTopBar(
     ui: AppUiState,
@@ -66,10 +67,12 @@ internal fun MainAppHostChatTopBar(
     dshRepository: DshRepository,
     status: RuntimeStatus,
     messages: List<ChatMessage>,
+    hasActiveMessages: Boolean,
     sessions: List<SessionInfo>,
-    teamTasks: List<TeamTaskInfo>,
+    directSessions: List<SessionInfo>,
+    teamTasks: List<TeamTaskItem>,
     hostJobs: List<HostJobInfo>,
-    agentTeam: AgentTeamSnapshot?,
+    agentTeam: AgentTeamSummary?,
     agentTeamEnabled: Boolean,
     sessionInspectorEnabled: Boolean,
     hasRightPaneEntries: Boolean,
@@ -80,34 +83,58 @@ internal fun MainAppHostChatTopBar(
     onOpenDrawer: () -> Unit,
     scope: CoroutineScope,
 ) {
+    val codingMode = ui.effectiveCodingMode
+    val headerTitle = when {
+        !hasActiveMessages -> ""
+        ui.chatMode == com.dsh.core.model.ChatMode.INCOGNITO ->
+            stringResource(com.dsh.feature.chat.R.string.w6_mode_incognito)
+        ui.chatMode == com.dsh.core.model.ChatMode.DIRECT ->
+            directSessions.find { it.sessionId == ui.selectedSessionId }?.title ?: stringResource(R.string.app_name)
+        else ->
+            sessions.find { it.sessionId == ui.selectedSessionId }?.title ?: stringResource(R.string.app_name)
+    }
+    val headerWorkspace = when {
+        codingMode -> workspaceLabel
+        ui.chatMode == com.dsh.core.model.ChatMode.INCOGNITO ->
+            stringResource(com.dsh.feature.chat.R.string.w6_mode_incognito)
+        else -> null
+    }
     Box(modifier = Modifier.fillMaxWidth()) {
         ModernTopAppBar(
-            workspace = workspaceLabel,
-            live = status.phase == RuntimePhase.RUNNING || ui.activeHostId != HostDescriptor.Local().id,
+            workspace = headerWorkspace,
+            live = if (codingMode) (status.phase == RuntimePhase.RUNNING || ui.activeHostId != HostDescriptor.Local().id) else false,
             scrolled = scrolled,
-            context = contextChip,
+            context = if (codingMode) contextChip else null,
             onNew = {
+                if (ui.chatMode == com.dsh.core.model.ChatMode.INCOGNITO) {
+                    IncognitoStore.clear()
+                    ui.chatMode = com.dsh.core.model.ChatMode.DIRECT
+                }
                 ui.selectedSessionId = null
+                ui.activeDirectQuote = null
                 ui.activePage = ActivePage.CHAT
             },
-            title = if (messages.isEmpty()) {
-                ""
-            } else {
-                sessions.find { it.sessionId == ui.selectedSessionId }?.title ?: stringResource(R.string.app_name)
+            title = headerTitle,
+            onToggleRightPane = if (codingMode && hasRightPaneEntries) onToggleRightPane else null,
+            onSearchChat = {
+                val next = !ui.chatSearchOpen
+                ui.chatSearchOpen = next
+                if (!next) ui.chatSearchQuery = ""
             },
-            onToggleRightPane = if (hasRightPaneEntries) onToggleRightPane else null,
-            teamTasks = teamTasks,
-            hostJobs = hostJobs,
+            searchActive = ui.chatSearchOpen,
+            onOutlineChat = if (hasActiveMessages) ({ ui.chatOutlineOpenTick += 1 }) else null,
+            teamTasks = if (codingMode) teamTasks else emptyList(),
+            hostJobs = if (codingMode) hostJobs else emptyList(),
             onKillJob = { job ->
                 val sid = job.owner?.takeIf { it.isNotBlank() } ?: ui.selectedSessionId.orEmpty()
                 scope.launch { dshRepository.tasks.killJob(ui.activeHostId, sid, job.id) }
             },
             onOpenJobOutput = { job -> runtimeUi.jobOutputTarget = job },
-            inspectorEnabled = sessionInspectorEnabled,
+            inspectorEnabled = codingMode && sessionInspectorEnabled,
             onOpenInspector = { ui.sessionInspectorOpen = true },
             agentTeam = agentTeam,
             agentTeamLoading = runtimeUi.agentTeamLoading,
-            teamEnabled = agentTeamEnabled,
+            teamEnabled = codingMode && agentTeamEnabled,
             currentSessionId = ui.selectedSessionId,
             onOpenMember = { memberSessionId ->
                 ui.selectedSessionId = memberSessionId
@@ -116,13 +143,15 @@ internal fun MainAppHostChatTopBar(
             },
             onMenuClick = onOpenDrawer,
         )
-        OfficialSlot(
-            slot = com.deepseek.dsh.plugin.nativesdk.slots.NativeSlot.SESSION_HEADER_CORNER,
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .statusBarsPadding()
-                .padding(top = 8.dp, end = 12.dp),
-        ) {}
+        if (codingMode) {
+            OfficialSlot(
+                slot = com.deepseek.dsh.plugin.nativesdk.slots.NativeSlot.SESSION_HEADER_CORNER,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .padding(top = 8.dp, end = 12.dp),
+            ) {}
+        }
     }
 }
 
@@ -265,6 +294,8 @@ internal fun MainAppHostPageSwitch(
     workspaceLabelOf: (String) -> String,
     workspaceFolders: List<WorkspaceFolder>,
     chatSender: ChatSender,
+    directCoordinator: DirectChatCoordinator,
+    arenaCoordinator: ArenaCoordinator,
     voice: VoiceInput,
     voiceEnabled: Boolean,
     cotTranslationEnabled: Boolean,
@@ -275,8 +306,8 @@ internal fun MainAppHostPageSwitch(
     terminalSupported: Boolean,
     terminalRoute: @Composable (Boolean) -> Unit,
     bridgePluginCatalog: BridgePluginCatalog,
-    pluginSlotEntries: List<com.dsh.core.bridge.BridgeSlotEntry>,
-    pluginSettingsPages: List<com.dsh.core.model.PluginSettingsPageInfo>,
+    pluginSlotEntries: List<PluginSlotEntry>,
+    pluginSettingsPages: List<com.dsh.core.model.PluginSettingsPage>,
     officialModelNamespaces: Set<String>,
     availableHosts: List<HostDescriptor>,
     status: RuntimeStatus,
@@ -296,10 +327,13 @@ internal fun MainAppHostPageSwitch(
                     availableModels = availableModelNames, modelIdByName = effectiveModelIdByName,
                     workspace = activeWorkspace, workspaceLabel = workspaceLabelOf(runtimeUi.activeWorkspaceName),
                     workspaceNames = workspaceFolders.map { workspaceLabelOf(it.name) },
-                    sender = chatSender, runtimeManager = runtimeManager, voice = voice, voiceEnabled = voiceEnabled,
+                    sender = chatSender,
+                    directCoordinator = directCoordinator,
+                    arenaCoordinator = arenaCoordinator,
+                    runtimeManager = runtimeManager, voice = voice, voiceEnabled = voiceEnabled,
                     translateReasoning = cotTranslationEnabled, attachments = chatAttachments,
                     onPickAttachments = onPickAttachments, onPickPhotos = onPickPhotos, onTakePhoto = onTakePhoto,
-                    onOpenTerminal = if (terminalSupported) ({ ui.activePage = ActivePage.TERMINAL }) else null,
+                    onOpenTerminal = if (terminalSupported && ui.effectiveCodingMode) ({ ui.activePage = ActivePage.TERMINAL }) else null,
                     onOpenDrawer = onOpenDrawer,
                 ),
             )

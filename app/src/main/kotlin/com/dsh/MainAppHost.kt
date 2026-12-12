@@ -38,12 +38,16 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.core.content.FileProvider
+import com.dsh.core.data.getDirectSessions
+import com.dsh.core.data.renameDirectSession
 import com.dsh.core.designsystem.Dsh
 import com.dsh.core.designsystem.DshSheetScaffold
 import com.dsh.core.designsystem.dshHideBehindOverlay
+import com.dsh.core.model.ChatMode
 import com.dsh.core.model.HostDescriptor
 import com.dsh.core.model.RemoteHostTransport
 import com.dsh.core.model.runSuspendCatching
+import com.dsh.core.protocol.DirectChatClient
 import com.dsh.feature.chat.CanvasArtifact
 import com.dsh.feature.chat.ChatAttachment
 import com.dsh.feature.chat.ChatContextChip
@@ -89,6 +93,7 @@ fun MainAppHost(
     settingsRepository: com.dsh.core.data.DefaultSettingsRepository,
     /** Сигнал пересканировать APK-компаньоны (растёт в onResume): после установки или удаления. */
     nativePluginRescanFlow: StateFlow<Int> = MutableStateFlow(0),
+    onIncognitoModeChanged: (Boolean) -> Unit = {},
 ) {
     val onboardingPreferences = remember { com.dsh.feature.runtime.OnboardingPreferences(context) }
     val runtimeUi = rememberAppRuntimeUiState(
@@ -130,6 +135,7 @@ fun MainAppHost(
         initialAllFilesAccess = StorageAccess.hasAccess(context),
     )
     LaunchedEffect(persistedSettings) { ui.currentAppSettings = persistedSettings }
+    LaunchedEffect(ui.chatMode) { onIncognitoModeChanged(ui.chatMode == ChatMode.INCOGNITO) }
 
     val application = remember(context) { context.applicationContext as DshApplication }
     val status by runner.statusFlow.collectAsState()
@@ -182,6 +188,8 @@ fun MainAppHost(
 
     val pageState = rememberSaveableStateHolder()
     val sessions by remember(dshRepository, ui.activeHostId) { dshRepository.getSessions(ui.activeHostId) }.collectAsState(initial = emptyList())
+    val directSessions by remember(dshRepository) { dshRepository.getDirectSessions() }.collectAsState(initial = emptyList())
+    val incognitoState by IncognitoStore.state.collectAsState()
     val chatAttachments = remember { mutableStateListOf<ChatAttachment>() }
     val liveSessionIds by dshRepository.liveSessionIdsFlow.collectAsState()
     val runningSessionIds by dshRepository.runningSessionIdsFlow.collectAsState()
@@ -237,6 +245,12 @@ fun MainAppHost(
         messages = messages, savedPrompts = savedPrompts, chatAttachments = chatAttachments,
         catalogGroups = catalogInfo.groups, hostModels = hostModels, cachedModels = cachedModels,
         claudeCodeModsEnabled = claudeCodeModsEnabled, agentTeamEnabled = agentTeamEnabled,
+    )
+    AppWave6PreGateEffects(
+        context = context, ui = ui, runtimeUi = runtimeUi, layout = layout,
+        activeWorkspace = activeWorkspace, sessions = sessions, runningSessionIds = runningSessionIds,
+        pendingApprovalWaterfalls = dshRepository.approvals.pendingWaterfallApprovalsFlow.collectAsState().value,
+        pendingQuestions = dshRepository.approvals.pendingQuestionsFlow.collectAsState().value,
     )
 
     PluginChangeNoticeDialog(ui, scope)
@@ -308,20 +322,31 @@ fun MainAppHost(
             checkpoints = { ProjectCheckpoints.of(File(currentWorkspace.value, runtimeUi.activeWorkspaceName), layout) },
         )
     }
+    val directCoordinator = remember(dshRepository, layout) {
+        DirectChatCoordinator.create(context, dshRepository, layout, ui, application.applicationScope, application.okHttpClient)
+    }
+    val arenaCoordinator = remember(dshRepository) {
+        ArenaCoordinator(context, dshRepository, ui, application.applicationScope, DirectChatClient(application.okHttpClient))
+    }
     val activeWorkspaceFolderPath = File(activeWorkspace, runtimeUi.activeWorkspaceName).absolutePath
 
     fun importAttachments(uris: List<Uri>, afterImport: () -> Unit = {}) {
         if (uris.isEmpty()) return
+        val isIncognito = ui.chatMode == ChatMode.INCOGNITO
         val workspaceDir = File(activeWorkspace, runtimeUi.activeWorkspaceName)
         scope.launch {
-            val result = withContext(Dispatchers.IO) {
-                AttachmentImporter.import(context, workspaceDir, uris).also { afterImport() }
+            val (added, skipped) = Wave6MediaExport.importAttachments(
+                context = context,
+                workspaceDir = workspaceDir,
+                uris = uris,
+                incognito = isIncognito,
+                afterImport = afterImport,
+            )
+            added.forEach { item ->
+                if (chatAttachments.none { it.workspaceRelativePath == item.workspaceRelativePath }) chatAttachments.add(item)
             }
-            result.added.forEach { added ->
-                if (chatAttachments.none { it.workspaceRelativePath == added.workspaceRelativePath }) chatAttachments.add(added)
-            }
-            runtimeUi.workspaceRevision += 1
-            result.skipped.forEach { name ->
+            if (!isIncognito) runtimeUi.workspaceRevision += 1
+            skipped.forEach { name ->
                 Toast.makeText(context, context.getString(R.string.attachment_copy_failed, name), Toast.LENGTH_SHORT).show()
             }
         }
@@ -343,6 +368,10 @@ fun MainAppHost(
         dshRepository = dshRepository, runtimeManager = runtimeManager, layout = layout,
         status = status, activeWorkspaceFolderPath = activeWorkspaceFolderPath, importAttachments = ::importAttachments,
     )
+    AppWave6PostGateEffects(
+        context = context, ui = ui, voice = voice, voiceEnabled = voiceEnabled,
+        importAttachments = ::importAttachments,
+    )
     HostRestartBridgeEffect(ui.activeHostId, dshRepository, runtimeManager, activeWorkspace)
     PluginPollingEffect(ui, dshRepository, runner, bundleSelection)
 
@@ -353,7 +382,13 @@ fun MainAppHost(
                 override suspend fun create(path: String) = dshRepository.createWorkspace(ui.activeHostId, path)
                 override suspend fun rename(workspaceId: String, title: String) = dshRepository.workspaceRename(ui.activeHostId, workspaceId, title).isSuccess
                 override suspend fun delete(workspaceId: String) = dshRepository.deleteWorkspace(ui.activeHostId, workspaceId)
-                override suspend fun renameSession(sessionId: String, title: String) = dshRepository.renameSession(ui.activeHostId, sessionId, title)
+                override suspend fun renameSession(sessionId: String, title: String): Boolean =
+                    if (sessionId.startsWith("direct-")) {
+                        dshRepository.renameDirectSession(sessionId, title)
+                        true
+                    } else {
+                        dshRepository.renameSession(ui.activeHostId, sessionId, title)
+                    }
             },
             created = object : CreatedProjectsLog {
                 override fun add(name: String) = com.dsh.runtime.host.CreatedProjects.add(layout, name)
@@ -521,10 +556,16 @@ fun MainAppHost(
                         pageFocus.clearFocus(force = true)
                         pageKeyboard?.hide()
                     }
+                    val hasActiveMessages = when (ui.chatMode) {
+                        ChatMode.INCOGNITO -> incognitoState.messages.isNotEmpty()
+                        ChatMode.DIRECT -> !ui.selectedSessionId.isNullOrBlank()
+                        ChatMode.AGENT -> messages.isNotEmpty()
+                    }
                     val chatTopBar: @Composable (Boolean, ChatContextChip?) -> Unit = { scrolled, contextChip ->
                         MainAppHostChatTopBar(
                             ui = ui, runtimeUi = runtimeUi, dshRepository = dshRepository, status = status,
-                            messages = messages, sessions = sessions, teamTasks = teamTasks, hostJobs = hostJobs,
+                            messages = messages, hasActiveMessages = hasActiveMessages,
+                            sessions = sessions, directSessions = directSessions, teamTasks = teamTasks, hostJobs = hostJobs,
                             agentTeam = agentTeam, agentTeamEnabled = agentTeamEnabled,
                             sessionInspectorEnabled = sessionInspectorEnabled,
                             hasRightPaneEntries = rightPanePluginTabs.isNotEmpty() || rightPaneGuideEntries.isNotEmpty(),
@@ -579,7 +620,10 @@ fun MainAppHost(
                                             effectiveModelIdByName = effectiveModelIdByName, activeWorkspace = activeWorkspace,
                                             activeWorkspaceFolderPath = activeWorkspaceFolderPath,
                                             workspaceLabelOf = ::workspaceLabelOf, workspaceFolders = workspaceFolders,
-                                            chatSender = chatSender, voice = voice, voiceEnabled = voiceEnabled,
+                                            chatSender = chatSender,
+                                            directCoordinator = directCoordinator,
+                                            arenaCoordinator = arenaCoordinator,
+                                            voice = voice, voiceEnabled = voiceEnabled,
                                             cotTranslationEnabled = cotTranslationEnabled, chatAttachments = chatAttachments,
                                             onPickAttachments = { attachmentPickerLauncher.launch(arrayOf("*/*")) },
                                             onPickPhotos = {

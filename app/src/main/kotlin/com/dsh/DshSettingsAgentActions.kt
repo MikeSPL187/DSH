@@ -60,32 +60,71 @@ internal class SettingsAgentActions(
     }
 
     suspend fun saveKey(key: String): Boolean {
-        val provider = d.modelProviders.deepSeek(d.officialNamespaces) ?: run {
-            d.modelProviders.refresh(hostId)
-            d.modelProviders.deepSeek(d.officialNamespaces)
-        } ?: return false
-        if (!d.modelProviders.save(hostId, provider, key)) return false
-        d.oauthManager.signInWithApiKey(key)
-        onKeyTick()
-        return true
+        if (ProviderCatalog.isSubscriptionToken(key)) return false
+        val hostReady = d.runtimeUi.localHostBound || hostId != com.dsh.core.model.HostDescriptor.Local().id
+        val provider = if (hostReady) {
+            d.modelProviders.deepSeek(d.officialNamespaces) ?: run {
+                d.modelProviders.refresh(hostId)
+                d.modelProviders.deepSeek(d.officialNamespaces)
+            }
+        } else null
+        if (provider != null && d.modelProviders.save(hostId, provider, key)) {
+            d.oauthManager.signInWithApiKey(key)
+            onKeyTick()
+            return true
+        }
+        if (hostReady && provider != null) return false
+        val saved = com.dsh.feature.settings.logic.ApiKeyVault.save(DEEPSEEK_VAULT_REF, key.trim())
+        if (saved) {
+            d.oauthManager.signInWithApiKey(key.trim())
+            onKeyTick()
+        }
+        return saved
     }
 
     suspend fun addProvider(name: String, baseUrl: String, key: String): Boolean {
-        val id = customProviderId(name, providers().map { it.id }.toSet())
-        val models = (checkApiKey(OnboardingProvider.CUSTOM, baseUrl, key) as? KeyCheck.Ok)?.models.orEmpty()
-        val provider = ModelProviderUi(
-            id = id,
-            name = name,
-            models = models,
-            keyRef = id.uppercase(Locale.ROOT).replace('-', '_') + "_API_KEY",
-            keyConfigured = false,
-            settingsNs = "llm-pi-ai",
-            settingsPath = listOf("providers", id),
-            baseUrl = baseUrl,
-            declared = false,
-            configured = false,
-        )
-        return d.modelProviders.save(hostId, provider, key, baseUrl, models)
+        val cleanUrl = baseUrl.trim().trimEnd('/')
+        val cleanKey = key.trim()
+        val isOllama = cleanUrl.lowercase().let {
+            it.startsWith("http://127.0.0.1") || it.startsWith("http://localhost")
+        }
+        if (isOllama) {
+            val normalizedUrl = if (cleanUrl.endsWith("/v1")) cleanUrl else "$cleanUrl/v1"
+            com.dsh.feature.settings.logic.DshUserPrefs.ollamaBaseUrl = normalizedUrl
+            com.dsh.feature.settings.logic.DshUserPrefs.ollamaEnabled = true
+            com.dsh.feature.settings.logic.ApiKeyVault.save("OLLAMA_API_KEY", cleanKey.ifBlank { "ollama" })
+            com.dsh.runtime.host.AgentNetworkPolicy.allowHost("127.0.0.1")
+            onKeyTick()
+            return true
+        }
+        if (ProviderCatalog.isSubscriptionToken(cleanKey)) return false
+        val models = (checkApiKey(OnboardingProvider.CUSTOM, cleanUrl, cleanKey) as? KeyCheck.Ok)?.models.orEmpty()
+        val hostReady = d.runtimeUi.localHostBound || hostId != com.dsh.core.model.HostDescriptor.Local().id
+        if (hostReady) {
+            val id = customProviderId(name, providers().map { it.id }.toSet())
+            val provider = ModelProviderUi(
+                id = id,
+                name = name,
+                models = models,
+                keyRef = id.uppercase(Locale.ROOT).replace('-', '_') + "_API_KEY",
+                keyConfigured = false,
+                settingsNs = "llm-pi-ai",
+                settingsPath = listOf("providers", id),
+                baseUrl = cleanUrl,
+                declared = false,
+                configured = false,
+            )
+            if (d.modelProviders.save(hostId, provider, cleanKey, cleanUrl, models)) {
+                onKeyTick()
+                return true
+            }
+            return false
+        }
+        com.dsh.feature.settings.logic.DshUserPrefs.customDirectBaseUrl = cleanUrl
+        com.dsh.feature.settings.logic.DshUserPrefs.customDirectModels = models.joinToString(",")
+        val ok = com.dsh.feature.settings.logic.ApiKeyVault.save("CUSTOM_API_API_KEY", cleanKey)
+        if (ok) onKeyTick()
+        return ok
     }
 
     suspend fun checkProviderKey(id: String, key: String): Pair<KeyState, Int?> {
@@ -99,24 +138,58 @@ internal class SettingsAgentActions(
 
     suspend fun addCatalogProvider(id: String, key: String): Boolean {
         if (ProviderCatalog.blocked(id) || ProviderCatalog.spec(id) == null || ProviderCatalog.issue(id, key) != null) return false
-        fun find() = d.modelProviders.list(d.officialNamespaces).firstOrNull { it.id == id }
-        val provider = find() ?: run { d.modelProviders.refresh(hostId); find() } ?: return false
-        if (!d.modelProviders.save(hostId, provider, key.trim())) return false
-        onKeyTick()
-        return true
+        val hostReady = d.runtimeUi.localHostBound || hostId != com.dsh.core.model.HostDescriptor.Local().id
+        val provider = if (hostReady) {
+            fun find() = d.modelProviders.list(d.officialNamespaces).firstOrNull { it.id == id }
+            find() ?: run { d.modelProviders.refresh(hostId); find() }
+        } else null
+        if (provider != null) {
+            if (!d.modelProviders.save(hostId, provider, key.trim())) return false
+            onKeyTick()
+            return true
+        }
+        if (hostReady) return false
+        val saved = com.dsh.feature.settings.logic.ApiKeyVault.save(catalogVaultRefFor(id), key.trim())
+        if (saved) onKeyTick()
+        return saved
     }
 
     suspend fun removeProvider(id: String): Boolean {
-        val provider = d.modelProviders.list(d.officialNamespaces).firstOrNull { it.id == id } ?: return false
-        val ok = d.modelProviders.remove(hostId, provider)
-        if (ok) onKeyTick()
-        return ok
+        if (id == "ollama-local") {
+            com.dsh.feature.settings.logic.DshUserPrefs.ollamaEnabled = false
+            com.dsh.feature.settings.logic.ApiKeyVault.delete("OLLAMA_API_KEY")
+            onKeyTick()
+            return true
+        }
+        val provider = d.modelProviders.list(d.officialNamespaces).firstOrNull { it.id == id }
+        if (provider != null) {
+            val ok = d.modelProviders.remove(hostId, provider)
+            if (ok) onKeyTick()
+            return ok
+        }
+        if (id == "custom-api") {
+            com.dsh.feature.settings.logic.DshUserPrefs.customDirectBaseUrl = ""
+            com.dsh.feature.settings.logic.DshUserPrefs.customDirectModels = ""
+            com.dsh.feature.settings.logic.ApiKeyVault.delete("CUSTOM_API_API_KEY")
+            onKeyTick()
+            return true
+        }
+        if (ProviderCatalog.spec(id) != null) {
+            com.dsh.feature.settings.logic.ApiKeyVault.delete(catalogVaultRefFor(id))
+            onKeyTick()
+            return true
+        }
+        return false
     }
 
     suspend fun deleteKey(): Boolean {
-        if (!d.modelProviders.deleteKey(hostId, providers().firstOrNull(::isDeepSeek))) {
+        val hostReady = d.runtimeUi.localHostBound || hostId != com.dsh.core.model.HostDescriptor.Local().id
+        if (hostReady && !d.modelProviders.deleteKey(hostId, providers().firstOrNull(::isDeepSeek))) {
             toast.show(context.getString(R.string.st_key_delete_failed))
             return false
+        }
+        if (!hostReady) {
+            com.dsh.feature.settings.logic.ApiKeyVault.delete(DEEPSEEK_VAULT_REF)
         }
         d.oauthManager.signInWithApiKey("")
         onKeyDeleted()
@@ -271,4 +344,14 @@ internal class SettingsAgentActions(
         onSkillsTick()
         return ok
     }
+}
+
+/** Сопоставление ID провайдера из каталога с ключом в [com.dsh.feature.settings.logic.ApiKeyVault]. */
+internal fun catalogVaultRefFor(id: String): String = when (id.lowercase(java.util.Locale.ROOT)) {
+    "anthropic" -> "ANTHROPIC_API_KEY"
+    "openai" -> "OPENAI_API_KEY"
+    "google" -> "GOOGLE_API_KEY"
+    "openrouter" -> "OPENROUTER_API_KEY"
+    "deepseek" -> DEEPSEEK_VAULT_REF
+    else -> id.uppercase(java.util.Locale.ROOT).replace('-', '_') + "_API_KEY"
 }

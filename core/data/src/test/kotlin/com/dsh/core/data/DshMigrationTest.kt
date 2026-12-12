@@ -4,6 +4,8 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.dsh.core.model.MessageBlocksCodec
+import com.dsh.core.model.MessageRole
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -144,6 +146,85 @@ class DshMigrationTest {
                 "SELECT sessionId, MAX(createdAt) FROM messages WHERE hostId = 'local-host' AND role = 'ASSISTANT' GROUP BY sessionId",
             )
             assertTrue("expected role index in plan:\n$previewPlan", previewPlan.contains("index_messages_hostId_role_sessionId_createdAt_seq"))
+        } finally {
+            db.close()
+            context.deleteDatabase(name)
+        }
+    }
+
+    private fun createV5(name: String) {
+        val file = context.getDatabasePath(name).apply { parentFile?.mkdirs(); delete() }
+        SQLiteDatabase.openOrCreateDatabase(file, null).use { db ->
+            db.execSQL("CREATE TABLE IF NOT EXISTS `sessions` (`hostId` TEXT NOT NULL, `sessionId` TEXT NOT NULL, `title` TEXT, `workspacePath` TEXT, `status` TEXT, `updatedAt` INTEGER, `lastSeq` INTEGER, `archived` INTEGER NOT NULL, `pinned` INTEGER NOT NULL, `model` TEXT, `permissionPreset` TEXT, PRIMARY KEY(`hostId`, `sessionId`))")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_sessions_hostId_pinned_updatedAt` ON `sessions` (`hostId`, `pinned`, `updatedAt`)")
+            db.execSQL("CREATE TABLE IF NOT EXISTS `messages` (`hostId` TEXT NOT NULL, `sessionId` TEXT NOT NULL, `messageId` TEXT NOT NULL, `role` TEXT, `seq` INTEGER, `contentJson` TEXT, `createdAt` INTEGER, `status` TEXT, PRIMARY KEY(`hostId`, `sessionId`, `messageId`))")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_messages_hostId_sessionId_createdAt_seq` ON `messages` (`hostId`, `sessionId`, `createdAt`, `seq`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_messages_hostId_role_sessionId_createdAt_seq` ON `messages` (`hostId`, `role`, `sessionId`, `createdAt`, `seq`)")
+            db.execSQL("CREATE TABLE IF NOT EXISTS `app_settings` (`id` TEXT NOT NULL, `defaultModel` TEXT NOT NULL, `defaultReasoningLevel` TEXT NOT NULL, `idleStopMinutes` INTEGER NOT NULL, `keepAliveOnTask` INTEGER NOT NULL, `autoBootRecovery` INTEGER NOT NULL, `highRiskConfirm` INTEGER NOT NULL, `showCodingView` INTEGER NOT NULL, `transcriptView` TEXT NOT NULL, `enableSoundNotice` INTEGER NOT NULL, `notificationsEnabled` INTEGER NOT NULL, `notifyOnTurnComplete` INTEGER NOT NULL, `notifyOnError` INTEGER NOT NULL, `remoteHostUrl` TEXT NOT NULL, `remoteHostToken` TEXT NOT NULL, `workspacePath` TEXT NOT NULL, PRIMARY KEY(`id`))")
+            db.execSQL("INSERT INTO sessions VALUES ('local-host','s1','Миграция V5','/w','idle',500,3,0,1,'deepseek-chat','workspace-write')")
+            db.execSQL("INSERT INTO messages VALUES ('local-host','s1','m1','USER',1,'Старый вопрос о кириллице',100,'done')")
+            db.execSQL("INSERT INTO messages VALUES ('local-host','s1','m2','ASSISTANT',2,'Старый ответ про Android',200,'done')")
+            db.execSQL("INSERT INTO app_settings VALUES ('default','deepseek-chat','high',10,1,1,1,1,'compact',0,1,1,1,'https://h','tok','/w')")
+            db.version = 5
+        }
+    }
+
+    @Test
+    @Config(sdk = [26, 34])
+    fun migratesV5DatabaseToV6WithBookmarksFoldersAndFts4() = runBlocking {
+        val name = "migration-v5-v6-test.db"
+        createV5(name)
+        val db = Room.databaseBuilder(context, DshDatabase::class.java, name)
+            .addMigrations(*DshMigrations.ALL)
+            .build()
+        try {
+            val dao = db.dshDao()
+            val sessions = dao.getSessionsForHost("local-host").first()
+            assertEquals(1, sessions.size)
+            assertEquals(null, sessions[0].folderId)
+            assertEquals("[]", sessions[0].tagsJson)
+            assertEquals(0, sessions[0].isDirectChat)
+
+            val msgs = dao.getMessages("local-host", "s1").first()
+            assertEquals(listOf("m1", "m2"), msgs.map { it.messageId })
+            assertTrue(msgs.all { it.parentMessageId == null && it.branchIndex == 0 && it.isActiveBranch == 1 })
+
+            val objects = db.openHelper.readableDatabase
+                .query("SELECT type, name FROM sqlite_master WHERE type IN ('table','trigger')")
+                .use { c -> generateSequence { if (c.moveToNext()) c.getString(0) to c.getString(1) else null }.toSet() }
+            assertTrue(("table" to "bookmarks") in objects)
+            assertTrue(("table" to "chat_folders") in objects)
+            assertTrue(("table" to "messages_fts") in objects)
+            assertTrue(("trigger" to "trg_messages_ad_fts") in objects)
+
+            val m3 = MessageEntity(
+                hostId = "local-host",
+                sessionId = "s1",
+                messageId = "m3",
+                role = "ASSISTANT",
+                seq = 3L,
+                contentJson = MessageBlocksCodec.encode(listOf(com.dsh.core.model.MessageBlock.Text("Документация по Room FTS4"))),
+                createdAt = 300L,
+                status = "done",
+            )
+            val fts3 = MessageFtsEntity("local-host", "s1", "m3", "ASSISTANT", "Документация по Room FTS4")
+            dao.upsertMessagesWithFts(listOf(m3), listOf(fts3))
+
+            val ruHits = dao.searchMessagesFts("\"Документация\"*")
+            assertEquals(1, ruHits.size)
+            assertEquals("m3", ruHits[0].messageId)
+            assertTrue(ruHits[0].snippet.contains("«Документация»"))
+
+            val enHits = dao.searchMessagesFts("\"FTS4\"*")
+            assertEquals(1, enHits.size)
+
+            // Deleting m1 and m2 via trim (keep = 1 keeps newest m3) or orphan delete:
+            // Insert an orphan message into another session and delete it via deleteOrphanMessages to verify trg_messages_ad_fts:
+            val orphan = MessageEntity("local-host", "missing", "mo1", "USER", 1L, "Orphan text", 10L, "done")
+            dao.upsertMessagesWithFts(listOf(orphan), listOf(MessageFtsEntity("local-host", "missing", "mo1", "USER", "OrphanCleanupTarget")))
+            assertEquals(1, dao.searchMessagesFts("\"OrphanCleanupTarget\"*").size)
+            dao.deleteOrphanMessages()
+            assertEquals(0, dao.searchMessagesFts("\"OrphanCleanupTarget\"*").size)
         } finally {
             db.close()
             context.deleteDatabase(name)

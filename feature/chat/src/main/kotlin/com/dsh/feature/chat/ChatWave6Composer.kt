@@ -1,0 +1,209 @@
+package com.dsh.feature.chat
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.dsh.core.designsystem.Dsh
+import com.dsh.core.designsystem.DshGlyphs
+import com.dsh.core.designsystem.kit.BtnKind
+import com.dsh.core.designsystem.kit.DshFilterChip
+import com.dsh.core.designsystem.kit.KBtn
+import com.dsh.core.model.ChatMode
+
+private val DATA_INTERP_EXTENSIONS = setOf("csv", "tsv", "xlsx", "docx", "pdf")
+
+internal fun ChatAttachment.isDataInterpretable(): Boolean =
+    displayName.substringAfterLast('.', "").lowercase() in DATA_INTERP_EXTENSIONS
+
+/**
+ * Компактная лента режимов Wave 6 над композером:
+ * - «Общение» / «Инкогнито» / «Агент»
+ * - «Поиск», «Deep Research», «Arena», «Картинка»
+ * - при активном Инкогнито: плашка памяти и кнопка «Очистить и закрыть»
+ * - при Direct/Incognito: кнопка эскалации «Продолжить с Агентом / Открыть в Linux»
+ */
+@Composable
+fun ChatWave6ComposerStrip(
+    state: ChatWave6State,
+    hasMessages: Boolean,
+    actions: ChatWave6Actions,
+    onOpenArenaPicker: () -> Unit,
+    onOpenImageGen: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val c = Dsh.colors
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (state.isIncognito) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(c.s2)
+                    .border(1.dp, c.line, RoundedCornerShape(16.dp))
+                    .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(DshGlyphs.Lock, contentDescription = null, tint = c.accent, modifier = Modifier.size(16.dp))
+                Text(
+                    text = stringResource(R.string.w6_incognito_banner),
+                    style = ckBody(12.5.sp, 16.sp, FontWeight.Medium),
+                    color = c.t2,
+                    modifier = Modifier.weight(1f),
+                )
+                if (hasMessages) {
+                    KBtn(
+                        text = stringResource(R.string.w6_incognito_clear),
+                        onClick = actions.onClearIncognito,
+                        kind = BtnKind.Ghost,
+                        height = 40.dp,
+                        radius = 12.dp,
+                        fontSize = 12.5.sp,
+                        ink = c.danger,
+                        horizontal = 10.dp,
+                    )
+                }
+            }
+        }
+
+        if (state.canEscalateToAgent && state.chatMode != ChatMode.AGENT) {
+            KBtn(
+                text = stringResource(R.string.w6_escalate_agent),
+                onClick = actions.onEscalateToAgent,
+                kind = BtnKind.Surface,
+                icon = DshGlyphs.Term,
+                height = 40.dp,
+                radius = 14.dp,
+                fontSize = 13.sp,
+                horizontal = 12.dp,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            DshFilterChip(
+                label = stringResource(R.string.w6_mode_direct),
+                selected = state.chatMode == ChatMode.DIRECT,
+                onClick = { actions.onSelectChatMode(ChatMode.DIRECT) },
+                icon = DshGlyphs.Msg,
+            )
+            DshFilterChip(
+                label = stringResource(R.string.w6_mode_incognito),
+                selected = state.chatMode == ChatMode.INCOGNITO,
+                onClick = {
+                    if (state.chatMode == ChatMode.INCOGNITO) actions.onToggleIncognito()
+                    else actions.onSelectChatMode(ChatMode.INCOGNITO)
+                },
+                icon = DshGlyphs.Lock,
+            )
+            DshFilterChip(
+                label = stringResource(R.string.w6_mode_agent),
+                selected = state.chatMode == ChatMode.AGENT,
+                onClick = { actions.onSelectChatMode(ChatMode.AGENT) },
+                icon = DshGlyphs.Cpu,
+            )
+            if (state.chatMode != ChatMode.AGENT) {
+                DshFilterChip(
+                    label = stringResource(R.string.w6_pill_search),
+                    selected = state.webSearchEnabled,
+                    onClick = actions.onToggleWebSearch,
+                    icon = DshGlyphs.Globe,
+                )
+                DshFilterChip(
+                    label = stringResource(R.string.w6_pill_deep_research),
+                    selected = state.deepResearchEnabled,
+                    onClick = actions.onToggleDeepResearch,
+                    icon = DshGlyphs.Search,
+                )
+                DshFilterChip(
+                    label = stringResource(R.string.w6_pill_arena),
+                    selected = state.arenaState != null,
+                    onClick = onOpenArenaPicker,
+                    icon = DshGlyphs.Spark,
+                )
+                DshFilterChip(
+                    label = stringResource(R.string.w6_pill_image),
+                    selected = state.pendingImageGen,
+                    onClick = onOpenImageGen,
+                    icon = DshGlyphs.Image,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Кнопки Wave 6 для прикреплённых файлов и фото («Разметить» для изображений, «Анализ» для таблиц/PDF).
+ */
+@Composable
+fun Wave6AttachmentActionsRow(
+    attachments: List<ChatAttachment>,
+    onMarkupAttachment: (ChatAttachment) -> Unit,
+    onAnalyzeAttachment: (ChatAttachment) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val firstImage = attachments.firstOrNull { it.isImageAttachment() && (!it.localPath.isNullOrBlank() || it.inMemoryBytes != null) }
+    val firstData = attachments.firstOrNull { it.isDataInterpretable() }
+    if (firstImage == null && firstData == null) return
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(start = 4.dp, end = 4.dp, bottom = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (firstImage != null) {
+            KBtn(
+                text = stringResource(R.string.w6_att_markup),
+                onClick = { onMarkupAttachment(firstImage) },
+                kind = BtnKind.Ghost,
+                icon = DshGlyphs.Pencil,
+                height = 40.dp,
+                radius = 12.dp,
+                fontSize = 13.sp,
+                horizontal = 12.dp,
+            )
+        }
+        if (firstData != null) {
+            KBtn(
+                text = stringResource(R.string.w6_att_analyze),
+                onClick = { onAnalyzeAttachment(firstData) },
+                kind = BtnKind.Ghost,
+                icon = DshGlyphs.Tasks,
+                height = 40.dp,
+                radius = 12.dp,
+                fontSize = 13.sp,
+                horizontal = 12.dp,
+            )
+        }
+    }
+}

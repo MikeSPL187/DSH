@@ -5,6 +5,8 @@ import com.dsh.core.model.MessageBlocksCodec
 import com.dsh.core.model.MessageFeedbackInfo
 import com.dsh.core.model.MessageRole
 import com.dsh.core.model.SessionInfo
+import com.dsh.core.model.Tr
+import com.dsh.core.model.parseBoundedJson
 import com.dsh.core.model.resolvedBlocks
 import com.dsh.core.protocol.ChangesDiffInfo
 import com.dsh.core.protocol.RemoteResult
@@ -16,6 +18,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -178,6 +181,9 @@ internal fun SessionInfo.mergedInto(cached: SessionEntity?): SessionEntity {
         pinned = cached.pinned,
         model = model ?: cached.model,
         permissionPreset = permissionPreset ?: cached.permissionPreset,
+        folderId = folderId ?: cached.folderId,
+        tagsJson = if (tags.isNotEmpty()) encodeTagsJson(tags) else cached.tagsJson,
+        isDirectChat = if (isDirectChat) 1 else cached.isDirectChat,
     )
 }
 
@@ -193,7 +199,44 @@ internal fun SessionInfo.toEntity(archived: Boolean = this.archived, pinned: Boo
     pinned = if (pinned) 1 else 0,
     model = model,
     permissionPreset = permissionPreset,
+    folderId = folderId,
+    tagsJson = encodeTagsJson(tags),
+    isDirectChat = if (isDirectChat) 1 else 0,
 )
+
+internal fun SessionEntity.toSessionInfo(): SessionInfo = SessionInfo(
+    hostId = hostId,
+    sessionId = sessionId,
+    title = title ?: Tr.t("Untitled session", "Сессия без названия"),
+    workspacePath = workspacePath,
+    status = status ?: "idle",
+    updatedAt = updatedAt ?: System.currentTimeMillis(),
+    archived = archived != 0,
+    pinned = pinned != 0,
+    model = model,
+    permissionPreset = permissionPreset,
+    folderId = folderId,
+    tags = decodeTagsJson(tagsJson),
+    isDirectChat = isDirectChat != 0,
+)
+
+internal fun decodeTagsJson(raw: String?): List<String> {
+    if (raw.isNullOrBlank() || raw == "[]") return emptyList()
+    return runCatching {
+        val arr = hostJson.parseBoundedJson(raw) as? JsonArray ?: return@runCatching emptyList()
+        arr.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content?.takeIf { s -> s.isNotBlank() } }
+    }.getOrDefault(emptyList())
+}
+
+internal fun encodeTagsJson(tags: List<String>): String =
+    buildJsonArray {
+        tags.asSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .take(16)
+            .forEach { add(JsonPrimitive(it.take(64))) }
+    }.toString()
 
 internal const val MAX_SESSION_TITLE_CHARS = 1024
 internal const val MAX_WORKSPACE_PATH_CHARS = 4096

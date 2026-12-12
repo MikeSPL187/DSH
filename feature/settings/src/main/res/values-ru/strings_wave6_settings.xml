@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="w6_st_coding_group">Режим интерфейса</string>
+    <string name="w6_st_coding_view">Режим разработки</string>
+    <string name="w6_st_coding_view_sub">Показывает IDE-панели, Git, diff, терминал и LSP; выключите для чистого повседневного чата</string>
+    <string name="w6_st_coding_saved">Режим обновлён</string>
+
+    <string name="w6_st_direct_search">Веб-поиск 0ms и Deep Research</string>
+    <string name="w6_st_direct_search_note">Используется в режиме «Общение» и Deep Research без запуска Linux. Ключи Perplexity, Exa и Tavily задаются в разделе «Провайдеры».</string>
+    <string name="w6_st_ds_deepseek">DeepSeek Search</string>
+    <string name="w6_st_ds_perplexity">Perplexity Sonar</string>
+    <string name="w6_st_ds_exa">Exa</string>
+    <string name="w6_st_ds_tavily">Tavily</string>
+    <string name="w6_st_ds_searxng">SearXNG (свой URL)</string>
+    <string name="w6_st_ds_url_hint">https://search.example.com</string>
+    <string name="w6_st_ds_url_invalid">Укажите корректный https:// адрес</string>
+    <string name="w6_st_ds_saved">Провайдер поиска обновлён</string>
+
+    <string name="w6_st_imggen">Генерация изображений</string>
+    <string name="w6_st_imggen_openai">OpenAI Images</string>
+    <string name="w6_st_imggen_gemini">Gemini Imagen</string>
+
+    <string name="w6_st_pv_ollama">Ollama (127.0.0.1:11434)</string>
+    <string name="w6_st_pv_ollama_sub">Локальные модели на устройстве без API-ключа</string>
+    <string name="w6_st_pv_search_group">Ключи веб-поиска и Deep Research</string>
+    <string name="w6_st_pv_perplexity_sub">Sonar-поиск с источниками</string>
+    <string name="w6_st_pv_exa_sub">Нейросетевой поиск для Deep Research</string>
+    <string name="w6_st_pv_tavily_sub">API веб-поиска для агентов</string>
+    <string name="w6_st_pv_key_set">Ключ ••••%1$s</string>
+    <string name="w6_st_pv_key_unset">Не задан</string>
+    <string name="w6_st_pv_search_lead">Хранится в Android Keystore только на устройстве и используется в 0ms веб-поиске и Deep Research.</string>
+    <string name="w6_st_pv_ollama_hint">Для локальной Ollama ключ не обязателен</string>
+</resources>

@@ -116,6 +116,10 @@ data class SettingsUi(
     val language: String = "ru",
     val codeSize: Int = 13,
     val haptics: Boolean = true,
+    val showCodingView: Boolean = true,
+    val directSearchProvider: String = "DEEPSEEK_SEARCH",
+    val directSearchCustomUrl: String = "",
+    val imageGenProvider: String = "OPENAI",
     // Host
     val hostRunning: Boolean = false,
     val hostStopReason: String? = null,
@@ -168,6 +172,9 @@ interface SettingsActions {
     fun setLanguage(tag: String) {}
     fun setCodeSize(size: Int) {}
     fun setHaptics(on: Boolean) {}
+    suspend fun setShowCodingView(on: Boolean): Boolean = false
+    fun setDirectWebSearch(provider: String, customUrl: String) {}
+    fun setImageGenProvider(provider: String) {}
     fun setAutoApprove(auto: Boolean) {}
     fun setClipboard(on: Boolean) {}
     fun setThirdPartyPlugins(on: Boolean) {}

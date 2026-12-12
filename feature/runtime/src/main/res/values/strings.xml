@@ -33,6 +33,8 @@
     <string name="ob_where">Where do I get a key?</string>
     <string name="ob_continue">Continue</string>
     <string name="ob_skip_key">Skip — I’ll connect later</string>
+    <string name="ob_skip_linux">Start quick chat now (without Linux)</string>
+    <string name="ob_ollama_preset">Use local Ollama (127.0.0.1:11434)</string>
     <string name="ob_ws_title">Where to keep projects</string>
     <string name="ob_ws_lead">The agent reads and changes files here. You can change this later in settings.</string>
     <string name="ob_ws_private">Inside DSH</string>
