@@ -62,7 +62,9 @@ internal fun rememberWorkspaceFileDownload(): (File) -> Unit {
             val failed = context.getString(com.dsh.feature.files.R.string.fs_download_failed, source.name)
             app.applicationScope.launch {
                 val ok = destination != null && withContext(Dispatchers.IO) { saveWorkspaceFile(app, source, destination).isSuccess }
-                Toast.makeText(app, if (ok) saved else failed, Toast.LENGTH_LONG).show()
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(app, if (ok) saved else failed, Toast.LENGTH_LONG).show()
+                }
             }
         }
     }

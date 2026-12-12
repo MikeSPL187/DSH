@@ -162,6 +162,7 @@ object Wave6CardCodec {
     const val CARD_CITATIONS = "citations"
     const val CARD_DATA_TABLE = "data_table"
     const val CARD_GENERATED_IMAGE = "generated_image"
+    const val CARD_NEEDS_LINUX = "needs_linux_python"
 
     private val json = Json {
         ignoreUnknownKeys = true

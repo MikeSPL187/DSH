@@ -40,6 +40,8 @@ class DefaultSettingsRepository(
     private val extraFlow = MutableStateFlow(Wave6ExtraSettings())
     @Volatile
     private var extraLoaded = context == null
+    @Volatile
+    private var legacyMigrationCompleted = secretCipher == null
 
     private fun ensureExtraLoadedLocked(): Wave6ExtraSettings {
         if (!extraLoaded && context != null) {
@@ -68,14 +70,18 @@ class DefaultSettingsRepository(
             ?.apply()
     }
 
-    /** Прочитать токен: шифр расшифровывается, старый открытый текст — как есть; не расшифровать (ключ утерян) — токена нет. */
-    private fun revealToken(stored: String): String =
-        secretCipher?.decrypt(stored) ?: if (secretCipher == null) stored else ""
+    /**
+     * Прочитать токен с привязкой AAD ([TOKEN_AAD]). После завершения разовой миграции legacy-записей
+     * постоянный plaintext-fallback отключён (`allowLegacyPlaintext = false`).
+     */
+    private fun revealToken(stored: String, allowLegacyPlaintext: Boolean = !legacyMigrationCompleted): String =
+        secretCipher?.decrypt(stored, aad = TOKEN_AAD, allowLegacyPlaintext = allowLegacyPlaintext)
+            ?: if (secretCipher == null) stored else ""
 
-    /** Записать токен: если шифрование не удалось, открытый текст не сохраняется — пусть пользователь введёт снова. */
+    /** Записать токен под AES-256-GCM с AAD ([TOKEN_AAD]); при ошибке шифрования открытый текст не сохраняется. */
     private fun sealToken(plain: String): String {
         val cipher = secretCipher ?: return plain
-        return runCatching { cipher.encrypt(plain) }.getOrDefault("")
+        return runCatching { cipher.encrypt(plain, aad = TOKEN_AAD) }.getOrDefault("")
     }
 
     private fun AppSettingsEntity.toModel(extra: Wave6ExtraSettings): AppSettings = AppSettings(
@@ -131,9 +137,22 @@ class DefaultSettingsRepository(
         )
         if (secretCipher != null) {
             val stored = entity.remoteHostToken
-            if (stored.isNotEmpty() && !secretCipher.isEncrypted(stored)) {
-                dao.saveAppSettings(entity.copy(remoteHostToken = sealToken(stored)))
+            if (stored.isNotEmpty() && !secretCipher.isV2Encrypted(stored)) {
+                val migratedPlain = secretCipher.decrypt(
+                    stored = stored,
+                    aad = TOKEN_AAD,
+                    allowLegacyPlaintext = !legacyMigrationCompleted,
+                )
+                if (!migratedPlain.isNullOrEmpty()) {
+                    val resealed = sealToken(migratedPlain)
+                    if (resealed.isNotEmpty()) {
+                        dao.saveAppSettings(entity.copy(remoteHostToken = resealed))
+                        legacyMigrationCompleted = true
+                        return entity.copy(remoteHostToken = resealed).toModel(extra)
+                    }
+                }
             }
+            legacyMigrationCompleted = true
         }
         return entity.toModel(extra)
     }
@@ -171,6 +190,7 @@ class DefaultSettingsRepository(
         mutex.withLock {
             val current = readCurrentLocked()
             val updated = transform(current)
+            legacyMigrationCompleted = true
             dao.saveAppSettings(updated.toEntity(sealToken(updated.remoteHostToken)))
             saveExtraLocked(
                 Wave6ExtraSettings(
@@ -182,8 +202,9 @@ class DefaultSettingsRepository(
         }
     }
 
-    private companion object {
-        const val WAVE6_PREFS_NAME = "dsh_wave6_settings"
+    internal companion object {
+        const val TOKEN_AAD = "app_settings:remote_host_token"
+        private const val WAVE6_PREFS_NAME = "dsh_wave6_settings"
         const val KEY_DIRECT_SEARCH_PROVIDER = "direct_search_provider"
         const val KEY_DIRECT_SEARCH_CUSTOM_URL = "direct_search_custom_url"
         const val KEY_IMAGE_GEN_PROVIDER = "image_gen_provider"

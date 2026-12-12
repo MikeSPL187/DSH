@@ -74,7 +74,7 @@ fun ChatWave6ComposerStrip(
                     color = c.t2,
                     modifier = Modifier.weight(1f),
                 )
-                if (hasMessages) {
+                if (hasMessages || state.incognitoHasData || state.arenaState != null) {
                     KBtn(
                         text = stringResource(R.string.w6_incognito_clear),
                         onClick = actions.onClearIncognito,

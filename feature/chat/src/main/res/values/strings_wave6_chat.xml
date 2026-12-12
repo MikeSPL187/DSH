@@ -81,4 +81,8 @@
     <string name="w6_cmd_search_chat">Search in chat</string>
     <string name="w6_cmd_outline">Questions outline</string>
     <string name="w6_cmd_gen_image">Generate image</string>
+    <string name="w6_edit_branch_title">Edit message</string>
+    <string name="w6_edit_branch_hint">Creates a new branch and generates a fresh reply</string>
+    <string name="w6_edit_branch_submit">Send branch</string>
+    <string name="w6_arena_empty_prompt">Type a prompt or send a message first to compare models</string>
 </resources>

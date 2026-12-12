@@ -91,8 +91,11 @@ suspend fun DirectChatCoordinator.analyzeAttachment(
             needsLinuxDataInterpreterFlow.value = true
             val blocks = buildList {
                 add(MessageBlock.Text(result.message))
-                result.partialTable?.let { tbl ->
-                    add(MessageBlock.Card(Wave6CardCodec.CARD_DATA_TABLE, Wave6CardCodec.encodeDataTable(tbl)))
+                val partial = result.partialTable
+                if (partial != null) {
+                    add(MessageBlock.Card(Wave6CardCodec.CARD_DATA_TABLE, Wave6CardCodec.encodeDataTable(partial)))
+                } else {
+                    add(MessageBlock.Card(Wave6CardCodec.CARD_NEEDS_LINUX, "{}"))
                 }
             }
             persistAssistantMessage(isIncognito, sessionId, parentId, blocks, nextSeq)
@@ -124,6 +127,7 @@ suspend fun DirectChatCoordinator.generateImage(
         val model = when (kind) {
             ImageGenProviderKind.OPENAI_COMPAT -> "gpt-image-1"
             ImageGenProviderKind.GEMINI_IMAGEN -> "gemini-2.0-flash-preview-image-generation"
+            ImageGenProviderKind.OPENROUTER -> "google/gemini-2.5-flash-image-preview"
         }
         val result = withContext(Dispatchers.IO) {
             keyAccessor.withFirstKey(refs) { key ->

@@ -13,6 +13,7 @@ import com.dsh.core.designsystem.kit.MemoryFactSheet
 import com.dsh.core.designsystem.kit.MemoryFieldIssue
 import com.dsh.core.model.AgentPresetGroupInfo
 import com.dsh.core.model.ChatMessage
+import com.dsh.core.model.ChatMode
 import com.dsh.core.model.ComposerStats
 import com.dsh.core.model.HostCommandInfo
 import com.dsh.core.model.MessageRole
@@ -252,14 +253,22 @@ internal fun resolveChatSheet(
     }
     sheets.selectText != null -> {
         val rawText = sheets.selectText!!
+        val sourceMsg = sheets.selectTextMessage
         {
-            val authorLabel = stringResource(R.string.w6_author_assistant)
+            val authorLabel = stringResource(
+                if (sourceMsg?.role == MessageRole.USER) R.string.w6_author_you else R.string.w6_author_assistant,
+            )
             SelectTextBody(
                 text = rawText,
                 onQuoteFragment = { fragment ->
                     sheets.selectText = null
+                    sheets.selectTextMessage = null
                     wave6Actions.onQuoteSelection(
-                        QuotedReply(sourceMessageId = "", authorLabel = authorLabel, excerpt = fragment),
+                        QuotedReply(
+                            sourceMessageId = sourceMsg?.messageId.orEmpty(),
+                            authorLabel = authorLabel,
+                            excerpt = fragment,
+                        ),
                     )
                 },
             )
@@ -281,9 +290,23 @@ internal fun resolveChatSheet(
                 },
                 onFork = services::forkAt,
                 onDismiss = { sheets.actionMessage = null },
-                onRewind = { sheets.actionMessage = null; sheets.rewindMessage = msg },
-                onEdit = if (msg.seq > 0L) ({ sheets.actionMessage = null; services.rewindConversation(msg) }) else null,
-                onSelect = { sheets.actionMessage = null; sheets.selectText = msg.visibleText() },
+                onRewind = if (wave6State.chatMode == ChatMode.AGENT) ({ sheets.actionMessage = null; sheets.rewindMessage = msg }) else null,
+                onEdit = when {
+                    wave6State.chatMode != ChatMode.AGENT && msg.role == MessageRole.USER -> ({
+                        sheets.actionMessage = null
+                        sheets.wave6Sheet = ChatWave6SheetTarget.EditUserBranch(msg)
+                    })
+                    wave6State.chatMode == ChatMode.AGENT && msg.seq > 0L -> ({
+                        sheets.actionMessage = null
+                        services.rewindConversation(msg)
+                    })
+                    else -> null
+                },
+                onSelect = {
+                    sheets.actionMessage = null
+                    sheets.selectTextMessage = msg
+                    sheets.selectText = msg.visibleText()
+                },
                 onRemember = if (memory.on && !wave6State.isIncognito) ({ sheets.actionMessage = null; sheets.rememberText = msg.visibleText() }) else null,
                 onSpeak = {
                     sheets.actionMessage = null

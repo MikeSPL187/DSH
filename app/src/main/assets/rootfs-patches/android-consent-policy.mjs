@@ -30,14 +30,110 @@ const SENSITIVE_PATH_PATTERNS = [
 ];
 
 const SHELL_META_RE = /[\n\r;|&`<>]|(?:\$\()|\$\{/;
-const SAFE_READ_ONLY_SHELL_RE = /^(?:pwd|ls|cat|head|tail|wc|stat|file|which|whoami|uname|date|echo|rg|grep|git\s+(?:status|log|diff|show|branch|rev-parse|ls-files))(?:\s|$)/;
-const UNSAFE_READ_ONLY_FLAGS_RE = /(?:^|\s)(?:-i\b|--in-place(?:=|\s|$)|-exec\w*\b|-delete\b|-ok\w*\b|-fprint\w*\b|-fls\b|--pre(?:=|\s|$)|--pre-glob(?:=|\s|$)|--output(?:=|\s|$)|-o\b)/;
+const SAFE_READ_ONLY_SIMPLE_CMDS = new Set([
+  'pwd', 'ls', 'cat', 'head', 'tail', 'wc', 'stat', 'file', 'which',
+  'whoami', 'uname', 'date', 'echo', 'rg', 'grep', 'find',
+]);
+const SAFE_GIT_SUBCMDS = new Set(['status', 'log', 'diff', 'show', 'branch', 'rev-parse', 'ls-files']);
 const SAFE_GIT_BRANCH_FLAGS = new Set([
   '-a', '--all', '-r', '--remotes', '-v', '-vv', '--verbose', '--list',
   '--show-current', '--merged', '--no-merged', '--contains', '--no-contains',
   '--points-at', '--sort', '--format', '--color', '--no-color', '--abbrev', '--no-abbrev',
 ]);
-const MUTATING_GIT_BRANCH_FLAGS_RE = /(?:^|\s)(?:-[dDmMcCuf]\b|-[a-zA-Z]*[dDmMcCuf][a-zA-Z]*\b|--delete\b|--move\b|--copy\b|--force\b|--set-upstream(?:-to)?(?:=|\s|$)|--unset-upstream\b|--edit-description\b|--create-reflog\b|--track(?:=|\s|$)|--no-track\b)/;
+const MUTATING_GIT_BRANCH_SHORT_CHARS = new Set(['d', 'D', 'm', 'M', 'c', 'C', 'u', 'f']);
+const MUTATING_GIT_BRANCH_LONG_FLAGS = new Set([
+  '--delete', '--move', '--copy', '--force', '--set-upstream', '--set-upstream-to',
+  '--unset-upstream', '--edit-description', '--create-reflog', '--track', '--no-track',
+]);
+
+/**
+ * Quote-aware POSIX shell tokenizer for read-only command validation.
+ * Returns `null` on unmatched quotes or trailing escape (fail-closed).
+ */
+export function tokenizeShellCommand(input) {
+  const tokens = [];
+  let current = '';
+  let inToken = false;
+  let quote = null; // null | "'" | '"'
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (quote === "'") {
+      if (ch === "'") {
+        quote = null;
+      } else {
+        current += ch;
+      }
+      inToken = true;
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === '"') {
+        quote = null;
+      } else if (ch === '\\') {
+        if (i + 1 >= input.length) return null;
+        const next = input[i + 1];
+        if (next === '"' || next === '\\' || next === '$' || next === '`') {
+          current += next;
+          i++;
+        } else {
+          current += ch;
+        }
+      } else {
+        current += ch;
+      }
+      inToken = true;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      inToken = true;
+      continue;
+    }
+    if (ch === '\\') {
+      if (i + 1 >= input.length) return null;
+      current += input[++i];
+      inToken = true;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (inToken) {
+        tokens.push(current);
+        current = '';
+        inToken = false;
+      }
+      continue;
+    }
+    current += ch;
+    inToken = true;
+  }
+  if (quote !== null) return null;
+  if (inToken) tokens.push(current);
+  return tokens;
+}
+
+function isUnsafeReadOnlyToken(tok) {
+  if (!tok.startsWith('-') || tok === '-' || tok === '--') return false;
+  const eqIdx = tok.indexOf('=');
+  const flag = eqIdx >= 0 ? tok.slice(0, eqIdx) : tok;
+  if (
+    flag === '-i' ||
+    flag === '--in-place' ||
+    flag === '-delete' ||
+    flag === '-fls' ||
+    flag === '--pre' ||
+    flag === '--pre-glob' ||
+    flag === '--output' ||
+    flag === '-o'
+  ) {
+    return true;
+  }
+  if (/^-(?:exec|ok|fprint)[a-z]*$/i.test(flag)) return true;
+  // Combined short flags like -io or -ofile.txt
+  if (!flag.startsWith('--') && flag.length > 2 && /^-([a-zA-Z]*[io][a-zA-Z]*)$/.test(flag)) {
+    return true;
+  }
+  return false;
+}
 
 function safeStringify(value, maxLen = 4096) {
   try {
@@ -99,9 +195,7 @@ export function isSensitivePath(candidate, cwd) {
   return false;
 }
 
-function isSafeGitBranchCommand(trimmed) {
-  if (MUTATING_GIT_BRANCH_FLAGS_RE.test(trimmed)) return false;
-  const tokens = trimmed.split(/\s+/).slice(2); // after `git branch`
+function isSafeGitBranchTokens(tokens) {
   let expectFlagValue = false;
   let explicitListMode = false;
   for (const tok of tokens) {
@@ -116,6 +210,12 @@ function isSafeGitBranchCommand(trimmed) {
     if (tok.startsWith('-')) {
       const eqIdx = tok.indexOf('=');
       const flagName = eqIdx >= 0 ? tok.slice(0, eqIdx) : tok;
+      if (MUTATING_GIT_BRANCH_LONG_FLAGS.has(flagName)) return false;
+      if (!flagName.startsWith('--') && flagName.length >= 2) {
+        for (const ch of flagName.slice(1)) {
+          if (MUTATING_GIT_BRANCH_SHORT_CHARS.has(ch)) return false;
+        }
+      }
       if (!SAFE_GIT_BRANCH_FLAGS.has(flagName)) return false;
       if (eqIdx < 0 && (flagName === '--contains' || flagName === '--no-contains' || flagName === '--points-at' || flagName === '--sort' || flagName === '--format' || flagName === '--merged' || flagName === '--no-merged')) {
         expectFlagValue = true;
@@ -133,10 +233,19 @@ export function isSafeReadOnlyShellCommand(args) {
   if (typeof cmd !== 'string') return false;
   const trimmed = cmd.trim();
   if (!trimmed || SHELL_META_RE.test(trimmed)) return false;
-  if (UNSAFE_READ_ONLY_FLAGS_RE.test(trimmed)) return false;
-  if (/^git\s+branch(?:\s|$)/.test(trimmed)) return isSafeGitBranchCommand(trimmed);
-  if (/^find(?:\s|$)/.test(trimmed)) return true;
-  return SAFE_READ_ONLY_SHELL_RE.test(trimmed);
+  const tokens = tokenizeShellCommand(trimmed);
+  if (!tokens || tokens.length === 0) return false;
+  for (let i = 1; i < tokens.length; i++) {
+    if (isUnsafeReadOnlyToken(tokens[i])) return false;
+  }
+  const head = tokens[0];
+  if (head === 'git') {
+    const sub = tokens[1];
+    if (!sub || !SAFE_GIT_SUBCMDS.has(sub)) return false;
+    if (sub === 'branch') return isSafeGitBranchTokens(tokens.slice(2));
+    return true;
+  }
+  return SAFE_READ_ONLY_SIMPLE_CMDS.has(head);
 }
 
 function collectStrings(value, out = [], depth = 0) {

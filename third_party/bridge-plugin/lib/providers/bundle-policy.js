@@ -63,6 +63,7 @@ export const SYSTEM_SETTINGS_NAMESPACES = new Set([
     'remoteaccess',
     'auth',
     'security',
+    'sandbox',
     'loader',
     'profile',
     'plugin-manager',

@@ -14,6 +14,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.remember
@@ -35,6 +36,7 @@ import com.dsh.core.designsystem.DshGlyphs
 import com.dsh.core.designsystem.kit.BtnKind
 import com.dsh.core.designsystem.kit.KBtn
 import com.dsh.core.model.ChatMessage
+import com.dsh.core.model.ChatMode
 import com.dsh.core.model.CitationSource
 import com.dsh.core.model.DeepResearchPhase
 import com.dsh.core.model.GeneratedImageArtifact
@@ -118,6 +120,8 @@ internal fun ChatMessageList(
         }
     }
 
+    val activeHighlight = if (wave6State.searchOpen) wave6State.searchQuery else ""
+    CompositionLocalProvider(LocalSearchHighlightQuery provides activeHighlight) {
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize().nestedScroll(stickyScrollConnection).testTag("chat-thread"),
@@ -189,7 +193,7 @@ internal fun ChatMessageList(
                             }
 
                             MessageRole.ASSISTANT -> {
-                                if (m.messageId == finalAnswerId) changes?.let { ch ->
+                                if (wave6State.isCodingMode && m.messageId == finalAnswerId) changes?.let { ch ->
                                     ChangedFilesCard(summary = ch, onOpenDiff = onOpenChangeDiff)
                                 }
                                 val answer = m.visibleText()
@@ -209,6 +213,9 @@ internal fun ChatMessageList(
                                     val fromState = wave6State.dataTables[m.messageId] ?: wave6State.dataTables[normalizedId]
                                     if (fromState != null) fromCards + fromState else fromCards
                                 }
+                                val hasNeedsLinuxCard = remember(cards) {
+                                    cards.any { it.kind == Wave6CardCodec.CARD_NEEDS_LINUX }
+                                }
                                 val generatedImages = remember(cards, wave6State.generatedImagesByMessageId, m.messageId, normalizedId) {
                                     val fromCards = cards.filter { it.kind == Wave6CardCodec.CARD_GENERATED_IMAGE }
                                         .mapNotNull { Wave6CardCodec.decodeGeneratedImage(it.json) }
@@ -221,7 +228,11 @@ internal fun ChatMessageList(
                                     KBtn(
                                         text = stringResource(R.string.chat_retry_send),
                                         onClick = {
-                                            messages.lastOrNull { it.role == MessageRole.USER && it.createdAt <= m.createdAt }?.let(onVariantFor)
+                                            if (wave6State.chatMode != ChatMode.AGENT) {
+                                                wave6Actions.onRegenerateAssistant(m)
+                                            } else {
+                                                messages.lastOrNull { it.role == MessageRole.USER && it.createdAt <= m.createdAt }?.let(onVariantFor)
+                                            }
                                         },
                                         modifier = Modifier.padding(top = 8.dp),
                                         kind = BtnKind.Ghost,
@@ -237,7 +248,7 @@ internal fun ChatMessageList(
                                     AiAnswer(
                                         text = answer,
                                         citations = citations,
-                                        onCitationClick = onInspectCitation,
+                                        onCitationClick = if (citations.isEmpty()) null else onInspectCitation,
                                     )
                                     if (citations.isNotEmpty()) {
                                         SourceCarouselRow(
@@ -251,6 +262,9 @@ internal fun ChatMessageList(
                                             needsLinuxPython = wave6State.needsLinuxDataInterpreter,
                                             onInstallLinux = wave6Actions.onInstallLinux,
                                         )
+                                    }
+                                    if (tables.isEmpty() && hasNeedsLinuxCard) {
+                                        LinuxDataInterpreterBanner(onInstallLinux = wave6Actions.onInstallLinux)
                                     }
                                     generatedImages.forEach { artifact ->
                                         GeneratedImageCard(
@@ -269,13 +283,15 @@ internal fun ChatMessageList(
                                             MemoryProposalCard(normalizedId, p, memProject, onOpenMemory)
                                         }
                                     }
-                                    NativeSlot(
-                                        slot = NativeSlot.MESSAGE_ACTION,
-                                        spec = buildJsonObject {
-                                            put("role", JsonPrimitive("assistant"))
-                                            put("content", JsonPrimitive(answer))
-                                        },
-                                    )
+                                    if (wave6State.isCodingMode) {
+                                        NativeSlot(
+                                            slot = NativeSlot.MESSAGE_ACTION,
+                                            spec = buildJsonObject {
+                                                put("role", JsonPrimitive("assistant"))
+                                                put("content", JsonPrimitive(answer))
+                                            },
+                                        )
+                                    }
                                     val copied = stringResource(R.string.ck_copied)
                                     val bookmarked = m.messageId in wave6State.bookmarkedMessageIds || normalizedId in wave6State.bookmarkedMessageIds
                                     AnswerActions(
@@ -285,7 +301,11 @@ internal fun ChatMessageList(
                                             android.widget.Toast.makeText(localContext, copied, android.widget.Toast.LENGTH_SHORT).show()
                                         },
                                         onRetry = {
-                                            messages.lastOrNull { it.role == MessageRole.USER && it.createdAt <= m.createdAt }?.let(onVariantFor)
+                                            if (wave6State.chatMode != ChatMode.AGENT) {
+                                                wave6Actions.onRegenerateAssistant(m)
+                                            } else {
+                                                messages.lastOrNull { it.role == MessageRole.USER && it.createdAt <= m.createdAt }?.let(onVariantFor)
+                                            }
                                         },
                                         onShare = {
                                             val send = android.content.Intent(android.content.Intent.ACTION_SEND)
@@ -364,16 +384,18 @@ internal fun ChatMessageList(
                 else ApproveCard(pendingApproval) { allowed -> onDecide(pendingApproval, allowed) }
             }
         }
-        item(key = "native_slot_chat_stream") {
-            NativeSlot(
-                slot = NativeSlot.CHAT_STREAM,
-                spec = JsonObject(emptyMap()),
-                modifier = Modifier.padding(top = 8.dp),
-            )
-        }
-        if (changes != null && changes.files.isNotEmpty() && finalAnswerId == null) {
-            item(key = "changed_files") {
-                ChangedFilesCard(summary = changes, onOpenDiff = onOpenChangeDiff)
+        if (wave6State.isCodingMode) {
+            item(key = "native_slot_chat_stream") {
+                NativeSlot(
+                    slot = NativeSlot.CHAT_STREAM,
+                    spec = JsonObject(emptyMap()),
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+            }
+            if (changes != null && changes.files.isNotEmpty() && finalAnswerId == null) {
+                item(key = "changed_files") {
+                    ChangedFilesCard(summary = changes, onOpenDiff = onOpenChangeDiff)
+                }
             }
         }
         if (workflowRuns.isNotEmpty()) {
@@ -386,14 +408,15 @@ internal fun ChatMessageList(
                 }
             }
         }
-        if (pendingPlan != null) {
+        if (wave6State.isCodingMode && pendingPlan != null) {
             item(key = "plan_review") { PlanReviewCard(pendingPlan, onOpenPlan) }
         }
-        if (deliverables.isNotEmpty()) {
+        if (wave6State.isCodingMode && deliverables.isNotEmpty()) {
             item(key = "presented_files") {
                 PresentedFilesRow(files = deliverables, onOpen = onOpenDeliverable)
             }
         }
+    }
     }
 }
 

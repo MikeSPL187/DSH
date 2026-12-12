@@ -53,6 +53,7 @@ import com.dsh.feature.chat.ChatAttachment
 import com.dsh.feature.chat.ChatContextChip
 import com.dsh.feature.chat.LocalChatServices
 import com.dsh.feature.chat.LocalOpenInCanvas
+import com.dsh.feature.chat.LocalOpenWebUrl
 import com.dsh.feature.chat.LocalRunInTerminal
 import com.dsh.feature.files.WorkspaceManager
 import com.dsh.feature.sessions.DrawerHostItem
@@ -215,14 +216,21 @@ fun MainAppHost(
     val cachedModels = remember { ModelCatalogCacheState() }
 
     val bridgePluginCatalog by dshRepository.plugins.bridgePluginCatalogFlow.collectAsState()
-    val voiceEnabled = remember(bridgePluginCatalog) { bridgePluginCatalog.bundles.any { it.name == VoiceInputPluginUi.bundle && it.enabled } }
+    val directSpeechAvailable = remember(context) { DirectVoiceRecognizer.isAvailable(context) }
+    val voiceEnabled = remember(bridgePluginCatalog, ui.chatMode, status.phase, directSpeechAvailable) {
+        bridgePluginCatalog.bundles.any { it.name == VoiceInputPluginUi.bundle && it.enabled } ||
+            (directSpeechAvailable && (ui.chatMode != com.dsh.core.model.ChatMode.AGENT || status.phase != RuntimePhase.RUNNING))
+    }
     val cotTranslationEnabled = remember(bridgePluginCatalog) { bridgePluginCatalog.bundles.any { it.name == CotTranslationPluginUi.bundle && it.enabled } }
     val claudeCodeModsEnabled = remember(bridgePluginCatalog) { bridgePluginCatalog.bundles.any { it.name == com.dsh.feature.chat.ClaudeCodeModsPluginUi.BUNDLE && it.enabled } }
     val sessionInspectorEnabled = remember(bridgePluginCatalog) { bridgePluginCatalog.bundles.any { it.name == SessionInspectorPluginUi.BUNDLE && it.enabled } }
     val agentTeamEnabled = remember(bridgePluginCatalog) { bridgePluginCatalog.bundles.any { it.name == AgentTeamPluginUi.BUNDLE && it.enabled } }
 
     NotificationPermissionEffect(ui.currentAppSettings.notificationsEnabled)
-    val voice = rememberVoiceInput(runtimeUi, dshRepository, { ui.activeHostId }, scope)
+    val latestStatus by rememberUpdatedState(status)
+    val voice = rememberVoiceInput(runtimeUi, dshRepository, { ui.activeHostId }, scope) {
+        ui.chatMode != com.dsh.core.model.ChatMode.AGENT || latestStatus.phase != RuntimePhase.RUNNING
+    }
     val pluginSlotEntries by dshRepository.plugins.pluginSlotEntriesFlow.collectAsState()
     val pluginSettingsPages by dshRepository.plugins.pluginSettingsPagesFlow.collectAsState()
     val officialModelNamespaces = dshRepository.plugins.officialSettingsNamespaces()
@@ -246,11 +254,18 @@ fun MainAppHost(
         catalogGroups = catalogInfo.groups, hostModels = hostModels, cachedModels = cachedModels,
         claudeCodeModsEnabled = claudeCodeModsEnabled, agentTeamEnabled = agentTeamEnabled,
     )
+    val activeTodos by dshRepository.todosFlow.collectAsState()
+    val activeToolName = remember(messages) {
+        messages.lastOrNull { it.role == com.dsh.core.model.MessageRole.TOOL_USE }
+            ?.content?.substringBefore(':')?.trim()?.take(40)?.takeIf { it.isNotBlank() }
+    }
     AppWave6PreGateEffects(
         context = context, ui = ui, runtimeUi = runtimeUi, layout = layout,
         activeWorkspace = activeWorkspace, sessions = sessions, runningSessionIds = runningSessionIds,
         pendingApprovalWaterfalls = dshRepository.approvals.pendingWaterfallApprovalsFlow.collectAsState().value,
         pendingQuestions = dshRepository.approvals.pendingQuestionsFlow.collectAsState().value,
+        todos = activeTodos,
+        activeToolName = activeToolName,
     )
 
     PluginChangeNoticeDialog(ui, scope)
@@ -362,6 +377,20 @@ fun MainAppHost(
         if (ok && uri != null) importAttachments(listOf(uri), cleanup) else scope.launch(Dispatchers.IO) { cleanup() }
     }
     val hasCamera = remember { context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY) }
+    val takePhotoAction: (() -> Unit)? = if (hasCamera) ({
+        scope.launch {
+            val uri = withContext(Dispatchers.IO) {
+                cameraDir.mkdirs()
+                val file = File(cameraDir, "photo-" + System.currentTimeMillis() + ".jpg")
+                FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file)
+            }
+            cameraUri = uri
+            runCatching { cameraLauncher.launch(uri) }.onFailure {
+                cameraUri = null
+                Toast.makeText(context, context.getString(R.string.camera_unavailable), Toast.LENGTH_LONG).show()
+            }
+        }
+    }) else null
 
     MainAppHostPostGateEffects(
         context = context, application = application, ui = ui, runtimeUi = runtimeUi,
@@ -371,6 +400,7 @@ fun MainAppHost(
     AppWave6PostGateEffects(
         context = context, ui = ui, voice = voice, voiceEnabled = voiceEnabled,
         importAttachments = ::importAttachments,
+        onLaunchCamera = takePhotoAction,
     )
     HostRestartBridgeEffect(ui.activeHostId, dshRepository, runtimeManager, activeWorkspace)
     PluginPollingEffect(ui, dshRepository, runner, bundleSelection)
@@ -497,6 +527,7 @@ fun MainAppHost(
         LocalChatServices provides chatServices,
         LocalRunInTerminal provides runInTerminal,
         LocalOpenInCanvas provides openInCanvas,
+        LocalOpenWebUrl provides { url -> ui.browser = BrowserTarget(url) },
     ) {
         val activePlanOverlay = pendingQuestions.firstOrNull { w ->
             w.hostId == ui.activeHostId && (w.agentId == null || w.agentId == ui.selectedSessionId) && !AutomationRunner.ownsSession(w.hostId, w.agentId)
@@ -629,20 +660,7 @@ fun MainAppHost(
                                             onPickPhotos = {
                                                 photoPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                                             },
-                                            onTakePhoto = if (hasCamera) ({
-                                                scope.launch {
-                                                    val uri = withContext(Dispatchers.IO) {
-                                                        cameraDir.mkdirs()
-                                                        val file = File(cameraDir, "photo-" + System.currentTimeMillis() + ".jpg")
-                                                        FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file)
-                                                    }
-                                                    cameraUri = uri
-                                                    runCatching { cameraLauncher.launch(uri) }.onFailure {
-                                                        cameraUri = null
-                                                        Toast.makeText(context, context.getString(R.string.camera_unavailable), Toast.LENGTH_LONG).show()
-                                                    }
-                                                }
-                                            }) else null,
+                                            onTakePhoto = takePhotoAction,
                                             terminalSupported = terminalSupported, terminalRoute = terminalRoute,
                                             bridgePluginCatalog = bridgePluginCatalog, pluginSlotEntries = pluginSlotEntries,
                                             pluginSettingsPages = pluginSettingsPages, officialModelNamespaces = officialModelNamespaces,

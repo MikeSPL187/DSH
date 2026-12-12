@@ -77,11 +77,12 @@ class SecretCipher(private val keyProvider: () -> SecretKey) {
     }
 
     /**
-     * Расшифровать с необязательным [aad]; старый открытый текст — как есть. Повреждённый шифр или утерянный ключ — null.
+     * Расшифровать с необязательным [aad]; при [allowLegacyPlaintext] = false нешифрованное значение отклоняется (`null`).
+     * Повреждённый шифр или утерянный ключ — null.
      */
-    fun decrypt(stored: String, aad: String = ""): String? {
+    fun decrypt(stored: String, aad: String = "", allowLegacyPlaintext: Boolean = true): String? {
         if (stored.isEmpty()) return ""
-        if (!isEncrypted(stored)) return stored
+        if (!isEncrypted(stored)) return if (allowLegacyPlaintext) stored else null
         val isV2 = stored.startsWith(PREFIX_V2)
         val effectiveAad = if (isV2) aad else ""
         if (isV2 && effectiveAad.isEmpty()) return null
@@ -100,6 +101,9 @@ class SecretCipher(private val keyProvider: () -> SecretKey) {
     }
 
     fun isEncrypted(stored: String): Boolean = stored.startsWith(PREFIX_V2) || stored.startsWith(PREFIX)
+
+    /** Зашифрован ли текст актуальным форматом v2 с привязкой AAD (`ks2:`). */
+    fun isV2Encrypted(stored: String): Boolean = stored.startsWith(PREFIX_V2)
 
     companion object {
         private const val PREFIX = "ks1:"

@@ -29,12 +29,14 @@ import com.dsh.core.model.ChatMessage
 import com.dsh.core.model.CitationSource
 import com.dsh.core.model.GeneratedImageArtifact
 import com.dsh.core.model.ModelProviderGroup
+import com.dsh.core.model.visibleText
 
 internal sealed interface ChatWave6SheetTarget {
     data object Outline : ChatWave6SheetTarget
     data object ArenaPicker : ChatWave6SheetTarget
     data class ImageGenPrompt(val editingArtifact: GeneratedImageArtifact? = null) : ChatWave6SheetTarget
     data class SourceDetail(val source: CitationSource) : ChatWave6SheetTarget
+    data class EditUserBranch(val message: ChatMessage) : ChatWave6SheetTarget
 }
 
 internal data class ChatWave6MarkupRequest(
@@ -68,6 +70,8 @@ internal fun resolveWave6ChatSheet(
     wave6Actions: ChatWave6Actions,
     onJumpToMessage: (String) -> Unit,
     onDismiss: () -> Unit,
+    composerText: String = "",
+    onClearComposer: () -> Unit = {},
 ): (@Composable ColumnScope.() -> Unit)? = when (target) {
     null -> null
     ChatWave6SheetTarget.Outline -> {
@@ -88,7 +92,9 @@ internal fun resolveWave6ChatSheet(
                 primaryModelId = selectedModelId,
                 onPick = { provider, modelId, label ->
                     onDismiss()
-                    wave6Actions.onStartArena(provider, modelId, label)
+                    val promptOverride = composerText.trim().takeIf { it.isNotEmpty() }
+                    if (promptOverride != null) onClearComposer()
+                    wave6Actions.onStartArena(provider, modelId, label, promptOverride)
                 },
             )
         }
@@ -115,6 +121,18 @@ internal fun resolveWave6ChatSheet(
                 source = target.source,
                 onOpenUrl = wave6Actions.onOpenSourceUrl,
                 onClose = onDismiss,
+            )
+        }
+    }
+    is ChatWave6SheetTarget.EditUserBranch -> {
+        {
+            EditUserBranchSheetBody(
+                initialText = target.message.visibleText(),
+                onCancel = onDismiss,
+                onSubmit = { edited ->
+                    onDismiss()
+                    wave6Actions.onEditUserMessageBranch(target.message, edited)
+                },
             )
         }
     }
@@ -205,6 +223,49 @@ private fun ColumnScope.ImageGenPromptSheetBody(
             kind = DshButtonKind.Primary,
             enabled = prompt.isNotBlank(),
             icon = DshGlyphs.Spark,
+            modifier = Modifier.weight(1.2f),
+        )
+    }
+}
+
+@Composable
+private fun ColumnScope.EditUserBranchSheetBody(
+    initialText: String,
+    onCancel: () -> Unit,
+    onSubmit: (String) -> Unit,
+) {
+    val c = Dsh.colors
+    var edited by remember(initialText) { mutableStateOf(initialText) }
+    DshSheetTitle(stringResource(R.string.w6_edit_branch_title))
+    Text(
+        text = stringResource(R.string.w6_edit_branch_hint),
+        style = ckBody(13.sp, 18.sp),
+        color = c.t3,
+        modifier = Modifier.padding(bottom = 10.dp),
+    )
+    DshTextInput(
+        value = edited,
+        onValueChange = { edited = it },
+        placeholder = stringResource(R.string.w6_edit_branch_title),
+        modifier = Modifier.fillMaxWidth(),
+    )
+    Spacer(Modifier.height(14.dp))
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        DshButton(
+            text = stringResource(R.string.action_cancel),
+            onClick = onCancel,
+            kind = DshButtonKind.Ghost,
+            modifier = Modifier.weight(1f),
+        )
+        DshButton(
+            text = stringResource(R.string.w6_edit_branch_submit),
+            onClick = { val clean = edited.trim(); if (clean.isNotEmpty()) onSubmit(clean) },
+            kind = DshButtonKind.Primary,
+            enabled = edited.isNotBlank(),
+            icon = DshGlyphs.Send,
             modifier = Modifier.weight(1.2f),
         )
     }

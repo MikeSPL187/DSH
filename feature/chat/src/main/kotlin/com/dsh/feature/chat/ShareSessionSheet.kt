@@ -16,8 +16,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -58,8 +61,19 @@ fun ColumnScope.ShareSessionSheetBody(
     var steps by remember { mutableStateOf(true) }
     val labels = SessionTranscript.Labels(stringResource(R.string.sh_you), stringResource(R.string.sh_agent), stringResource(R.string.sh_failed))
     val list = messages.orEmpty()
-    val text = remember(list, steps, title, header) { SessionTranscript.markdown(title, header, list, steps, labels) }
-    val counts = remember(list) { SessionTranscript.counts(list) }
+    val prepared by produceState(
+        initialValue = Pair("", SessionTranscript.Counts(0, 0)),
+        key1 = list,
+        key2 = steps,
+        key3 = title,
+        key4 = header,
+    ) {
+        value = withContext(Dispatchers.Default) {
+            SessionTranscript.markdown(title, header, list, steps, labels) to SessionTranscript.counts(list)
+        }
+    }
+    val text = prepared.first
+    val counts = prepared.second
     val kb = (text.toByteArray().size + 1023) / 1024
 
     DshSheetTitle(stringResource(R.string.sh_title))

@@ -116,6 +116,21 @@ internal fun MainAppHostChatTopBar(
             },
             title = headerTitle,
             onToggleRightPane = if (codingMode && hasRightPaneEntries) onToggleRightPane else null,
+            onToggleIncognito = {
+                if (ui.chatMode == com.dsh.core.model.ChatMode.INCOGNITO) {
+                    IncognitoStore.clear()
+                    ui.chatMode = com.dsh.core.model.ChatMode.DIRECT
+                    ui.selectedSessionId = null
+                    ui.activeDirectQuote = null
+                } else {
+                    IncognitoStore.clear()
+                    ui.chatMode = com.dsh.core.model.ChatMode.INCOGNITO
+                    ui.escalatedToAgent = false
+                    ui.selectedSessionId = null
+                    ui.activeDirectQuote = null
+                }
+            },
+            incognitoActive = ui.chatMode == com.dsh.core.model.ChatMode.INCOGNITO,
             onSearchChat = {
                 val next = !ui.chatSearchOpen
                 ui.chatSearchOpen = next

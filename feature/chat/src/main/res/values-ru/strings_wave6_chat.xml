@@ -81,4 +81,8 @@
     <string name="w6_cmd_search_chat">Поиск по чату</string>
     <string name="w6_cmd_outline">Оглавление вопросов</string>
     <string name="w6_cmd_gen_image">Создать картинку</string>
+    <string name="w6_edit_branch_title">Редактировать вопрос</string>
+    <string name="w6_edit_branch_hint">Создаст новую ветку и сгенерирует новый ответ</string>
+    <string name="w6_edit_branch_submit">Отправить веткой</string>
+    <string name="w6_arena_empty_prompt">Введите вопрос или отправьте сообщение, чтобы сравнить модели</string>
 </resources>

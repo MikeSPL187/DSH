@@ -37,8 +37,10 @@ class VoiceInput internal constructor(
     private val scope: CoroutineScope,
     internal val recorder: VoiceRecorder,
     internal val speechReader: DuplexSpeechReader = DuplexSpeechReader(context),
+    private val useDirectFallback: () -> Boolean = { false },
 ) {
     private val mainHandler by lazy { runCatching { Looper.getMainLooper()?.let(::Handler) }.getOrNull() }
+    private val directRecognizer = DirectVoiceRecognizer(context)
     private val sessionGen = AtomicLong(0L)
     @Volatile
     private var transcribeJob: Job? = null
@@ -123,17 +125,47 @@ class VoiceInput internal constructor(
 
     internal fun begin() {
         pendingDuplexStart = false
-        sessionGen.incrementAndGet()
+        val gen = sessionGen.incrementAndGet()
         transcribeJob?.cancel()
         transcribeJob = null
         if (duplexController.isActive) {
             duplexController.teardown()
             runtimeUi.voiceDuplexActive = false
         }
+        directRecognizer.abort()
         speechReader.stop()
         runtimeUi.voiceBusy = false
         runtimeUi.voiceError = null
         runtimeUi.voiceSeconds = 0
+        if (useDirectFallback() && DirectVoiceRecognizer.isAvailable(context)) {
+            val started = directRecognizer.startListening(
+                onLevel = { lvl -> postMain { if (sessionGen.get() == gen) runtimeUi.voiceLevel = lvl } },
+                onTranscript = { txt ->
+                    postMain {
+                        if (sessionGen.get() == gen) {
+                            runtimeUi.voiceRecording = false
+                            runtimeUi.voiceBusy = false
+                            runtimeUi.voiceLevel = 0f
+                            runtimeUi.voiceTranscript = txt
+                            runtimeUi.voiceError = null
+                        }
+                    }
+                },
+                onFailure = { err ->
+                    postMain {
+                        if (sessionGen.get() == gen) {
+                            runtimeUi.voiceRecording = false
+                            runtimeUi.voiceBusy = false
+                            runtimeUi.voiceLevel = 0f
+                            runtimeUi.voiceError = err
+                        }
+                    }
+                },
+            )
+            runtimeUi.voiceRecording = started
+            if (!started) runtimeUi.voiceError = context.getString(R.string.voice_device_unsupported)
+            return
+        }
         runtimeUi.voiceRecording = recorder.start()
         if (!runtimeUi.voiceRecording) runtimeUi.voiceError = context.getString(R.string.voice_device_unsupported)
     }
@@ -161,6 +193,13 @@ class VoiceInput internal constructor(
     fun stop() {
         if (duplexController.isActive || runtimeUi.voiceDuplexActive) {
             stopDuplex()
+            return
+        }
+        if (directRecognizer.isActive) {
+            runtimeUi.voiceRecording = false
+            runtimeUi.voiceLevel = 0f
+            runtimeUi.voiceBusy = true
+            directRecognizer.finishListening()
             return
         }
         if (!runtimeUi.voiceRecording || runtimeUi.voiceBusy) return
@@ -246,6 +285,7 @@ class VoiceInput internal constructor(
         sessionGen.incrementAndGet()
         transcribeJob?.cancel()
         transcribeJob = null
+        directRecognizer.abort()
         recorder.cancel()
         duplexController.teardown()
         speechReader.stop()
@@ -269,10 +309,13 @@ internal fun rememberVoiceInput(
     repository: DshRepository,
     hostId: () -> String,
     scope: CoroutineScope,
+    useDirectFallback: () -> Boolean = { false },
 ): VoiceInput {
     val context = LocalContext.current
     val mainHandler = remember { runCatching { Looper.getMainLooper()?.let(::Handler) }.getOrNull() }
-    val voice = remember { VoiceInput(context, runtimeUi, repository, hostId, scope, VoiceRecorder()) }
+    val voice = remember {
+        VoiceInput(context, runtimeUi, repository, hostId, scope, VoiceRecorder(), useDirectFallback = useDirectFallback)
+    }
     val launcher = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
     ) { granted -> voice.onPermissionResult(granted) }

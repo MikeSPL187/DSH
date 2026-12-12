@@ -385,13 +385,14 @@ class Wave6DirectAndIncognitoTest {
         assertFalse(scrubbedPreview.contains("bearer_token_9988776655"))
         assertTrue(scrubbedPreview.contains("Fix nginx config"))
 
-        val fakeRuntime = Proxy.newProxyInstance(
+        val fakeRuntimeInstalled = Proxy.newProxyInstance(
             HostRuntimeManager::class.java.classLoader,
             arrayOf(HostRuntimeManager::class.java),
         ) { _, method, _ ->
             when (method.name) {
-                "isRootfsInstalled" -> java.lang.Boolean.FALSE
-                "toString" -> "FakeRuntimeManager"
+                "isRootfsInstalled" -> java.lang.Boolean.TRUE
+                "getStatus" -> com.dsh.runtime.host.RuntimeStatus(phase = com.dsh.runtime.host.RuntimePhase.RUNNING)
+                "toString" -> "FakeRuntimeManagerInstalled"
                 "hashCode" -> 0
                 "equals" -> false
                 else -> null
@@ -402,7 +403,7 @@ class Wave6DirectAndIncognitoTest {
             ui = ui,
             runtimeUi = runtimeUi,
             repository = repo,
-            runtimeManager = fakeRuntime,
+            runtimeManager = fakeRuntimeInstalled,
             workspaceRoot = workspace,
         )
 
@@ -414,5 +415,73 @@ class Wave6DirectAndIncognitoTest {
         assertEquals(outcome.scrubbedContext, ui.pendingComposerText)
         assertFalse(IncognitoStore.isActiveWithData())
         assertTrue(lastCreatedSessionTitle?.contains("Fix nginx config") == true)
+
+        // Когда Linux ещё не установлен: переключает в AGENT, ставит forceRootfsInstall и переносит очищенный контекст
+        val uiUninstalled = AppUiState(AppSettings(), workspace, true).apply { chatMode = ChatMode.INCOGNITO }
+        val runtimeUiUninstalled = AppRuntimeUiState(initialOnboarding = false, initialRootfsProgress = 0f to "")
+        IncognitoStore.appendMessage(MessageRole.USER, "Run pytest with $leakedToken")
+        val fakeRuntimeUninstalled = Proxy.newProxyInstance(
+            HostRuntimeManager::class.java.classLoader,
+            arrayOf(HostRuntimeManager::class.java),
+        ) { _, method, _ ->
+            when (method.name) {
+                "isRootfsInstalled" -> java.lang.Boolean.FALSE
+                "toString" -> "FakeRuntimeManagerUninstalled"
+                "hashCode" -> 0
+                "equals" -> false
+                else -> null
+            }
+        } as HostRuntimeManager
+
+        val uninstalledOutcome = DirectEscalation.escalate(
+            ui = uiUninstalled,
+            runtimeUi = runtimeUiUninstalled,
+            repository = repo,
+            runtimeManager = fakeRuntimeUninstalled,
+            workspaceRoot = workspace,
+        )
+        assertEquals(ChatMode.AGENT, uiUninstalled.chatMode)
+        assertTrue(runtimeUiUninstalled.forceRootfsInstall)
+        assertNull(uninstalledOutcome.createdSessionId)
+        assertFalse(uninstalledOutcome.scrubbedContext.contains(leakedToken))
+        assertEquals(uninstalledOutcome.scrubbedContext, uiUninstalled.pendingComposerText)
+        assertFalse(IncognitoStore.isActiveWithData())
+    }
+
+    @Test
+    fun `editUserMessageAsBranch creates sibling user branch and streams new reply in direct mode`() = runBlocking {
+        val workspace = File(tempDir, "ws_edit_branch").apply { mkdirs() }
+        val ui = AppUiState(AppSettings(), workspace, true).apply {
+            chatMode = ChatMode.DIRECT
+        }
+        val callNum = AtomicInteger(0)
+        val http = sseOkHttp {
+            val n = callNum.incrementAndGet()
+            200 to """
+                data: {"choices":[{"delta":{"content":"Reply for branch #$n"},"finish_reason":"stop"}]}
+
+                data: [DONE]
+            """.trimIndent() + "\n\n"
+        }
+        val coordinator = newCoordinator(ui, http)
+        coordinator.sendSuspend("First prompt", "openai", "gpt-4o", emptyList(), workspace)
+        val sid = ui.selectedSessionId!!
+        val initialResolved = repo.getResolvedBranchMessages(DIRECT_HOST_ID, sid, repo.observeActiveBranchByParent(DIRECT_HOST_ID, sid).first())
+        val firstUser = initialResolved.first { it.message.role == MessageRole.USER }.message
+
+        coordinator.editUserMessageAsBranch(firstUser, "Edited prompt v2", "openai", "gpt-4o", workspace)
+
+        val afterEdit = repo.getResolvedBranchMessages(DIRECT_HOST_ID, sid, repo.observeActiveBranchByParent(DIRECT_HOST_ID, sid).first())
+        assertEquals(2, afterEdit.size)
+        assertEquals("Edited prompt v2", afterEdit[0].message.visibleText())
+        assertEquals(2, afterEdit[0].siblingCount)
+        assertEquals(1, afterEdit[0].branchIndex)
+        assertEquals("Reply for branch #2", afterEdit[1].message.visibleText())
+
+        // Переключение обратно на ветку 0 возвращает исходный вопрос и первый ответ
+        coordinator.switchBranch(afterEdit[0].message.messageId, 0)
+        val backToFirst = repo.getResolvedBranchMessages(DIRECT_HOST_ID, sid, repo.observeActiveBranchByParent(DIRECT_HOST_ID, sid).first())
+        assertEquals("First prompt", backToFirst[0].message.visibleText())
+        assertEquals("Reply for branch #1", backToFirst[1].message.visibleText())
     }
 }

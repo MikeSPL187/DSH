@@ -19,6 +19,7 @@
     <string name="w6_st_imggen">Генерация изображений</string>
     <string name="w6_st_imggen_openai">OpenAI Images</string>
     <string name="w6_st_imggen_gemini">Gemini Imagen</string>
+    <string name="w6_st_imggen_openrouter">OpenRouter</string>
 
     <string name="w6_st_pv_ollama">Ollama (127.0.0.1:11434)</string>
     <string name="w6_st_pv_ollama_sub">Локальные модели на устройстве без API-ключа</string>

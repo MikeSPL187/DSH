@@ -44,6 +44,10 @@ object GitConfigGuard {
         "sendemail",
         "extensions",
         "submodule",
+        "interactive",
+        "man",
+        "web",
+        "browser",
     )
 
     /** Ключи в `[core]`, способные запустить внешнюю программу или подменить пути репозитория. */

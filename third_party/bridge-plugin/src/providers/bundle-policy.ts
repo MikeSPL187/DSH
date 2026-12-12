@@ -70,6 +70,7 @@ export const SYSTEM_SETTINGS_NAMESPACES: ReadonlySet<string> = new Set([
   'remoteaccess',
   'auth',
   'security',
+  'sandbox',
   'loader',
   'profile',
   'plugin-manager',

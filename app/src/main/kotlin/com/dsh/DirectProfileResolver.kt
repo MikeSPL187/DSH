@@ -261,10 +261,18 @@ object DirectProfileResolver {
     }
 
     fun resolveImageGenTarget(preferredKind: String? = null): Triple<ImageGenProviderKind, String, List<String>>? {
-        val wantGemini = preferredKind.equals("GEMINI_IMAGEN", ignoreCase = true)
+        val wantGemini = preferredKind.equals("GEMINI_IMAGEN", ignoreCase = true) ||
+            preferredKind.equals("GEMINI", ignoreCase = true)
+        val wantOpenRouter = preferredKind.equals("OPENROUTER", ignoreCase = true)
         val hasOpenAi = ApiKeyVault.has("OPENAI_API_KEY") || ApiKeyVault.has("llm_openai")
         val hasGemini = ApiKeyVault.has("GOOGLE_API_KEY") || ApiKeyVault.has("GEMINI_API_KEY") || ApiKeyVault.has("llm_gemini")
+        val hasOpenRouter = ApiKeyVault.has("OPENROUTER_API_KEY") || ApiKeyVault.has("llm_openrouter")
         return when {
+            wantOpenRouter && hasOpenRouter -> Triple(
+                ImageGenProviderKind.OPENROUTER,
+                "https://openrouter.ai/api/v1",
+                listOf("OPENROUTER_API_KEY", "llm_openrouter"),
+            )
             wantGemini && hasGemini -> Triple(
                 ImageGenProviderKind.GEMINI_IMAGEN,
                 "https://generativelanguage.googleapis.com/v1beta",
@@ -279,6 +287,11 @@ object DirectProfileResolver {
                 ImageGenProviderKind.GEMINI_IMAGEN,
                 "https://generativelanguage.googleapis.com/v1beta",
                 listOf("GOOGLE_API_KEY", "GEMINI_API_KEY", "llm_gemini"),
+            )
+            hasOpenRouter -> Triple(
+                ImageGenProviderKind.OPENROUTER,
+                "https://openrouter.ai/api/v1",
+                listOf("OPENROUTER_API_KEY", "llm_openrouter"),
             )
             else -> null
         }

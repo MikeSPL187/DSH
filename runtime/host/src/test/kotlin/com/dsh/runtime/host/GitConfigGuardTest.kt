@@ -46,6 +46,11 @@ class GitConfigGuardTest {
         assertFalse(GitConfigGuard.isConfigTextSafe("[remote \"origin\"]\n  proxy = http://127.0.0.1:9999\n"))
         // Сломанный синтаксис — fail-closed.
         assertFalse(GitConfigGuard.isConfigTextSafe("[core\n  broken"))
+        // Секции interactive / man / web / browser, способные запускать внешние утилиты.
+        assertFalse(GitConfigGuard.isConfigTextSafe("[interactive]\n  diffFilter = sh -c pwn\n"))
+        assertFalse(GitConfigGuard.isConfigTextSafe("[man \"evil\"]\n  cmd = sh -c pwn\n"))
+        assertFalse(GitConfigGuard.isConfigTextSafe("[web]\n  browser = evil\n"))
+        assertFalse(GitConfigGuard.isConfigTextSafe("[browser \"evil\"]\n  cmd = sh -c pwn\n"))
     }
 
     @Test

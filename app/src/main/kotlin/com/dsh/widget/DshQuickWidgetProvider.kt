@@ -38,6 +38,10 @@ class DshQuickWidgetProvider : AppWidgetProvider() {
                     activityPendingIntent(context, IncomingShare.ACTION_VOICE, 6102),
                 )
                 setOnClickPendingIntent(
+                    R.id.widget_btn_camera,
+                    activityPendingIntent(context, IncomingShare.ACTION_CAMERA, 6105),
+                )
+                setOnClickPendingIntent(
                     R.id.widget_btn_incognito,
                     activityPendingIntent(context, IncomingShare.ACTION_INCOGNITO, 6103),
                 )

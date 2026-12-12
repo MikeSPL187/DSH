@@ -65,18 +65,21 @@ internal fun inlineMarkdown(
 ): AnnotatedString {
     val c = Dsh.colors
     val ctx = LocalContext.current
+    val openWebUrl = LocalOpenWebUrl.current
+    val highlightQuery = LocalSearchHighlightQuery.current
     val citationInk = lerp(c.t1, c.accent, 0.82f)
-    return remember(source, c.accent, c.t3, c.codeBg, c.accentSoft, citationInk, citations, onCitationClick) {
+    return remember(source, c.accent, c.t3, c.codeBg, c.accentSoft, citationInk, citations, onCitationClick, openWebUrl, highlightQuery) {
         inlineMarkdownOf(
             source = source,
             accent = c.accent,
             muted = c.t3,
             codeBg = c.codeBg,
-            onLink = { url -> openHttpLink(ctx, url) },
+            onLink = { url -> if (openWebUrl != null) openWebUrl(url) else openHttpLink(ctx, url) },
             citations = citations,
             accentSoft = c.accentSoft,
             citationInk = citationInk,
             onCitationClick = onCitationClick,
+            highlightQuery = highlightQuery,
         )
     }
 }
@@ -96,6 +99,7 @@ internal fun inlineMarkdownOf(
     accentSoft: Color = Color.Transparent,
     citationInk: Color = accent,
     onCitationClick: ((CitationSource) -> Unit)? = null,
+    highlightQuery: String = "",
 ): AnnotatedString = buildAnnotatedString {
     val citationMap = if (citations.isEmpty()) emptyMap() else citations.associateBy { it.index }
     var last = 0
@@ -107,6 +111,7 @@ internal fun inlineMarkdownOf(
                 citationInk = citationInk,
                 accentSoft = accentSoft,
                 onCitationClick = onCitationClick,
+                highlightQuery = highlightQuery,
             )
         }
         val g = m.groups
@@ -136,6 +141,7 @@ internal fun inlineMarkdownOf(
                 accentSoft = accentSoft,
                 baseStyle = SpanStyle(fontWeight = FontWeight.SemiBold),
                 onCitationClick = onCitationClick,
+                highlightQuery = highlightQuery,
             )
             // `.msg-ai code`: моноширинный 13,5 на фоне кода — сноски внутри кода не парсятся.
             g[3] != null -> withStyle(
@@ -165,6 +171,7 @@ internal fun inlineMarkdownOf(
                 accentSoft = accentSoft,
                 baseStyle = SpanStyle(fontStyle = FontStyle.Italic),
                 onCitationClick = onCitationClick,
+                highlightQuery = highlightQuery,
             )
             g[7] != null -> {
                 val (cleanUrl, trailing) = trimTrailingUrlPunctuation(g[7]!!.value)
@@ -192,6 +199,7 @@ internal fun inlineMarkdownOf(
             citationInk = citationInk,
             accentSoft = accentSoft,
             onCitationClick = onCitationClick,
+            highlightQuery = highlightQuery,
         )
     }
 }

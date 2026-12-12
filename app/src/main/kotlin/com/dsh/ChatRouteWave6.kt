@@ -248,6 +248,11 @@ internal fun rememberWave6ChatPresentation(
                 directCoordinator.stopStreaming()
                 arenaCoordinator.cancel()
                 val leavingIncognito = ui.chatMode == ChatMode.INCOGNITO
+                if (leavingIncognito) {
+                    IncognitoStore.clear()
+                    attachments.forEach { it.inMemoryBytes?.fill(0) }
+                    attachments.clear()
+                }
                 ui.chatMode = ChatMode.DIRECT
                 ui.escalatedToAgent = false
                 if (leavingIncognito || sessionId?.startsWith("direct-") != true) {
@@ -298,6 +303,8 @@ internal fun rememberWave6ChatPresentation(
         citationsByMessageId = citationsByMessageId,
         generatedImagesByMessageId = generatedImagesByMessageId,
         outlineOpenTick = ui.chatOutlineOpenTick,
+        scrollToMessageId = ui.pendingScrollToMessageId,
+        incognitoHasData = chatMode == ChatMode.INCOGNITO && (IncognitoStore.isActiveWithData() || attachments.isNotEmpty()),
     )
 
     val wave6Actions = ChatWave6Actions(
@@ -340,9 +347,11 @@ internal fun rememberWave6ChatPresentation(
             attachments.forEach { it.inMemoryBytes?.fill(0) }
             attachments.clear()
             ui.activeDirectQuote = null
+            ui.chatMode = ChatMode.DIRECT
+            ui.selectedSessionId = null
             Toast.makeText(context, context.getString(R.string.direct_incognito_cleared), Toast.LENGTH_SHORT).show()
         },
-        onOpenSourceUrl = { url -> openWebLink(context, url) },
+        onOpenSourceUrl = { url -> ui.browser = BrowserTarget(url) },
         onOpenOutline = { ui.chatOutlineOpenTick += 1 },
         onToggleSearch = {
             val next = !ui.chatSearchOpen
@@ -356,8 +365,9 @@ internal fun rememberWave6ChatPresentation(
         onToggleWebSearch = directCoordinator::toggleWebSearch,
         onToggleDeepResearch = directCoordinator::toggleDeepResearch,
         onCancelDeepResearch = directCoordinator::cancelDeepResearch,
-        onStartArena = { secProvider, secModelId, secLabel ->
-            val prompt = lastUserPrompt?.takeIf { it.isNotBlank() }
+        onStartArena = { secProvider, secModelId, secLabel, promptOverride ->
+            val prompt = promptOverride?.trim()?.takeIf { it.isNotEmpty() }
+                ?: lastUserPrompt?.takeIf { it.isNotBlank() }
                 ?: activeMessages.lastOrNull { it.role == MessageRole.USER }?.visibleText().orEmpty()
             if (prompt.isNotBlank()) {
                 arenaCoordinator.startComparison(
@@ -369,6 +379,12 @@ internal fun rememberWave6ChatPresentation(
                     secondaryModelId = secModelId,
                     secondaryLabel = secLabel,
                 )
+            } else {
+                Toast.makeText(
+                    context,
+                    context.getString(com.dsh.feature.chat.R.string.w6_arena_empty_prompt),
+                    Toast.LENGTH_SHORT,
+                ).show()
             }
         },
         onSelectArenaWinner = { slotId ->
@@ -415,6 +431,24 @@ internal fun rememberWave6ChatPresentation(
         onSelectBranch = { messageId, branchIndex ->
             scope.launch { directCoordinator.switchBranch(messageId, branchIndex) }
         },
+        onRegenerateAssistant = { assistantMsg ->
+            directCoordinator.launchRegenerateAssistantReply(
+                assistantMessage = assistantMsg,
+                preferredProviderId = currentProviderId,
+                preferredModelId = currentModelId,
+                workspaceDir = workspaceDir,
+            )
+        },
+        onEditUserMessageBranch = { userMsg, newText ->
+            directCoordinator.launchEditUserMessageAsBranch(
+                userMessage = userMsg,
+                newText = newText,
+                preferredProviderId = currentProviderId,
+                preferredModelId = currentModelId,
+                workspaceDir = workspaceDir,
+            )
+        },
+        onConsumedScrollToMessage = { ui.pendingScrollToMessageId = null },
         onToggleBookmark = { message ->
             if (ui.chatMode != ChatMode.INCOGNITO) {
                 scope.launch {

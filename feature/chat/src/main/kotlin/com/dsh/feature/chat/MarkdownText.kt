@@ -80,6 +80,12 @@ val LocalRunInTerminal = staticCompositionLocalOf<((String) -> Unit)?> { null }
 /** «Открыть в Canvas» для HTML/SVG/Mermaid/TeX блоков; null — просмотр Canvas недоступен. */
 val LocalOpenInCanvas = staticCompositionLocalOf<((CanvasArtifact) -> Unit)?> { null }
 
+/** Открытие http(s)-ссылок внутри изолированного `:browser` (`BrowserActivity`); null — системный браузер. */
+val LocalOpenWebUrl = staticCompositionLocalOf<((String) -> Unit)?> { null }
+
+/** Активный поисковый запрос в чате для мягкой подсветки совпадений в сообщениях. */
+val LocalSearchHighlightQuery = staticCompositionLocalOf { "" }
+
 /** Типы GFM Alerts (`> [!NOTE]`, `> [!TIP]`, `> [!IMPORTANT]`, `> [!WARNING]`, `> [!CAUTION]`). */
 internal enum class MarkdownAlertKind {
     NOTE,

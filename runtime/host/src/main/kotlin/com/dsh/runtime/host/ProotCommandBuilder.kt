@@ -85,6 +85,7 @@ object ProotCommandBuilder {
         cmd.add("HOME=/root")
         cmd.add("DSH_HOME=/root/.dsh")
         cmd.add("DSH_PERMISSION_MODE=workspace-write")
+        cmd.add("DSH_ANDROID_CONSENT_ENFORCED=1")
         cmd.add("PATH=/opt/dsh/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
         cmd.add("NODE_ENV=production")
         cmd.add("LANG=C.UTF-8")
@@ -175,6 +176,7 @@ object ProotCommandBuilder {
         cmd.add("DSH_HOME=/root/.dsh")
         // Единый APK без root/bwrap/Landlock: по умолчанию workspace-write + android-consent-policy (DSH_ANDROID_CONSENT_ENFORCED=1).
         cmd.add("DSH_PERMISSION_MODE=workspace-write")
+        cmd.add("DSH_ANDROID_CONSENT_ENFORCED=1")
         cmd.add("PATH=/opt/dsh/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
         cmd.add("NODE_ENV=production")
         // Кэш компиляции V8: при первом запуске пишется на диск, дальше модули берутся из него — холодный старт заметно быстрее.
@@ -221,7 +223,7 @@ object ProotCommandBuilder {
         return cmd
     }
 
-    private val PROTECTED_ENV_KEYS = setOf("DSH_PERMISSION_MODE", "LD_PRELOAD")
+    private val PROTECTED_ENV_KEYS = setOf("DSH_PERMISSION_MODE", "DSH_ANDROID_CONSENT_ENFORCED", "LD_PRELOAD")
 
     private fun validateEnvEntry(key: String, value: String) {
         require(key.isNotEmpty() && '=' !in key && '\u0000' !in key && '\n' !in key && '\r' !in key) {

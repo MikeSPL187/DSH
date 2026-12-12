@@ -474,7 +474,7 @@ class DefaultHostRuntimeManager(
         val mcpHosts = McpServers(layout).list().filter { it.kind == McpServers.HTTP }.mapNotNull { hostOf(it.url) }
         val allowedHosts = (infraHosts + mcpHosts + AgentNetworkPolicy.userHosts()).distinct().take(160)
         writeHostsFile(allowedHosts)
-        AgentNetworkPolicy.addDynamic(infraHosts + mcpHosts)
+        AgentNetworkPolicy.replaceDynamic((infraHosts + mcpHosts).toSet())
         // После аварийного выхода может остаться блокировка записи credentials — убрать до запуска.
         File(layout.rootfsDir, "root/.dsh").listFiles()
             ?.filter { it.name.startsWith(".credentials.yaml.lock") }
@@ -529,8 +529,6 @@ class DefaultHostRuntimeManager(
                 "DSH_ANDROID_BRIDGE_PORT" to bridgePort.toString(),
                 // Агент из MikeSPL187/DSH-agent включает Android-обходы proot только по этому флагу.
                 "DSH_ANDROID" to "1",
-                // Явный сигнал для dsh-sandbox-local, что контур android-consent-policy смонтирован.
-                "DSH_ANDROID_CONSENT_ENFORCED" to "1",
             ) + agentProxyEnv(proxy.url)
         )
         val cmd = ProotCommandBuilder.build(launchConfig)

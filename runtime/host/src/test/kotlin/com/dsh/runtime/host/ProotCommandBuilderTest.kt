@@ -19,10 +19,10 @@ class ProotCommandBuilderTest {
                 layout = layout,
                 userWorkspacePath = "/tmp",
                 port = 18080,
-                customEnv = mapOf("DSH_ANDROID_CONSENT_ENFORCED" to "1"),
             ),
         )
         assertTrue(launchCmd.contains("DSH_PERMISSION_MODE=workspace-write"))
+        assertTrue(launchCmd.contains("DSH_ANDROID_CONSENT_ENFORCED=1"))
         assertFalse(launchCmd.any { it.contains("danger-full-access") })
         assertTrue(launchCmd.contains("-L"))
         assertTrue(launchCmd.contains("--kill-on-exit"))
@@ -35,6 +35,7 @@ class ProotCommandBuilderTest {
             customEnv = mapOf("HTTP_PROXY" to "http://127.0.0.1:9999"),
         ).command
         assertTrue(execCmd.contains("DSH_PERMISSION_MODE=workspace-write"))
+        assertTrue(execCmd.contains("DSH_ANDROID_CONSENT_ENFORCED=1"))
         assertFalse(execCmd.any { it.contains("danger-full-access") })
         assertTrue(execCmd.contains("-L"))
         assertTrue(execCmd.contains("--kill-on-exit"))
@@ -51,6 +52,13 @@ class ProotCommandBuilderTest {
                 layout = layout,
                 argv = listOf("/bin/true"),
                 customEnv = mapOf("BAD=KEY" to "1"),
+            )
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            ProotCommandBuilder.buildExec(
+                layout = layout,
+                argv = listOf("/bin/true"),
+                customEnv = mapOf("DSH_ANDROID_CONSENT_ENFORCED" to "0"),
             )
         }
     }

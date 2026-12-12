@@ -384,6 +384,9 @@ internal suspend fun checkApiKey(provider: OnboardingProvider, baseUrl: String, 
         val cleanKey = key.trim()
         val trimmedBase = baseUrl.trim().trimEnd('/')
         val isOllama = provider == OnboardingProvider.CUSTOM && com.dsh.feature.runtime.isLocalOllamaBaseUrl(trimmedBase)
+        val parsedHost = runCatching { java.net.URI(trimmedBase).host?.lowercase().orEmpty() }.getOrDefault("")
+        val isAnthropic = provider == OnboardingProvider.CUSTOM && (parsedHost == "api.anthropic.com" || parsedHost.endsWith(".anthropic.com"))
+        val isGemini = provider == OnboardingProvider.CUSTOM && parsedHost == "generativelanguage.googleapis.com"
         if (cleanKey.isEmpty() && !isOllama) return@withContext KeyCheck.Bad
         if (cleanKey.isNotEmpty() && com.dsh.feature.settings.logic.ProviderCatalog.isSubscriptionToken(cleanKey)) {
             return@withContext KeyCheck.Subscription
@@ -392,6 +395,8 @@ internal suspend fun checkApiKey(provider: OnboardingProvider, baseUrl: String, 
             OnboardingProvider.DEEPSEEK -> "https://api.deepseek.com/user/balance"
             OnboardingProvider.CUSTOM -> when {
                 isOllama && !trimmedBase.endsWith("/v1") && !trimmedBase.endsWith("/models") -> "$trimmedBase/v1/models"
+                isAnthropic && !trimmedBase.endsWith("/v1") && !trimmedBase.endsWith("/models") -> "$trimmedBase/v1/models"
+                isGemini && !trimmedBase.contains("/v1beta") && !trimmedBase.endsWith("/models") -> "$trimmedBase/v1beta/models"
                 trimmedBase.endsWith("/models") -> trimmedBase
                 else -> "$trimmedBase/models"
             }
@@ -406,7 +411,14 @@ internal suspend fun checkApiKey(provider: OnboardingProvider, baseUrl: String, 
         }
         val reqBuilder = Request.Builder().url(validatedUrl).get()
         if (cleanKey.isNotEmpty() && !(isOllama && cleanKey == "ollama")) {
-            reqBuilder.header("Authorization", "Bearer $cleanKey")
+            when {
+                isAnthropic -> {
+                    reqBuilder.header("x-api-key", cleanKey)
+                    reqBuilder.header("anthropic-version", "2023-06-01")
+                }
+                isGemini -> reqBuilder.header("x-goog-api-key", cleanKey)
+                else -> reqBuilder.header("Authorization", "Bearer $cleanKey")
+            }
         }
         val request = runCatching { reqBuilder.build() }.getOrNull() ?: return@withContext KeyCheck.Bad
         val client = if (isOllama) ollamaKeyClient else keyClient

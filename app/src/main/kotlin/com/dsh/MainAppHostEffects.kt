@@ -338,7 +338,10 @@ internal fun MainAppHostPostGateEffects(
             runtimeManager.bridgePort,
             runtimeManager.proxyPort,
         ).filter { it in 1..65535 }.toSet()
-        runCatching { BrowserActivity.launch(context, target, blockedPorts) }
+        val protectRecents = com.dsh.feature.settings.logic.DshUserPrefs.biometric ||
+            ui.chatMode == com.dsh.core.model.ChatMode.INCOGNITO ||
+            IncognitoStore.isActiveWithData()
+        runCatching { BrowserActivity.launch(context, target, blockedPorts, protectRecents) }
     }
 
     LaunchedEffect(runtimeUi.jobOutputTarget?.id, ui.activeHostId) {

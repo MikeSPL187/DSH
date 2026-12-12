@@ -499,7 +499,7 @@
         },
         "ftsVersion": "FTS4",
         "ftsOptions": {
-          "tokenizer": "UNICODE61",
+          "tokenizer": "unicode61",
           "tokenizerArgs": [],
           "contentTable": "",
           "languageIdColumnName": "",

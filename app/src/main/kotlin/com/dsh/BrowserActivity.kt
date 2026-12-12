@@ -106,13 +106,18 @@ class BrowserActivity : ComponentActivity() {
         const val EXTRA_BLOCKED_PORTS = "dsh.browser.blockedPorts"
         const val EXTRA_PROTECT_RECENTS = "dsh.browser.protectRecents"
 
-        fun launch(context: Context, target: BrowserTarget, blockedPorts: Set<Int>) {
+        fun launch(
+            context: Context,
+            target: BrowserTarget,
+            blockedPorts: Set<Int>,
+            protectRecents: Boolean = com.dsh.feature.settings.logic.DshUserPrefs.biometric,
+        ) {
             val intent = Intent(context, BrowserActivity::class.java).apply {
                 putExtra(EXTRA_URL, target.url)
                 target.workspaceRoot?.absolutePath?.let { putExtra(EXTRA_WORKSPACE_ROOT, it) }
                 target.canvasId?.let { putExtra(EXTRA_CANVAS_ID, it) }
                 putExtra(EXTRA_BLOCKED_PORTS, blockedPorts.filter { it in 1..65535 }.toIntArray())
-                putExtra(EXTRA_PROTECT_RECENTS, com.dsh.feature.settings.logic.DshUserPrefs.biometric)
+                putExtra(EXTRA_PROTECT_RECENTS, protectRecents)
                 if (context !is android.app.Activity) {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }

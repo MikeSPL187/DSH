@@ -293,6 +293,13 @@ fun ModernChatScreen(
     }
     var searchMatchIdx by remember(wave6State.searchQuery, wave6State.searchOpen) { mutableIntStateOf(0) }
     SearchMatchScrollEffect(listState, chatRows, wave6State.searchOpen, searchMatches, searchMatchIdx) { stickyToBottom = false }
+    PendingMessageScrollEffect(
+        listState = listState,
+        chatRows = chatRows,
+        targetMessageId = wave6State.scrollToMessageId,
+        onDisableSticky = { stickyToBottom = false },
+        onConsumed = wave6Actions.onConsumedScrollToMessage,
+    )
     LaunchedEffect(wave6State.outlineOpenTick) {
         if (wave6State.outlineOpenTick > 0) sheets.wave6Sheet = ChatWave6SheetTarget.Outline
     }
@@ -409,6 +416,8 @@ fun ModernChatScreen(
             }
         },
         onDismiss = { sheets.wave6Sheet = null },
+        composerText = inputValue.text,
+        onClearComposer = { updateInputValue(TextFieldValue("")) },
     )
 
     DshSheetScaffold(sheet = sheet, onDismiss = sheets::closeAll, modifier = modifier) {

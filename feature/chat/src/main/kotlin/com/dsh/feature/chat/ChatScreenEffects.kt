@@ -172,6 +172,9 @@ internal class ChatSheetHolder(
         else if (initialSheet == "msg-ai") messages.firstOrNull { it.role == MessageRole.ASSISTANT }
         else null,
     )
+    var selectTextMessage by mutableStateOf(
+        if (initialSheet == "select") messages.firstOrNull { it.role == MessageRole.ASSISTANT } else null,
+    )
     var selectText by mutableStateOf(if (initialSheet == "select") messages.firstOrNull { it.role == MessageRole.ASSISTANT }?.visibleText() else null)
     var variantFor by mutableStateOf(if (initialSheet == "variant") messages.firstOrNull { it.role == MessageRole.USER } else null)
     var variantsOpen by mutableStateOf(initialSheet == "variants")
@@ -189,7 +192,7 @@ internal class ChatSheetHolder(
     var markupRequest by mutableStateOf<ChatWave6MarkupRequest?>(null)
 
     fun closeAll() {
-        actionMessage = null; selectText = null; rememberText = null; rewindMessage = null
+        actionMessage = null; selectText = null; selectTextMessage = null; rememberText = null; rewindMessage = null
         shareOpen = false; variantFor = null; variantsOpen = false; trajectoryOpen = false
         pendingConfirm = null; modelMenuOpen = false; permissionMenuOpen = false
         agentPresetMenuOpen = false; toolDetail = null; changeDiffIndex = null
@@ -230,6 +233,23 @@ internal fun SearchMatchScrollEffect(
         val rowIdx = findRowIndexForMessage(chatRows, targetId) ?: return@LaunchedEffect
         onDisableSticky()
         listState.animateScrollToItem(rowIdx)
+    }
+}
+
+@Composable
+internal fun PendingMessageScrollEffect(
+    listState: LazyListState,
+    chatRows: List<ChatRow>,
+    targetMessageId: String?,
+    onDisableSticky: () -> Unit,
+    onConsumed: () -> Unit,
+) {
+    LaunchedEffect(targetMessageId, chatRows) {
+        val target = targetMessageId?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        val rowIdx = findRowIndexForMessage(chatRows, target) ?: return@LaunchedEffect
+        onDisableSticky()
+        listState.animateScrollToItem(rowIdx)
+        onConsumed()
     }
 }
 

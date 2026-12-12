@@ -82,8 +82,10 @@ class SecretCipherTest {
     fun aadBindsCiphertextToRecordContext() {
         val sealed = cipher.encrypt("top-secret", aad = "host:remote-1")
         assertTrue(cipher.isEncrypted(sealed))
+        assertTrue(cipher.isV2Encrypted(sealed))
         assertEquals("top-secret", cipher.decrypt(sealed, aad = "host:remote-1"))
         assertNull(cipher.decrypt(sealed, aad = "host:remote-2"))
         assertNull(cipher.decrypt(sealed))
+        assertNull(cipher.decrypt("legacy-token", aad = "host:remote-1", allowLegacyPlaintext = false))
     }
 }

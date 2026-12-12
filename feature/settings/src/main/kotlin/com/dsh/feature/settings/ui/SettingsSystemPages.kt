@@ -227,10 +227,16 @@ private fun DirectWebSearchGroup(ui: SettingsUi, a: SettingsActions, toast: Toas
 
 @Composable
 private fun ImageGenProviderGroup(ui: SettingsUi, a: SettingsActions) {
-    var selected by remember(ui.imageGenProvider) { mutableStateOf(ui.imageGenProvider) }
+    val normalized = if (ui.imageGenProvider.equals("GEMINI", ignoreCase = true)) {
+        "GEMINI_IMAGEN"
+    } else {
+        ui.imageGenProvider
+    }
+    var selected by remember(normalized) { mutableStateOf(normalized) }
     val options = listOf(
         "OPENAI" to stringResource(R.string.w6_st_imggen_openai),
-        "GEMINI" to stringResource(R.string.w6_st_imggen_gemini),
+        "GEMINI_IMAGEN" to stringResource(R.string.w6_st_imggen_gemini),
+        "OPENROUTER" to stringResource(R.string.w6_st_imggen_openrouter),
     )
     GLabel(stringResource(R.string.w6_st_imggen))
     StChips(

@@ -89,11 +89,13 @@ fun UserBubble(text: String, modifier: Modifier = Modifier, onRetry: (() -> Unit
                     .background(c.s2).padding(horizontal = 15.dp, vertical = 11.dp),
             ) {
                 // Ссылки «@» — как в поле ввода: сессия — «@название», путь — акцентом; секреты — «••••» и 4 символа.
-                val shown = remember(text, c) {
-                    MentionTransformation(
+                val highlightQuery = LocalSearchHighlightQuery.current
+                val shown = remember(text, c, highlightQuery) {
+                    val base = MentionTransformation(
                         fileStyle = androidx.compose.ui.text.SpanStyle(color = c.accent),
                         sessionStyle = androidx.compose.ui.text.SpanStyle(color = c.ok, fontWeight = FontWeight.Medium),
                     ).filter(androidx.compose.ui.text.AnnotatedString(SecretMask.mask(text))).text
+                    highlightAnnotatedString(base, highlightQuery, c.accentSoft)
                 }
                 Text(shown, style = ckBody(16.sp, 23.2.sp), color = c.t1)
             }

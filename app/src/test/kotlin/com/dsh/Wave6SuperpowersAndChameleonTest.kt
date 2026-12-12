@@ -241,10 +241,23 @@ class Wave6SuperpowersAndChameleonTest {
         assertEquals(Incoming.Target.NEW_CHAT, IncomingShare.pending.value?.target)
         assertEquals("Rust ownership model", IncomingShare.pending.value?.text)
 
-        // QuickAction пресеты непустые и уникальные
+        // QuickAction пресеты непустые и уникальные (включая 5-й пресет EXPLAIN_CODE)
         val actions = ProcessTextActivity.QuickAction.entries
-        assertEquals(4, actions.size)
+        assertEquals(5, actions.size)
+        assertTrue(actions.contains(ProcessTextActivity.QuickAction.EXPLAIN_CODE))
         assertTrue(actions.all { it.instruction.isNotBlank() && ctx.getString(it.labelRes).isNotBlank() })
+
+        // ACTION_CAMERA требует доверенный внутренний токен и переводит в Target.CAMERA
+        IncomingShare.pending.value = null
+        assertFalse(IncomingShare.fromShortcut(Intent(IncomingShare.ACTION_CAMERA), ctx))
+        assertNull(IncomingShare.pending.value)
+        assertTrue(
+            IncomingShare.fromShortcut(
+                Intent(IncomingShare.ACTION_CAMERA).putExtra(IncomingShare.EXTRA_INTERNAL_TOKEN, trustedToken),
+                ctx,
+            ),
+        )
+        assertEquals(Incoming.Target.CAMERA, IncomingShare.pending.value?.target)
 
         // Быстрый виджет строит RemoteViews без исключений
         val views = DshQuickWidgetProvider.buildRemoteViews(ctx)
@@ -284,6 +297,15 @@ class Wave6SuperpowersAndChameleonTest {
         assertTrue(ui.effectiveCodingMode)
         assertTrue(ui.requiresLinuxRuntime)
         assertEquals(ui.activeHostId, ui.effectiveChatHostId)
+
+        // Страницы PLUGINS и AUTOMATION требуют Linux runtime даже из Direct
+        ui.chatMode = ChatMode.DIRECT
+        ui.activePage = ActivePage.PLUGINS
+        assertTrue(ui.requiresLinuxRuntime)
+        ui.activePage = ActivePage.AUTOMATION
+        assertTrue(ui.requiresLinuxRuntime)
+        ui.activePage = ActivePage.CHAT
+        assertFalse(ui.requiresLinuxRuntime)
 
         // 0ms подключение локальной Ollama без Host через applyKeyDirectOnly
         val oauthManager = com.dsh.core.protocol.DeepSeekOAuthManager()

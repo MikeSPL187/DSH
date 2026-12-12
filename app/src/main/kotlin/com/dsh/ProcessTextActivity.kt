@@ -83,6 +83,7 @@ class ProcessTextActivity : ComponentActivity() {
         TRANSLATE(R.string.process_text_translate, "Translate accurately into the user's primary language (Russian if the source is foreign, English if Russian):\n\n"),
         SUMMARIZE(R.string.process_text_summarize, "Summarize the key points concisely as bullet points in the source language:\n\n"),
         REPLY(R.string.process_text_reply, "Draft a clear, natural, polite reply to this message in the same language:\n\n"),
+        EXPLAIN_CODE(R.string.process_text_explain_code, "Explain what this code does step by step and highlight any potential bugs or edge cases, in the user's language:\n\n"),
     }
 
     override fun attachBaseContext(newBase: Context) {
