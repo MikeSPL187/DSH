@@ -485,13 +485,13 @@ fun MainAppHost(
     val openInCanvas: (CanvasArtifact) -> Unit = remember(context, ui, scope, isDarkTheme) {
         { artifact ->
             scope.launch {
-                val staged = withContext(Dispatchers.IO) {
-                    CanvasStage.stage(context.cacheDir, artifact.kind, artifact.code, artifact.title, isDarkTheme)
+                val result = withContext(Dispatchers.IO) {
+                    CanvasStage.stageResult(context.cacheDir, artifact.kind, artifact.code, artifact.title, isDarkTheme)
                 }
-                if (staged == null) {
-                    Toast.makeText(context, context.getString(R.string.br_canvas_too_large), Toast.LENGTH_SHORT).show()
-                } else {
-                    ui.browser = BrowserTarget(url = BrowserUrls.canvasUrl(staged.id), canvasId = staged.id)
+                when (result) {
+                    is CanvasStage.StageResult.Success -> ui.browser = BrowserTarget(url = BrowserUrls.canvasUrl(result.artifact.id), canvasId = result.artifact.id)
+                    CanvasStage.StageResult.TooLarge -> Toast.makeText(context, context.getString(R.string.br_canvas_too_large), Toast.LENGTH_SHORT).show()
+                    is CanvasStage.StageResult.IoError -> Toast.makeText(context, com.dsh.core.model.Tr.t("Couldn't save canvas preview", "Не удалось сохранить предпросмотр Canvas"), Toast.LENGTH_SHORT).show()
                 }
             }
         }

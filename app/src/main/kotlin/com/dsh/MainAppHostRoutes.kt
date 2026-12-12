@@ -519,20 +519,28 @@ internal fun MainAppHostPageSwitch(
                     )
                 },
                 uninstallBundle = { name ->
-                    nativePlugins.uninstallCompanionsOf(name)
-                    if (name in runtimeUi.managedPluginPackages) {
-                        appPluginInstaller.uninstall(name)
-                        runtimeUi.managedPluginPackages = withContext(Dispatchers.IO) {
-                            runSuspendCatching { appPluginInstaller.managedPackages() }.getOrDefault(runtimeUi.managedPluginPackages)
+                    // Сначала удаляем сам JS-пакет, и только при успехе ставим в очередь удаление компаньонов и перезапускаем Host (DSH-109, DSH-110, DSH-197).
+                    val removed = if (name in runtimeUi.managedPluginPackages) {
+                        val ok = appPluginInstaller.uninstall(name).isSuccess
+                        if (ok) {
+                            runtimeUi.managedPluginPackages = withContext(Dispatchers.IO) {
+                                runSuspendCatching { appPluginInstaller.managedPackages() }.getOrDefault(runtimeUi.managedPluginPackages)
+                            }
+                            HostRuntimeHolder.restartHost?.invoke()
                         }
-                        HostRuntimeHolder.restartHost?.invoke()
+                        ok
                     } else {
-                        dshRepository.plugins.uninstallPlugin(ui.activeHostId, name)
-                        appPluginInstaller.stripRowMountName(name)
+                        val ok = dshRepository.plugins.uninstallPlugin(ui.activeHostId, name)
+                        if (ok) appPluginInstaller.stripRowMountName(name)
+                        ok
                     }
-                    dshRepository.plugins.refreshPluginInventory(ui.activeHostId)
-                    dshRepository.plugins.refreshBridgePluginCatalog()
-                    dshRepository.plugins.refreshPluginSettingsPages()
+                    if (removed) {
+                        nativePlugins.uninstallCompanionsOf(name)
+                        dshRepository.plugins.refreshPluginInventory(ui.activeHostId)
+                        dshRepository.plugins.refreshBridgePluginCatalog()
+                        dshRepository.plugins.refreshPluginSettingsPages()
+                    }
+                    removed
                 },
                 uninstallApk = { pkg -> nativePlugins.requestApkUninstall(pkg) },
                 onNativeChanged = { nativePlugins.rescan() },

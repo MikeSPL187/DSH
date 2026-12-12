@@ -47,7 +47,7 @@ class Wave3TerminalHubTest {
         val closed = AtomicBoolean(false)
 
         override val frames: Flow<String> = stream
-        override fun write(data: String) { written += data }
+        override fun write(data: String): Boolean { written += data; return true }
         override fun resize(cols: Int, rows: Int) { resizes += cols to rows }
         override fun close() { closed.set(true) }
     }

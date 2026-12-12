@@ -221,7 +221,7 @@ class Wave2MuxProtocolTest {
             assertTrue(client.getModelCatalog("h") is RemoteResult.Failure)
             assertTrue(client.killJob("h", "s1", "j1") is RemoteResult.Failure)
             assertTrue(client.openTerminal("h", "s1", 80, 24) is RemoteResult.Failure)
-            assertEquals(RemoteResult.Success(false), client.closeTerminal("h", "s1", "main"))
+            assertTrue(client.closeTerminal("h", "s1", "main") is RemoteResult.Failure)
             assertTrue(client.createSession("h", "t", null) is RemoteResult.Failure)
             assertTrue(client.searchSessions("h", "q") is RemoteResult.Failure)
         } finally {

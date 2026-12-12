@@ -4,8 +4,9 @@
  */
 
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { after, test } from 'node:test'
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createClientAssetsProvider } from '../src/providers/client-assets.ts'
@@ -1214,4 +1215,80 @@ test('client-assets enforces response size ceilings across boot-graph, loader-ro
     async () => provider.ops.locale!({ namespace: 'limits-plugin', locale: 'en' }, sink()),
     (error: unknown) => error instanceof BridgeFailure && error.code === 'budget/exceeded',
   )
+})
+
+test('client-slots/list scopes emptySlots to requested slot filter and invalidates cache on locale or same-size bundle edits', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-bridge-cache-inv-'))
+  cleanup.push(() => rm(root, { recursive: true, force: true }))
+  const pkgDir = join(root, 'node_modules', 'test-plug')
+  await mkdir(join(pkgDir, 'lib'), { recursive: true })
+  await mkdir(join(pkgDir, 'locale'), { recursive: true })
+  await writeFile(join(pkgDir, 'package.json'), JSON.stringify({ name: 'test-plug', dsh: { client: {} } }), 'utf8')
+  await writeFile(join(pkgDir, 'locale', 'en.json'), JSON.stringify({ meta: { title: 'Alpha' } }), 'utf8')
+  const makeBody = (id: string) => `function Section() {}
+export function apply(ctx) {
+  ctx.slots.register({ name: "settings.section", id: "${id}", order: 1 }, Section);
+  ctx.slots.register({ name: "conversation.composer.dock", id: "dock-1", order: 2 }, Section);
+}`
+  const clientJs = join(pkgDir, 'lib', 'client.js')
+  const body1 = makeBody('item-a')
+  await writeFile(clientJs, body1, 'utf8')
+  const st1 = await stat(clientJs)
+
+  const provider = providerOverRoots([join(root, 'node_modules')], true)
+
+  // DSH-200: emptySlots reflects only the requested slot when slot filter is set.
+  const filtered = await provider.ops.list!({ slot: 'settings.section' }, sink()) as {
+    registrations: LabelledRow[]
+    emptySlots: string[]
+  }
+  assert.equal(filtered.registrations.length, 1)
+  assert.deepEqual(filtered.emptySlots, [])
+  const missing = await provider.ops.list!({ slot: 'plugins.missing' }, sink()) as {
+    registrations: LabelledRow[]
+    emptySlots: string[]
+  }
+  assert.deepEqual(missing.emptySlots, ['plugins.missing'])
+
+  // DSH-201: editing locale/en.json invalidates cached labels even when lib/client.js is untouched.
+  const beforeLocaleEdit = await provider.ops.list!({}, sink()) as { registrations: LabelledRow[] }
+  assert.equal(beforeLocaleEdit.registrations.find((r) => r.id === 'item-a')?.label, 'Alpha')
+  await writeFile(join(pkgDir, 'locale', 'en.json'), JSON.stringify({ meta: { title: 'Bravo' } }), 'utf8')
+  const afterLocaleEdit = await provider.ops.list!({}, sink()) as { registrations: LabelledRow[] }
+  assert.equal(afterLocaleEdit.registrations.find((r) => r.id === 'item-a')?.label, 'Bravo')
+
+  // DSH-202: same-size, same-mtime edit to lib/client.js invalidates staticCache via content digest.
+  const body2 = makeBody('item-b')
+  assert.equal(Buffer.byteLength(body1), Buffer.byteLength(body2))
+  await writeFile(clientJs, body2, 'utf8')
+  await utimes(clientJs, st1.atime, st1.mtime)
+  const afterBundleEdit = await provider.ops.list!({}, sink()) as { registrations: LabelledRow[] }
+  assert.ok(afterBundleEdit.registrations.find((r) => r.id === 'item-b'))
+})
+
+test('client-assets/module-source truncates on UTF-8 code-point boundary before computing bytes and sha256', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-bridge-utf8-'))
+  cleanup.push(() => rm(root, { recursive: true, force: true }))
+  const bundle = join(root, 'emoji.js')
+  const prefix = 'a'.repeat(1022)
+  await writeFile(bundle, `${prefix}🚀tail`, 'utf8')
+  const provider = createClientAssetsProvider({
+    maxModuleBytes: 1024,
+    localeTags: ['en'],
+    clientModules: () => ({
+      graph: () => undefined,
+      clientPath: (id) => (id === 'emoji-plug' ? bundle : undefined),
+    }),
+  })
+  const mod = await provider.ops['module-source']!({ id: 'emoji-plug' }, sink()) as {
+    bytes: number
+    complete: boolean
+    sha256: string
+    source: string
+  }
+  assert.equal(mod.complete, false)
+  assert.equal(mod.source.includes('\uFFFD'), false)
+  assert.equal(mod.source, prefix)
+  assert.equal(mod.bytes, Buffer.byteLength(mod.source, 'utf8'))
+  assert.equal(mod.sha256, createHash('sha256').update(mod.source, 'utf8').digest('hex'))
 })

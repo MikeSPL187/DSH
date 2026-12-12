@@ -3,8 +3,9 @@ package com.dsh.core.protocol
 import com.dsh.core.model.runSuspendCatching
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonPrimitive
@@ -74,14 +75,27 @@ internal class TerminalClient(private val conn: HostConnection) : TerminalApi {
         }
         if (createError != null) return@withContext createError
 
-        val frames = MutableSharedFlow<String>(
-            replay = 16,
-            extraBufferCapacity = 240,
-        )
+        // Канал с большим буфером и гарантированной доставкой сигнала закрытия и завершением потока (DSH-068, DSH-071).
+        val channel = Channel<String>(capacity = 2048)
         val sequence = AtomicInteger(1)
         val closed = AtomicBoolean(false)
+        val streamClosed = AtomicBoolean(false)
         val opened = CompletableDeferred<Unit>()
         lateinit var streamHandle: MuxStreamHandle
+
+        fun finishStream(errorMessage: String? = null) {
+            if (!streamClosed.compareAndSet(false, true)) return
+            if (errorMessage != null) {
+                channel.trySend(
+                    buildJsonObject {
+                        put("type", "error")
+                        put("message", errorMessage)
+                    }.toString(),
+                )
+            }
+            channel.trySend("{\"type\":\"closed\"}")
+            channel.close()
+        }
 
         streamHandle = conn.mux.openStream(
             hostId = hostId,
@@ -97,49 +111,47 @@ internal class TerminalClient(private val conn: HostConnection) : TerminalApi {
                     opened.complete(Unit)
                 },
                 onItem = { value ->
-                    value?.let { frames.tryEmit(it.toString()) }
+                    value?.let { channel.trySend(it.toString()) }
                 },
                 onError = { _, message ->
                     if (!opened.isCompleted) {
                         opened.completeExceptionally(IllegalStateException(message))
                     }
-                    frames.tryEmit(
-                        buildJsonObject {
-                            put("type", "error")
-                            put("message", message)
-                        }.toString(),
-                    )
-                    frames.tryEmit("{\"type\":\"closed\"}")
+                    finishStream(message)
                 },
                 onEnd = {
                     if (!opened.isCompleted) {
                         opened.completeExceptionally(IllegalStateException("terminal stream ended before open"))
                     }
-                    frames.tryEmit("{\"type\":\"closed\"}")
+                    finishStream(null)
                 },
                 onTransportClosed = { err ->
                     if (!opened.isCompleted) {
                         opened.completeExceptionally(err ?: IllegalStateException("terminal socket failed"))
                     }
-                    if (err != null) {
-                        frames.tryEmit(
-                            "{\"type\":\"error\",\"message\":" +
-                                JsonPrimitive(err.message ?: "terminal socket failed").toString() +
-                                "}",
-                        )
-                    }
-                    frames.tryEmit("{\"type\":\"closed\"}")
+                    finishStream(err?.message ?: if (err != null) "terminal socket failed" else null)
                 },
             ),
         )
 
-        val handle = object : TerminalConnection {
-            override val frames: Flow<String> = frames
+        val framesFlow: Flow<String> = flow {
+            var sawClosed = false
+            for (frame in channel) {
+                if (frame == "{\"type\":\"closed\"}") sawClosed = true
+                emit(frame)
+            }
+            if (!sawClosed && streamClosed.get()) {
+                emit("{\"type\":\"closed\"}")
+            }
+        }
 
-            override fun write(data: String) {
-                if (closed.get()) return
+        val handle = object : TerminalConnection {
+            override val frames: Flow<String> = framesFlow
+
+            override fun write(data: String): Boolean {
+                if (closed.get() || streamClosed.get()) return false
                 val seq = sequence.getAndIncrement()
-                streamHandle.sendItem(
+                return streamHandle.sendItem(
                     buildJsonObject {
                         put("type", "write")
                         put("sequence", seq)
@@ -149,7 +161,7 @@ internal class TerminalClient(private val conn: HostConnection) : TerminalApi {
             }
 
             override fun resize(cols: Int, rows: Int) {
-                if (closed.get()) return
+                if (closed.get() || streamClosed.get()) return
                 val seq = sequence.getAndIncrement()
                 streamHandle.sendItem(
                     buildJsonObject {
@@ -164,6 +176,7 @@ internal class TerminalClient(private val conn: HostConnection) : TerminalApi {
             override fun close() {
                 if (!closed.compareAndSet(false, true)) return
                 streamHandle.cancel()
+                finishStream(null)
             }
         }
 
@@ -197,7 +210,7 @@ internal class TerminalClient(private val conn: HostConnection) : TerminalApi {
             })
         }.toString()
         val closeUrl = HostUrls.apiUrl(baseUrl, "terminal", "close")
-            ?: return@withContext RemoteResult.Success(false)
+            ?: return@withContext RemoteResult.Failure("dsh/terminal-close", "Invalid baseUrl")
         val buildRequest = {
             Request.Builder()
                 .url(closeUrl)
@@ -206,11 +219,23 @@ internal class TerminalClient(private val conn: HostConnection) : TerminalApi {
         }
         runSuspendCatching {
             conn.executeWithAuth(buildRequest, retryOnAuth = true).use { response ->
-                val ok = response.isSuccessful && conn.confirmedResult(response.body?.string().orEmpty()) != null
-                RemoteResult.Success(ok)
+                val body = response.body?.string().orEmpty()
+                when {
+                    !response.isSuccessful && conn.isAuthFailureCode(response.code) ->
+                        conn.authFailure(response.code, conn.extractRpcError(body))
+                    !response.isSuccessful -> RemoteResult.Failure(
+                        "dsh/terminal-close",
+                        conn.extractRpcError(body) ?: "HTTP ${response.code}",
+                    )
+                    conn.confirmedResult(body) == null -> RemoteResult.Failure(
+                        "dsh/terminal-close",
+                        conn.extractRpcError(body) ?: "terminal/close rejected",
+                    )
+                    else -> RemoteResult.Success(true)
+                }
             }
-        }.getOrElse {
-            RemoteResult.Success(false)
+        }.getOrElse { e ->
+            RemoteResult.Failure("dsh/terminal-close-network", e.message ?: "terminal close failed")
         }
     }
 

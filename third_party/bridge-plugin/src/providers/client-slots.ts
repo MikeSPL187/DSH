@@ -21,6 +21,7 @@ import {
 import { bundleDictionaries } from '../slots/bundle-locale.ts'
 import { HIDDEN_BUNDLES } from './bundle-policy.ts'
 import { DEFAULT_RENDER_BUDGET, type RenderBudget } from '../slots/render-tree.ts'
+import { createHash } from 'node:crypto'
 import { lstat, readdir, readFile, realpath } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { placementOf } from '../slot-placements.ts'
@@ -301,7 +302,8 @@ export function createClientSlotsProvider(options: ClientSlotsOptions): Provider
         const localeTags = preferredLocaleTags(optionalLocale(args), options.localeTags ?? [])
         warnIfVmRequested(warnings)
         const collected = await staticRegistrations(localeTags, warnings)
-        const touched = new Set(collected.map(registration => registration.slot))
+        // Строим occupied по всем собранным слотам до фильтрации и вычисляем emptySlots только для запрошенного слота (DSH-200).
+        const occupiedAll = new Set(collected.map(registration => registration.slot))
         const registrations = collected
           .filter(registration => slot === undefined || registration.slot === slot)
         const occupied = new Set(registrations.map(registration => registration.slot))
@@ -310,12 +312,16 @@ export function createClientSlotsProvider(options: ClientSlotsOptions): Provider
           for (const registration of await officialItems(localeTags, warnings)) {
             registrations.push(registration)
             occupied.add(registration.slot)
+            occupiedAll.add(registration.slot)
           }
         }
+        const emptySlots = slot !== undefined
+          ? (occupied.has(slot) ? [] : [slot])
+          : [...occupiedAll].filter(name => !occupied.has(name)).sort()
         return {
           slot: slot ?? null,
           registrations: dedupeRegistrations(registrations).sort(compareRegistrations),
-          emptySlots: [...touched].filter(name => !occupied.has(name)).sort(),
+          emptySlots,
         }
       },
 
@@ -475,7 +481,10 @@ async function resolveSafeRegularFile(
     const canonical = await realpath(filePath)
     if (!isPathInside(containerDir, canonical)) return undefined
     if (outerRoot !== undefined && !isPathInside(outerRoot, canonical)) return undefined
-    return { path: canonical, rev: `${info.mtimeMs}:${info.size}` }
+    // Включаем контентный SHA-256 дайджест в ревизию для инвалидации равноразмерных обновлений (DSH-202).
+    const raw = await readFile(canonical)
+    const digest = createHash('sha256').update(raw).digest('hex').slice(0, 16)
+    return { path: canonical, rev: `${info.mtimeMs}:${info.size}:${digest}` }
   } catch {
     return undefined
   }
@@ -629,7 +638,9 @@ async function extractBundleRegistrations(
   const versionKey = `${bundle.id}@${bundle.rev}`
   if (scanned.has(versionKey)) return []
   scanned.add(versionKey)
-  const cacheKey = `${versionKey}@${localeTags.join(',')}`
+  // Учитываем ревизии файлов locale/*.json в ключе кэша, чтобы правки словарей сразу обновляли подписи (DSH-201).
+  const localeRev = await localeRevisionFor(bundle.dir, localeTags)
+  const cacheKey = `${versionKey}@${localeTags.join(',')}@${localeRev}`
   const cached = cache.get(cacheKey)
   if (cached !== undefined) return cached
   try {
@@ -678,6 +689,36 @@ async function staticRegistrationsFor(
     }
   }
   return dedupeRegistrations(all)
+}
+
+/** Compute a combined revision token for a bundle's candidate locale files (DSH-201). */
+async function localeRevisionFor(
+  dir: string | undefined,
+  tags: readonly string[],
+): Promise<string> {
+  if (dir === undefined) return ''
+  let realDir: string
+  try {
+    realDir = await realpath(dir)
+    const localeDirStat = await lstat(join(realDir, 'locale'))
+    if (localeDirStat.isSymbolicLink() || !localeDirStat.isDirectory()) return ''
+  } catch {
+    return ''
+  }
+  const parts: string[] = []
+  for (const tag of tags.length === 0 ? ['zh', 'en', 'ru'] : tags) {
+    const normalized = tag.trim().replaceAll('_', '-')
+    if (!SAFE_LOCALE_TAG.test(normalized)) continue
+    const candidate = await resolveSafeRegularFile(
+      join(realDir, 'locale', `${normalized}.json`),
+      realDir,
+      MAX_METADATA_FILE_BYTES,
+    )
+    if (candidate !== undefined) {
+      parts.push(`${normalized}=${candidate.rev}`)
+    }
+  }
+  return parts.join('|')
 }
 
 /**

@@ -14,6 +14,7 @@ import { extractStaticRegistrations, resolveStaticLabelFor, toSlotRegistration, 
 import { bundleDictionaries } from "../slots/bundle-locale.js";
 import { HIDDEN_BUNDLES } from "./bundle-policy.js";
 import { DEFAULT_RENDER_BUDGET } from "../slots/render-tree.js";
+import { createHash } from 'node:crypto';
 import { lstat, readdir, readFile, realpath } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { placementOf } from "../slot-placements.js";
@@ -191,7 +192,7 @@ export function createClientSlotsProvider(options) {
                 const localeTags = preferredLocaleTags(optionalLocale(args), options.localeTags ?? []);
                 warnIfVmRequested(warnings);
                 const collected = await staticRegistrations(localeTags, warnings);
-                const touched = new Set(collected.map(registration => registration.slot));
+                const occupiedAll = new Set(collected.map(registration => registration.slot));
                 const registrations = collected
                     .filter(registration => slot === undefined || registration.slot === slot);
                 const occupied = new Set(registrations.map(registration => registration.slot));
@@ -200,12 +201,16 @@ export function createClientSlotsProvider(options) {
                     for (const registration of await officialItems(localeTags, warnings)) {
                         registrations.push(registration);
                         occupied.add(registration.slot);
+                        occupiedAll.add(registration.slot);
                     }
                 }
+                const emptySlots = slot !== undefined
+                    ? (occupied.has(slot) ? [] : [slot])
+                    : [...occupiedAll].filter(name => !occupied.has(name)).sort();
                 return {
                     slot: slot ?? null,
                     registrations: dedupeRegistrations(registrations).sort(compareRegistrations),
-                    emptySlots: [...touched].filter(name => !occupied.has(name)).sort(),
+                    emptySlots,
                 };
             },
             /** One registration's complete contribution metadata. */
@@ -361,7 +366,9 @@ async function resolveSafeRegularFile(filePath, containerDir, maxBytes, outerRoo
             return undefined;
         if (outerRoot !== undefined && !isPathInside(outerRoot, canonical))
             return undefined;
-        return { path: canonical, rev: `${info.mtimeMs}:${info.size}` };
+        const raw = await readFile(canonical);
+        const digest = createHash('sha256').update(raw).digest('hex').slice(0, 16);
+        return { path: canonical, rev: `${info.mtimeMs}:${info.size}:${digest}` };
     }
     catch {
         return undefined;
@@ -509,7 +516,8 @@ async function extractBundleRegistrations(bundle, sources, cache, scanned, warni
     if (scanned.has(versionKey))
         return [];
     scanned.add(versionKey);
-    const cacheKey = `${versionKey}@${localeTags.join(',')}`;
+    const localeRev = await localeRevisionFor(bundle.dir, localeTags);
+    const cacheKey = `${versionKey}@${localeTags.join(',')}@${localeRev}`;
     const cached = cache.get(cacheKey);
     if (cached !== undefined)
         return cached;
@@ -551,6 +559,32 @@ async function staticRegistrationsFor(roots, sources, cache, scanned, warnings, 
         }
     }
     return dedupeRegistrations(all);
+}
+/** Compute a combined revision token for a bundle's candidate locale files (DSH-201). */
+async function localeRevisionFor(dir, tags) {
+    if (dir === undefined)
+        return '';
+    let realDir;
+    try {
+        realDir = await realpath(dir);
+        const localeDirStat = await lstat(join(realDir, 'locale'));
+        if (localeDirStat.isSymbolicLink() || !localeDirStat.isDirectory())
+            return '';
+    }
+    catch {
+        return '';
+    }
+    const parts = [];
+    for (const tag of tags.length === 0 ? ['zh', 'en', 'ru'] : tags) {
+        const normalized = tag.trim().replaceAll('_', '-');
+        if (!SAFE_LOCALE_TAG.test(normalized))
+            continue;
+        const candidate = await resolveSafeRegularFile(join(realDir, 'locale', `${normalized}.json`), realDir, MAX_METADATA_FILE_BYTES);
+        if (candidate !== undefined) {
+            parts.push(`${normalized}=${candidate.rev}`);
+        }
+    }
+    return parts.join('|');
 }
 /**
  * The package's own locale dictionaries, most preferred tag first, with symlink

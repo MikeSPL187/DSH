@@ -173,8 +173,8 @@ data class PromptImagePart(
 interface TerminalConnection {
     /** Кадры терминала (сырой JSON snapshot / output / state / ack). */
     val frames: Flow<String>
-    /** Отправить ввод (sequence растёт сам). */
-    fun write(data: String)
+    /** Отправить ввод (sequence растёт сам); возвращает `true`, если кадр принят транспортом (DSH-069). */
+    fun write(data: String): Boolean
     /** Изменить размер. */
     fun resize(cols: Int, rows: Int)
     /** Отключиться (процесс остаётся, можно вернуться). */

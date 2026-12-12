@@ -61,6 +61,9 @@ class NativePluginsController internal constructor(
     /** Удаление APK по одному: системное окно удаления показывает только одно за раз. */
     internal val pendingApkUninstalls = mutableStateListOf<String>()
 
+    /** Ожидаемая очистка ScopedPluginStorage после подтверждённого удаления APK: `packageName -> pluginId` (DSH-197). */
+    private val pendingStorageCleanup = ConcurrentHashMap<String, String>()
+
     internal var scanTick by mutableIntStateOf(0)
         private set
 
@@ -72,25 +75,43 @@ class NativePluginsController internal constructor(
         activeCapabilities.clear()
     }
 
-    fun requestApkUninstall(packageName: String?) {
-        val target = packageName?.takeIf { it.isNotBlank() } ?: return
+    fun requestApkUninstall(packageName: String?): Boolean {
+        val target = packageName?.takeIf { it.isNotBlank() } ?: return false
         if (target !in pendingApkUninstalls) pendingApkUninstalls.add(target)
+        return true
     }
 
-    /** Поставить в очередь удаления все APK, объявившие парой этот JS-плагин (`dsh.plugin.jsPackage`). */
+    /** Поставить в очередь удаления только APK с точным совпадением полного npm-имени со `@scope/` (DSH-196, DSH-197). */
     fun uninstallCompanionsOf(jsPackageName: String) {
-        val normalized = jsPackageName.substringAfterLast('/').substringBefore('@')
+        val normalized = canonicalNpmPackageName(jsPackageName)
+        if (normalized.isEmpty()) return
         runtimeUi.nativePluginItems
             .filter { it.installed && it.packageName != null && it.jsPackage != null }
-            .filter { item ->
-                val declared = item.jsPackage!!
-                declared == jsPackageName || declared.substringAfterLast('/').substringBefore('@') == normalized
-            }
+            .filter { item -> canonicalNpmPackageName(item.jsPackage!!) == normalized }
             .forEach { item ->
-                loader.unbind(item.pluginId)
-                ScopedPluginStorage.clear(context, item.pluginId)
-                requestApkUninstall(item.packageName)
+                val pkg = item.packageName!!
+                // Не стираем ScopedPluginStorage заранее: чистим только после реального удаления APK (DSH-197).
+                pendingStorageCleanup[pkg] = item.pluginId
+                requestApkUninstall(pkg)
             }
+    }
+
+    /** Вызывается после подтверждённого удаления APK системой (DSH-197, DSH-198). */
+    internal fun onApkUninstallConfirmed(packageName: String) {
+        val pluginId = pendingStorageCleanup.remove(packageName)
+            ?: runtimeUi.nativePluginItems.firstOrNull { it.packageName == packageName }?.pluginId
+        if (pluginId != null) {
+            loader.unbind(pluginId)
+            activeCapabilities.remove(pluginId)
+            ScopedPluginStorage.clear(context, pluginId)
+        }
+        rescan()
+    }
+
+    /** Пользователь отменил диалог удаления APK — сохраняем настройки плагина нетронутыми (DSH-197). */
+    internal fun onApkUninstallCancelled(packageName: String) {
+        pendingStorageCleanup.remove(packageName)
+        rescan()
     }
 
     private fun candidateId(candidate: InstalledNativePlugin): String =
@@ -110,27 +131,51 @@ class NativePluginsController internal constructor(
         rescan()
     }
 
-    /** Довериться: запомнить подпись, поставить парный JS-плагин (если его нет) и пересканировать. */
+    /** Довериться: запомнить подпись, поставить парный JS-плагин (если его нет) с уведомлением и откатом при сбое (DSH-199). */
     fun trust(candidate: InstalledNativePlugin) {
         val jsPackage = NativePluginPairing.resolveJsPackage(candidate, storeLookup = null)
         trustStore.trust(candidate)
         com.dsh.feature.settings.logic.NativePluginPrefs.markTrusted(context, candidate.pluginId)
         pendingApprovals.remove(candidate)
         scope.launch(Dispatchers.IO) {
+            var installError: String? = null
             if (jsPackage != null) {
                 try {
-                    val pkgName = jsPackage.substringAfterLast('/').substringBefore('@').ifBlank { jsPackage }
+                    val pkgName = canonicalNpmPackageName(jsPackage).ifBlank { jsPackage }
                     val inProfile = java.io.File(layout.rootfsDir, "root/.dsh/profiles/web/node_modules/$pkgName/package.json").isFile
-                    val managed = runtimeUi.managedPluginPackages.any { it.equals(pkgName, ignoreCase = true) || it.equals(jsPackage, ignoreCase = true) }
-                    if (!inProfile && !managed && installer.install(jsPackage) { _, _ -> }.isSuccess) {
-                        com.dsh.runtime.host.HostRuntimeHolder.restartHost?.invoke()
+                    val managed = runtimeUi.managedPluginPackages.any { canonicalNpmPackageName(it) == pkgName }
+                    if (!inProfile && !managed) {
+                        val installRes = installer.install(jsPackage) { _, _ -> }
+                        if (installRes.isSuccess) {
+                            com.dsh.runtime.host.HostRuntimeHolder.restartHost?.invoke()
+                        } else {
+                            installError = installRes.exceptionOrNull()?.message
+                                ?: com.dsh.core.model.Tr.t("Companion JS package install failed", "Не удалось установить парный JS-плагин")
+                        }
                     }
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    installError = e.message ?: com.dsh.core.model.Tr.t("Companion JS package install failed", "Не удалось установить парный JS-плагин")
                 }
             }
-            withContext(Dispatchers.Main) { rescan() }
+            if (installError != null) {
+                // Откатываем доверие, чтобы пользователь мог повторить подключение после исправления проблемы (DSH-199).
+                trustStore.revoke(candidate.pluginId)
+                withContext(Dispatchers.Main) {
+                    android.widget.Toast.makeText(
+                        context,
+                        com.dsh.core.model.Tr.t(
+                            "Couldn't install companion plugin ($jsPackage): $installError",
+                            "Не удалось установить парный плагин ($jsPackage): $installError",
+                        ),
+                        android.widget.Toast.LENGTH_LONG,
+                    ).show()
+                    rescan()
+                }
+            } else {
+                withContext(Dispatchers.Main) { rescan() }
+            }
         }
     }
 
@@ -275,15 +320,62 @@ internal fun rememberNativePlugins(
     }
     val signal by rescanSignal.collectAsState()
     LaunchedEffect(signal, controller.scanTick) { controller.scan() }
-    LaunchedEffect(signal, controller.pendingApkUninstalls.size) {
+    // Запускаем системные диалоги ACTION_DELETE строго последовательно, дожидаясь результата предыдущего (DSH-197, DSH-198).
+    var activeUninstallPkg by remember { androidx.compose.runtime.mutableStateOf<String?>(null) }
+    val uninstallLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult(),
+    ) {
+        val finishedPkg = activeUninstallPkg
+        activeUninstallPkg = null
+        if (finishedPkg != null) {
+            if (!isPackageInstalled(context, finishedPkg)) {
+                controller.onApkUninstallConfirmed(finishedPkg)
+            } else {
+                controller.onApkUninstallCancelled(finishedPkg)
+            }
+        }
+    }
+    LaunchedEffect(controller.pendingApkUninstalls.size, activeUninstallPkg) {
+        if (activeUninstallPkg != null) return@LaunchedEffect
         val next = controller.pendingApkUninstalls.firstOrNull() ?: return@LaunchedEffect
         controller.pendingApkUninstalls.removeAt(0)
-        runCatching {
-            context.startActivity(
-                android.content.Intent(android.content.Intent.ACTION_DELETE, android.net.Uri.parse("package:$next"))
-                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
-            )
+        activeUninstallPkg = next
+        val intent = android.content.Intent(android.content.Intent.ACTION_DELETE, android.net.Uri.parse("package:$next"))
+            .putExtra(android.content.Intent.EXTRA_RETURN_RESULT, true)
+        runCatching { uninstallLauncher.launch(intent) }.onFailure { err ->
+            activeUninstallPkg = null
+            controller.onApkUninstallCancelled(next)
+            android.widget.Toast.makeText(
+                context,
+                com.dsh.core.model.Tr.t(
+                    "Couldn't open uninstall dialog for $next: ${err.message}",
+                    "Не удалось открыть окно удаления $next: ${err.message}",
+                ),
+                android.widget.Toast.LENGTH_LONG,
+            ).show()
         }
     }
     return controller
 }
+
+/** Извлечь полное имя npm-пакета вместе со `@scope/` (без суффикса `@version`) (DSH-196). */
+internal fun canonicalNpmPackageName(spec: String): String {
+    val trimmed = spec.trim()
+    if (trimmed.isEmpty()) return ""
+    return if (trimmed.startsWith("@")) {
+        val slash = trimmed.indexOf('/')
+        if (slash < 0) return trimmed.lowercase()
+        val afterSlash = trimmed.substring(slash + 1)
+        val verAt = afterSlash.indexOf('@')
+        val pkgName = if (verAt > 0) afterSlash.substring(0, verAt) else afterSlash
+        (trimmed.substring(0, slash + 1) + pkgName).lowercase()
+    } else {
+        val verAt = trimmed.indexOf('@')
+        (if (verAt > 0) trimmed.substring(0, verAt) else trimmed).lowercase()
+    }
+}
+
+private fun isPackageInstalled(context: Context, packageName: String): Boolean = runCatching {
+    context.packageManager.getPackageInfo(packageName, 0)
+    true
+}.getOrDefault(false)

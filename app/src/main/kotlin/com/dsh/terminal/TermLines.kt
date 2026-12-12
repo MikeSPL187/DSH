@@ -1,0 +1,229 @@
+package com.dsh.terminal
+
+/** Цвет отрезка вывода — классы `.blk-o .d/.g/.r/.y/.b` прототипа. */
+enum class Tone { Plain, Dim, Ok, Err, Warn, Pr }
+
+/**
+ * Вывод одной команды: строки с цветом каждого символа.
+ * Понимает то, что пишут обычные утилиты: перевод строки, возврат каретки
+ * (полосы прогресса apt и gradle), стирание строки, сдвиги курсора, цвета SGR.
+ * Полноэкранные программы (vim, top) показываются как есть, без раскладки экрана.
+ */
+class TermLines(private val maxLines: Int = 3000) {
+    companion object {
+        /**
+         * Длиннее строка переносится. Без предела одна строка без перевода (`cat` минифицированного
+         * JS) или курсор `ESC [ 2000000000 G` из вывода раздували строку до гигабайт — OutOfMemoryError.
+         */
+        const val MAX_COLS = 1024
+    }
+
+    private val text = ArrayList<StringBuilder>().apply { add(StringBuilder()) }
+    private val tones = ArrayList<ArrayList<Tone>>().apply { add(ArrayList()) }
+    private var row = 0
+    private var col = 0
+    var tone = Tone.Plain
+    private var dim = false
+
+    val lines: List<Pair<String, List<Tone>>>
+        get() = text.indices.map { text[it].toString() to tones[it] }
+
+    fun isBlank(): Boolean = text.all { it.isBlank() }
+
+    val lineCount: Int get() = text.size
+
+    /** Суммарное число символов во всех строках блока (для байтового бюджета вкладки). */
+    val charCount: Int get() = text.sumOf { it.length + 1 }
+
+    /** Последние [n] строк — без пересборки всего вывода на каждый кусок (H-3). */
+    fun tail(n: Int): List<Pair<String, List<Tone>>> =
+        (maxOf(0, text.size - n) until text.size).map { text[it].toString() to tones[it] }
+
+    /** Последняя непустая строка: проход с конца, а не копия всех строк. */
+    fun lastNonBlank(): String? = text.lastOrNull { it.isNotBlank() }?.toString()
+
+    /** Текущая строка (где находится курсор), без завершающего перевода строки. */
+    internal fun currentLine(): String = text.getOrNull(row)?.toString().orEmpty()
+
+    fun plain(): String = text.joinToString("\n") { it.toString().trimEnd() }.trimEnd('\n', ' ')
+
+    fun clear() {
+        text.clear(); tones.clear(); text.add(StringBuilder()); tones.add(ArrayList()); row = 0; col = 0
+    }
+
+    private fun clearBrokenSurrogateAt(line: StringBuilder, tl: ArrayList<Tone>, pos: Int) {
+        if (pos < 0 || pos >= line.length) return
+        val ch = line[pos]
+        if (Character.isHighSurrogate(ch) && pos + 1 < line.length && Character.isLowSurrogate(line[pos + 1])) {
+            line.setCharAt(pos + 1, ' ')
+            tl[pos + 1] = Tone.Plain
+        } else if (Character.isLowSurrogate(ch) && pos > 0 && Character.isHighSurrogate(line[pos - 1])) {
+            line.setCharAt(pos - 1, ' ')
+            tl[pos - 1] = Tone.Plain
+        }
+    }
+
+    private fun alignColOutOfSurrogate(line: StringBuilder, c: Int): Int {
+        if (c > 0 && c < line.length && Character.isLowSurrogate(line[c]) && Character.isHighSurrogate(line[c - 1])) {
+            return c - 1
+        }
+        return c
+    }
+
+    fun put(ch: Char) {
+        if (col >= MAX_COLS) { lf() }
+        val line = text[row]
+        val tl = tones[row]
+        col = alignColOutOfSurrogate(line, col)
+        while (line.length < col) { line.append(' '); tl.add(Tone.Plain) }
+        val t = if (dim && tone == Tone.Plain) Tone.Dim else tone
+        if (col < line.length) {
+            clearBrokenSurrogateAt(line, tl, col)
+            line.setCharAt(col, ch)
+            tl[col] = t
+        } else {
+            line.append(ch)
+            tl.add(t)
+        }
+        col++
+    }
+
+    /** Записать суррогатную пару UTF-16 целиком без разрыва на границе [MAX_COLS] (DSH-194). */
+    fun putCodePoint(high: Char, low: Char) {
+        if (col + 2 > MAX_COLS) { lf() }
+        val line = text[row]
+        val tl = tones[row]
+        col = alignColOutOfSurrogate(line, col)
+        while (line.length < col) { line.append(' '); tl.add(Tone.Plain) }
+        val t = if (dim && tone == Tone.Plain) Tone.Dim else tone
+        if (col < line.length) {
+            clearBrokenSurrogateAt(line, tl, col)
+            line.setCharAt(col, high)
+            tl[col] = t
+        } else {
+            line.append(high)
+            tl.add(t)
+        }
+        if (col + 1 < line.length) {
+            clearBrokenSurrogateAt(line, tl, col + 1)
+            line.setCharAt(col + 1, low)
+            tl[col + 1] = t
+        } else {
+            line.append(low)
+            tl.add(t)
+        }
+        col += 2
+    }
+
+    fun cr() { col = 0 }
+
+    fun lf() {
+        row++
+        if (row == text.size) { text.add(StringBuilder()); tones.add(ArrayList()) }
+        col = 0
+        while (text.size > maxLines) { text.removeAt(0); tones.removeAt(0); row-- }
+    }
+
+    fun backspace() {
+        if (col <= 0) return
+        val line = text[row]
+        col--
+        if (col > 0 && col < line.length && Character.isLowSurrogate(line[col]) && Character.isHighSurrogate(line[col - 1])) {
+            col--
+        }
+    }
+
+    fun tab() { col = minOf((col / 8 + 1) * 8, MAX_COLS) }
+
+    /** `CSI n K`: 0 — до конца строки, 1 — от начала до курсора, 2 — всю строку. */
+    fun eraseLine(mode: Int) {
+        val line = text[row]
+        val tl = tones[row]
+        when (mode) {
+            0 -> {
+                val cut = alignColOutOfSurrogate(line, col)
+                if (cut < line.length) { line.setLength(cut); while (tl.size > cut) tl.removeAt(tl.lastIndex) }
+            }
+            1 -> {
+                var end = minOf(col + 1, line.length)
+                if (end < line.length && end > 0 && Character.isLowSurrogate(line[end]) && Character.isHighSurrogate(line[end - 1])) {
+                    end++
+                }
+                for (i in 0 until end) { line.setCharAt(i, ' '); tl[i] = Tone.Plain }
+            }
+            else -> { line.setLength(0); tl.clear() }
+        }
+    }
+
+    /** `CSI n J`: 2 и 3 очищают всё (команда `clear`), 0 — от курсора до конца, 1 — от начала до курсора (DSH-193). */
+    fun eraseDisplay(mode: Int) {
+        when {
+            mode >= 2 -> clear()
+            mode == 0 -> {
+                eraseLine(0)
+                while (text.size > row + 1) { text.removeAt(text.lastIndex); tones.removeAt(tones.lastIndex) }
+            }
+            mode == 1 -> {
+                for (r in 0 until row) {
+                    text[r].setLength(0)
+                    tones[r].clear()
+                }
+                eraseLine(1)
+            }
+        }
+    }
+
+    fun moveRow(d: Int) { row = (row + d).coerceIn(0, text.lastIndex) }
+
+    /** Перемещение курсора на [d] кодовых точек (не разрывает суррогатные пары UTF-16) (DSH-194). */
+    fun moveCol(d: Int) {
+        val line = text[row]
+        if (d < 0) {
+            var steps = -d
+            while (steps > 0 && col > 0) {
+                col--
+                if (col > 0 && col < line.length && Character.isLowSurrogate(line[col]) && Character.isHighSurrogate(line[col - 1])) {
+                    col--
+                }
+                steps--
+            }
+        } else if (d > 0) {
+            var steps = d
+            while (steps > 0 && col < MAX_COLS) {
+                if (col + 1 < line.length && Character.isHighSurrogate(line[col]) && Character.isLowSurrogate(line[col + 1])) {
+                    col = minOf(col + 2, MAX_COLS)
+                } else {
+                    col++
+                }
+                steps--
+            }
+        }
+    }
+
+    fun setCol(c: Int) {
+        val target = c.coerceIn(0, MAX_COLS)
+        col = alignColOutOfSurrogate(text[row], target)
+    }
+
+    fun sgr(params: List<Int>) {
+        var i = 0
+        val ps = params.ifEmpty { listOf(0) }
+        while (i < ps.size) {
+            when (val p = ps[i]) {
+                0 -> { tone = Tone.Plain; dim = false }
+                2 -> dim = true
+                22 -> dim = false
+                30, 90 -> tone = Tone.Dim
+                31, 91 -> tone = Tone.Err
+                32, 92 -> tone = Tone.Ok
+                33, 93 -> tone = Tone.Warn
+                34, 94, 35, 95, 36, 96 -> tone = Tone.Pr
+                37, 97, 39 -> tone = Tone.Plain
+                38 -> { i += if (ps.getOrNull(i + 1) == 5) 2 else 4; tone = Tone.Plain }
+                48 -> i += if (ps.getOrNull(i + 1) == 5) 2 else 4
+                else -> if (p in 40..49 || p in 100..107) Unit
+            }
+            i++
+        }
+    }
+}

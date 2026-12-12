@@ -99,6 +99,24 @@ function assertResponseBudget(op: string, payload: unknown, maxBytes: number): v
   }
 }
 
+/** Trim a truncated UTF-8 buffer back to the last complete code point boundary (DSH-205). */
+function trimTrailingIncompleteUtf8(buf: Buffer): Buffer {
+  if (buf.byteLength === 0) return buf
+  let i = buf.byteLength - 1
+  while (i >= 0 && (buf[i]! & 0xc0) === 0x80 && buf.byteLength - i <= 4) {
+    i--
+  }
+  if (i < 0) return buf
+  const lead = buf[i]!
+  let expectedLen = 1
+  if ((lead & 0x80) === 0x00) expectedLen = 1
+  else if ((lead & 0xe0) === 0xc0) expectedLen = 2
+  else if ((lead & 0xf0) === 0xe0) expectedLen = 3
+  else if ((lead & 0xf8) === 0xf0) expectedLen = 4
+  else return buf
+  return (buf.byteLength - i) < expectedLen ? buf.subarray(0, i) : buf
+}
+
 /** Read at most `limit + 1` bytes from a regular file without loading the full file into memory. */
 async function readBoundedFile(
   path: string,
@@ -252,13 +270,14 @@ export function createClientAssetsProvider(options: ClientAssetsOptions): Provid
             `cannot read the bundle for ${id}: ${(error as Error).message}`,
           )
         }
+        const aligned = totalExceeded ? trimTrailingIncompleteUtf8(head) : head
         return {
           id,
           path,
-          bytes: head.byteLength,
+          bytes: aligned.byteLength,
           complete: !totalExceeded,
-          sha256: createHash('sha256').update(head).digest('hex'),
-          source: head.toString('utf8'),
+          sha256: createHash('sha256').update(aligned).digest('hex'),
+          source: aligned.toString('utf8'),
         }
       },
 

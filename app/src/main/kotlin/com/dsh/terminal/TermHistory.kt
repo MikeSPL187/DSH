@@ -3,6 +3,7 @@ package com.dsh.terminal
 import android.content.Context
 import androidx.compose.runtime.mutableStateListOf
 import com.dsh.core.model.parseBoundedJson
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -28,6 +29,8 @@ object TermHistory {
     val items = mutableStateListOf<String>()
     @Volatile
     private var loaded = false
+    @Volatile
+    private var loadDeferred: CompletableDeferred<Unit>? = null
 
     private val TOKEN_REGEX = Regex(
         """(?<![A-Za-z0-9_-])(?:sk-[A-Za-z0-9_-]{4,}|(?:ghp|gho|ghu|ghs|ghr|github_pat|glpat)_[A-Za-z0-9_-]{6,}|AIza[0-9A-Za-z_-]{10,}|AKIA[0-9A-Z]{8,})|(?i)\bBearer\s+\S{4,}|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----""",
@@ -102,18 +105,44 @@ object TermHistory {
 
     suspend fun load(context: Context) {
         if (loaded) return
-        val appContext = context.applicationContext
-        val restored = withContext(Dispatchers.IO) {
-            loadFromPrefs(appContext)
+        val deferred = synchronized(writeLock) {
+            if (loaded) return
+            loadDeferred?.let { existing ->
+                existing to false
+            } ?: CompletableDeferred<Unit>().also { loadDeferred = it } to true
         }
-        withContext(Dispatchers.Main.immediate) {
-            if (!loaded) {
-                loaded = true
-                val existing = items.toList()
-                items.clear()
-                val merged = (restored + existing.filter { it !in restored }).takeLast(MAX)
-                items.addAll(merged)
+        if (!deferred.second) {
+            deferred.first.await()
+            return
+        }
+        val appContext = context.applicationContext
+        try {
+            val restored = withContext(Dispatchers.IO) {
+                loadFromPrefs(appContext)
             }
+            var needResave: List<String>? = null
+            withContext(Dispatchers.Main.immediate) {
+                if (!loaded) {
+                    loaded = true
+                    val existing = items.toList()
+                    items.clear()
+                    val merged = (restored + existing.filter { it !in restored }).takeLast(MAX)
+                    items.addAll(merged)
+                    if (existing.isNotEmpty()) {
+                        needResave = merged
+                    }
+                }
+            }
+            needResave?.let { merged ->
+                withContext(Dispatchers.IO) {
+                    synchronized(writeLock) {
+                        pendingSnapshot.set(merged)
+                        saveSnapshotLocked(appContext, merged)
+                    }
+                }
+            }
+        } finally {
+            deferred.first.complete(Unit)
         }
     }
 
@@ -132,9 +161,17 @@ object TermHistory {
         pendingSnapshot.set(snapshot)
         val appContext = context.applicationContext
         scope.launch(Dispatchers.IO) {
+            // Дожидаемся завершения load(), чтобы первая команда не вытеснила историю с диска (DSH-154).
+            loadDeferred?.await()
             synchronized(writeLock) {
                 val latest = pendingSnapshot.get() ?: return@synchronized
-                saveSnapshotLocked(appContext, latest)
+                val toPersist = if (!loaded) {
+                    val disk = loadFromPrefs(appContext)
+                    (disk + latest.filter { it !in disk }).takeLast(MAX)
+                } else {
+                    latest
+                }
+                saveSnapshotLocked(appContext, toPersist)
             }
         }
     }
@@ -149,6 +186,7 @@ object TermHistory {
 
     internal fun resetForTest() {
         loaded = false
+        loadDeferred = null
         pendingSnapshot.set(null)
         items.clear()
     }
