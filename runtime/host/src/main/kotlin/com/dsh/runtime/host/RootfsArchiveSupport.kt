@@ -104,6 +104,8 @@ internal object RootfsArchiveSupport {
             mergeNodeModules(
                 oldModules = File(previousHome, nodeModulesRel),
                 newModules = File(layout.dshHomeDir, nodeModulesRel),
+                previousRoot = previous,
+                newRoot = layout.rootfsDir,
             )
         }
         val previousAgents = File(previous, "root/.agents")
@@ -121,19 +123,69 @@ internal object RootfsArchiveSupport {
      * Объединить пакеты `node_modules` из старого образа в новый без перезаписи базовых пакетов нового образа.
      * Для каталогов `@scope` объединение выполняется рекурсивно по отдельным пакетам `@scope/<pkg>` (DSH-005).
      */
-    internal fun mergeNodeModules(oldModules: File, newModules: File) {
+    internal fun mergeNodeModules(
+        oldModules: File,
+        newModules: File,
+        previousRoot: File? = null,
+        newRoot: File? = null,
+    ) {
         if (!oldModules.isDirectory) return
+        val prevCanonicalPrefix = previousRoot?.let { runCatching { it.canonicalPath + File.separator }.getOrNull() }
+        val newCanonicalPrefix = newRoot?.let { runCatching { it.canonicalPath + File.separator }.getOrNull() }
         oldModules.listFiles()?.filter { !it.name.startsWith(".") }?.forEach { entry ->
             val entryPath = entry.toPath()
-            if (entry.name.startsWith("@") && !Files.isSymbolicLink(entryPath) && entry.isDirectory) {
-                val targetScopeDir = File(newModules, entry.name)
-                entry.listFiles()?.filter { !it.name.startsWith(".") }?.forEach { scopedPkg ->
-                    copyPackageIfAbsent(scopedPkg, File(targetScopeDir, scopedPkg.name), targetScopeDir)
+            if (entry.name.startsWith("@")) {
+                val isSym = Files.isSymbolicLink(entryPath)
+                val resolvedOldScope = if (isSym) {
+                    val canonical = runCatching { entry.canonicalFile }.getOrNull()
+                    if (canonical != null && canonical.isDirectory &&
+                        prevCanonicalPrefix != null && canonical.path.startsWith(prevCanonicalPrefix)
+                    ) canonical else null
+                } else if (entry.isDirectory) {
+                    entry
+                } else {
+                    null
                 }
-            } else {
-                copyPackageIfAbsent(entry, File(newModules, entry.name), newModules)
+                if (resolvedOldScope != null) {
+                    val newScopeEntry = File(newModules, entry.name)
+                    val targetScopeDir = resolveTargetScopeDir(
+                        scopeName = entry.name,
+                        newScopeEntry = newScopeEntry,
+                        newRoot = newRoot,
+                        newCanonicalPrefix = newCanonicalPrefix,
+                    )
+                    resolvedOldScope.listFiles()?.filter { !it.name.startsWith(".") }?.forEach { scopedPkg ->
+                        copyPackageIfAbsent(scopedPkg, File(targetScopeDir, scopedPkg.name), targetScopeDir)
+                    }
+                    if (isSym && !Files.exists(newScopeEntry.toPath(), LinkOption.NOFOLLOW_LINKS) && targetScopeDir != newScopeEntry) {
+                        copyPackageIfAbsent(entry, newScopeEntry, newModules)
+                    }
+                    return@forEach
+                }
+            }
+            copyPackageIfAbsent(entry, File(newModules, entry.name), newModules)
+        }
+    }
+
+    private fun resolveTargetScopeDir(
+        scopeName: String,
+        newScopeEntry: File,
+        newRoot: File?,
+        newCanonicalPrefix: String?,
+    ): File {
+        if (Files.isSymbolicLink(newScopeEntry.toPath())) {
+            val resolved = runCatching { newScopeEntry.canonicalFile }.getOrNull()
+            if (resolved != null && resolved.isDirectory &&
+                (newCanonicalPrefix == null || resolved.path.startsWith(newCanonicalPrefix))
+            ) {
+                return resolved
             }
         }
+        if (scopeName == "@deepseek-ai" && newRoot != null) {
+            val bundledScope = File(newRoot, "usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai")
+            if (bundledScope.isDirectory) return bundledScope
+        }
+        return newScopeEntry
     }
 
     private fun copyPackageIfAbsent(source: File, target: File, parentDir: File) {

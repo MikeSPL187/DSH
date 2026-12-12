@@ -69,11 +69,13 @@ internal fun rememberSettingsBackupRestoreLauncher(
                 restorePlan = null
                 restoreBusy = true
                 val appScope = (context.applicationContext as? DshApplication)?.applicationScope ?: scope
-                appScope.launch {
+                appScope.launch(Dispatchers.Main.immediate) {
                     try {
                         val outcome = applyBackupRestoreSafely(runtimeManager, backup, workspace, plan)
                         val msg = when {
                             outcome.stopFailed -> context.getString(R.string.settings_restore_stop_failed)
+                            outcome.restoredFiles == null && outcome.restartFailed ->
+                                context.getString(R.string.settings_restore_apply_and_restart_failed)
                             outcome.restoredFiles == null -> context.getString(R.string.settings_restore_apply_failed)
                             outcome.restartFailed -> context.getString(R.string.settings_restore_restart_failed, outcome.restoredFiles)
                             else -> context.getString(R.string.settings_restore_done, outcome.restoredFiles)
@@ -112,15 +114,16 @@ internal suspend fun applyBackupRestoreSafely(
     workspace: File,
     plan: RestorePlan,
 ): RestoreApplyOutcome = withContext(Dispatchers.IO) {
+    val activePhases = setOf(RuntimePhase.RUNNING, RuntimePhase.STARTING)
     val wasRunning = runSuspendCatching {
-        runtimeManager.getStatus().phase == RuntimePhase.RUNNING
+        runtimeManager.getStatus().phase in activePhases
     }.getOrDefault(false)
     val stoppedOk = if (!wasRunning) {
         true
     } else {
         val stopResult = runSuspendCatching { runtimeManager.stop() }
         val phase = runSuspendCatching { runtimeManager.getStatus().phase }.getOrNull()
-        stopResult.isSuccess && phase != RuntimePhase.RUNNING
+        stopResult.getOrNull()?.isSuccess == true && phase != null && phase !in activePhases
     }
     if (!stoppedOk) {
         runCatching { backup.discardRestore(plan) }

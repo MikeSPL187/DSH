@@ -139,4 +139,38 @@ class WorkspaceOpsTest {
         tracked.delete("fresh2", "").getOrThrow()
         assertEquals(listOf("fresh", "fresh>fresh2", "-fresh2"), log)
     }
+
+    /** DSH-184: если откат папки на диске после отказа Host не удался, метаданные и onRenamed синхронизируются с фактическим именем на диске. */
+    @Test
+    fun failedRollbackStillSynchronizesMetadataAndOnRenamed() = runBlocking {
+        val log = mutableListOf<String>()
+        val renamedEvents = mutableListOf<String>()
+        val oldDir = File(root, "app").apply { mkdirs(); File(this, "keep.txt").writeText("ok") }
+        val blockingHost = object : WorkspaceHost {
+            override suspend fun create(path: String) = true
+            override suspend fun rename(workspaceId: String, title: String): Boolean {
+                // Занимаем старый путь непустой папкой, чтобы renamed.renameTo(target) вернул false.
+                File(root, "app").apply { mkdirs(); File(this, "blocker.txt").writeText("x") }
+                return false
+            }
+            override suspend fun delete(workspaceId: String) = true
+            override suspend fun renameSession(sessionId: String, title: String) = true
+        }
+        val tracked = WorkspaceOps(
+            root = root,
+            host = blockingHost,
+            created = object : CreatedProjectsLog {
+                override fun add(name: String) { log += name }
+                override fun rename(from: String, to: String) { log += "$from>$to" }
+            },
+            hostIdOf = { "w1" },
+            onRenamed = { oldN, newN, _, _ -> renamedEvents += "$oldN->$newN" },
+        )
+        val result = tracked.rename("app", oldDir.absolutePath, "renamedApp")
+        val err = result.exceptionOrNull() as WorkspaceOpException
+        assertEquals(WorkspaceProblem.HOST_REJECTED_ROLLBACK_FAILED, err.problem)
+        assertEquals("renamedApp", err.actualDiskName)
+        assertEquals(listOf("app>renamedApp"), log)
+        assertEquals(listOf("app->renamedApp"), renamedEvents)
+    }
 }

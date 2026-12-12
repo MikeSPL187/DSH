@@ -390,6 +390,7 @@ internal fun ensureProfilePresetLink(profileDir: File) {
             )
         }.isSuccess
         if (linked) {
+            mergeInstalledPackages(backup, installed)
             SafeFiles.deleteTree(backup)
             return
         }

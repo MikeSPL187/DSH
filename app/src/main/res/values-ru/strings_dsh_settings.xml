@@ -7,6 +7,7 @@
     <string name="settings_restore_apply_failed">Не удалось восстановить — ничего не изменено</string>
     <string name="settings_restore_stop_failed">Не удалось остановить Host перед восстановлением — ничего не изменено</string>
     <string name="settings_restore_restart_failed">Восстановлено файлов: %1$d, но Host не удалось запустить снова</string>
+    <string name="settings_restore_apply_and_restart_failed">Не удалось восстановить, и Host не удалось запустить снова</string>
     <string name="restore_confirm_title">Восстановить из копии?</string>
     <string name="restore_confirm_desc">Копия сделана на этом телефоне. Настройки Host и данные сессий будут заменены, Host перезапустится.</string>
     <string name="restore_foreign_title">Копия не с этого телефона</string>

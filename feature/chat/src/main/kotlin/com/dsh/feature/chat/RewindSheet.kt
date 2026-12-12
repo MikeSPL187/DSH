@@ -59,6 +59,7 @@ fun ColumnScope.RewindSheetBody(message: ChatMessage, services: ChatServices, on
     val res = androidx.compose.ui.platform.LocalContext.current.resources
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val failed = stringResource(R.string.rw_failed)
+    val branchFailed = stringResource(R.string.vr_failed)
     val previewChangedMsg = stringResource(R.string.rw_preview_changed)
 
     DshSheetTitle(stringResource(R.string.rw_title))
@@ -118,10 +119,13 @@ fun ColumnScope.RewindSheetBody(message: ChatMessage, services: ChatServices, on
                 r.onSuccess { n ->
                     if (withTalk) {
                         val talkOk = services.rewindConversation(message)
-                        onDone(
-                            if (talkOk) res.getQuantityString(R.plurals.rw_done_both, n, n)
-                            else failed,
-                        )
+                        if (talkOk) {
+                            onDone(res.getQuantityString(R.plurals.rw_done_both, n, n))
+                        } else {
+                            // Откатываем файлы обратно, если развилка разговора не удалась (DSH-176).
+                            services.undoRewind()
+                            onDone(branchFailed)
+                        }
                     } else {
                         onDone(res.getQuantityString(R.plurals.rw_done, n, n))
                     }
@@ -152,7 +156,7 @@ fun ColumnScope.RewindSheetBody(message: ChatMessage, services: ChatServices, on
                 scope.launch {
                     try {
                         val ok = services.rewindConversation(message)
-                        onDone(if (ok) null else failed)
+                        onDone(if (ok) null else branchFailed)
                     } finally {
                         busy = false
                     }

@@ -96,6 +96,8 @@ class WorkspaceOps(
             // Host не принял новое имя — вернуть папку и проверить успех отката (DSH-184).
             val rolledBack = withContext(Dispatchers.IO) { renamed.renameTo(target) }
             if (!rolledBack) {
+                created.rename(name, newName)
+                runSuspendCatching { onRenamed(name, newName, target.absolutePath, renamed.absolutePath) }
                 throw WorkspaceOpException(WorkspaceProblem.HOST_REJECTED_ROLLBACK_FAILED, actualDiskName = newName)
             }
             fail(WorkspaceProblem.HOST_REJECTED)

@@ -474,9 +474,11 @@ fun MainAppHost(
         AppChatServices(
             context, dshRepository, ui, scope,
             checkpoints = { ProjectCheckpoints.of(File(currentWorkspace.value, runtimeUi.activeWorkspaceName), layout) },
+            currentWorkspaceName = { runtimeUi.activeWorkspaceName },
             onDraft = { text -> runtimeUi.voiceTranscriptTarget = null; runtimeUi.voiceTranscript = text },
         )
     }
+    LaunchedEffect(currentWorkspace.value, runtimeUi.activeWorkspaceName, ui.chatMode) { chatServices.syncCheckpoints() }
     val runInTerminal: ((String) -> Unit)? = if (terminalSupported) ({ code ->
         terminalPrefill = code
         if (ui.ideSplitActive && ui.effectiveCodingMode) ui.ideRightTab = IdeRightTab.TERMINAL else ui.activePage = ActivePage.TERMINAL

@@ -120,7 +120,7 @@ internal object FileCheckpointsStore {
 
     /**
      * Можно ли безопасно переиспользовать blob из `DirCache` без повторного чтения содержимого (DSH-019).
-     * Если `ctime` изменился или недоступен и `mtime` попадает в racy-окно относительно `indexMtime` — перехешируем.
+     * Даже при наличии `unix:ctime` применяется racy-git окно относительно записи индекса (грубый тик Linux VFS).
      */
     fun canReuseBlob(
         prev: DirCacheEntry?,
@@ -129,23 +129,29 @@ internal object FileCheckpointsStore {
         modified: Instant,
         currentTimes: Pair<Long, Long>?,
         indexMtimeMs: Long,
+        indexCtimeNanos: Long = -1L,
     ): Boolean {
         if (prev == null || prev.length.toLong() != len || prev.lastModifiedInstant != modified) return false
         if (currentTimes == null || cachedStat == null) return false
         val (mtimeNanos, ctimeNanos) = currentTimes
         if (cachedStat.length != len || cachedStat.mtimeNanos != mtimeNanos) return false
+        if (indexMtimeMs <= 0L) return false
+        val mtimeOutsideRacy = kotlin.math.abs(modified.toEpochMilli() - indexMtimeMs) > RACY_WINDOW_MS
         return if (ctimeNanos >= 0L && cachedStat.ctimeNanos >= 0L) {
-            // POSIX ctime обновляется и при записи байтов, и при setLastModified: любое изменение даёт miss.
-            cachedStat.ctimeNanos == ctimeNanos
+            // POSIX ctime обновляется и при записи байтов, и при setLastModified; дополнительно защищаемся от грубого тика VFS.
+            if (cachedStat.ctimeNanos != ctimeNanos) return false
+            val ctimeMs = ctimeNanos / 1_000_000L
+            val ctimeOutsideRacy = kotlin.math.abs(ctimeMs - indexMtimeMs) > RACY_WINDOW_MS &&
+                (indexCtimeNanos < 0L || ctimeNanos < indexCtimeNanos)
+            ctimeOutsideRacy && mtimeOutsideRacy
         } else {
-            // Запасной путь для ОС без unix:ctime: стандартное racy-git окно 2 секунды.
-            indexMtimeMs > 0L && kotlin.math.abs(modified.toEpochMilli() - indexMtimeMs) > RACY_WINDOW_MS
+            mtimeOutsideRacy
         }
     }
 
     /**
-     * Проверить конфликты типов (`файл -> родительский каталог`, `z -> z/child`) и симлинки ДО любых правок (DSH-015).
-     * Если файл-конфликт в родителе подлежит удалению этим же откатом (`removeTargets`), он будет отодвинут первым.
+     * Проверить конфликты типов (`файл -> родительский каталог`, `каталог -> файл`) и симлинки ДО любых правок (DSH-014, DSH-015).
+     * Если каталог заменяется файлом, внутри него не должно оставаться неотслеживаемых/защищённых файлов вне `removeTargetPaths`.
      */
     fun validateNoTypeConflicts(
         project: File,
@@ -154,6 +160,13 @@ internal object FileCheckpointsStore {
     ) {
         val projectRoot = project.canonicalFile.toPath().normalize()
         for ((rel, out) in wantTargets) {
+            val outPath = out.toPath().normalize()
+            if (Files.isDirectory(outPath, LinkOption.NOFOLLOW_LINKS)) {
+                val hasProtectedChild = directoryContainsNonRemovedEntry(out, removeTargetPaths)
+                if (hasProtectedChild) {
+                    throw IOException("Cannot replace directory '$rel' with file: contains untracked or protected files")
+                }
+            }
             var cur = out.parentFile?.toPath()?.normalize()
             while (cur != null && cur != projectRoot && cur.startsWith(projectRoot)) {
                 if (Files.isSymbolicLink(cur)) {
@@ -167,6 +180,24 @@ internal object FileCheckpointsStore {
                 cur = cur.parent
             }
         }
+    }
+
+    private fun directoryContainsNonRemovedEntry(dir: File, removeTargetPaths: Set<Path>): Boolean {
+        val stack = ArrayDeque<File>()
+        dir.listFiles()?.forEach { stack.addLast(it) }
+        while (stack.isNotEmpty()) {
+            val item = stack.removeLast()
+            val p = item.toPath().normalize()
+            if (Files.isSymbolicLink(p)) return true
+            if (Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS)) {
+                val children = item.listFiles() ?: return true
+                if (children.isEmpty()) continue
+                children.forEach { stack.addLast(it) }
+            } else {
+                if (p !in removeTargetPaths) return true
+            }
+        }
+        return false
     }
 
     /**
@@ -184,6 +215,8 @@ internal object FileCheckpointsStore {
         val rollbackDir = File(storeDir, ".restore-rollback-${UUID.randomUUID()}")
         val backedUpPaths = ArrayList<Pair<String, File>>()
         val createdTargets = ArrayList<File>()
+        val createdDirs = ArrayList<File>()
+        val projectRootPath = project.canonicalFile.toPath().normalize()
         var committed = false
 
         fun backupBeforeModify(rel: String, target: File) {
@@ -229,9 +262,21 @@ internal object FileCheckpointsStore {
                     val mode = tw.getFileMode(0)
                     if (mode != FileMode.REGULAR_FILE && mode != FileMode.EXECUTABLE_FILE) continue
                     val parent = out.parentFile
-                    if (parent != null) {
-                        if (!parent.exists() && !parent.mkdirs() && !parent.isDirectory) {
+                    if (parent != null && !parent.exists()) {
+                        val missingAncestors = ArrayList<File>()
+                        var walkDir: File? = parent
+                        while (walkDir != null && !walkDir.exists()) {
+                            val walkPath = walkDir.toPath().normalize()
+                            if (walkPath == projectRootPath || !walkPath.startsWith(projectRootPath)) break
+                            missingAncestors += walkDir
+                            walkDir = walkDir.parentFile
+                        }
+                        if (!parent.mkdirs() && !parent.isDirectory) {
                             throw IOException("Cannot create parent directory for $rel")
+                        }
+                        // Сохраняем от корня к листьям, чтобы при откате удалять в обратном порядке (от листьев к корню).
+                        for (dir in missingAncestors.asReversed()) {
+                            createdDirs += dir
                         }
                     }
                     val outPath = out.toPath()
@@ -266,6 +311,9 @@ internal object FileCheckpointsStore {
             // Откат всех частичных изменений, сделанных до сбоя (DSH-015).
             for (created in createdTargets.asReversed()) {
                 runCatching { Files.deleteIfExists(created.toPath()) }
+            }
+            for (createdDir in createdDirs.asReversed()) {
+                runCatching { Files.deleteIfExists(createdDir.toPath()) }
             }
             for ((rel, orig) in backedUpPaths.asReversed()) {
                 val aside = File(rollbackDir, rel)

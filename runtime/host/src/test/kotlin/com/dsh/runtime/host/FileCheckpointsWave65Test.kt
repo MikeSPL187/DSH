@@ -99,5 +99,51 @@ class FileCheckpointsWave65Test {
         val p2 = cp.snapshot("sess", "m2")!!
         val diff = cp.changes(p1, p2)!!
         assertEquals(listOf("data.txt"), diff.modified)
+
+        // DSH-014: файлы, защищённые .gitignore (даже <= 5 MiB) и файлы > 5 MiB переживают restore -> undo
+        File(proj, ".gitignore").writeText("secret.env\n")
+        val secret = File(proj, "secret.env").apply { writeText("TOKEN=1") }
+        val big = File(proj, "huge.bin").apply { writeBytes(ByteArray((FileCheckpoints.MAX_FILE_BYTES + 16).toInt())) }
+        val (_, undoPoint) = cp.restore(p1, "sess").getOrThrow()
+        assertTrue("ignored secret must survive restore", secret.isFile)
+        assertTrue("large >5MiB file must survive restore", big.isFile)
+        assertTrue(cp.restore(undoPoint, "sess").isSuccess)
+        assertTrue("ignored secret must survive undo even when .gitignore was temporarily removed", secret.isFile)
+        assertEquals("TOKEN=1", secret.readText())
+        assertTrue("large >5MiB file must survive undo", big.isFile)
+    }
+
+    @Test
+    fun restoreRejectsTypeConflictsBeforeMutatingFiles() {
+        val proj = tmp.newFolder("p5")
+        val store = tmp.newFolder("s5")
+        File(proj, "a.txt").writeText("v1")
+        File(proj, "z/child.txt").apply { parentFile!!.mkdirs(); writeText("child") }
+        val cp = FileCheckpoints(proj, store)
+        val p1 = cp.snapshot("sess", "m1")!!
+
+        // Заменяем каталог z на файл z и создаём неотслеживаемый конфликт через .gitignore
+        File(proj, "z").deleteRecursively()
+        File(proj, ".gitignore").writeText("z\n")
+        File(proj, "z").writeText("blocking-file")
+        File(proj, "a.txt").writeText("v2")
+
+        val pointsBefore = cp.points().size
+        val res = cp.restore(p1, "sess")
+        assertTrue("z -> z/child type conflict must fail restore", res.isFailure)
+        assertEquals("v2", File(proj, "a.txt").readText())
+        assertEquals("blocking-file", File(proj, "z").readText())
+        assertEquals("failed conflict check must not persist UNDO_TEXT point", pointsBefore, cp.points().size)
+    }
+
+    @Test
+    fun pointForDoesNotCrossMatchDifferentRequestIdOnMissingSnapshot() {
+        val proj = tmp.newFolder("p6").apply { File(this, "a.txt").writeText("v1") }
+        val store = tmp.newFolder("s6")
+        val cp = FileCheckpoints(proj, store)
+        val p1 = cp.snapshot("sess", "same prompt", now = 1_700_000_000_000L, requestId = "req-1")!!
+        assertEquals(p1.id, cp.pointFor("sess", "same prompt", sentAt = 1_700_000_000_500L, requestId = "req-1")?.id)
+        // Повторный промпт req-2 без собственного снимка не должен ошибочно забирать снимок req-1 (DSH-098)
+        assertNull(cp.pointFor("sess", "same prompt", sentAt = 1_700_000_001_000L, requestId = "req-2"))
     }
 }
