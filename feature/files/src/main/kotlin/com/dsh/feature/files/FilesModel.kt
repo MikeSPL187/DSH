@@ -452,50 +452,82 @@ internal fun strictText(bytes: ByteArray): String? {
 
 /** Итог сохранения: записано (новый отпечаток) или файл изменили извне после открытия. */
 sealed interface SaveResult {
-    data class Saved(val stamp: FileStamp) : SaveResult
+    data class Saved(val stamp: FileStamp, val savedRaw: String = "") : SaveResult
     data object Conflict : SaveResult
 }
 
 /**
  * Восстановить исходные окончания строк при сохранении:
  * - в однородном CRLF-файле все строки получают `\r\n`;
- * - в смешанном файле (есть и `\r\n`, и одиночные `\n`) сохраняется оригинальный стиль каждой строки,
- *   чтобы правка одной строки не переписывала окончания в несвязанных строках (DSH-023).
+ * - в смешанном файле выравниваются общий неизменённый префикс и суффикс по строкам,
+ *   чтобы вставка или удаление строк в начале/середине не сдвигали окончания несвязанных строк (DSH-023).
  */
 internal fun formatLineEndingsForSave(editedNormalized: String, crlf: Boolean, originalRaw: String?): String {
     val norm = editedNormalized.replace("\r\n", "\n")
     if (!crlf) return norm
     if (originalRaw.isNullOrEmpty()) return norm.replace("\n", "\r\n")
-    val origEndings = ArrayList<Boolean>() // true = \r\n, false = \n
+    // Парсим исходные строки с переводами строк: список (текст строки, была ли \r\n).
+    val origLines = ArrayList<Pair<String, Boolean>>()
+    var lineStart = 0
     var idx = 0
     while (idx < originalRaw.length) {
         if (originalRaw[idx] == '\r' && idx + 1 < originalRaw.length && originalRaw[idx + 1] == '\n') {
-            origEndings += true
+            origLines += originalRaw.substring(lineStart, idx) to true
             idx += 2
+            lineStart = idx
         } else if (originalRaw[idx] == '\n') {
-            origEndings += false
+            origLines += originalRaw.substring(lineStart, idx) to false
             idx++
+            lineStart = idx
         } else {
             idx++
         }
     }
-    val hasCrlf = origEndings.any { it }
-    val hasLf = origEndings.any { !it }
+    val hasCrlf = origLines.any { it.second }
+    val hasLf = origLines.any { !it.second }
     if (hasCrlf && !hasLf) return norm.replace("\n", "\r\n")
     if (!hasCrlf) return norm
-    // Смешанный файл: сохраняем окончания строк по исходным позициям (для новых строк — преобладающий стиль).
-    val defaultCrlf = origEndings.count { it } >= origEndings.count { !it }
-    val sb = StringBuilder(norm.length + origEndings.size)
-    var nlIndex = 0
-    for (ch in norm) {
-        if (ch == '\n') {
-            val useCrlf = origEndings.getOrElse(nlIndex) { defaultCrlf }
-            if (useCrlf) sb.append("\r\n") else sb.append('\n')
-            nlIndex++
-        } else {
-            sb.append(ch)
+
+    val editedLines = ArrayList<String>()
+    var eStart = 0
+    for (i in norm.indices) {
+        if (norm[i] == '\n') {
+            editedLines += norm.substring(eStart, i)
+            eStart = i + 1
         }
     }
+    val tail = norm.substring(eStart)
+    val defaultCrlf = origLines.count { it.second } >= origLines.count { !it.second }
+
+    // Выравнивание общего префикса и общего суффикса неизменённых строк (DSH-023).
+    val minSize = minOf(origLines.size, editedLines.size)
+    var prefix = 0
+    while (prefix < minSize && origLines[prefix].first == editedLines[prefix]) {
+        prefix++
+    }
+    var suffix = 0
+    val maxSuffix = minSize - prefix
+    while (suffix < maxSuffix &&
+        origLines[origLines.size - 1 - suffix].first == editedLines[editedLines.size - 1 - suffix]
+    ) {
+        suffix++
+    }
+    val origMiddleEnd = origLines.size - suffix
+    val editMiddleEnd = editedLines.size - suffix
+    val sb = StringBuilder(norm.length + editedLines.size)
+    for (i in editedLines.indices) {
+        sb.append(editedLines[i])
+        val useCrlf = when {
+            i < prefix -> origLines[i].second
+            i >= editMiddleEnd -> origLines[origLines.size - (editedLines.size - i)].second
+            else -> {
+                val origPos = prefix + (i - prefix)
+                if (origPos < origMiddleEnd) origLines[origPos].second else defaultCrlf
+            }
+        }
+        if (useCrlf) sb.append("\r\n") else sb.append('\n')
+    }
+    sb.append(tail)
     return sb.toString()
 }
 
@@ -526,7 +558,7 @@ internal fun saveEdit(
     } finally {
         tmp.delete()
     }
-    SaveResult.Saved(stampOf(file, outBytes))
+    SaveResult.Saved(stampOf(file, outBytes), out)
 }
 /** Совпадения [query] в [text] без учёта регистра (начала, не пересекаются). */
 internal fun findAll(text: String, query: String): List<Int> {

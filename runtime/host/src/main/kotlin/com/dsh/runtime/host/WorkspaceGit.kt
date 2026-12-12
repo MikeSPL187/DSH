@@ -191,10 +191,16 @@ class WorkspaceGit(private val layout: RuntimeLayout, private val workspaceRoot:
                 val isUntracked = live?.x == '?' && live.y == '?'
                 if (!isUntracked) {
                     val unstaged = if (hasHead) {
-                        git(project, "reset", "HEAD", "--", plan.targetPath) != null ||
-                            git(project, "rm", "-q", "--cached", "--ignore-unmatch", "--", plan.targetPath) != null
+                        if (plan.restoreTargetFromHead) {
+                            // Не используем rm --cached для файла из HEAD: иначе при ошибке reset HEAD поставим в индекс удаление (DSH-026).
+                            git(project, "reset", "HEAD", "--", plan.targetPath) != null
+                        } else {
+                            git(project, "reset", "HEAD", "--", plan.targetPath) != null ||
+                                git(project, "rm", "-f", "-q", "--cached", "--ignore-unmatch", "--", plan.targetPath) != null
+                        }
                     } else {
-                        git(project, "rm", "-q", "--cached", "--ignore-unmatch", "--", plan.targetPath) != null
+                        // В unborn repo с модификацией рабочей копии (`AM`) `git rm --cached` требует `-f` (DSH-026).
+                        git(project, "rm", "-f", "-q", "--cached", "--ignore-unmatch", "--", plan.targetPath) != null
                     }
                     // При отказе Git не удаляем рабочую копию файла (DSH-026).
                     if (!unstaged) return@withContext false
@@ -252,7 +258,7 @@ class WorkspaceGit(private val layout: RuntimeLayout, private val workspaceRoot:
         if (hasHead) {
             git(project, *(listOf("reset", "HEAD", "--") + paths).toTypedArray()) != null
         } else {
-            git(project, *(listOf("rm", "--cached", "-q", "--ignore-unmatch", "--") + paths).toTypedArray()) != null
+            git(project, *(listOf("rm", "-f", "--cached", "-q", "--ignore-unmatch", "--") + paths).toTypedArray()) != null
         }
     }
 
@@ -379,13 +385,12 @@ class WorkspaceGit(private val layout: RuntimeLayout, private val workspaceRoot:
      */
     private fun originComparisonArgs(project: String): List<String>? {
         val remotes = git(project, "remote")?.lines()?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
-        if (remotes.isEmpty()) return null
+        if ("origin" !in remotes) return null
         val branch = git(project, "symbolic-ref", "--short", "HEAD")?.trim().orEmpty()
-        return when {
-            "origin" in remotes && branch.isNotEmpty() && git(project, "rev-parse", "--verify", "-q", "refs/remotes/origin/$branch") != null ->
-                listOf("HEAD", "--not", "refs/remotes/origin/$branch")
-            "origin" in remotes -> listOf("HEAD", "--not", "--remotes=origin")
-            else -> listOf("HEAD", "--not", "--remotes")
+        return if (branch.isNotEmpty() && git(project, "rev-parse", "--verify", "-q", "refs/remotes/origin/$branch") != null) {
+            listOf("HEAD", "--not", "refs/remotes/origin/$branch")
+        } else {
+            listOf("HEAD", "--not", "--remotes=origin")
         }
     }
 

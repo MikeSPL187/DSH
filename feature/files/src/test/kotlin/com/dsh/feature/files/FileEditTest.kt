@@ -156,14 +156,14 @@ class FindReplaceTest {
         // Точная колонка (из grepText)
         assertEquals(
             expected,
-            FileEditor.resolveLineMatchOffset(unicodeText, lineNumber = 2, colStart = 15, query = "цель"),
+            FileEditor.resolveLineMatchOffset(unicodeText, line = 2, colStart = 15, query = "цель"),
         )
         // Без colStart (из ripgrep с байтовым offset, который для Unicode неверен)
         assertEquals(
             expected,
             FileEditor.resolveLineMatchOffset(
                 unicodeText,
-                lineNumber = 2,
+                line = 2,
                 colStart = -1,
                 query = "цель",
                 snippet = "Вторая строка: цель тут и цель там",
@@ -172,7 +172,7 @@ class FindReplaceTest {
         )
         val editor = FileEditor()
         editor.change(androidx.compose.ui.text.input.TextFieldValue(unicodeText), now = 1)
-        editor.findAtLine(query = "цель", lineNumber = 2, colStart = -1)
+        editor.findAtLine(query = "цель", line = 2, colStart = -1)
         assertEquals(expected, editor.value.selection.start)
     }
 }

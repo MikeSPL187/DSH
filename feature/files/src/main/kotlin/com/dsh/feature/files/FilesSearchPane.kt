@@ -200,7 +200,7 @@ internal fun SearchView(
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         t.files.forEach { fh -> TextHitsGroup(fh, onHit) }
                     }
-                    if (t.capped) Text(
+                    if (t.lines >= GREP_MAX_LINES || (t.capped && !walk.capped)) Text(
                         stringResource(R.string.fs_text_capped, GREP_MAX_LINES),
                         style = TextStyle(fontFamily = DshFonts.body, fontSize = 12.5.sp, lineHeight = 17.sp),
                         color = c.t3,

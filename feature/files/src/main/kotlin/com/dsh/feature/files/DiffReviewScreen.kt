@@ -149,6 +149,7 @@ fun MultiFileDiffReviewScreen(
     val hunkStaleMsg = stringResource(R.string.fs_hunk_stale)
     val stagedMsg = stringResource(R.string.fs_staged_toast)
     val unstagedMsg = stringResource(R.string.fs_unstaged_toast)
+    val revertFailedMsg = stringResource(R.string.fs_revert_failed)
 
     LaunchedEffect(info.changes, version, git, showStagedDiff) {
         val currentPaths = info.changes.mapTo(HashSet()) { it.path }
@@ -277,7 +278,7 @@ fun MultiFileDiffReviewScreen(
                             scope.launch {
                                 val ok = runSuspendCatching { git.revert(ch) }.getOrDefault(false)
                                 busyPath = null
-                                if (ok) onRefresh()
+                                if (ok) onRefresh() else onToast(revertFailedMsg)
                             }
                         },
                     )
@@ -357,7 +358,7 @@ fun MultiFileDiffReviewScreen(
                                             withContext(Dispatchers.IO) {
                                                 val doc = openForEdit(targetFile, root).getOrNull() ?: return@withContext false
                                                 val next = revertHunk(doc.text, hunk.raw) ?: return@withContext false
-                                                saveEdit(targetFile, next, doc.crlf, doc.stamp, root = root).getOrNull() is SaveResult.Saved
+                                                saveEdit(targetFile, next, doc.crlf, doc.stamp, root = root, originalRaw = doc.originalRaw).getOrNull() is SaveResult.Saved
                                             }
                                         }.getOrDefault(false)
                                         busyPath = null

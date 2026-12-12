@@ -48,6 +48,7 @@
     <string name="fs_changed_list">Changed: %1$s</string>
     <string name="fs_revert">Revert change</string>
     <string name="fs_reverted">Change reverted</string>
+    <string name="fs_revert_failed">Could not revert change</string>
     <string name="fs_banner_mod">Modified</string>
     <string name="fs_banner_new">New file</string>
     <string name="fs_banner_open">Changes</string>

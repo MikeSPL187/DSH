@@ -156,12 +156,15 @@ object GitHubPush {
                     setRefLogMessage("reset: commits moved to $name by DSH", false)
                     forceUpdate()
                 }
-                // Проверяем результат сброса исходной ветки к базе (DSH-157).
-                check(
-                    resetRes == RefUpdate.Result.FORCED ||
-                        resetRes == RefUpdate.Result.FAST_FORWARD ||
-                        resetRes == RefUpdate.Result.NO_CHANGE,
-                ) { "cannot reset $old to origin/$old: $resetRes" }
+                // Проверяем результат сброса исходной ветки к базе; при ошибке откатываем HEAD и новую ветку (DSH-157).
+                val resetOk = resetRes == RefUpdate.Result.FORCED ||
+                    resetRes == RefUpdate.Result.FAST_FORWARD ||
+                    resetRes == RefUpdate.Result.NO_CHANGE
+                if (!resetOk) {
+                    runCatching { repo.updateRef(Constants.HEAD).link(full) }
+                    runCatching { repo.updateRef(Constants.R_HEADS + name).apply { isForceUpdate = true }.delete() }
+                    throw IllegalStateException("cannot reset $old to origin/$old: $resetRes")
+                }
             }
         }
     }

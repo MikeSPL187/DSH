@@ -113,6 +113,14 @@ internal class FileEditor {
         diagnostics = emptyList(); clearHistory()
     }
 
+    /** Закрыть документ при выходе из редактора, чтобы отбросить любые запоздалые IO-ответы (DSH-102). */
+    fun close() {
+        docGeneration++
+        path = null; doc = null; value = TextFieldValue(""); problem = null; saving = false
+        findOpen = false; pendingFind = null; pendingFindLine = null; pendingJump = null; seekVersion = 0; jumpVersion = 0
+        diagnostics = emptyList(); clearHistory()
+    }
+
     /** Открыть из поиска по проекту: после загрузки — «Найти» с [query] и выделенным совпадением у [offset]. */
     fun findAt(query: String, offset: Int) {
         pendingFindLine = null
@@ -125,7 +133,15 @@ internal class FileEditor {
      */
     fun findAtLine(query: String, line: Int, colStart: Int = -1, snippet: String = "", snippetStart: Int = 0) {
         pendingFind = null
-        pendingFindLine = PendingLineFind(query, line, colStart, snippet, snippetStart)
+        if (doc != null || value.text.isNotEmpty()) {
+            pendingFindLine = null
+            this.query = query; findOpen = true
+            val at = resolveLineMatchOffset(value.text, line, colStart, query, snippet, snippetStart)
+            value = value.copy(selection = TextRange(at.coerceIn(0, value.text.length)))
+            seek(0)
+        } else {
+            pendingFindLine = PendingLineFind(query, line, colStart, snippet, snippetStart)
+        }
     }
 
     private data class PendingLineFind(
@@ -171,7 +187,9 @@ internal class FileEditor {
     ): Boolean {
         val loaded = withContext(Dispatchers.IO) { openForEdit(file, root) }
         return withContext(Dispatchers.Main) {
-            if (path != expectedPath || docGeneration != expectedGeneration) return@withContext false
+            if (path != expectedPath || docGeneration != expectedGeneration || doc != null || problem != null) {
+                return@withContext false
+            }
             applyLoaded(loaded)
             true
         }
@@ -247,7 +265,7 @@ internal class FileEditor {
     }
 
     fun undo() {
-        if (undoStack.isEmpty()) return
+        if (saving || undoStack.isEmpty()) return
         redoStack.add(value)
         redoBytes += snapshotBytes(value)
         val restored = undoStack.removeAt(undoStack.lastIndex)
@@ -259,7 +277,7 @@ internal class FileEditor {
     }
 
     fun redo() {
-        if (redoStack.isEmpty()) return
+        if (saving || redoStack.isEmpty()) return
         undoStack.add(value)
         undoBytes += snapshotBytes(value)
         val restored = redoStack.removeAt(redoStack.lastIndex)
@@ -272,6 +290,7 @@ internal class FileEditor {
 
     /** Вставить [text] вместо выделения (отдельный шаг истории), курсор — после вставки. */
     fun insert(text: String) {
+        if (saving) return
         val v = value
         val s = minOf(v.selection.start, v.selection.end)
         val e = maxOf(v.selection.start, v.selection.end)
@@ -332,6 +351,7 @@ internal class FileEditor {
     }
 
     fun replaceCurrent() {
+        if (saving) return
         val m = matches
         if (m.isEmpty()) return
         val at = m[current.coerceIn(0, m.lastIndex)]
@@ -344,6 +364,7 @@ internal class FileEditor {
 
     /** Заменить все (один шаг отмены); возвращает число замен. */
     fun replaceEverything(): Int {
+        if (saving) return 0
         val (text, n) = replaceAll(value.text, query, replacement)
         if (n == 0) return 0
         val next = TextFieldValue(text, TextRange(minOf(value.selection.start, text.length)))
@@ -428,6 +449,7 @@ internal fun EditView(
     root: File,
     editor: FileEditor,
     relativePath: String = file.name,
+    isActiveEntry: Boolean = true,
     codeIntel: FilesCodeIntel? = null,
     onOpenDiagnostics: () -> Unit = {},
     onOpenOutline: () -> Unit = {},
@@ -435,7 +457,8 @@ internal fun EditView(
     definitionBusy: Boolean = false,
 ) {
     val c = Dsh.colors
-    LaunchedEffect(file.path, relativePath, editor.docGeneration) {
+    LaunchedEffect(file.path, relativePath, editor.docGeneration, isActiveEntry) {
+        if (!isActiveEntry) return@LaunchedEffect
         if (editor.path != relativePath) {
             editor.reset(relativePath)
         }
@@ -509,17 +532,19 @@ internal fun EditView(
             else withContext(Dispatchers.IO) { codeIntel.supportsDiagnostics(relativePath) }
         }
 
-        LaunchedEffect(editor.doc != null) { if (editor.doc != null) runCatching { focus.requestFocus() } }
-        LaunchedEffect(file.path, textContent, editor.doc != null, codeIntel, lspActiveForFile) {
+        LaunchedEffect(editor.doc != null, isActiveEntry) { if (isActiveEntry && editor.doc != null) runCatching { focus.requestFocus() } }
+        LaunchedEffect(file.path, textContent, editor.doc != null, codeIntel, lspActiveForFile, isActiveEntry) {
+            if (!isActiveEntry) return@LaunchedEffect
+            val gen = editor.docGeneration
             if (codeIntel == null || editor.doc == null || !lspActiveForFile) {
-                editor.diagnostics = emptyList()
+                if (editor.path == relativePath && editor.docGeneration == gen) editor.diagnostics = emptyList()
                 return@LaunchedEffect
             }
             delay(700L)
             val result = runSuspendCatching {
                 withContext(Dispatchers.IO) { codeIntel.diagnostics(relativePath, textContent) }
             }.getOrElse { emptyList() }
-            editor.diagnostics = result
+            if (editor.path == relativePath && editor.docGeneration == gen) editor.diagnostics = result
         }
         LaunchedEffect(editor.seekVersion, layoutResult != null) {
             if (editor.seekVersion <= 0 || !editor.findOpen) return@LaunchedEffect
@@ -642,8 +667,8 @@ internal fun EditView(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             val tab = stringResource(R.string.fe_tab)
-            HistoryKey(DshGlyphs.Undo, stringResource(R.string.fe_undo), editor.canUndo) { editor.undo() }
-            HistoryKey(DshGlyphs.Redo, stringResource(R.string.fe_redo), editor.canRedo) { editor.redo() }
+            HistoryKey(DshGlyphs.Undo, stringResource(R.string.fe_undo), editor.canUndo && !editor.saving) { editor.undo() }
+            HistoryKey(DshGlyphs.Redo, stringResource(R.string.fe_redo), editor.canRedo && !editor.saving) { editor.redo() }
             HistoryKey(DshGlyphs.Search, stringResource(R.string.fe_find_open), editor.doc != null) { if (editor.findOpen) editor.findOpen = false else editor.openFind() }
             ToolChip(DshGlyphs.Tasks, stringResource(R.string.fe_outline), enabled = editor.doc != null, onClick = onOpenOutline)
             if (codeIntel != null) {
@@ -658,7 +683,7 @@ internal fun EditView(
             KEYS.forEach { k ->
                 Box(
                     Modifier.height(40.dp).widthIn(min = 40.dp).clip(RoundedCornerShape(11.dp)).background(c.s2)
-                        .clickable(enabled = editor.doc != null, role = Role.Button) { editor.insert(if (k == "\t") "    " else k) }
+                        .clickable(enabled = editor.doc != null && !editor.saving, role = Role.Button) { editor.insert(if (k == "\t") "    " else k) }
                         .semantics { if (k == "\t") contentDescription = tab }.padding(horizontal = 10.dp),
                     contentAlignment = Alignment.Center,
                 ) { Text(if (k == "\t") "⇥" else k, style = TextStyle(fontFamily = DshFonts.mono, fontSize = 14.sp), color = c.t1) }

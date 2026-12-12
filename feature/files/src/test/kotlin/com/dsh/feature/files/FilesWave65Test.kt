@@ -33,6 +33,28 @@ class FilesWave65Test {
         assertTrue(saved is SaveResult.Saved)
         // DSH-023: строка 1 осталась CRLF, строки 2 и 3 остались LF
         assertEquals("line1\r\nLINE2\nline3\n", f.readText())
+
+        // Вставка новой строки в начало смешанного файла не сдвигает окончания нетронутого суффикса
+        val doc2 = openForEdit(f, tmp.root).getOrThrow()
+        val inserted = "added\n" + doc2.text
+        val saved2 = saveEdit(f, inserted, doc2.crlf, doc2.stamp, root = tmp.root, originalRaw = doc2.originalRaw).getOrThrow() as SaveResult.Saved
+        assertEquals(f.readText(), saved2.savedRaw)
+        assertTrue(f.readText().endsWith("line1\r\nLINE2\nline3\n"))
+    }
+
+    @Test
+    fun editorBlocksAllMutationsWhileSaving() {
+        val editor = FileEditor()
+        editor.change(androidx.compose.ui.text.input.TextFieldValue("hello world"), now = 1)
+        editor.query = "world"
+        editor.replacement = "earth"
+        editor.saving = true
+        editor.insert("!")
+        editor.replaceCurrent()
+        assertEquals(0, editor.replaceEverything())
+        editor.undo()
+        editor.redo()
+        assertEquals("hello world", editor.value.text)
     }
 
     @Test
