@@ -1,0 +1,413 @@
+package com.dsh
+
+import android.app.Application
+import android.content.Context
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import com.dsh.core.data.DshDatabase
+import com.dsh.core.data.DshRepository
+import com.dsh.core.data.getAllSessionMessagesOnce
+import com.dsh.core.data.getDirectSessions
+import com.dsh.core.data.getResolvedBranchMessages
+import com.dsh.core.data.observeActiveBranchByParent
+import com.dsh.core.data.searchOfflineMessages
+import com.dsh.core.model.AppSettings
+import com.dsh.core.model.ChatMessage
+import com.dsh.core.model.ChatMode
+import com.dsh.core.model.DIRECT_HOST_ID
+import com.dsh.core.model.HostDescriptor
+import com.dsh.core.model.INCOGNITO_HOST_ID
+import com.dsh.core.model.MessageBlock
+import com.dsh.core.model.MessageRole
+import com.dsh.core.model.QuotedReply
+import com.dsh.core.model.SessionInfo
+import com.dsh.core.model.Wave6CardCodec
+import com.dsh.core.model.resolvedBlocks
+import com.dsh.core.model.visibleText
+import com.dsh.core.protocol.DeepResearchOrchestrator
+import com.dsh.core.protocol.DirectChatClient
+import com.dsh.core.protocol.DirectLlmProfile
+import com.dsh.core.protocol.DirectLlmProtocol
+import com.dsh.core.protocol.DshClientProtocol
+import com.dsh.core.protocol.ImageGenClient
+import com.dsh.core.protocol.RemoteResult
+import com.dsh.core.protocol.SafeWebFetcher
+import com.dsh.core.protocol.WebSearchClient
+import com.dsh.feature.chat.ChatAttachment
+import com.dsh.runtime.host.HostRuntimeManager
+import com.dsh.runtime.host.RuntimeLayout
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.junit.After
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.io.File
+import java.lang.reflect.Proxy
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.io.path.createTempDirectory
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = Application::class)
+class Wave6DirectAndIncognitoTest {
+
+    private lateinit var ctx: Context
+    private lateinit var db: DshDatabase
+    private lateinit var repoScope: CoroutineScope
+    private lateinit var repo: DshRepository
+    private lateinit var tempDir: File
+    private lateinit var layout: RuntimeLayout
+    private var lastCreatedSessionTitle: String? = null
+
+    @Before
+    fun setUp() {
+        IncognitoStore.clear()
+        ctx = ApplicationProvider.getApplicationContext()
+        tempDir = createTempDirectory("dsh_wave6_direct_test").toFile()
+        layout = RuntimeLayout(File(tempDir, "runtime").apply { mkdirs() }, File(tempDir, "native").apply { mkdirs() })
+        db = Room.inMemoryDatabaseBuilder(ctx, DshDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        repoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val fakeClient = Proxy.newProxyInstance(
+            DshClientProtocol::class.java.classLoader,
+            arrayOf(DshClientProtocol::class.java),
+        ) { _, method, args ->
+            when (method.name) {
+                "createSession" -> {
+                    val hostId = args?.getOrNull(0) as? String ?: HostDescriptor.Local().id
+                    val title = args?.getOrNull(1) as? String ?: "Agent session"
+                    lastCreatedSessionTitle = title
+                    RemoteResult.Success(
+                        SessionInfo(
+                            hostId = hostId,
+                            sessionId = "host-escalated-1",
+                            title = title,
+                            workspacePath = args?.getOrNull(2) as? String ?: "/workspace/default",
+                            status = "idle",
+                            updatedAt = System.currentTimeMillis(),
+                        ),
+                    )
+                }
+                "toString" -> "FakeDshClientProtocol"
+                "hashCode" -> 0
+                "equals" -> false
+                else -> emptyFlow<Any>()
+            }
+        } as DshClientProtocol
+        repo = DshRepository(db.dao(), fakeClient, repoScope)
+    }
+
+    @After
+    fun tearDown() {
+        IncognitoStore.clear()
+        repoScope.cancel()
+        db.close()
+        tempDir.deleteRecursively()
+    }
+
+    private fun testProfile(id: String, provider: String, model: String): DirectLlmProfile = DirectLlmProfile(
+        id = id,
+        providerId = provider,
+        displayName = model,
+        protocol = DirectLlmProtocol.OPENAI_COMPAT,
+        baseUrl = "https://api.example.com/v1/chat/completions",
+        modelId = model,
+        vaultRef = "OPENAI_API_KEY",
+    )
+
+    private fun sseOkHttp(responder: (okhttp3.Request) -> Pair<Int, String>): OkHttpClient =
+        OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val req = chain.request()
+                val (code, body) = responder(req)
+                val mediaType = if (code == 200 && body.contains("data:")) "text/event-stream" else "application/json"
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(code)
+                    .message(if (code == 200) "OK" else "Error")
+                    .body(body.toResponseBody(mediaType.toMediaType()))
+                    .build()
+            })
+            .build()
+
+    private fun newCoordinator(ui: AppUiState, client: OkHttpClient): DirectChatCoordinator {
+        val chat = DirectChatClient(client)
+        val search = WebSearchClient(client)
+        val fetcher = SafeWebFetcher(client)
+        val img = ImageGenClient(client)
+        val turnSeq = AtomicInteger(0)
+        return DirectChatCoordinator(
+            context = ctx,
+            repository = repo,
+            layout = layout,
+            ui = ui,
+            scope = repoScope,
+            chatClient = chat,
+            searchClient = search,
+            deepResearchOrchestrator = DeepResearchOrchestrator(chat, search, fetcher),
+            imageGenClient = img,
+            keyAccessor = VaultKeyAccessor { _, block -> run { block("sk-unit-test-token-123456") } },
+            profileResolver = { p, m ->
+                testProfile(
+                    id = "${p ?: "openai"}:${m ?: "gpt-4o"}",
+                    provider = p ?: "openai",
+                    model = m ?: "gpt-4o",
+                ) to listOf("OPENAI_API_KEY")
+            },
+            searchVaultRefsResolver = { listOf("DEEPSEEK_API_KEY") },
+            imageTargetResolver = { null },
+        )
+    }
+
+    @Test
+    fun `incognito mode writes zero rows to room or fts or disk and zeroes ram bytes on clear`() = runBlocking {
+        val workspace = File(tempDir, "ws").apply { mkdirs() }
+        val ui = AppUiState(AppSettings(), workspace, true).apply {
+            chatMode = ChatMode.INCOGNITO
+        }
+        val http = sseOkHttp {
+            200 to """
+                data: {"choices":[{"delta":{"reasoning_content":"Think in RAM"}}]}
+
+                data: {"choices":[{"delta":{"content":"Zero trace reply"},"finish_reason":"stop"}]}
+
+                data: [DONE]
+            """.trimIndent() + "\n\n"
+        }
+        val coordinator = newCoordinator(ui, http)
+
+        val secretCsv = "account,secret\nAlice,42".toByteArray()
+        assertTrue(IncognitoStore.addRamAttachment("secret.csv", "text/csv", secretCsv))
+        val ramAtt = IncognitoStore.state.value.attachments.single()
+
+        coordinator.sendSuspend(
+            text = "Analyze secret incognito budget",
+            preferredProviderId = "openai",
+            preferredModelId = "gpt-4o",
+            attachments = emptyList(),
+            workspaceDir = workspace,
+        )
+        coordinator.analyzeAttachment(
+            ChatAttachment(
+                displayName = ramAtt.displayName,
+                workspaceRelativePath = "ram://${ramAtt.id}",
+                sizeBytes = secretCsv.size.toLong(),
+                inMemoryBytes = secretCsv,
+            ),
+            workspaceDir = workspace,
+        )
+
+        val incState = IncognitoStore.state.value
+        assertTrue(IncognitoStore.isActiveWithData())
+        assertEquals(3, incState.messages.size)
+        assertTrue(incState.messages.all { it.hostId == INCOGNITO_HOST_ID })
+        assertTrue(incState.messages.any { it.visibleText().contains("Zero trace reply") })
+        val tableCard = incState.messages.last().resolvedBlocks()
+            .filterIsInstance<MessageBlock.Card>()
+            .firstOrNull { it.kind == Wave6CardCodec.CARD_DATA_TABLE }
+        assertNotNull(tableCard)
+
+        // Строгая изоляция: 0 записей в Room, FTS4 и на диске
+        assertTrue(repo.getDirectSessions().first().isEmpty())
+        assertTrue(repo.getAllSessionMessagesOnce(DIRECT_HOST_ID, IncognitoStore.SESSION_ID).isEmpty())
+        assertTrue(repo.getAllSessionMessagesOnce(INCOGNITO_HOST_ID, IncognitoStore.SESSION_ID).isEmpty())
+        assertTrue(repo.searchOfflineMessages("incognito OR Zero trace OR Alice").isEmpty())
+        assertTrue(workspace.listFiles().orEmpty().isEmpty())
+
+        // Очистка затирает буфер нулями и сбрасывает состояние RAM
+        IncognitoStore.clear()
+        assertFalse(IncognitoStore.isActiveWithData())
+        assertTrue(IncognitoStore.state.value.messages.isEmpty())
+        assertArrayEquals(ByteArray(secretCsv.size), secretCsv)
+    }
+
+    @Test
+    fun `direct chat persists in room under direct host id supports fts and branches`() = runBlocking {
+        val workspace = File(tempDir, "ws_direct").apply { mkdirs() }
+        val ui = AppUiState(AppSettings(), workspace, true).apply {
+            chatMode = ChatMode.DIRECT
+        }
+        val callNum = AtomicInteger(0)
+        val http = sseOkHttp {
+            val n = callNum.incrementAndGet()
+            200 to """
+                data: {"choices":[{"delta":{"content":"Direct branch reply #$n"},"finish_reason":"stop"}]}
+
+                data: [DONE]
+            """.trimIndent() + "\n\n"
+        }
+        val coordinator = newCoordinator(ui, http)
+
+        coordinator.sendSuspend(
+            text = "Explain reproducible quantum cryptography",
+            preferredProviderId = "openai",
+            preferredModelId = "gpt-4o",
+            attachments = emptyList(),
+            workspaceDir = workspace,
+        )
+
+        val sid = ui.selectedSessionId
+        assertNotNull(sid)
+        assertTrue(sid!!.startsWith("direct-"))
+
+        val directSessions = repo.getDirectSessions().first()
+        assertEquals(1, directSessions.size)
+        assertEquals(DIRECT_HOST_ID, directSessions.single().hostId)
+        assertTrue(directSessions.single().isDirectChat)
+
+        val ftsHits = repo.searchOfflineMessages("quantum")
+        assertTrue(ftsHits.any { it.sessionId == sid })
+
+        val initialBranch = repo.getResolvedBranchMessages(DIRECT_HOST_ID, sid)
+        val firstAssistant = initialBranch.last().message
+        assertEquals("Direct branch reply #1", firstAssistant.visibleText())
+
+        // Генерируем 2-ю и 3-ю ветки ответа ассистента
+        coordinator.regenerateAssistantReply(firstAssistant, "openai", "gpt-4o", workspace)
+        val branch2Active = repo.observeActiveBranchByParent(DIRECT_HOST_ID, sid).first()
+        val resolved2 = repo.getResolvedBranchMessages(DIRECT_HOST_ID, sid, branch2Active)
+        val secondAssistant = resolved2.last()
+        assertEquals("Direct branch reply #2", secondAssistant.message.visibleText())
+        assertEquals(2, secondAssistant.siblingCount)
+
+        coordinator.regenerateAssistantReply(secondAssistant.message, "openai", "gpt-4o", workspace)
+        val branch3Active = repo.observeActiveBranchByParent(DIRECT_HOST_ID, sid).first()
+        val resolved3 = repo.getResolvedBranchMessages(DIRECT_HOST_ID, sid, branch3Active)
+        assertEquals("Direct branch reply #3", resolved3.last().message.visibleText())
+        assertEquals(3, resolved3.last().siblingCount)
+        assertEquals(2, resolved3.last().branchIndex)
+
+        // Переключаемся обратно на ветку 0 (< 1 / 3 >)
+        coordinator.switchBranch(resolved3.last().message.messageId, 0)
+        val afterSwitchMap = repo.observeActiveBranchByParent(DIRECT_HOST_ID, sid).first()
+        val resolvedAfter = repo.getResolvedBranchMessages(DIRECT_HOST_ID, sid, afterSwitchMap)
+        assertEquals("Direct branch reply #1", resolvedAfter.last().message.visibleText())
+        assertEquals(0, resolvedAfter.last().branchIndex)
+    }
+
+    @Test
+    fun `arena runs models in parallel under supervisorScope and persists winner branch`() = runBlocking {
+        val workspace = File(tempDir, "ws_arena").apply { mkdirs() }
+        val ui = AppUiState(AppSettings(), workspace, true).apply {
+            chatMode = ChatMode.DIRECT
+        }
+        val http = sseOkHttp { req ->
+            val raw = okio.Buffer().also { req.body?.writeTo(it) }.readUtf8()
+            if (raw.contains("model-a")) {
+                401 to """{"error":"bad key on model A"}"""
+            } else {
+                200 to """
+                    data: {"choices":[{"delta":{"content":"Winner answer from Model B"},"finish_reason":"stop"}]}
+
+                    data: [DONE]
+                """.trimIndent() + "\n\n"
+            }
+        }
+        val arena = ArenaCoordinator(
+            context = ctx,
+            repository = repo,
+            ui = ui,
+            scope = repoScope,
+            chatClient = DirectChatClient(http),
+            keyAccessor = VaultKeyAccessor { _, block -> block("sk-arena-key-123456") },
+            profileResolver = { p, m ->
+                testProfile("${p ?: "a"}:${m ?: "m"}", p ?: "a", m ?: "m") to listOf("KEY")
+            },
+        )
+
+        arena.startComparisonSuspend(
+            prompt = "Compare two approaches",
+            primaryProviderId = "provA",
+            primaryModelId = "model-a",
+            primaryLabel = "Model A",
+            secondaryProviderId = "provB",
+            secondaryModelId = "model-b",
+            secondaryLabel = "Model B",
+        )
+
+        val state = arena.directArenaStateFlow.value
+        assertNotNull(state)
+        assertTrue(state!!.slotA.finished)
+        assertNotNull(state.slotA.error)
+        assertTrue(state.slotB.finished)
+        assertEquals("Winner answer from Model B", state.slotB.text)
+
+        arena.selectWinner("B")
+        assertNull(arena.directArenaStateFlow.value)
+
+        val sid = ui.selectedSessionId!!
+        val activeMap = repo.observeActiveBranchByParent(DIRECT_HOST_ID, sid).first()
+        val resolved = repo.getResolvedBranchMessages(DIRECT_HOST_ID, sid, activeMap)
+        assertEquals("Winner answer from Model B", resolved.last().message.visibleText())
+        assertEquals(2, resolved.last().siblingCount)
+    }
+
+    @Test
+    fun `escalation scrubs secrets transitions to agent mode and wipes incognito ram`() = runBlocking {
+        val workspace = File(tempDir, "ws_esc").apply { mkdirs() }
+        val runtimeUi = AppRuntimeUiState(initialOnboarding = false, initialRootfsProgress = 1f to "")
+        val ui = AppUiState(AppSettings(), workspace, true).apply {
+            chatMode = ChatMode.INCOGNITO
+        }
+
+        val leakedToken = "sk-live-secret-abcdef1234567890"
+        IncognitoStore.appendMessage(MessageRole.USER, "Fix nginx config using key $leakedToken", quote = QuotedReply("x", "u", "q"))
+        IncognitoStore.appendMessage(MessageRole.ASSISTANT, "Authorization: Bearer bearer_token_9988776655")
+
+        val scrubbedPreview = DirectEscalation.buildScrubbedContext(IncognitoStore.state.value.messages)
+        assertFalse(scrubbedPreview.contains(leakedToken))
+        assertFalse(scrubbedPreview.contains("bearer_token_9988776655"))
+        assertTrue(scrubbedPreview.contains("Fix nginx config"))
+
+        val fakeRuntime = Proxy.newProxyInstance(
+            HostRuntimeManager::class.java.classLoader,
+            arrayOf(HostRuntimeManager::class.java),
+        ) { _, method, _ ->
+            when (method.name) {
+                "isRootfsInstalled" -> java.lang.Boolean.FALSE
+                "toString" -> "FakeRuntimeManager"
+                "hashCode" -> 0
+                "equals" -> false
+                else -> null
+            }
+        } as HostRuntimeManager
+
+        val outcome = DirectEscalation.escalate(
+            ui = ui,
+            runtimeUi = runtimeUi,
+            repository = repo,
+            runtimeManager = fakeRuntime,
+            workspaceRoot = workspace,
+        )
+
+        assertEquals(ChatMode.AGENT, ui.chatMode)
+        assertTrue(ui.escalatedToAgent)
+        assertEquals("host-escalated-1", outcome.createdSessionId)
+        assertEquals("host-escalated-1", ui.selectedSessionId)
+        assertFalse(outcome.scrubbedContext.contains(leakedToken))
+        assertEquals(outcome.scrubbedContext, ui.pendingComposerText)
+        assertFalse(IncognitoStore.isActiveWithData())
+        assertTrue(lastCreatedSessionTitle?.contains("Fix nginx config") == true)
+    }
+}

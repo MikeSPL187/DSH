@@ -39,6 +39,19 @@ suspend fun DshRepository.deleteDirectSession(sessionId: String) = withContext(D
     dao.deleteSessionCascade(DIRECT_HOST_ID, sessionId)
 }
 
+suspend fun DshRepository.renameDirectSession(sessionId: String, title: String) = withContext(Dispatchers.IO) {
+    val clean = title.trim().take(200)
+    if (clean.isNotEmpty()) dao.updateSessionTitle(DIRECT_HOST_ID, sessionId, clean)
+}
+
+suspend fun DshRepository.setDirectSessionPinned(sessionId: String, pinned: Boolean) = withContext(Dispatchers.IO) {
+    dao.updateSessionPinned(DIRECT_HOST_ID, sessionId, if (pinned) 1 else 0)
+}
+
+suspend fun DshRepository.setDirectSessionArchived(sessionId: String, archived: Boolean) = withContext(Dispatchers.IO) {
+    dao.updateSessionArchived(DIRECT_HOST_ID, sessionId, if (archived) 1 else 0)
+}
+
 suspend fun DshRepository.saveDirectMessages(messages: List<ChatMessage>) = withContext(Dispatchers.IO) {
     val safe = messages.filter { it.hostId != INCOGNITO_HOST_ID }
     if (safe.isEmpty()) return@withContext
@@ -65,6 +78,17 @@ fun DshRepository.observeActiveBranchByParent(
         }
         map
     }
+
+/** Все сообщения сессии без фильтрации по активной ветке (для ветвления и вычисления seq). */
+suspend fun DshRepository.getAllSessionMessagesOnce(
+    hostId: String,
+    sessionId: String,
+): List<ChatMessage> = withContext(Dispatchers.IO) {
+    dao.getAllSessionMessagesOnce(hostId, sessionId).map { entity ->
+        val reqId = messageRequestIds.get(Triple(entity.hostId, entity.sessionId, entity.messageId))
+        entity.toChatMessage(reqId)
+    }
+}
 
 suspend fun DshRepository.getResolvedBranchMessages(
     hostId: String,

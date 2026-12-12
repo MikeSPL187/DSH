@@ -15,7 +15,29 @@ data class ChatAttachment(
     val sizeBytes: Long,
     /** Путь к файлу на телефоне — для миниатюры фото в поле ввода. */
     val localPath: String? = null,
-)
+    /** Содержимое вложения в RAM для режима Инкогнито (без записи на диск). */
+    val inMemoryBytes: ByteArray? = null,
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is ChatAttachment) return false
+        return displayName == other.displayName &&
+            workspaceRelativePath == other.workspaceRelativePath &&
+            sizeBytes == other.sizeBytes &&
+            localPath == other.localPath &&
+            ((inMemoryBytes == null && other.inMemoryBytes == null) ||
+                (inMemoryBytes != null && other.inMemoryBytes != null && inMemoryBytes.contentEquals(other.inMemoryBytes)))
+    }
+
+    override fun hashCode(): Int {
+        var result = displayName.hashCode()
+        result = 31 * result + workspaceRelativePath.hashCode()
+        result = 31 * result + sizeBytes.hashCode()
+        result = 31 * result + (localPath?.hashCode() ?: 0)
+        result = 31 * result + (inMemoryBytes?.contentHashCode() ?: 0)
+        return result
+    }
+}
 
 /**
  * Ссылка на вложение для агента: `@attachments/photo.png` или `@"attachments/my file.png"` —

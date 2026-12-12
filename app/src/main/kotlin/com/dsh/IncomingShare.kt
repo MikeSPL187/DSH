@@ -33,9 +33,18 @@ object IncomingShare {
     const val MAX_FILE_BYTES = 250L shl 20
     private const val MAX_FILES = 20
 
-    /** Ярлык или действие виджета/плитки из [intent] → в ожидание; true — обработано. */
+    /** Ярлык или действие виджета/плитки/ACTION_PROCESS_TEXT из [intent] → в ожидание; true — обработано. */
     fun fromShortcut(intent: Intent?): Boolean {
-        val target = when (intent?.action) {
+        val action = intent?.action
+        if (action == Intent.ACTION_PROCESS_TEXT) {
+            val processText = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()?.trim()?.takeIf { it.isNotBlank() }
+            if (processText != null) {
+                pending.value = Incoming(Incoming.Target.NEW_CHAT, text = processText)
+                return true
+            }
+            return false
+        }
+        val target = when (action) {
             ACTION_NEW_CHAT -> Incoming.Target.NEW_CHAT
             ACTION_TERMINAL -> Incoming.Target.TERMINAL
             ACTION_FILES -> Incoming.Target.FILES
@@ -45,7 +54,10 @@ object IncomingShare {
             else -> return false
         }
         val extraText = intent?.getStringExtra(Intent.EXTRA_TEXT)?.takeIf { it.isNotBlank() }
-        pending.value = Incoming(target, text = extraText)
+        val current = pending.value
+        if (extraText != null || current == null || current.target != target || (current.text.isNullOrBlank() && current.files.isEmpty())) {
+            pending.value = Incoming(target, text = extraText)
+        }
         return true
     }
 

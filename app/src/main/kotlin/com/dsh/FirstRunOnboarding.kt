@@ -159,6 +159,41 @@ internal fun FirstRunOnboarding(
         )
     }
 
+    fun finishOnboarding(key: OnboardingKey?, skipLinux: Boolean) {
+        if (finishing) return
+        finishing = true
+        scope.launch {
+            try {
+                val trimmedKey = key?.let { it.copy(key = it.key.trim(), baseUrl = it.baseUrl.trim()) }
+                val isOllama = trimmedKey?.provider == OnboardingProvider.CUSTOM &&
+                    com.dsh.feature.runtime.isLocalOllamaBaseUrl(trimmedKey.baseUrl)
+                if (trimmedKey == null || (trimmedKey.key.isEmpty() && !isOllama)) {
+                    OnboardingKeyDraft.clear()
+                } else {
+                    val canUseHost = !skipLinux &&
+                        ui.activeHostId == com.dsh.core.model.HostDescriptor.Local().id &&
+                        runtimeUi.localHostBound
+                    if (canUseHost) {
+                        applyKey(trimmedKey, ui.activeHostId, modelProviders, dshRepository, oauthManager, context)
+                    } else {
+                        applyKeyDirectOnly(trimmedKey, oauthManager)
+                    }
+                    OnboardingKeyDraft.clear()
+                }
+                onboardingPreferences.markCompleted()
+                ui.chatMode = if (skipLinux) com.dsh.core.model.ChatMode.DIRECT else com.dsh.core.model.ChatMode.AGENT
+                ui.escalatedToAgent = !skipLinux
+                // Первый запуск включает вид работы с кодом и обычный пресет агента.
+                val updated = ui.currentAppSettings.copy(showCodingView = true, transcriptView = "standard")
+                ui.currentAppSettings = updated
+                settingsRepository.updateSettings { updated }
+                runtimeUi.showOnboarding = false
+            } finally {
+                finishing = false
+            }
+        }
+    }
+
     androidx.compose.foundation.layout.Box {
     OnboardingScreen(
         onRestoreBackup = if (backup != null) ({ restoreLauncher.launch(arrayOf("application/zip", "application/octet-stream")) }) else null,
@@ -209,33 +244,15 @@ internal fun FirstRunOnboarding(
         language = language,
         onLanguage = { tag -> AppLanguage.apply(context, tag) },
         onFinish = { key ->
-            if (finishing) return@OnboardingScreen
-            finishing = true
-            scope.launch {
-                try {
-                    val trimmedKey = key?.let { it.copy(key = it.key.trim(), baseUrl = it.baseUrl.trim()) }
-                    if (trimmedKey == null || trimmedKey.key.isEmpty()) {
-                        OnboardingKeyDraft.clear()
-                    } else {
-                        val isLocal = ui.activeHostId == com.dsh.core.model.HostDescriptor.Local().id
-                        if (isLocal && !runtimeUi.localHostBound) {
-                            withTimeoutOrNull(15_000L) {
-                                snapshotFlow { runtimeUi.localHostBound }.first { it }
-                            }
-                        }
-                        applyKey(trimmedKey, ui.activeHostId, modelProviders, dshRepository, oauthManager, context)
-                        OnboardingKeyDraft.clear()
-                    }
-                    onboardingPreferences.markCompleted()
-                    // Первый запуск включает вид работы с кодом и обычный пресет агента.
-                    val updated = ui.currentAppSettings.copy(showCodingView = true, transcriptView = "standard")
-                    ui.currentAppSettings = updated
-                    settingsRepository.updateSettings { updated }
-                    runtimeUi.showOnboarding = false
-                } finally {
-                    finishing = false
-                }
-            }
+            finishOnboarding(key, skipLinux = !runtimeUi.localHostBound && !runtimeUi.requiresLinuxForOnboarding)
+        },
+        onSkipLinux = { key ->
+            finishOnboarding(key, skipLinux = true)
+        },
+        onEnterLinuxStep = {
+            runtimeUi.requiresLinuxForOnboarding = true
+            ui.chatMode = com.dsh.core.model.ChatMode.AGENT
+            runtimeUi.forceRootfsInstall = true
         },
     )
     com.dsh.core.designsystem.kit.ToastHost(toast)
@@ -338,6 +355,8 @@ internal fun installEta(stageStartMs: Long, stageStartProgress: Float, nowMs: Lo
 
 internal val keyClient: OkHttpClient by lazy {
     OkHttpClient.Builder()
+        .followRedirects(false)
+        .followSslRedirects(false)
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .build()
@@ -345,28 +364,38 @@ internal val keyClient: OkHttpClient by lazy {
 
 /**
  * Проверка ключа прямо у провайдера, до запуска Host.
- * DeepSeek — `GET /user/balance` (заодно остаток), свой API — `GET {base}/models`.
+ * DeepSeek — `GET /user/balance` (заодно остаток), свой API — `GET {base}/models`,
+ * локальная Ollama на loopback — `GET {base}/v1/models` или `/api/tags`.
  * Ключ никуда не сохраняется и не логируется.
  */
 internal suspend fun checkApiKey(provider: OnboardingProvider, baseUrl: String, key: String): KeyCheck =
     withContext(Dispatchers.IO) {
         val cleanKey = key.trim()
-        if (cleanKey.isEmpty()) return@withContext KeyCheck.Bad
-        if (com.dsh.feature.settings.logic.ProviderCatalog.isSubscriptionToken(cleanKey)) {
+        val trimmedBase = baseUrl.trim().trimEnd('/')
+        val isOllama = provider == OnboardingProvider.CUSTOM && com.dsh.feature.runtime.isLocalOllamaBaseUrl(trimmedBase)
+        if (cleanKey.isEmpty() && !isOllama) return@withContext KeyCheck.Bad
+        if (cleanKey.isNotEmpty() && com.dsh.feature.settings.logic.ProviderCatalog.isSubscriptionToken(cleanKey)) {
             return@withContext KeyCheck.Subscription
         }
         val url = when (provider) {
             OnboardingProvider.DEEPSEEK -> "https://api.deepseek.com/user/balance"
-            OnboardingProvider.CUSTOM -> baseUrl.trim().trimEnd('/') + "/models"
+            OnboardingProvider.CUSTOM -> when {
+                isOllama && !trimmedBase.endsWith("/v1") && !trimmedBase.endsWith("/models") -> "$trimmedBase/v1/models"
+                trimmedBase.endsWith("/models") -> trimmedBase
+                else -> "$trimmedBase/models"
+            }
         }
-        if (!url.startsWith("https://")) return@withContext KeyCheck.Bad
-        val request = runCatching {
-            Request.Builder().url(url).header("Authorization", "Bearer $cleanKey").get().build()
-        }.getOrNull() ?: return@withContext KeyCheck.Bad
+        if (!url.startsWith("https://") && !isOllama) return@withContext KeyCheck.Bad
+        val reqBuilder = Request.Builder().url(url).get()
+        if (cleanKey.isNotEmpty() && !(isOllama && cleanKey == "ollama")) {
+            reqBuilder.header("Authorization", "Bearer $cleanKey")
+        }
+        val request = runCatching { reqBuilder.build() }.getOrNull() ?: return@withContext KeyCheck.Bad
         try {
             keyClient.newCall(request).execute().use { response ->
                 when {
                     response.code == 401 || response.code == 403 -> KeyCheck.Bad
+                    response.code == 404 && isOllama -> checkOllamaTagsFallback(trimmedBase)
                     !response.isSuccessful -> if (response.code >= 500) KeyCheck.Offline else KeyCheck.Bad
                     else -> {
                         val body = readBoundedResponseText(response.body, MAX_KEY_CHECK_BODY_BYTES)
@@ -382,6 +411,25 @@ internal suspend fun checkApiKey(provider: OnboardingProvider, baseUrl: String, 
             KeyCheck.Offline
         }
     }
+
+private fun checkOllamaTagsFallback(baseUrl: String): KeyCheck {
+    val root = baseUrl.removeSuffix("/v1").trimEnd('/')
+    val request = runCatching { Request.Builder().url("$root/api/tags").get().build() }.getOrNull()
+        ?: return KeyCheck.Offline
+    return try {
+        keyClient.newCall(request).execute().use { resp ->
+            if (!resp.isSuccessful) return KeyCheck.Offline
+            val body = readBoundedResponseText(resp.body, MAX_KEY_CHECK_BODY_BYTES) ?: return KeyCheck.Ok()
+            val obj = runCatching { onboardingModelsJson.parseHostJson(body) as? kotlinx.serialization.json.JsonObject }.getOrNull()
+            val models = (obj?.get("models") as? kotlinx.serialization.json.JsonArray)?.mapNotNull { el ->
+                (el as? kotlinx.serialization.json.JsonObject)?.optString("name")?.takeIf { it.isNotBlank() }
+            }.orEmpty()
+            KeyCheck.Ok(models = models)
+        }
+    } catch (_: java.io.IOException) {
+        KeyCheck.Offline
+    }
+}
 
 /** `balance_infos[0]` → «12,40 $» / «85,00 ¥» в формате текущего языка. */
 internal fun parseBalance(body: String): String? = com.dsh.core.model.parseDeepSeekBalance(body)?.formatted()
@@ -433,4 +481,44 @@ private suspend fun applyKey(
         return
     }
     if (key.provider == OnboardingProvider.DEEPSEEK) oauthManager.signInWithApiKey(key.key)
+}
+
+/** Сохранение ключа/Ollama напрямую в Keystore/Prefs без ожидания запуска Linux Host (0 мс Direct Chat). */
+internal fun applyKeyDirectOnly(
+    key: OnboardingKey,
+    oauthManager: com.dsh.core.protocol.DeepSeekOAuthManager,
+) {
+    when (key.provider) {
+        OnboardingProvider.DEEPSEEK -> {
+            if (com.dsh.feature.settings.logic.ProviderCatalog.isSubscriptionToken(key.key)) return
+            com.dsh.feature.settings.logic.ApiKeyVault.save(DEEPSEEK_VAULT_REF, key.key)
+            oauthManager.signInWithApiKey(key.key)
+        }
+        OnboardingProvider.CUSTOM -> {
+            val cleanBase = key.baseUrl.trim().trimEnd('/')
+            if (com.dsh.feature.runtime.isLocalOllamaBaseUrl(cleanBase)) {
+                val normalized = if (cleanBase.endsWith("/v1")) cleanBase else "$cleanBase/v1"
+                com.dsh.feature.settings.logic.DshUserPrefs.ollamaBaseUrl = normalized
+                com.dsh.feature.settings.logic.DshUserPrefs.ollamaEnabled = true
+                com.dsh.feature.settings.logic.ApiKeyVault.save("OLLAMA_API_KEY", key.key.ifBlank { "ollama" })
+                return
+            }
+            if (key.key.isBlank() || com.dsh.feature.settings.logic.ProviderCatalog.isSubscriptionToken(key.key)) return
+            val lower = cleanBase.lowercase()
+            val ref = when {
+                "api.deepseek.com" in lower -> DEEPSEEK_VAULT_REF
+                "api.openai.com" in lower -> "OPENAI_API_KEY"
+                "api.anthropic.com" in lower -> "ANTHROPIC_API_KEY"
+                "generativelanguage.googleapis.com" in lower -> "GOOGLE_API_KEY"
+                "openrouter.ai" in lower -> "OPENROUTER_API_KEY"
+                else -> {
+                    com.dsh.feature.settings.logic.DshUserPrefs.customDirectBaseUrl = cleanBase
+                    com.dsh.feature.settings.logic.DshUserPrefs.customDirectModels = key.models.joinToString(",")
+                    "CUSTOM_API_API_KEY"
+                }
+            }
+            com.dsh.feature.settings.logic.ApiKeyVault.save(ref, key.key)
+            if (ref == DEEPSEEK_VAULT_REF) oauthManager.signInWithApiKey(key.key)
+        }
+    }
 }

@@ -1,0 +1,448 @@
+package com.dsh
+
+import android.widget.Toast
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import com.dsh.core.data.DshRepository
+import com.dsh.core.data.getResolvedBranchMessages
+import com.dsh.core.data.observeActiveBranchByParent
+import com.dsh.core.data.observeSessionBookmarkIds
+import com.dsh.core.data.toggleBookmark
+import com.dsh.core.designsystem.DshDialog
+import com.dsh.core.designsystem.DshDialogButton
+import com.dsh.core.model.BranchResolvedMessage
+import com.dsh.core.model.BranchTreeResolver
+import com.dsh.core.model.ChatMessage
+import com.dsh.core.model.ChatMode
+import com.dsh.core.model.DIRECT_HOST_ID
+import com.dsh.core.model.DeepResearchPhase
+import com.dsh.core.model.INCOGNITO_HOST_ID
+import com.dsh.core.model.MessageBlock
+import com.dsh.core.model.MessageRole
+import com.dsh.core.model.Wave6CardCodec
+import com.dsh.core.model.resolvedBlocks
+import com.dsh.core.model.visibleText
+import com.dsh.feature.chat.ChatAttachment
+import com.dsh.feature.chat.ChatWave6Actions
+import com.dsh.feature.chat.ChatWave6State
+import com.dsh.runtime.host.HostRuntimeManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import java.io.File
+
+internal class Wave6ChatPresentation(
+    val messages: List<ChatMessage>,
+    val isThinking: Boolean,
+    val streamingTextFlow: StateFlow<String>,
+    val streamingReasoningFlow: StateFlow<String>,
+    val wave6State: ChatWave6State,
+    val wave6Actions: ChatWave6Actions,
+)
+
+/**
+ * Связующий слой Wave 6 для [ChatRoute]:
+ * - переключает источники сообщений/стриминга между `AGENT`, `DIRECT` (Room `direct-local`) и `INCOGNITO` (RAM);
+ * - собирает [ChatWave6State] (ветки `< 1 / 2 >`, закладки, таблицы Data Interpreter, сноски, Arena, Deep Research);
+ * - обрабатывает все [ChatWave6Actions] и диалог подтверждения эскалации из Инкогнито в Linux Агента.
+ */
+@Composable
+internal fun rememberWave6ChatPresentation(
+    ui: AppUiState,
+    runtimeUi: AppRuntimeUiState,
+    repository: DshRepository,
+    runtimeManager: HostRuntimeManager,
+    directCoordinator: DirectChatCoordinator,
+    arenaCoordinator: ArenaCoordinator,
+    agentMessages: List<ChatMessage>,
+    agentRunning: Boolean,
+    workspaceDir: File,
+    attachments: MutableList<ChatAttachment>,
+    currentProviderId: String?,
+    currentModelId: String?,
+    currentModelLabel: String?,
+    sessionTitle: String?,
+    lastUserPrompt: String?,
+    scope: CoroutineScope,
+): Wave6ChatPresentation {
+    val context = LocalContext.current
+    val sessionId = ui.selectedSessionId
+    val chatMode = ui.chatMode
+
+    val incognitoState by IncognitoStore.state.collectAsState()
+    val webSearchEnabled by directCoordinator.webSearchEnabledFlow.collectAsState()
+    val deepResearchEnabled by directCoordinator.deepResearchEnabledFlow.collectAsState()
+    val deepResearchProgress by directCoordinator.deepResearchProgressFlow.collectAsState()
+    val directStreaming by directCoordinator.isStreamingFlow.collectAsState()
+    val pendingImageGen by directCoordinator.pendingImageGenFlow.collectAsState()
+    val needsLinuxDataInterpreter by directCoordinator.needsLinuxDataInterpreterFlow.collectAsState()
+    val dataTables by directCoordinator.dataTablesFlow.collectAsState()
+    val directArena by arenaCoordinator.directArenaStateFlow.collectAsState()
+    val statusNotice by directCoordinator.statusNoticeFlow.collectAsState()
+
+    LaunchedEffect(statusNotice) {
+        val msg = directCoordinator.consumeStatusNotice() ?: return@LaunchedEffect
+        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+    }
+
+    val directRawMessages by remember(repository, sessionId, chatMode) {
+        if (chatMode == ChatMode.DIRECT && !sessionId.isNullOrBlank()) {
+            repository.getMessages(DIRECT_HOST_ID, sessionId)
+        } else {
+            kotlinx.coroutines.flow.flowOf(emptyList())
+        }
+    }.collectAsState(initial = emptyList())
+
+    val directActiveBranchMap by remember(repository, sessionId, chatMode) {
+        if (chatMode == ChatMode.DIRECT && !sessionId.isNullOrBlank()) {
+            repository.observeActiveBranchByParent(DIRECT_HOST_ID, sessionId)
+        } else {
+            kotlinx.coroutines.flow.flowOf(emptyMap())
+        }
+    }.collectAsState(initial = emptyMap())
+
+    val directResolved by produceState<List<BranchResolvedMessage>>(
+        initialValue = emptyList(),
+        key1 = chatMode,
+        key2 = sessionId,
+        key3 = directRawMessages to directActiveBranchMap,
+    ) {
+        value = if (chatMode == ChatMode.DIRECT && !sessionId.isNullOrBlank()) {
+            repository.getResolvedBranchMessages(DIRECT_HOST_ID, sessionId, directActiveBranchMap)
+        } else {
+            emptyList()
+        }
+    }
+
+    val incognitoResolved = remember(incognitoState.messages, incognitoState.activeBranchByParent) {
+        BranchTreeResolver.resolve(incognitoState.messages, incognitoState.activeBranchByParent)
+    }
+
+    val bookmarkedIds by remember(repository, chatMode, ui.activeHostId, sessionId) {
+        when {
+            chatMode == ChatMode.INCOGNITO || sessionId.isNullOrBlank() -> kotlinx.coroutines.flow.flowOf(emptySet())
+            chatMode == ChatMode.DIRECT -> repository.observeSessionBookmarkIds(DIRECT_HOST_ID, sessionId)
+            else -> repository.observeSessionBookmarkIds(ui.activeHostId, sessionId)
+        }
+    }.collectAsState(initial = emptySet())
+
+    val activeMessages: List<ChatMessage>
+    val branchesByMessageId: Map<String, BranchResolvedMessage>
+    val activeThinking: Boolean
+    val activeStreamText: StateFlow<String>
+    val activeStreamReasoning: StateFlow<String>
+    val activeArena = if (chatMode == ChatMode.INCOGNITO) incognitoState.arenaState else directArena
+    val drRunning = deepResearchProgress?.phase in ACTIVE_DEEP_RESEARCH_PHASES
+
+    when (chatMode) {
+        ChatMode.INCOGNITO -> {
+            activeMessages = incognitoResolved.map { it.message }
+            branchesByMessageId = incognitoResolved.associateBy { it.message.messageId }
+            activeThinking = incognitoState.isStreaming || drRunning
+            activeStreamText = IncognitoStore.streamingTextFlow
+            activeStreamReasoning = IncognitoStore.streamingReasoningFlow
+        }
+        ChatMode.DIRECT -> {
+            activeMessages = directResolved.map { it.message }
+            branchesByMessageId = directResolved.associateBy { it.message.messageId }
+            activeThinking = directStreaming || drRunning
+            activeStreamText = directCoordinator.streamingTextFlow
+            activeStreamReasoning = directCoordinator.streamingReasoningFlow
+        }
+        ChatMode.AGENT -> {
+            activeMessages = agentMessages
+            branchesByMessageId = emptyMap()
+            activeThinking = agentRunning
+            activeStreamText = repository.streamingTextFlow
+            activeStreamReasoning = repository.streamingReasoningFlow
+        }
+    }
+
+    val citationsByMessageId = remember(activeMessages) {
+        activeMessages.mapNotNull { msg ->
+            val list = msg.resolvedBlocks()
+                .filterIsInstance<MessageBlock.Card>()
+                .filter { it.kind == Wave6CardCodec.CARD_CITATIONS }
+                .flatMap { Wave6CardCodec.decodeCitations(it.json) }
+            if (list.isEmpty()) null else msg.messageId to list
+        }.toMap()
+    }
+
+    val generatedImagesByMessageId = remember(activeMessages) {
+        activeMessages.mapNotNull { msg ->
+            val list = msg.resolvedBlocks()
+                .filterIsInstance<MessageBlock.Card>()
+                .filter { it.kind == Wave6CardCodec.CARD_GENERATED_IMAGE }
+                .mapNotNull { Wave6CardCodec.decodeGeneratedImage(it.json) }
+            if (list.isEmpty()) null else msg.messageId to list
+        }.toMap()
+    }
+
+    val persistedTablesByMessageId = remember(activeMessages) {
+        activeMessages.mapNotNull { msg ->
+            val table = msg.resolvedBlocks()
+                .filterIsInstance<MessageBlock.Card>()
+                .lastOrNull { it.kind == Wave6CardCodec.CARD_DATA_TABLE }
+                ?.let { Wave6CardCodec.decodeDataTable(it.json) }
+            table?.let { msg.messageId to it }
+        }.toMap()
+    }
+    val mergedDataTables = remember(persistedTablesByMessageId, dataTables) {
+        persistedTablesByMessageId + dataTables
+    }
+
+    if (ui.showIncognitoEscalateConfirm) {
+        DshDialog(
+            onDismiss = { ui.showIncognitoEscalateConfirm = false },
+            title = stringResource(R.string.direct_escalate_title),
+            closeLabel = stringResource(R.string.action_cancel),
+            description = stringResource(R.string.direct_escalate_incognito_warn),
+            footer = {
+                DshDialogButton(
+                    text = stringResource(R.string.action_cancel),
+                    primary = false,
+                    enabled = true,
+                    onClick = { ui.showIncognitoEscalateConfirm = false },
+                )
+                DshDialogButton(
+                    text = stringResource(R.string.direct_escalate_confirm),
+                    primary = true,
+                    enabled = true,
+                    onClick = {
+                        ui.showIncognitoEscalateConfirm = false
+                        scope.launch {
+                            DirectEscalation.escalate(
+                                ui = ui,
+                                runtimeUi = runtimeUi,
+                                repository = repository,
+                                runtimeManager = runtimeManager,
+                                workspaceRoot = workspaceDir,
+                            )
+                        }
+                    },
+                )
+            },
+        )
+    }
+
+    fun switchToMode(target: ChatMode) {
+        if (target == ui.chatMode) return
+        when (target) {
+            ChatMode.INCOGNITO -> {
+                directCoordinator.stopStreaming()
+                arenaCoordinator.cancel()
+                ui.chatMode = ChatMode.INCOGNITO
+                ui.escalatedToAgent = false
+                ui.selectedSessionId = null
+                ui.activeDirectQuote = null
+                attachments.clear()
+            }
+            ChatMode.DIRECT -> {
+                directCoordinator.stopStreaming()
+                arenaCoordinator.cancel()
+                val leavingIncognito = ui.chatMode == ChatMode.INCOGNITO
+                ui.chatMode = ChatMode.DIRECT
+                ui.escalatedToAgent = false
+                if (leavingIncognito || sessionId?.startsWith("direct-") != true) {
+                    ui.selectedSessionId = null
+                }
+                ui.activeDirectQuote = null
+            }
+            ChatMode.AGENT -> {
+                if (ui.chatMode == ChatMode.INCOGNITO && IncognitoStore.isActiveWithData()) {
+                    ui.showIncognitoEscalateConfirm = true
+                } else if (ui.chatMode == ChatMode.DIRECT && activeMessages.isNotEmpty()) {
+                    scope.launch {
+                        DirectEscalation.escalate(
+                            ui = ui,
+                            runtimeUi = runtimeUi,
+                            repository = repository,
+                            runtimeManager = runtimeManager,
+                            workspaceRoot = workspaceDir,
+                        )
+                    }
+                } else {
+                    directCoordinator.stopStreaming()
+                    arenaCoordinator.cancel()
+                    ui.chatMode = ChatMode.AGENT
+                    ui.escalatedToAgent = true
+                    ui.selectedSessionId = null
+                }
+            }
+        }
+    }
+
+    val wave6State = ChatWave6State(
+        chatMode = chatMode,
+        isCodingMode = ui.effectiveCodingMode,
+        canEscalateToAgent = chatMode != ChatMode.AGENT,
+        activeQuote = ui.activeDirectQuote,
+        searchOpen = ui.chatSearchOpen,
+        searchQuery = ui.chatSearchQuery,
+        bookmarkedMessageIds = bookmarkedIds,
+        branchesByMessageId = branchesByMessageId,
+        deepResearchProgress = deepResearchProgress,
+        webSearchEnabled = webSearchEnabled,
+        deepResearchEnabled = deepResearchEnabled,
+        arenaState = activeArena,
+        pendingImageGen = pendingImageGen,
+        dataTables = mergedDataTables,
+        needsLinuxDataInterpreter = needsLinuxDataInterpreter,
+        citationsByMessageId = citationsByMessageId,
+        generatedImagesByMessageId = generatedImagesByMessageId,
+        outlineOpenTick = ui.chatOutlineOpenTick,
+    )
+
+    val wave6Actions = ChatWave6Actions(
+        onSelectChatMode = ::switchToMode,
+        onMarkupAttachment = {},
+        onMarkupExported = { bytes, sourceAttachment, _ ->
+            scope.launch {
+                val exported = Wave6MediaExport.saveMarkupAttachment(
+                    workspaceDir = workspaceDir,
+                    pngBytes = bytes,
+                    incognito = ui.chatMode == ChatMode.INCOGNITO,
+                    originalName = sourceAttachment?.displayName,
+                )
+                if (exported != null) {
+                    val enriched = if (ui.chatMode == ChatMode.INCOGNITO) exported.copy(inMemoryBytes = bytes) else exported
+                    if (sourceAttachment != null) attachments.remove(sourceAttachment)
+                    attachments.add(enriched)
+                }
+            }
+        },
+        onEscalateToAgent = {
+            if (ui.chatMode == ChatMode.INCOGNITO && IncognitoStore.isActiveWithData()) {
+                ui.showIncognitoEscalateConfirm = true
+            } else {
+                scope.launch {
+                    DirectEscalation.escalate(
+                        ui = ui,
+                        runtimeUi = runtimeUi,
+                        repository = repository,
+                        runtimeManager = runtimeManager,
+                        workspaceRoot = workspaceDir,
+                    )
+                }
+            }
+        },
+        onClearIncognito = {
+            directCoordinator.stopStreaming()
+            arenaCoordinator.cancel()
+            IncognitoStore.clear()
+            attachments.clear()
+            ui.activeDirectQuote = null
+            Toast.makeText(context, context.getString(R.string.direct_incognito_cleared), Toast.LENGTH_SHORT).show()
+        },
+        onOpenSourceUrl = { url -> openWebLink(context, url) },
+        onOpenOutline = { ui.chatOutlineOpenTick += 1 },
+        onToggleSearch = {
+            val next = !ui.chatSearchOpen
+            ui.chatSearchOpen = next
+            if (!next) ui.chatSearchQuery = ""
+        },
+        onSearchQueryChange = { ui.chatSearchQuery = it },
+        onToggleIncognito = {
+            switchToMode(if (ui.chatMode == ChatMode.INCOGNITO) ChatMode.DIRECT else ChatMode.INCOGNITO)
+        },
+        onToggleWebSearch = directCoordinator::toggleWebSearch,
+        onToggleDeepResearch = directCoordinator::toggleDeepResearch,
+        onCancelDeepResearch = directCoordinator::cancelDeepResearch,
+        onStartArena = { secProvider, secModelId, secLabel ->
+            val prompt = lastUserPrompt?.takeIf { it.isNotBlank() }
+                ?: activeMessages.lastOrNull { it.role == MessageRole.USER }?.visibleText().orEmpty()
+            if (prompt.isNotBlank()) {
+                arenaCoordinator.startComparison(
+                    prompt = prompt,
+                    primaryProviderId = currentProviderId,
+                    primaryModelId = currentModelId,
+                    primaryLabel = currentModelLabel,
+                    secondaryProviderId = secProvider,
+                    secondaryModelId = secModelId,
+                    secondaryLabel = secLabel,
+                )
+            }
+        },
+        onSelectArenaWinner = { slotId ->
+            scope.launch { arenaCoordinator.selectWinner(slotId) }
+        },
+        onGenerateImage = { prompt ->
+            scope.launch { directCoordinator.generateImage(prompt, workspaceDir) }
+        },
+        onSubmitImageEdit = { artifact, prompt ->
+            scope.launch { directCoordinator.generateImage(prompt, workspaceDir, editingArtifact = artifact) }
+        },
+        onAnalyzeAttachment = { att ->
+            scope.launch { directCoordinator.analyzeAttachment(att, workspaceDir) }
+        },
+        onInstallLinux = {
+            ui.chatMode = ChatMode.AGENT
+            ui.escalatedToAgent = true
+            runtimeUi.forceRootfsInstall = true
+        },
+        onSaveGeneratedImageToGallery = { artifact ->
+            scope.launch {
+                val ok = Wave6MediaExport.saveImageToGallery(
+                    context = context,
+                    localPath = artifact.localPath,
+                    inMemoryPngBase64 = artifact.inMemoryPngBase64,
+                )
+                Toast.makeText(
+                    context,
+                    context.getString(if (ok) R.string.direct_gallery_saved else R.string.direct_gallery_failed),
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }
+        },
+        onEditGeneratedImage = {},
+        onRegenerateImage = { artifact ->
+            scope.launch { directCoordinator.generateImage(artifact.prompt, workspaceDir) }
+        },
+        onMarkupGeneratedImage = {},
+        onSelectBranch = { messageId, branchIndex ->
+            scope.launch { directCoordinator.switchBranch(messageId, branchIndex) }
+        },
+        onToggleBookmark = { message ->
+            if (ui.chatMode != ChatMode.INCOGNITO) {
+                scope.launch {
+                    val targetHost = if (ui.chatMode == ChatMode.DIRECT) DIRECT_HOST_ID else message.hostId.ifBlank { ui.activeHostId }
+                    val targetSid = message.sessionId.ifBlank { sessionId.orEmpty() }
+                    if (targetSid.isNotBlank() && targetHost != INCOGNITO_HOST_ID) {
+                        repository.toggleBookmark(
+                            hostId = targetHost,
+                            sessionId = targetSid,
+                            messageId = message.messageId,
+                            sessionTitle = sessionTitle?.takeIf { it.isNotBlank() } ?: targetSid,
+                            excerpt = message.visibleText(),
+                            role = message.role.name,
+                        )
+                    }
+                }
+            }
+        },
+        onQuoteSelection = { quote -> ui.activeDirectQuote = quote },
+    )
+
+    return Wave6ChatPresentation(
+        messages = activeMessages,
+        isThinking = activeThinking,
+        streamingTextFlow = activeStreamText,
+        streamingReasoningFlow = activeStreamReasoning,
+        wave6State = wave6State,
+        wave6Actions = wave6Actions,
+    )
+}
+
+private val ACTIVE_DEEP_RESEARCH_PHASES = setOf(
+    DeepResearchPhase.DECOMPOSING,
+    DeepResearchPhase.SEARCHING,
+    DeepResearchPhase.READING,
+    DeepResearchPhase.SYNTHESIZING,
+)

@@ -240,6 +240,22 @@ internal fun buildSettingsActions(
     override fun setLanguage(tag: String) { setLanguageTag(tag) }
     override fun setCodeSize(size: Int) { DshUserPrefs.codeSize = size }
     override fun setHaptics(on: Boolean) { DshUserPrefs.haptics = on }
+    override suspend fun setShowCodingView(on: Boolean): Boolean {
+        val prev = d.ui.currentAppSettings
+        val next = prev.copy(showCodingView = on)
+        d.ui.currentAppSettings = next
+        val res = runSuspendCatching {
+            d.settingsRepository.updateSettings { it.copy(showCodingView = on) }
+        }
+        if (res.isFailure) d.ui.currentAppSettings = prev
+        return res.isSuccess
+    }
+    override fun setDirectWebSearch(provider: String, customUrl: String) {
+        saveSettings { it.copy(directSearchProvider = provider, directSearchCustomUrl = customUrl) }
+    }
+    override fun setImageGenProvider(provider: String) {
+        saveSettings { it.copy(imageGenProvider = provider) }
+    }
     override fun setAutoApprove(auto: Boolean) = agent.setAutoApprove(auto)
     override suspend fun setAgentLimit(current: com.dsh.core.data.AgentLimitValue, value: Long?) = agent.setAgentLimit(current, value)
     override suspend fun gitHubBegin() = agent.gitHubBegin()

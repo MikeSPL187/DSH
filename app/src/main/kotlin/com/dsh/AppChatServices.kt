@@ -37,7 +37,10 @@ class AppChatServices(
     private val onDraft: (String) -> Unit = {},
 ) : ChatServices {
     private val host get() = ui.activeHostId
-    private inline fun withSession(block: (String) -> Unit) { ui.selectedSessionId?.let(block) }
+    private val isAgentMode get() = ui.chatMode == com.dsh.core.model.ChatMode.AGENT
+    private inline fun withSession(block: (String) -> Unit) {
+        if (isAgentMode) ui.selectedSessionId?.let(block)
+    }
 
     override val feedback: StateFlow<Map<String, MessageFeedbackInfo>> = repository.messageFeedbackFlow
 
@@ -144,6 +147,7 @@ class AppChatServices(
     private fun filesOf(p: com.dsh.runtime.host.FileCheckpoints.Preview) = p.modified + p.restored + p.removed
 
     override fun variantsInfo(): com.dsh.feature.chat.VariantsInfo? {
+        if (!isAgentMode) return null
         val cp = checkpoints()
         if (groupsOf !== cp) reloadGroupsAsync(cp)
         val sid = ui.selectedSessionId ?: return null
@@ -242,6 +246,10 @@ class AppChatServices(
      */
     override fun rewindConversation(message: ChatMessage) {
         val draft = draftOf(message)
+        if (!isAgentMode) {
+            onDraft(draft)
+            return
+        }
         scope.launch {
             val forked = if (message.seq > 1) repository.forkSession(host, message.sessionId, (message.seq - 1).toInt()) else null
             ui.selectedSessionId = forked

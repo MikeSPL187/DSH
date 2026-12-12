@@ -34,6 +34,7 @@ data class ChatWave6State(
     val needsLinuxDataInterpreter: Boolean = false,
     val citationsByMessageId: Map<String, List<CitationSource>> = emptyMap(),
     val generatedImagesByMessageId: Map<String, List<GeneratedImageArtifact>> = emptyMap(),
+    val outlineOpenTick: Int = 0,
 ) {
     val isIncognito: Boolean get() = chatMode == ChatMode.INCOGNITO
 }

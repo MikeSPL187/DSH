@@ -172,7 +172,7 @@ fun Wave6AttachmentActionsRow(
     onAnalyzeAttachment: (ChatAttachment) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val firstImage = attachments.firstOrNull { it.isImageAttachment() && !it.localPath.isNullOrBlank() }
+    val firstImage = attachments.firstOrNull { it.isImageAttachment() && (!it.localPath.isNullOrBlank() || it.inMemoryBytes != null) }
     val firstData = attachments.firstOrNull { it.isDataInterpretable() }
     if (firstImage == null && firstData == null) return
     Row(

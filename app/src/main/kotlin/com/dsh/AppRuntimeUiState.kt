@@ -24,6 +24,7 @@ class AppRuntimeUiState(
     initialRootfsProgress: Pair<Float, String>,
 ) {
     var showOnboarding by mutableStateOf(initialOnboarding)
+    var requiresLinuxForOnboarding by mutableStateOf(false)
 
     var agentTeamLoading by mutableStateOf(false)
 

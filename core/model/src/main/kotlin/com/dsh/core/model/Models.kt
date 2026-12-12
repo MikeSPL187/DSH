@@ -158,7 +158,10 @@ data class AppSettings(
     val notifyOnError: Boolean = true,
     val remoteHostUrl: String = "",
     val remoteHostToken: String = "",
-    val workspacePath: String = "/storage/emulated/0/Documents/DSH-Workspace"
+    val workspacePath: String = "/storage/emulated/0/Documents/DSH-Workspace",
+    val directSearchProvider: String = "DEEPSEEK_SEARCH",
+    val directSearchCustomUrl: String = "",
+    val imageGenProvider: String = "OPENAI",
 )
 
 interface SettingsRepository {

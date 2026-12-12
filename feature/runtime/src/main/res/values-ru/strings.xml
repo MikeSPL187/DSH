@@ -32,6 +32,8 @@
     <string name="ob_where">Где взять ключ?</string>
     <string name="ob_continue">Продолжить</string>
     <string name="ob_skip_key">Пропустить — подключу позже</string>
+    <string name="ob_skip_linux">Начать быстрый чат сейчас (без Linux)</string>
+    <string name="ob_ollama_preset">Локальная Ollama (127.0.0.1:11434)</string>
     <string name="ob_ws_title">Где хранить проекты</string>
     <string name="ob_ws_lead">Здесь агент читает и меняет файлы. Можно поменять позже в настройках.</string>
     <string name="ob_ws_private">Внутри DSH</string>

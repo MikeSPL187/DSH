@@ -139,7 +139,25 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
         HostPermissionPreset.refresh()
         HostTheme.refresh()
     }
+    val directModelNames = remember(tick) { DirectProfileResolver.availableDirectModels().map { it.displayName } }
+    val effectiveAvailableModels = remember(d.availableModels, directModelNames) {
+        if (d.availableModels.isNotEmpty()) d.availableModels else directModelNames
+    }
     val custom = providers.filter { it.configured && !isDeepSeek(it) }
+    val vaultFallbackProviders = remember(tick, custom) {
+        buildDirectOnlyProviderRows(context, custom)
+    }
+    val effectiveCustomProviders = remember(custom, vaultFallbackProviders) {
+        val mapped = custom.map { p ->
+            val last4 = ApiKeyVault.last4(p.keyRef)
+            ProviderRow(
+                p.id, p.name, last4?.let { context.getString(R.string.settings_key_dots, it) } ?: p.baseUrl.removePrefix("https://"),
+                if (p.keyConfigured) true else null, last4 = last4, models = p.models.size.takeIf { it > 0 }, catalog = ProviderCatalog.spec(p.id) != null,
+            )
+        }
+        val existingIds = mapped.mapTo(HashSet()) { it.id }
+        mapped + vaultFallbackProviders.filter { it.id !in existingIds }
+    }
     val memory by com.dsh.core.data.AgentMemory.state.collectAsState()
     val memProject by com.dsh.core.data.AgentMemory.project.collectAsState()
 
@@ -363,17 +381,11 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
         usageIncomplete = usage.monthCost.unknown > 0,
         monthSpentFraction = 0f,
         balanceDays = null,
-        customProviders = custom.map { p ->
-            val last4 = ApiKeyVault.last4(p.keyRef)
-            ProviderRow(
-                p.id, p.name, last4?.let { context.getString(R.string.settings_key_dots, it) } ?: p.baseUrl.removePrefix("https://"),
-                if (p.keyConfigured) true else null, last4 = last4, models = p.models.size.takeIf { it > 0 }, catalog = ProviderCatalog.spec(p.id) != null,
-            )
-        },
-        defaultModel = settings.defaultModel.ifBlank { d.availableModels.firstOrNull().orEmpty() },
+        customProviders = effectiveCustomProviders,
+        defaultModel = settings.defaultModel.ifBlank { effectiveAvailableModels.firstOrNull().orEmpty() },
         reasoning = reasoningLabels.getOrElse(reasoningIndex) { "" },
-        automationModel = d.automationModel.let { (m, r) -> listOf(m.ifBlank { d.availableModels.firstOrNull().orEmpty() }, reasoningLabels.getOrElse(r) { "" }).filter { it.isNotBlank() }.joinToString(" · ") },
-        models = d.availableModels,
+        automationModel = d.automationModel.let { (m, r) -> listOf(m.ifBlank { effectiveAvailableModels.firstOrNull().orEmpty() }, reasoningLabels.getOrElse(r) { "" }).filter { it.isNotBlank() }.joinToString(" · ") },
+        models = effectiveAvailableModels,
         reasoningLevels = reasoningLabels,
         reasoningIndex = reasoningIndex,
         autoModelName = automationDefault(d.automationModel, settings, d.repository.hostSettings.modelCatalogFlow.collectAsState().value).first,
@@ -417,6 +429,10 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
         language = language.takeIf { it in setOf("ru", "en") } ?: Locale.getDefault().language,
         codeSize = DshUserPrefs.codeSize,
         haptics = DshUserPrefs.haptics,
+        showCodingView = settings.showCodingView,
+        directSearchProvider = settings.directSearchProvider,
+        directSearchCustomUrl = settings.directSearchCustomUrl,
+        imageGenProvider = settings.imageGenProvider,
         hostRunning = running,
         hostStopReason = when (status?.stopReason) {
             com.dsh.runtime.host.HostStopReason.IDLE -> com.dsh.core.model.Tr.t("Sleeping after inactivity", "Спит после простоя")
@@ -503,4 +519,54 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
         markdown = { text -> com.dsh.feature.chat.MarkdownMessageText(text) },
         onPageChanged = { currentPage = it },
     )
+}
+
+private fun buildDirectOnlyProviderRows(
+    context: Context,
+    hostCustom: List<com.dsh.feature.settings.ModelProviderUi>,
+): List<ProviderRow> = buildList {
+    for (spec in ProviderCatalog.all) {
+        val ref = catalogVaultRefFor(spec.id)
+        if (ApiKeyVault.has(ref)) {
+            val last4 = ApiKeyVault.last4(ref)
+            add(
+                ProviderRow(
+                    id = spec.id,
+                    name = spec.name,
+                    sub = last4?.let { context.getString(R.string.settings_key_dots, it) } ?: spec.site,
+                    ok = true,
+                    last4 = last4,
+                    catalog = true,
+                ),
+            )
+        }
+    }
+    if (DshUserPrefs.ollamaEnabled || ApiKeyVault.has("OLLAMA_API_KEY")) {
+        add(
+            ProviderRow(
+                id = "ollama-local",
+                name = "Ollama",
+                sub = DshUserPrefs.ollamaBaseUrl.removePrefix("http://"),
+                ok = true,
+                last4 = null,
+                catalog = false,
+            ),
+        )
+    }
+    if (DshUserPrefs.customDirectBaseUrl.isNotBlank() && ApiKeyVault.has("CUSTOM_API_API_KEY") &&
+        hostCustom.none { it.id == "custom-api" }
+    ) {
+        val last4 = ApiKeyVault.last4("CUSTOM_API_API_KEY")
+        add(
+            ProviderRow(
+                id = "custom-api",
+                name = "Custom API",
+                sub = last4?.let { context.getString(R.string.settings_key_dots, it) }
+                    ?: DshUserPrefs.customDirectBaseUrl.removePrefix("https://"),
+                ok = true,
+                last4 = last4,
+                catalog = false,
+            ),
+        )
+    }
 }

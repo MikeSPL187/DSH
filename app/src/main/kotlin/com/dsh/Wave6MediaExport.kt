@@ -134,4 +134,62 @@ object Wave6MediaExport {
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
         return opts.outWidth.coerceAtLeast(0) to opts.outHeight.coerceAtLeast(0)
     }
+
+    /**
+     * Импортирует выбранные системным пикером / камерой файлы:
+     * - в режиме Инкогнито читает в RAM [IncognitoStore] без создания файлов на диске;
+     * - в обычном/агентском режиме копирует в `<workspace>/attachments` через [AttachmentImporter].
+     */
+    suspend fun importAttachments(
+        context: Context,
+        workspaceDir: File,
+        uris: List<android.net.Uri>,
+        incognito: Boolean,
+        afterImport: () -> Unit = {},
+    ): Pair<List<ChatAttachment>, List<String>> = withContext(Dispatchers.IO) {
+        if (!incognito) {
+            val result = AttachmentImporter.import(context, workspaceDir, uris).also { afterImport() }
+            return@withContext result.added to result.skipped
+        }
+        val imported = mutableListOf<ChatAttachment>()
+        val skipped = mutableListOf<String>()
+        for (uri in uris) {
+            val (name, size) = AttachmentImporter.meta(context, uri)
+                ?: ("file-${System.currentTimeMillis()}" to 0L)
+            if (size > IncognitoStore.MAX_RAM_BYTES) {
+                skipped += name
+                continue
+            }
+            val bytes = runCatching {
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    val buf = ByteArray(8192)
+                    val out = java.io.ByteArrayOutputStream()
+                    var total = 0L
+                    while (true) {
+                        val n = stream.read(buf)
+                        if (n < 0) break
+                        total += n
+                        if (total > IncognitoStore.MAX_RAM_BYTES) error("exceeded")
+                        out.write(buf, 0, n)
+                    }
+                    out.toByteArray()
+                }
+            }.getOrNull()
+            val safeName = safeAttachmentName(name)
+            if (bytes != null && IncognitoStore.addRamAttachment(safeName, "application/octet-stream", bytes)) {
+                val ramId = IncognitoStore.state.value.attachments.lastOrNull()?.id.orEmpty()
+                imported += ChatAttachment(
+                    displayName = safeName,
+                    workspaceRelativePath = "ram://$ramId",
+                    sizeBytes = bytes.size.toLong(),
+                    localPath = null,
+                    inMemoryBytes = bytes,
+                )
+            } else {
+                skipped += safeName
+            }
+        }
+        afterImport()
+        imported to skipped
+    }
 }

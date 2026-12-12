@@ -293,6 +293,9 @@ fun ModernChatScreen(
     }
     var searchMatchIdx by remember(wave6State.searchQuery, wave6State.searchOpen) { mutableIntStateOf(0) }
     SearchMatchScrollEffect(listState, chatRows, wave6State.searchOpen, searchMatches, searchMatchIdx) { stickyToBottom = false }
+    LaunchedEffect(wave6State.outlineOpenTick) {
+        if (wave6State.outlineOpenTick > 0) sheets.wave6Sheet = ChatWave6SheetTarget.Outline
+    }
 
     var composerFocused by remember { mutableStateOf(false) }
     val canSend = inputValue.text.isNotBlank() || attachments.isNotEmpty() || activeCommandToken != null
@@ -481,6 +484,9 @@ fun ModernChatScreen(
                             wave6Actions.onMarkupGeneratedImage(artifact)
                             sheets.markupRequest = buildMarkupRequestForArtifact(artifact)
                         },
+                        onEditArtifact = { artifact ->
+                            sheets.wave6Sheet = ChatWave6SheetTarget.ImageGenPrompt(artifact)
+                        },
                         onOpenArenaPicker = { sheets.wave6Sheet = ChatWave6SheetTarget.ArenaPicker },
                     )
                 }
@@ -568,7 +574,11 @@ fun ModernChatScreen(
                     onOpenImageGen = { sheets.wave6Sheet = ChatWave6SheetTarget.ImageGenPrompt() },
                     onMarkupAttachment = { att ->
                         wave6Actions.onMarkupAttachment(att)
-                        sheets.markupRequest = ChatWave6MarkupRequest(sourcePath = att.localPath, sourceAttachment = att)
+                        sheets.markupRequest = ChatWave6MarkupRequest(
+                            sourcePath = att.localPath,
+                            sourceBytes = att.inMemoryBytes,
+                            sourceAttachment = att,
+                        )
                     },
                 )
 

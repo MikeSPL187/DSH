@@ -157,6 +157,12 @@ interface DshDao {
     @Query("UPDATE sessions SET tagsJson = :tagsJson WHERE hostId = :hostId AND sessionId = :sessionId")
     suspend fun setSessionTags(hostId: String, sessionId: String, tagsJson: String)
 
+    @Query("UPDATE sessions SET title = :title WHERE hostId = :hostId AND sessionId = :sessionId")
+    suspend fun updateSessionTitle(hostId: String, sessionId: String, title: String)
+
+    @Query("UPDATE sessions SET pinned = :pinned WHERE hostId = :hostId AND sessionId = :sessionId")
+    suspend fun updateSessionPinned(hostId: String, sessionId: String, pinned: Int)
+
     @Query("DELETE FROM sessions WHERE hostId = :hostId AND sessionId = :sessionId")
     suspend fun deleteSession(hostId: String, sessionId: String)
 

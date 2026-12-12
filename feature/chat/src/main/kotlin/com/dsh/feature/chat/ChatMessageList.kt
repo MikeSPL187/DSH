@@ -104,6 +104,7 @@ internal fun ChatMessageList(
     wave6Actions: ChatWave6Actions = ChatWave6Actions(),
     onInspectCitation: (CitationSource) -> Unit = {},
     onMarkupArtifact: (GeneratedImageArtifact) -> Unit = {},
+    onEditArtifact: (GeneratedImageArtifact) -> Unit = {},
     onOpenArenaPicker: () -> Unit = {},
 ) {
     val localContext = LocalContext.current
@@ -256,7 +257,10 @@ internal fun ChatMessageList(
                                             artifact = artifact,
                                             onSaveToGallery = wave6Actions.onSaveGeneratedImageToGallery,
                                             onMarkup = onMarkupArtifact,
-                                            onEdit = wave6Actions.onEditGeneratedImage,
+                                            onEdit = { art ->
+                                                wave6Actions.onEditGeneratedImage(art)
+                                                onEditArtifact(art)
+                                            },
                                             onRegenerate = wave6Actions.onRegenerateImage,
                                         )
                                     }

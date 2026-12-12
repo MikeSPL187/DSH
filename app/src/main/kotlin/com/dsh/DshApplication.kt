@@ -259,6 +259,7 @@ class DshApplication : Application() {
             dao = database.dshDao(),
             scope = applicationScope,
             secretCipher = com.dsh.core.data.SecretCipher.androidKeystore(),
+            context = applicationContext,
         )
     }
 

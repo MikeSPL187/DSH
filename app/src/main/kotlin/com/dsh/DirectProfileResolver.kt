@@ -6,6 +6,7 @@ import com.dsh.core.protocol.DirectLlmProtocol
 import com.dsh.core.protocol.ImageGenProviderKind
 import com.dsh.core.protocol.WebSearchProviderKind
 import com.dsh.feature.settings.logic.ApiKeyVault
+import com.dsh.feature.settings.logic.DshUserPrefs
 
 /**
  * Разрешает профиль прямого LLM-подключения (0ms Direct Chat, Arena, ProcessText, Deep Research)
@@ -108,8 +109,8 @@ object DirectProfileResolver {
     fun resolveProfile(
         preferredProviderId: String? = null,
         preferredModelId: String? = null,
-        customOllamaBaseUrl: String? = null,
-        customOllamaEnabled: Boolean = false,
+        customOllamaBaseUrl: String? = DshUserPrefs.ollamaBaseUrl,
+        customOllamaEnabled: Boolean = DshUserPrefs.ollamaEnabled,
     ): Pair<DirectLlmProfile, List<String>>? {
         val prov = preferredProviderId?.trim().orEmpty().lowercase()
         val model = preferredModelId?.trim().orEmpty()
@@ -118,6 +119,21 @@ object DirectProfileResolver {
             val cleanModel = model.removePrefix("ollama/").ifBlank { ollamaDefault.modelId }
             val url = customOllamaBaseUrl?.takeIf { it.isNotBlank() } ?: ollamaDefault.baseUrl
             return ollamaDefault.copy(baseUrl = url, modelId = cleanModel) to listOf("OLLAMA_API_KEY")
+        }
+
+        if (prov.contains("custom") && DshUserPrefs.customDirectBaseUrl.isNotBlank() && ApiKeyVault.has("CUSTOM_API_API_KEY")) {
+            val customModel = model.ifBlank {
+                DshUserPrefs.customDirectModels.split(',').firstOrNull { it.isNotBlank() }?.trim() ?: "gpt-4o-mini"
+            }
+            return DirectLlmProfile(
+                id = "custom/$customModel",
+                providerId = "custom-api",
+                displayName = customModel,
+                protocol = DirectLlmProtocol.OPENAI_COMPAT,
+                baseUrl = DshUserPrefs.customDirectBaseUrl,
+                modelId = customModel,
+                vaultRef = "CUSTOM_API_API_KEY",
+            ) to listOf("CUSTOM_API_API_KEY")
         }
 
         if (prov.isNotBlank() || model.isNotBlank()) {
@@ -163,6 +179,18 @@ object DirectProfileResolver {
             val url = customOllamaBaseUrl?.takeIf { it.isNotBlank() } ?: ollamaDefault.baseUrl
             return ollamaDefault.copy(baseUrl = url) to listOf("OLLAMA_API_KEY")
         }
+        if (DshUserPrefs.customDirectBaseUrl.isNotBlank() && ApiKeyVault.has("CUSTOM_API_API_KEY")) {
+            val customModel = DshUserPrefs.customDirectModels.split(',').firstOrNull { it.isNotBlank() }?.trim() ?: "gpt-4o-mini"
+            return DirectLlmProfile(
+                id = "custom/$customModel",
+                providerId = "custom-api",
+                displayName = customModel,
+                protocol = DirectLlmProtocol.OPENAI_COMPAT,
+                baseUrl = DshUserPrefs.customDirectBaseUrl,
+                modelId = customModel,
+                vaultRef = "CUSTOM_API_API_KEY",
+            ) to listOf("CUSTOM_API_API_KEY")
+        }
         return null
     }
 
@@ -173,10 +201,48 @@ object DirectProfileResolver {
                 add(entry.profile)
             }
         }
-        if (ApiKeyVault.has("OLLAMA_API_KEY")) {
-            add(ollamaDefault)
+        if (DshUserPrefs.customDirectBaseUrl.isNotBlank() && ApiKeyVault.has("CUSTOM_API_API_KEY")) {
+            val models = DshUserPrefs.customDirectModels.split(',').map { it.trim() }.filter { it.isNotBlank() }
+                .ifEmpty { listOf("custom-model") }
+            models.forEach { m ->
+                add(
+                    DirectLlmProfile(
+                        id = "custom/$m",
+                        providerId = "custom-api",
+                        displayName = m,
+                        protocol = DirectLlmProtocol.OPENAI_COMPAT,
+                        baseUrl = DshUserPrefs.customDirectBaseUrl,
+                        modelId = m,
+                        vaultRef = "CUSTOM_API_API_KEY",
+                    ),
+                )
+            }
+        }
+        if (DshUserPrefs.ollamaEnabled || ApiKeyVault.has("OLLAMA_API_KEY")) {
+            val url = DshUserPrefs.ollamaBaseUrl.takeIf { it.isNotBlank() } ?: ollamaDefault.baseUrl
+            add(ollamaDefault.copy(baseUrl = url))
         }
     }
+
+    /** Группы прямых моделей для пикера чата и Arena при работе без Linux Host. */
+    fun availableDirectModelGroups(): List<com.dsh.core.model.ModelProviderGroup> =
+        availableDirectModels()
+            .groupBy { it.providerId }
+            .map { (providerId, profiles) ->
+                com.dsh.core.model.ModelProviderGroup(
+                    id = providerId,
+                    name = providerId.replaceFirstChar { it.uppercase() },
+                    models = profiles.map { p ->
+                        com.dsh.core.model.ModelItem(
+                            id = p.modelId,
+                            name = p.displayName,
+                            provider = p.providerId,
+                            reasoning = p.modelId.contains("reasoner", ignoreCase = true) ||
+                                p.modelId.contains("r1", ignoreCase = true),
+                        )
+                    },
+                )
+            }
 
     /** Безопасно расшифровать первый доступный ключ из [vaultRefs] на время выполнения [block]. */
     suspend fun <T> withFirstKey(vaultRefs: List<String>, block: suspend (String) -> T): T? {

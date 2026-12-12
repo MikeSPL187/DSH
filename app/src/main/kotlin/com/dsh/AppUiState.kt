@@ -2,6 +2,7 @@ package com.dsh
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -9,6 +10,9 @@ import com.dsh.core.bridge.BridgeNativeCompanion
 import com.dsh.core.model.AppSettings
 import com.dsh.core.model.ChameleonPolicy
 import com.dsh.core.model.ChatMode
+import com.dsh.core.model.DIRECT_HOST_ID
+import com.dsh.core.model.INCOGNITO_HOST_ID
+import com.dsh.core.model.QuotedReply
 import com.dsh.core.model.SurfaceItem
 
 /**
@@ -92,6 +96,18 @@ class AppUiState(
     var showBookmarksInDrawer by mutableStateOf(false)
     var pendingVoiceRecord by mutableStateOf(false)
     var needsLinuxDataInterpreter by mutableStateOf(false)
+    var chatSearchOpen by mutableStateOf(false)
+    var chatSearchQuery by mutableStateOf("")
+    var chatOutlineOpenTick by mutableIntStateOf(0)
+    var activeDirectQuote by mutableStateOf<QuotedReply?>(null)
+    var showIncognitoEscalateConfirm by mutableStateOf(false)
+
+    val effectiveChatHostId: String
+        get() = when (chatMode) {
+            ChatMode.DIRECT -> DIRECT_HOST_ID
+            ChatMode.INCOGNITO -> INCOGNITO_HOST_ID
+            ChatMode.AGENT -> activeHostId
+        }
 
     val requiresLinuxRuntime: Boolean
         get() = chatMode == ChatMode.AGENT || activePage == ActivePage.TERMINAL || activePage == ActivePage.FILES
