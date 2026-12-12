@@ -13,6 +13,7 @@ import androidx.room.PrimaryKey
     primaryKeys = ["hostId", "sessionId"],
     indices = [
         Index(name = "index_sessions_hostId_pinned_updatedAt", value = ["hostId", "pinned", "updatedAt"]),
+        Index(name = "index_sessions_hostId_folderId_updatedAt", value = ["hostId", "folderId", "updatedAt"]),
     ],
 )
 data class SessionEntity(
@@ -26,7 +27,10 @@ data class SessionEntity(
     val archived: Int = 0,
     val pinned: Int = 0,
     val model: String? = null,
-    val permissionPreset: String? = null
+    val permissionPreset: String? = null,
+    val folderId: String? = null,
+    val tagsJson: String = "[]",
+    val isDirectChat: Int = 0,
 )
 
 @Entity(tableName = "app_settings")
@@ -55,6 +59,7 @@ data class AppSettingsEntity(
     indices = [
         Index(name = "index_messages_hostId_sessionId_createdAt_seq", value = ["hostId", "sessionId", "createdAt", "seq"]),
         Index(name = "index_messages_hostId_role_sessionId_createdAt_seq", value = ["hostId", "role", "sessionId", "createdAt", "seq"]),
+        Index(name = "index_messages_hostId_sessionId_parentMessageId_branchIndex", value = ["hostId", "sessionId", "parentMessageId", "branchIndex"]),
     ],
 )
 data class MessageEntity(
@@ -65,5 +70,9 @@ data class MessageEntity(
     val seq: Long?,
     val contentJson: String?,
     val createdAt: Long?,
-    val status: String?
+    val status: String?,
+    val parentMessageId: String? = null,
+    val branchIndex: Int = 0,
+    val isActiveBranch: Int = 1,
+    val quoteJson: String? = null,
 )

@@ -7,9 +7,12 @@ import androidx.room.RoomDatabase
     entities = [
         SessionEntity::class,
         MessageEntity::class,
-        AppSettingsEntity::class
+        AppSettingsEntity::class,
+        BookmarkEntity::class,
+        ChatFolderEntity::class,
+        MessageFtsEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = true
 )
 abstract class DshDatabase : RoomDatabase() {

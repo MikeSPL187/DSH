@@ -109,6 +109,21 @@
             </intent-filter>
         </activity>
 
+        <!-- Системное меню «Спросить DSH» при выделении текста в любом приложении. -->
+        <activity
+            android:name=".ProcessTextActivity"
+            android:exported="true"
+            android:label="@string/process_text_label"
+            android:excludeFromRecents="true"
+            android:theme="@style/Theme.DSH.TranslucentOverlay"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.PROCESS_TEXT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
+
         <!-- Запуск автоматизаций по расписанию (JobScheduler). -->
         <service
             android:name=".AutomationJobService"
@@ -127,6 +142,36 @@
         <receiver
             android:name=".KeepAwakeReceiver"
             android:exported="false" />
+
+        <!-- Действия Live Progress Notification («Разрешить» / «Стоп»), защищено nonce и exported=false. -->
+        <receiver
+            android:name=".NotificationActionReceiver"
+            android:exported="false" />
+
+        <!-- Виджет рабочего стола для быстрого запуска чата, голоса, инкогнито и режима кода. -->
+        <receiver
+            android:name=".widget.DshQuickWidgetProvider"
+            android:exported="true"
+            android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/dsh_quick_widget_info" />
+        </receiver>
+
+        <!-- Плитка шторки Quick Settings для 1-тап открытия быстрого чата DSH. -->
+        <service
+            android:name=".tile.DshQuickTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_tile_quick_chat"
+            android:label="@string/tile_quick_chat_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
 
         <service
             android:name="com.dsh.runtime.host.HostService"

@@ -10,6 +10,7 @@ import androidx.room.Room
 import com.dsh.core.data.DefaultSettingsRepository
 import com.dsh.core.data.DshDatabase
 import com.dsh.core.data.DshRepository
+import com.dsh.core.data.backfillFtsIfNeeded
 import com.dsh.core.protocol.HostCookieJar
 import com.dsh.core.protocol.LoopbackProxySelector
 import com.dsh.core.protocol.RemoteClient
@@ -327,6 +328,13 @@ class DshApplication : Application() {
         // и ради JobScheduler в фоне, где foreground-служба запрещена (Android 12+), — proot и Node работали бы без
         // службы и уведомления. Миграция папки Default — там же, перед прогревом. Автоматизации запускают Host сами.
         applicationScope.launch(Dispatchers.IO) { dshRepository.pruneMessageCache() }
+        applicationScope.launch(Dispatchers.IO) {
+            com.dsh.core.model.runSuspendCatching {
+                dshRepository.backfillFtsIfNeeded()
+            }.onFailure { err ->
+                android.util.Log.w("DshApp", "backfillFtsIfNeeded failed: ${err.message}")
+            }
+        }
         applicationScope.launch(Dispatchers.IO) {
             dshRepository.runningSessionIdsFlow.collect {
                 com.dsh.core.model.runSuspendCatching { HostRuntimeHolder.onTaskActivityChanged?.invoke() }

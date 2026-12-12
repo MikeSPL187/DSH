@@ -121,4 +121,30 @@ class MessageBlocksCodecTest {
         // Must remain valid JSON v1 envelope:
         assertTrue(tinyEncoded.startsWith("""{"v":1,"blocks":["""))
     }
+
+    @Test
+    fun `round trips large MessageBlock Card up to 256 KiB without MAX_PATH_CHARS truncation`() {
+        val sources = (1..40).map { i ->
+            CitationSource(
+                index = i,
+                url = "https://example.com/article/$i",
+                domain = "example.com",
+                title = "Source title $i with enough text to exceed 1024 bytes overall",
+                snippet = "Detailed snippet text ".repeat(15),
+                fetchedOk = true,
+            )
+        }
+        val cardJson = Wave6CardCodec.encodeCitations(sources)
+        assertTrue(cardJson.length > MessageBlocksCodec.MAX_PATH_CHARS)
+        val encoded = MessageBlocksCodec.encode(
+            listOf(MessageBlock.Text("Grounded summary [1]"), MessageBlock.Card(Wave6CardCodec.CARD_CITATIONS, cardJson)),
+        )
+        val decoded = MessageBlocksCodec.decode(encoded, MessageRole.ASSISTANT)
+        assertEquals(2, decoded.size)
+        val card = decoded[1] as MessageBlock.Card
+        assertEquals(Wave6CardCodec.CARD_CITATIONS, card.kind)
+        assertEquals(cardJson, card.json)
+        assertEquals(sources, Wave6CardCodec.decodeCitations(card.json))
+        assertEquals("Grounded summary [1]", MessageBlocksCodec.visibleText(decoded))
+    }
 }

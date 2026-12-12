@@ -29,13 +29,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -59,8 +59,6 @@ import com.dsh.core.model.ChatMessage
 import com.dsh.core.model.ComposerStats
 import com.dsh.core.model.GoalInfo
 import com.dsh.core.model.HostCommandInfo
-import com.dsh.core.model.MessageBlock
-import com.dsh.core.model.MessageBlocksCodec
 import com.dsh.core.model.MessageFeedbackInfo
 import com.dsh.core.model.MessageRole
 import com.dsh.core.model.ModelProviderGroup
@@ -68,7 +66,6 @@ import com.dsh.core.model.QueuedMessageInfo
 import com.dsh.core.model.SkillInfo
 import com.dsh.core.model.SubagentInfo
 import com.dsh.core.model.TodoEntryInfo
-import com.dsh.core.model.resolvedBlocks
 import com.dsh.core.model.runSuspendCatching
 import com.dsh.core.model.visibleText
 import com.dsh.core.protocol.ChangesDiffInfo
@@ -77,15 +74,13 @@ import com.dsh.core.protocol.PresentedFileInfo
 import com.dsh.plugin.nativehost.NativeHost
 import com.dsh.plugin.nativehost.OfficialSlot
 import com.dsh.plugin.nativehost.SlotArrangement
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /**
- * Главный экран чата: ход агента и поле ввода.
+ * Главный экран чата: ход агента, лента сообщений и поле ввода.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -195,59 +190,40 @@ fun ModernChatScreen(
     initialSheet: String? = null,
     defaultModelId: String? = null,
     modifier: Modifier = Modifier,
+    wave6State: ChatWave6State = ChatWave6State(),
+    wave6Actions: ChatWave6Actions = ChatWave6Actions(),
 ) {
     val memory by AgentMemory.state.collectAsState()
     val memProject by AgentMemory.project.collectAsState()
-    val memProposals = remember(messages) {
-        messages.filter { it.role == MessageRole.ASSISTANT && it.visibleText().contains("<dsh-memory") }
-            .associate { m -> hostMessageIdOf(m.messageId) to AgentMemory.proposals(m.visibleText()) }
-            .filterValues { it.isNotEmpty() }
-    }
-    LaunchedEffect(memProposals, memory.on, memory.auto) {
-        if (!memory.on || !memory.auto) return@LaunchedEffect
-        val created = messages.associate { hostMessageIdOf(it.messageId) to it.createdAt }
-        memProposals.forEach { (id, list) ->
-            if (id in memory.handled || (created[id] ?: 0L) < memory.autoSince) return@forEach
-            withContext(Dispatchers.IO) {
-                list.forEach { p -> AgentMemory.add(p.text, fromChat = true, project = if (p.project) memProject else null) }
-                AgentMemory.markHandled(id)
-            }
-        }
+    val memProposals = remember(messages) { extractMemoryProposals(messages) }
+    if (!wave6State.isIncognito) {
+        AutoSaveMemoryProposalsEffect(messages, memProposals, memory, memProject)
     }
     @Suppress("NAME_SHADOWING")
-    val messages = remember(messages) {
-        messages.map { m ->
-            if (m.role == MessageRole.ASSISTANT && m.visibleText().contains("<dsh-mem")) {
-                val strippedBlocks = m.resolvedBlocks().map { block ->
-                    if (block is MessageBlock.Text) block.copy(text = AgentMemory.strip(block.text)) else block
-                }
-                m.copy(content = MessageBlocksCodec.visibleText(strippedBlocks), blocks = strippedBlocks)
-            } else m
-        }
-    }
+    val messages = remember(messages) { stripMemoryTagsFromMessages(messages) }
 
-    val persistedDraftKey = sessionId?.takeIf { it.isNotBlank() }
+    val persistedDraftKey = if (wave6State.isIncognito) null else sessionId?.takeIf { it.isNotBlank() }
     val draftKey = persistedDraftKey ?: "__new__"
     var rememberText by remember { mutableStateOf(if (initialSheet == "remember") messages.firstOrNull { it.role == MessageRole.USER }?.visibleText() else null) }
-    var inputValue by rememberSaveable(draftKey, stateSaver = DraftValueSaver) {
+    // В режиме Инкогнито черновик хранится только в RAM (без rememberSaveable Bundle на диске).
+    var persistedInput by rememberSaveable(draftKey, stateSaver = DraftValueSaver) {
         mutableStateOf(persistedDraftKey?.let { SessionDraftStore.get(it) } ?: TextFieldValue(""))
     }
+    var incognitoInput by remember(draftKey, wave6State.isIncognito) { mutableStateOf(TextFieldValue("")) }
+    val inputValue = if (wave6State.isIncognito) incognitoInput else persistedInput
     fun updateInputValue(next: TextFieldValue) {
-        inputValue = next
-        if (persistedDraftKey != null) SessionDraftStore.put(persistedDraftKey, next)
+        if (wave6State.isIncognito) {
+            incognitoInput = next
+        } else {
+            persistedInput = next
+            if (persistedDraftKey != null) SessionDraftStore.put(persistedDraftKey, next)
+        }
     }
     fun updateInputText(nextText: String) {
         updateInputValue(TextFieldValue(nextText, TextRange(nextText.length)))
     }
     fun insertAtCursor(snippet: String) {
-        val text = inputValue.text
-        val start = inputValue.selection.min.coerceIn(0, text.length)
-        val end = inputValue.selection.max.coerceIn(start, text.length)
-        val before = text.substring(0, start)
-        val after = text.substring(end)
-        val needLeadingSpace = before.isNotEmpty() && !before.last().isWhitespace() && snippet.isNotEmpty() && !snippet.first().isWhitespace()
-        val piece = (if (needLeadingSpace) " " else "") + snippet
-        updateInputValue(TextFieldValue(before + piece + after, TextRange(before.length + piece.length)))
+        updateInputValue(insertTextAtSelection(inputValue, snippet))
     }
 
     LaunchedEffect(voiceTranscript) {
@@ -257,37 +233,19 @@ fun ModernChatScreen(
     }
 
     var currentPermission by remember(selectedPermission) { mutableStateOf(selectedPermission) }
-    var commandSheetOpen by rememberSaveable { mutableStateOf(initialSheet == "plus") }
-    var subagentsOpen by rememberSaveable { mutableStateOf(initialSheet == "subagents") }
-    var contextOpen by rememberSaveable { mutableStateOf(initialSheet == "context") }
-    var trajectoryOpen by rememberSaveable { mutableStateOf(false) }
-    var actionMessage by remember { mutableStateOf(if (initialSheet == "msg") messages.firstOrNull { it.role == MessageRole.USER } else if (initialSheet == "msg-ai") messages.firstOrNull { it.role == MessageRole.ASSISTANT } else null) }
-    var selectText by remember { mutableStateOf(if (initialSheet == "select") messages.firstOrNull { it.role == MessageRole.ASSISTANT }?.visibleText() else null) }
+    val sheets = remember(initialSheet) { ChatSheetHolder(initialSheet, messages) }
     val reader = rememberSpeechReader()
-    var variantFor by remember { mutableStateOf(if (initialSheet == "variant") messages.firstOrNull { it.role == MessageRole.USER } else null) }
-    var variantsOpen by remember { mutableStateOf(initialSheet == "variants") }
-    var shareOpen by remember { mutableStateOf(initialSheet == "share") }
-    var rewindMessage by remember { mutableStateOf(if (initialSheet == "rewind") messages.firstOrNull { it.role == MessageRole.USER } else null) }
     val sheetSkills = remember { mutableStateOf(skills) }
     val sheetScope = rememberCoroutineScope()
     LaunchedEffect(skills) { if (skills.isNotEmpty()) sheetSkills.value = skills }
 
     var activeCommandToken by rememberSaveable { mutableStateOf<String?>(null) }
-    var toolDetail by remember { mutableStateOf<ToolDetailData?>(null) }
-    var changeDiffIndex by remember { mutableStateOf<Int?>(null) }
-    var changeDiff by remember { mutableStateOf<ChangesDiffInfo?>(null) }
-    var changeDiffLoading by remember { mutableStateOf(false) }
-    LaunchedEffect(changeDiffIndex) {
-        val index = changeDiffIndex ?: return@LaunchedEffect
-        changeDiff = null
-        changeDiffLoading = true
-        changeDiff = onLoadChangeDiff(index)
-        changeDiffLoading = false
+    LaunchedEffect(sheets.changeDiffIndex) {
+        val index = sheets.changeDiffIndex ?: return@LaunchedEffect
+        sheets.changeDiff = null; sheets.changeDiffLoading = true
+        sheets.changeDiff = onLoadChangeDiff(index)
+        sheets.changeDiffLoading = false
     }
-    var permissionMenuOpen by rememberSaveable { mutableStateOf(initialSheet == "permission") }
-    var modelMenuOpen by rememberSaveable { mutableStateOf(initialSheet == "model") }
-    var agentPresetMenuOpen by rememberSaveable { mutableStateOf(false) }
-    var pendingConfirm by remember { mutableStateOf<PermissionPreset?>(null) }
 
     val services = LocalChatServices.current
     val feedbackFlow = services.feedback
@@ -316,14 +274,7 @@ fun ModernChatScreen(
     var dangerInfo by remember { mutableStateOf<DangerInfo?>(null) }
     val pendingApproval = approval?.takeIf { a -> a.callId == null || a.callId !in decided }
     val destructive = pendingApproval?.tier == ApprovalTier.DESTRUCTIVE
-    LaunchedEffect(pendingApproval?.eventId) {
-        dangerInfo = null
-        val a = pendingApproval ?: run { dangerOpen = false; return@LaunchedEffect }
-        if (a.tier != ApprovalTier.DESTRUCTIVE) return@LaunchedEffect
-        a.inspect?.let { inspect -> dangerInfo = runSuspendCatching { inspect(deletionTargets(a.toolName, a.args)) }.getOrNull() }
-        delay(700)
-        dangerOpen = true
-    }
+    DangerInspectEffect(pendingApproval, { dangerInfo = it }, { dangerOpen = it })
     fun decide(a: ChatApproval, allowed: Boolean) {
         a.callId?.let { decided[it] = allowed to (a.tier == ApprovalTier.DESTRUCTIVE) }
         dangerOpen = false
@@ -337,29 +288,20 @@ fun ModernChatScreen(
     }
     NativeHost.modelSelectHandler = onNativeModelSelect
 
-    LaunchedEffect(chatRows.size, isThinking, approval?.eventId, stickyToBottom) {
-        if (stickyToBottom && chatRows.isNotEmpty()) {
-            val lastIdx = listState.layoutInfo.totalItemsCount.coerceAtLeast(1) - 1
-            listState.requestScrollToItem(lastIdx, Int.MAX_VALUE / 2)
-        }
+    val searchMatches = remember(messages, wave6State.searchOpen, wave6State.searchQuery) {
+        if (wave6State.searchOpen) findChatSearchMatchMessageIds(messages, wave6State.searchQuery) else emptyList()
     }
-    LaunchedEffect(stickyToBottom, streamingTextFlow) {
-        val flow = streamingTextFlow ?: return@LaunchedEffect
-        if (!stickyToBottom) return@LaunchedEffect
-        flow.collect { chunk ->
-            if (stickyToBottom && chunk.isNotEmpty()) {
-                val total = listState.layoutInfo.totalItemsCount
-                if (total > 0) listState.requestScrollToItem(total - 1, Int.MAX_VALUE / 2)
-            }
-        }
-    }
+    var searchMatchIdx by remember(wave6State.searchQuery, wave6State.searchOpen) { mutableIntStateOf(0) }
+    SearchMatchScrollEffect(listState, chatRows, wave6State.searchOpen, searchMatches, searchMatchIdx) { stickyToBottom = false }
 
     var composerFocused by remember { mutableStateOf(false) }
     val canSend = inputValue.text.isNotBlank() || attachments.isNotEmpty() || activeCommandToken != null
-    val mention = remember(inputValue.text, inputValue.selection) { mentionAt(inputValue.text, inputValue.selection.end) }
+    val mention = remember(inputValue.text, inputValue.selection, wave6State.isCodingMode) {
+        if (wave6State.isCodingMode) mentionAt(inputValue.text, inputValue.selection.end) else null
+    }
     var mentionUi by remember { mutableStateOf<MentionUi>(MentionUi.Loading) }
-    var mentionRetry by remember { mutableStateOf(0) }
-    var composerFocusTick by remember { mutableStateOf(0) }
+    var mentionRetry by remember { mutableIntStateOf(0) }
+    var composerFocusTick by remember { mutableIntStateOf(0) }
     LaunchedEffect(mention?.query, mention?.quoted, mentionRetry) {
         val q = mention ?: return@LaunchedEffect
         if (mentionUi !is MentionUi.Ready) mentionUi = MentionUi.Loading
@@ -376,7 +318,7 @@ fun ModernChatScreen(
         val commandPrefix = activeCommandToken?.let { "/$it " } ?: ""
         val text = commandPrefix + attachmentBlock + inputValue.text.trim()
         updateInputValue(TextFieldValue(""))
-        SessionDraftStore.clear(draftKey)
+        if (!wave6State.isIncognito) SessionDraftStore.clear(draftKey)
         activeCommandToken = null
         val btwPrompt = parseBtwCommand(text)
         if (btwPrompt != null && onBtwPrompt != null) {
@@ -389,73 +331,22 @@ fun ModernChatScreen(
 
     val density = LocalDensity.current
     val statusTop = with(density) { WindowInsets.statusBars.getTop(this).toDp() }
-    val isOnline = online ?: rememberOnline()
-    var net by remember { mutableStateOf<NetState?>(if (isOnline) null else NetState.Offline) }
-    var netCheck by remember { mutableStateOf(0) }
-    LaunchedEffect(isOnline, netCheck, hostDenied) {
-        when {
-            hostDenied && isOnline -> net = NetState.HostDenied
-            !isOnline && netCheck > 0 -> { net = NetState.Checking; delay(900); net = NetState.Offline }
-            !isOnline -> net = NetState.Offline
-            net != null -> { net = NetState.Back; delay(1600); net = null }
-        }
-    }
+    val (net, onRetryNet) = rememberChatNetState(online, hostDenied)
     val netShift by animateDpAsState(if (net != null) 60.dp else 0.dp, DshMotion.smooth(), label = "net")
-    val threadTop = maxOf(112.dp, statusTop + 70.dp) + netShift + if (subagentView != null) (if (net != null) 86.dp else 64.dp) else 0.dp
-    var composerTop by remember { mutableStateOf(0) }
+    val searchShift = if (wave6State.searchOpen) 56.dp else 0.dp
+    val threadTop = maxOf(112.dp, statusTop + 70.dp) + netShift + searchShift +
+        if (subagentView != null) (if (net != null) 86.dp else 64.dp) else 0.dp
+    var composerTop by remember { mutableIntStateOf(0) }
     val bottomInset = maxOf(WindowInsets.ime.getBottom(density), WindowInsets.navigationBars.getBottom(density))
     val threadBottom = with(density) { composerTop.toDp() } + 16.dp
-    LaunchedEffect(bottomInset, composerTop) {
-        if (stickyToBottom && chatRows.isNotEmpty() && !listState.isScrollInProgress) {
-            val total = listState.layoutInfo.totalItemsCount
-            if (total > 0) listState.requestScrollToItem(total - 1, Int.MAX_VALUE / 2)
-        }
-    }
+    ChatThreadAutoScrollEffects(listState, chatRows.size, isThinking, approval?.eventId, stickyToBottom, streamingTextFlow, bottomInset, composerTop)
     val homeScroll = rememberScrollState()
     val scrolled by remember { derivedStateOf { homeScroll.value > 8 || listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 8 } }
-    var lastScroll by remember { mutableStateOf(0) }
     var dockCompact by remember { mutableStateOf(false) }
-    LaunchedEffect(listState) {
-        snapshotFlow { listState.firstVisibleItemIndex * 10_000 + listState.firstVisibleItemScrollOffset to listState.canScrollForward }.collect { (y, more) ->
-            if (!more) {
-                dockCompact = false
-                stickyToBottom = true
-            } else if (y > lastScroll + 12) {
-                dockCompact = true
-            } else if (y < lastScroll - 12) {
-                dockCompact = false
-            }
-            lastScroll = y
-        }
-    }
+    TrackScrollStickyAndDockEffect(listState, { dockCompact = it }, { stickyToBottom = true })
 
-    val closeSheets = {
-        actionMessage = null; selectText = null; rememberText = null; rewindMessage = null
-        shareOpen = false; variantFor = null; variantsOpen = false; trajectoryOpen = false
-        pendingConfirm = null; modelMenuOpen = false; permissionMenuOpen = false
-        agentPresetMenuOpen = false; toolDetail = null; changeDiffIndex = null
-        commandSheetOpen = false; subagentsOpen = false; contextOpen = false
-    }
-    val sheet = resolveChatSheet(
-        modelMenuOpen = modelMenuOpen,
-        permissionMenuOpen = permissionMenuOpen,
-        toolDetail = toolDetail,
-        changeDiffIndex = changeDiffIndex,
-        changeDiff = changeDiff,
-        changeDiffLoading = changeDiffLoading,
-        commandSheetOpen = commandSheetOpen,
-        pendingConfirm = pendingConfirm,
-        variantFor = variantFor,
-        variantsOpen = variantsOpen,
-        shareOpen = shareOpen,
-        rewindMessage = rewindMessage,
-        rememberText = rememberText,
-        selectText = selectText,
-        actionMessage = actionMessage,
-        subagentsOpen = subagentsOpen,
-        contextOpen = contextOpen,
-        trajectoryOpen = trajectoryOpen,
-        agentPresetMenuOpen = agentPresetMenuOpen,
+    val coreSheet = resolveChatSheet(
+        sheets = sheets,
         modelGroups = modelGroups,
         availableModels = availableModels,
         selectedModel = selectedModel,
@@ -466,19 +357,12 @@ fun ModernChatScreen(
         onModelSelected = onModelSelected,
         onReasoningSelected = onReasoningSelected,
         currentPermission = currentPermission,
-        onSelectPermissionDirect = { preset -> permissionMenuOpen = false; currentPermission = preset; onPermissionSelected(preset) },
-        onRequestPermissionConfirm = { preset -> permissionMenuOpen = false; pendingConfirm = preset },
-        onConfirmPermission = { preset -> currentPermission = preset; onPermissionSelected(preset); pendingConfirm = null },
-        onCancelConfirm = { pendingConfirm = null },
+        onPermissionCommitted = { preset -> currentPermission = preset; onPermissionSelected(preset) },
         changes = changes,
         messages = messages,
         sessionTitle = sessionTitle,
         services = services,
         onSendMessage = onSendMessage,
-        onCloseCommandSheet = { commandSheetOpen = false },
-        onOpenModelMenu = { modelMenuOpen = true },
-        onOpenPermissionMenu = { permissionMenuOpen = true },
-        onOpenShareSheet = { shareOpen = true },
         onTakePhoto = onTakePhoto,
         onPickPhotos = onPickPhotos,
         onPickAttachments = onPickAttachments,
@@ -490,33 +374,41 @@ fun ModernChatScreen(
         onAppendToComposer = { text -> insertAtCursor(text); composerFocused = true },
         onInsertReference = { insertAtCursor("@"); composerFocusTick++ },
         onSetActiveCommand = { activeCommandToken = it },
-        onCloseVariantFor = { variantFor = null },
-        onCloseVariants = { variantsOpen = false },
-        onCloseShare = { shareOpen = false },
-        onCloseRewind = { rewindMessage = null },
         memory = memory,
         memProject = memProject,
-        onCloseRemember = { rememberText = null },
-        onCloseActionMessage = { actionMessage = null },
-        onOpenRewindFor = { rewindMessage = it },
-        onOpenSelectText = { selectText = it },
-        onOpenRememberText = { rememberText = it },
         reader = reader,
         subagents = subagents,
         runningSessionIds = runningSessionIds,
         onOpenSubagent = onOpenSubagent,
-        onCloseSubagents = { subagentsOpen = false },
         stats = stats,
         spentToday = spentToday,
         onOpenSpending = onOpenSpending,
         onCompactNow = onCompactNow,
-        onCloseContext = { contextOpen = false },
         agentPresetSelectedId = agentPresetSelectedId,
         agentPresets = agentPresets,
-        onSelectAgentPreset = { id -> agentPresetMenuOpen = false; onAgentPresetSelected(id) },
+        onSelectAgentPreset = onAgentPresetSelected,
+        wave6State = wave6State,
+        wave6Actions = wave6Actions,
+    )
+    val sheet = coreSheet ?: resolveWave6ChatSheet(
+        target = sheets.wave6Sheet,
+        messages = messages,
+        modelGroups = modelGroups,
+        availableModels = availableModels,
+        selectedModel = selectedModel,
+        selectedModelId = selectedModelId,
+        wave6Actions = wave6Actions,
+        onJumpToMessage = { targetId ->
+            val idx = findRowIndexForMessage(chatRows, targetId)
+            if (idx != null) {
+                stickyToBottom = false
+                sheetScope.launch { listState.animateScrollToItem(idx) }
+            }
+        },
+        onDismiss = { sheets.wave6Sheet = null },
     )
 
-    DshSheetScaffold(sheet = sheet, onDismiss = closeSheets, modifier = modifier) {
+    DshSheetScaffold(sheet = sheet, onDismiss = sheets::closeAll, modifier = modifier) {
         val dangerOverlayOpen = dangerOpen && destructive && pendingApproval != null
         Box(
             modifier = Modifier
@@ -526,7 +418,7 @@ fun ModernChatScreen(
         ) {
             Box(Modifier.fillMaxSize().dshHideBehindOverlay(dangerOverlayOpen)) {
                 OfficialSlot(slot = NativeSlot.CONVERSATION_VIEW, arrangement = SlotArrangement.BLOCK) {}
-                if (messages.isEmpty()) {
+                if (messages.isEmpty() && wave6State.arenaState == null && wave6State.deepResearchProgress == null) {
                     ChatEmptyState(
                         isSending = isSending,
                         homeScroll = homeScroll,
@@ -559,14 +451,14 @@ fun ModernChatScreen(
                         decided = decided,
                         onDecide = ::decide,
                         onOpenDanger = { dangerOpen = true },
-                        onOpenToolDetail = { toolDetail = it },
-                        onOpenTrajectory = { trajectoryOpen = true },
+                        onOpenToolDetail = { sheets.toolDetail = it },
+                        onOpenTrajectory = { sheets.trajectoryOpen = true },
                         onAnswerUserQuestion = onAnswerUserQuestion,
-                        onActionMessage = { actionMessage = it },
+                        onActionMessage = { sheets.actionMessage = it },
                         onRetryMessage = onRetryMessage,
-                        onVariantFor = { variantFor = it },
-                        onOpenVariants = { variantsOpen = true },
-                        onOpenChangeDiff = { changeDiffIndex = it },
+                        onVariantFor = { sheets.variantFor = it },
+                        onOpenVariants = { sheets.variantsOpen = true },
+                        onOpenChangeDiff = { sheets.changeDiffIndex = it },
                         onOpenMemory = onOpenMemory,
                         onOpenPlan = onOpenPlan,
                         onOpenDeliverable = onOpenDeliverable,
@@ -582,6 +474,14 @@ fun ModernChatScreen(
                         workflowRuns = workflowRuns,
                         pendingPlan = pendingPlan,
                         deliverables = deliverables,
+                        wave6State = wave6State,
+                        wave6Actions = wave6Actions,
+                        onInspectCitation = { src -> sheets.wave6Sheet = ChatWave6SheetTarget.SourceDetail(src) },
+                        onMarkupArtifact = { artifact ->
+                            wave6Actions.onMarkupGeneratedImage(artifact)
+                            sheets.markupRequest = buildMarkupRequestForArtifact(artifact)
+                        },
+                        onOpenArenaPicker = { sheets.wave6Sheet = ChatWave6SheetTarget.ArenaPicker },
                     )
                 }
 
@@ -606,7 +506,7 @@ fun ModernChatScreen(
                     onOpenFiles = onOpenFiles,
                     onOpenTerminal = onOpenTerminal,
                     subagentsCount = subagents.size,
-                    onOpenSubagents = { subagentsOpen = true },
+                    onOpenSubagents = { sheets.subagentsOpen = true },
                     destructive = destructive,
                     pendingApproval = pendingApproval,
                     dangerInfo = dangerInfo,
@@ -634,7 +534,7 @@ fun ModernChatScreen(
                     canSend = canSend,
                     onPlus = {
                         onRefreshSkills()
-                        commandSheetOpen = true
+                        sheets.commandSheetOpen = true
                         sheetScope.launch {
                             val loaded = runSuspendCatching { loadSkills() }.getOrNull().orEmpty()
                             if (loaded.isNotEmpty()) sheetSkills.value = loaded
@@ -658,18 +558,48 @@ fun ModernChatScreen(
                     effortLabelOverride = effortLabelOverride,
                     currentPermission = currentPermission,
                     agentPresetLabel = agentPresetLabel,
-                    onOpenModelMenu = { modelMenuOpen = true },
-                    onOpenPermissionMenu = { permissionMenuOpen = true },
-                    onOpenAgentPresetMenu = { agentPresetMenuOpen = true },
+                    onOpenModelMenu = { sheets.modelMenuOpen = true },
+                    onOpenPermissionMenu = { sheets.permissionMenuOpen = true },
+                    onOpenAgentPresetMenu = { sheets.agentPresetMenuOpen = true },
                     onComposerHeightChanged = { composerTop = it },
+                    wave6State = wave6State,
+                    wave6Actions = wave6Actions,
+                    onOpenArenaPicker = { sheets.wave6Sheet = ChatWave6SheetTarget.ArenaPicker },
+                    onOpenImageGen = { sheets.wave6Sheet = ChatWave6SheetTarget.ImageGenPrompt() },
+                    onMarkupAttachment = { att ->
+                        wave6Actions.onMarkupAttachment(att)
+                        sheets.markupRequest = ChatWave6MarkupRequest(sourcePath = att.localPath, sourceAttachment = att)
+                    },
                 )
 
                 topBar?.invoke(
                     scrolled,
-                    if (stats.hasContext && messages.isNotEmpty() && subagentView == null) ChatContextChip(stats.contextPercent) { contextOpen = true } else null,
+                    if (stats.hasContext && messages.isNotEmpty() && subagentView == null && wave6State.isCodingMode) {
+                        ChatContextChip(stats.contextPercent) { sheets.contextOpen = true }
+                    } else null,
                 )
                 if (subagentView != null) {
                     SubagentBand(subagentView, onSubagentBack, Modifier.padding(top = statusTop + 64.dp + netShift + if (net != null) 22.dp else 0.dp))
+                }
+                if (wave6State.searchOpen) {
+                    ChatSearchBar(
+                        query = wave6State.searchQuery,
+                        onQueryChange = wave6Actions.onSearchQueryChange,
+                        matchIndex = searchMatchIdx,
+                        totalMatches = searchMatches.size,
+                        onPrevMatch = {
+                            if (searchMatches.isNotEmpty()) {
+                                searchMatchIdx = if (searchMatchIdx <= 0) searchMatches.lastIndex else searchMatchIdx - 1
+                            }
+                        },
+                        onNextMatch = {
+                            if (searchMatches.isNotEmpty()) {
+                                searchMatchIdx = (searchMatchIdx + 1) % searchMatches.size
+                            }
+                        },
+                        onClose = wave6Actions.onToggleSearch,
+                        modifier = Modifier.padding(top = statusTop + 64.dp + netShift, start = 12.dp, end = 12.dp),
+                    )
                 }
                 AnimatedVisibility(
                     visible = net != null,
@@ -677,7 +607,7 @@ fun ModernChatScreen(
                     exit = fadeOut(DshMotion.smooth()) + slideOutVertically(DshMotion.smooth()) { -it / 3 },
                     modifier = Modifier.padding(top = statusTop + 64.dp, start = 12.dp, end = 12.dp),
                 ) {
-                    NetBar(net ?: NetState.Back, onRetry = { if (net == NetState.HostDenied) onRestartHost() else netCheck++ })
+                    NetBar(net ?: NetState.Back, onRetry = { if (net == NetState.HostDenied) onRestartHost() else onRetryNet() })
                 }
             }
             AnimatedVisibility(
@@ -687,6 +617,19 @@ fun ModernChatScreen(
             ) {
                 val a = pendingApproval
                 if (a != null) DangerScreen(a, dangerInfo, sessionTitle, onBack = { dangerOpen = false }, onDecided = { allowed -> decide(a, allowed) })
+            }
+            val activeMarkup = sheets.markupRequest
+            if (activeMarkup != null) {
+                ImageMarkupSheet(
+                    sourcePath = activeMarkup.sourcePath,
+                    sourceBytes = activeMarkup.sourceBytes,
+                    onExport = { bytes ->
+                        val req = activeMarkup
+                        sheets.markupRequest = null
+                        wave6Actions.onMarkupExported(bytes, req.sourceAttachment, req.sourceArtifact)
+                    },
+                    onDismiss = { sheets.markupRequest = null },
+                )
             }
         }
     }

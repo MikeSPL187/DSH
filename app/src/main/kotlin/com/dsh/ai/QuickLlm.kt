@@ -1,14 +1,16 @@
 package com.dsh.ai
 
 import com.dsh.DEEPSEEK_VAULT_REF
+import com.dsh.core.model.SecretScrubber
 import com.dsh.core.model.parseBoundedJson
 import com.dsh.core.model.runSuspendCatching
+import com.dsh.core.protocol.DirectChatClient
+import com.dsh.core.protocol.DirectLlmProfile
+import com.dsh.core.protocol.DirectLlmProtocol
+import com.dsh.core.protocol.DirectStreamEvent
+import com.dsh.core.protocol.DirectTurnMessage
 import com.dsh.feature.settings.logic.ApiKeyVault
-import com.dsh.runtime.host.SecretScrubber
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -19,20 +21,14 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
-import java.net.HttpURLConnection
-import java.net.URL
+import okhttp3.OkHttpClient
 
 /**
  * Модельно-независимый потоковый SSE-клиент для быстрых запросов приложения
  * (`/btw` fallback, коммит-сообщения, объяснение терминала, описание PR).
  *
- * Поддерживает протоколы:
- * - [Protocol.OPENAI_COMPAT] (DeepSeek, OpenAI, Kimi, Qwen, MiniMax, OpenAI-совместимые);
- * - [Protocol.ANTHROPIC] (Anthropic Messages API `content_block_delta`);
- * - [Protocol.GEMINI] (Google Gemini `streamGenerateContent?alt=sse`).
- *
- * Перед отправкой весь пользовательский контекст проходит через [SecretScrubber.scrub],
- * а входящие SSE JSON-фрагменты разбираются строго через [parseBoundedJson].
+ * Делегирует сетевой обмен защищённому [DirectChatClient] (`OkHttp`, `followRedirects(false)`,
+ * [com.dsh.core.protocol.SafePublicDns], [com.dsh.core.protocol.BoundedSseReader]).
  */
 object QuickLlm {
 
@@ -50,7 +46,7 @@ object QuickLlm {
     )
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
-    private const val MAX_RESPONSE_CHARS = 256 * 1024
+    private val directClient by lazy { DirectChatClient(OkHttpClient()) }
 
     val DEFAULT_ENDPOINTS: List<Endpoint> = listOf(
         Endpoint(Protocol.OPENAI_COMPAT, "https://api.deepseek.com/chat/completions", "deepseek-chat", DEEPSEEK_VAULT_REF),
@@ -81,24 +77,59 @@ object QuickLlm {
         onText: (String) -> Unit = {},
     ): DeepSeekQuick.Outcome = withContext(Dispatchers.IO) {
         val target = resolveEndpoint(endpoint) ?: return@withContext DeepSeekQuick.Outcome.NoKey
-        var text = ""
+        val profile = DirectLlmProfile(
+            id = target.model,
+            providerId = target.vaultRef.lowercase(),
+            displayName = target.model,
+            protocol = when (target.protocol) {
+                Protocol.OPENAI_COMPAT -> DirectLlmProtocol.OPENAI_COMPAT
+                Protocol.ANTHROPIC -> DirectLlmProtocol.ANTHROPIC
+                Protocol.GEMINI -> DirectLlmProtocol.GEMINI
+            },
+            baseUrl = target.url,
+            modelId = target.model,
+            vaultRef = target.vaultRef,
+        )
         val scrubbedSystem = SecretScrubber.scrub(system)
         val scrubbedUser = SecretScrubber.scrub(user)
-        val code = ApiKeyVault.use(target.vaultRef) { key ->
+        val outcome = ApiKeyVault.use(target.vaultRef) { key ->
+            val acc = StringBuilder()
+            var failureCode: Int? = null
+            var hasFailure = false
             runSuspendCatching {
-                stream(target, key, scrubbedSystem, scrubbedUser, maxTokens) { acc ->
-                    text = acc
-                    onText(acc)
+                directClient.streamChat(
+                    profile = profile,
+                    apiKey = key,
+                    messages = listOf(DirectTurnMessage(role = "user", text = scrubbedUser)),
+                    systemPrompt = scrubbedSystem,
+                    temperature = 0.2,
+                    maxTokens = maxTokens,
+                ).collect { ev ->
+                    when (ev) {
+                        is DirectStreamEvent.TextDelta -> {
+                            acc.append(ev.text)
+                            onText(acc.toString())
+                        }
+                        is DirectStreamEvent.ThinkingDelta -> Unit
+                        is DirectStreamEvent.Completed -> Unit
+                        is DirectStreamEvent.Failed -> {
+                            hasFailure = true
+                            failureCode = ev.httpCode
+                        }
+                    }
                 }
-            }.getOrElse { -1 }
+            }.onFailure {
+                hasFailure = true
+                failureCode = -1
+            }
+            when {
+                !hasFailure -> DeepSeekQuick.Outcome.Ok(acc.toString())
+                failureCode == 401 || failureCode == 403 -> DeepSeekQuick.Outcome.BadKey
+                failureCode == 402 -> DeepSeekQuick.Outcome.NoBalance
+                else -> DeepSeekQuick.Outcome.Offline
+            }
         }
-        when (code) {
-            null -> DeepSeekQuick.Outcome.NoKey
-            in 200..299 -> DeepSeekQuick.Outcome.Ok(text)
-            401, 403 -> DeepSeekQuick.Outcome.BadKey
-            402 -> DeepSeekQuick.Outcome.NoBalance
-            else -> DeepSeekQuick.Outcome.Offline
-        }
+        outcome ?: DeepSeekQuick.Outcome.NoKey
     }
 
     /** Извлечь текстовую дельту из одного `data:` JSON-события SSE по протоколу [protocol]. */
@@ -201,60 +232,4 @@ object QuickLlm {
                 )
             }.toString()
         }
-
-    private suspend fun stream(
-        endpoint: Endpoint,
-        key: String,
-        system: String,
-        user: String,
-        maxTokens: Int,
-        onText: (String) -> Unit,
-    ): Int {
-        val ctx = currentCoroutineContext()
-        val conn = (URL(endpoint.url).openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            doOutput = true
-            instanceFollowRedirects = false
-            connectTimeout = 10_000
-            readTimeout = 60_000
-            setRequestProperty("Content-Type", "application/json")
-            setRequestProperty("Accept", "text/event-stream")
-            when (endpoint.protocol) {
-                Protocol.OPENAI_COMPAT -> setRequestProperty("Authorization", "Bearer $key")
-                Protocol.ANTHROPIC -> {
-                    setRequestProperty("x-api-key", key)
-                    setRequestProperty("anthropic-version", "2023-06-01")
-                }
-                Protocol.GEMINI -> setRequestProperty("x-goog-api-key", key)
-            }
-        }
-        val cancelHandle = ctx.job.invokeOnCompletion {
-            runCatching { conn.disconnect() }
-        }
-        try {
-            val payload = buildRequestBody(endpoint, system, user, maxTokens)
-            conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
-            val code = conn.responseCode
-            if (code !in 200..299) return code
-            val sb = StringBuilder()
-            conn.inputStream.bufferedReader(Charsets.UTF_8).useLines { lines ->
-                for (line in lines) {
-                    if (!ctx.isActive) break
-                    if (!line.startsWith("data:")) continue
-                    val data = line.removePrefix("data:").trim()
-                    if (data == "[DONE]") break
-                    val delta = parseSseDelta(endpoint.protocol, data)
-                    if (delta.isEmpty()) continue
-                    val remaining = MAX_RESPONSE_CHARS - sb.length
-                    if (remaining <= 0) break
-                    sb.append(if (delta.length <= remaining) delta else delta.substring(0, remaining))
-                    onText(sb.toString())
-                }
-            }
-            return code
-        } finally {
-            cancelHandle.dispose()
-            conn.disconnect()
-        }
-    }
 }

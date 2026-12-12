@@ -2,13 +2,20 @@ package com.dsh
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.os.Build
 import androidx.core.app.NotificationCompat
 
 object DshNotifications {
     private const val CHANNEL_ID = "dsh_session_events"
+    private const val CHANNEL_PROGRESS_ID = "dsh_agent_progress"
     private var nextId = 2000
+
+    /** Отдельное место для «уснёт через минуту» (1900) и Live Progress (1950); служба Host — 1001. */
+    private const val IDLE_WARNING_ID = 1900
+    internal const val PROGRESS_NOTIFICATION_ID = 1950
 
     fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -18,11 +25,23 @@ object DshNotifications {
                     NotificationChannel(
                         CHANNEL_ID,
                         context.getString(R.string.notify_channel_name),
-                        NotificationManager.IMPORTANCE_DEFAULT
+                        NotificationManager.IMPORTANCE_DEFAULT,
                     ).apply {
                         description = context.getString(R.string.notify_channel_desc)
                         lockscreenVisibility = android.app.Notification.VISIBILITY_PRIVATE
-                    }
+                    },
+                )
+            }
+            if (manager.getNotificationChannel(CHANNEL_PROGRESS_ID) == null) {
+                manager.createNotificationChannel(
+                    NotificationChannel(
+                        CHANNEL_PROGRESS_ID,
+                        context.getString(R.string.notify_progress_channel_name),
+                        NotificationManager.IMPORTANCE_LOW,
+                    ).apply {
+                        description = context.getString(R.string.notify_progress_channel_desc)
+                        lockscreenVisibility = android.app.Notification.VISIBILITY_PRIVATE
+                    },
                 )
             }
         }
@@ -37,17 +56,7 @@ object DshNotifications {
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setAutoCancel(true)
-            // Нажатие открывает приложение (раньше уведомление никуда не вело).
-            .setContentIntent(
-                context.packageManager.getLaunchIntentForPackage(context.packageName)?.let { launch ->
-                    android.app.PendingIntent.getActivity(
-                        context,
-                        0,
-                        launch.addFlags(android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP),
-                        android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT,
-                    )
-                },
-            )
+            .setContentIntent(mainLaunchIntent(context))
             .build()
         runCatching {
             context.getSystemService(NotificationManager::class.java)
@@ -55,17 +64,14 @@ object DshNotifications {
         }
     }
 
-    /** Своё место для «уснёт через минуту»: одно уведомление, не пересекается с id выше (2000+) и службой Host (1001). */
-    private const val IDLE_WARNING_ID = 1900
-
     /** «Host уснёт через минуту» с кнопкой «Не усыплять» (G-13). */
     fun idleWarning(context: Context) {
         ensureChannel(context)
-        val keep = android.app.PendingIntent.getBroadcast(
+        val keep = PendingIntent.getBroadcast(
             context,
             IDLE_WARNING_ID,
-            android.content.Intent(context, KeepAwakeReceiver::class.java),
-            android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT,
+            Intent(context, KeepAwakeReceiver::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_notify_chat)
@@ -82,4 +88,118 @@ object DshNotifications {
     fun cancelIdleWarning(context: Context) {
         runCatching { context.getSystemService(NotificationManager::class.java)?.cancel(IDLE_WARNING_ID) }
     }
+
+    /**
+     * Live Progress Notification с интерактивными кнопками «Разрешить» (когда ждёт одобрения и UI разблокирован)
+     * и «Стоп». Защищено криптографическим токеном [NotificationActionToken].
+     */
+    fun showLiveProgress(
+        context: Context,
+        hostId: String,
+        sessionId: String?,
+        title: String,
+        statusText: String,
+        approvalEventId: String? = null,
+        approvalToolName: String? = null,
+        screenLocked: Boolean = false,
+    ) {
+        ensureChannel(context)
+        val effectiveTitle = if (approvalEventId != null) {
+            context.getString(R.string.notify_progress_approval_title)
+        } else {
+            title.ifBlank { context.getString(R.string.notify_progress_running) }
+        }
+        val effectiveBody = when {
+            approvalEventId != null && screenLocked ->
+                context.getString(R.string.notify_progress_locked_body)
+            approvalEventId != null && !approvalToolName.isNullOrBlank() ->
+                "$approvalToolName · $statusText".trimEnd(' ', '·')
+            else -> statusText.ifBlank { context.getString(R.string.notify_progress_running) }
+        }
+
+        val builder = NotificationCompat.Builder(context, CHANNEL_PROGRESS_ID)
+            .setSmallIcon(android.R.drawable.stat_notify_sync)
+            .setContentTitle(effectiveTitle.take(120))
+            .setContentText(effectiveBody.take(240))
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setContentIntent(mainLaunchIntent(context))
+            .setProgress(0, 0, approvalEventId == null)
+
+        if (approvalEventId != null && !screenLocked) {
+            builder.addAction(
+                0,
+                context.getString(R.string.notify_action_approve),
+                actionBroadcast(
+                    context = context,
+                    action = NotificationActionReceiver.ACTION_APPROVE,
+                    requestCode = PROGRESS_NOTIFICATION_ID + 1,
+                    hostId = hostId,
+                    sessionId = sessionId,
+                    eventId = approvalEventId,
+                ),
+            )
+        }
+
+        if (sessionId != null || approvalEventId != null) {
+            builder.addAction(
+                0,
+                context.getString(R.string.notify_action_stop),
+                actionBroadcast(
+                    context = context,
+                    action = NotificationActionReceiver.ACTION_STOP,
+                    requestCode = PROGRESS_NOTIFICATION_ID + 2,
+                    hostId = hostId,
+                    sessionId = sessionId,
+                    eventId = approvalEventId,
+                ),
+            )
+        }
+
+        runCatching {
+            context.getSystemService(NotificationManager::class.java)
+                ?.notify(PROGRESS_NOTIFICATION_ID, builder.build())
+        }
+    }
+
+    fun cancelProgress(context: Context) {
+        runCatching {
+            context.getSystemService(NotificationManager::class.java)?.cancel(PROGRESS_NOTIFICATION_ID)
+        }
+    }
+
+    private fun actionBroadcast(
+        context: Context,
+        action: String,
+        requestCode: Int,
+        hostId: String,
+        sessionId: String?,
+        eventId: String?,
+    ): PendingIntent {
+        val intent = Intent(context, NotificationActionReceiver::class.java).apply {
+            this.action = action
+            setPackage(context.packageName)
+            putExtra(NotificationActionReceiver.EXTRA_NONCE, NotificationActionToken.token)
+            putExtra(NotificationActionReceiver.EXTRA_HOST_ID, hostId)
+            sessionId?.let { putExtra(NotificationActionReceiver.EXTRA_SESSION_ID, it) }
+            eventId?.let { putExtra(NotificationActionReceiver.EXTRA_EVENT_ID, it) }
+        }
+        return PendingIntent.getBroadcast(
+            context,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+    }
+
+    private fun mainLaunchIntent(context: Context): PendingIntent? =
+        context.packageManager.getLaunchIntentForPackage(context.packageName)?.let { launch ->
+            PendingIntent.getActivity(
+                context,
+                0,
+                launch.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+        }
 }

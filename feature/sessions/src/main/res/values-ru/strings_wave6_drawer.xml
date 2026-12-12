@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="w6_dw_folder_all">Все</string>
+    <string name="w6_dw_bookmarks">Избранное</string>
+    <string name="w6_dw_folder_add">+ Папка</string>
+    <string name="w6_dw_folder_new_title">Новая папка</string>
+    <string name="w6_dw_folder_edit_title">Изменить папку</string>
+    <string name="w6_dw_folder_name_hint">Название папки</string>
+    <string name="w6_dw_folder_save">Сохранить</string>
+    <string name="w6_dw_folder_delete">Удалить</string>
+    <string name="w6_dw_cancel">Отмена</string>
+    <string name="w6_dw_folder_assign">Переместить в папку</string>
+    <string name="w6_dw_folder_none">Без папки</string>
+    <string name="w6_dw_tags">Теги</string>
+    <string name="w6_dw_tags_hint">Теги через запятую</string>
+    <string name="w6_dw_incognito_new">Новый чат Инкогнито</string>
+    <string name="w6_dw_fts_header">В сообщениях</string>
+    <string name="w6_dw_role_you">Вы</string>
+    <string name="w6_dw_role_ai">DSH</string>
+    <string name="w6_dw_bookmarks_empty">В избранном пока пусто. Удерживайте сообщение в чате, чтобы сохранить его сюда.</string>
+    <string name="w6_dw_bookmark_remove">Удалить из избранного</string>
+</resources>

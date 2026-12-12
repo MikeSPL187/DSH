@@ -32,12 +32,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringArrayResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dsh.core.designsystem.Dsh
 import com.dsh.core.designsystem.DshGlyphs
 import com.dsh.core.designsystem.kit.*
+import com.dsh.core.model.runSuspendCatching
 import com.dsh.feature.settings.R
 import kotlinx.coroutines.launch
 
@@ -153,10 +155,94 @@ private fun WebSearchPart(ui: SettingsUi, a: SettingsActions, toast: ToastState,
     WebSearchGroup(
         state?.copy(useApi = api ?: state.useApi, sendQuestion = send ?: state.sendQuestion),
         ui.limits, ui.keyLast4,
-        onApi = { on -> api = on; scope.launch { val ok = a.setWebSearchApi(on); if (!ok) api = null; toast.show(if (!ok) failed else if (on) apiOn else apiOff) } },
-        onSend = { on -> send = on; scope.launch { val ok = a.setWebSendQuestion(on); if (!ok) send = null; toast.show(if (!ok) failed else if (on) sendOn else sendOff) } },
+        onApi = { on -> api = on; scope.launch { val ok = runSuspendCatching { a.setWebSearchApi(on) }.getOrDefault(false); if (!ok) api = null; toast.show(if (!ok) failed else if (on) apiOn else apiOff) } },
+        onSend = { on -> send = on; scope.launch { val ok = runSuspendCatching { a.setWebSendQuestion(on) }.getOrDefault(false); if (!ok) send = null; toast.show(if (!ok) failed else if (on) sendOn else sendOff) } },
         onOpen = onLimit,
         onKey = onKey,
+    )
+    DirectWebSearchGroup(ui, a, toast)
+    ImageGenProviderGroup(ui, a)
+}
+
+internal fun isValidDirectSearchUrl(url: String): Boolean {
+    val clean = url.trim()
+    return clean.startsWith("https://") && clean.length > 9
+}
+
+@Composable
+private fun DirectWebSearchGroup(ui: SettingsUi, a: SettingsActions, toast: ToastState) {
+    var provider by remember(ui.directSearchProvider) { mutableStateOf(ui.directSearchProvider) }
+    var customUrl by remember(ui.directSearchCustomUrl) { mutableStateOf(ui.directSearchCustomUrl) }
+    val saved = stringResource(R.string.w6_st_ds_saved)
+    val invalidUrl = stringResource(R.string.w6_st_ds_url_invalid)
+    val options = listOf(
+        "DEEPSEEK_SEARCH" to R.string.w6_st_ds_deepseek,
+        "PERPLEXITY" to R.string.w6_st_ds_perplexity,
+        "EXA" to R.string.w6_st_ds_exa,
+        "TAVILY" to R.string.w6_st_ds_tavily,
+        "CUSTOM_SEARXNG" to R.string.w6_st_ds_searxng,
+    )
+    GLabel(stringResource(R.string.w6_st_direct_search))
+    Gl(Modifier.selectableGroup()) {
+        options.forEach { (id, titleRes) ->
+            row {
+                Rad(stringResource(titleRes), null, provider == id) {
+                    provider = id
+                    if (id != "CUSTOM_SEARXNG") {
+                        a.setDirectWebSearch(id, customUrl.trim())
+                        toast.show(saved)
+                    }
+                }
+            }
+        }
+    }
+    if (provider == "CUSTOM_SEARXNG") {
+        Spacer(Modifier.height(10.dp))
+        Field(
+            value = customUrl,
+            onChange = { customUrl = it },
+            placeholder = stringResource(R.string.w6_st_ds_url_hint),
+            keyboard = KeyboardType.Uri,
+            trailing = {
+                KBtn(
+                    text = stringResource(R.string.st_save),
+                    onClick = {
+                        val clean = customUrl.trim()
+                        if (isValidDirectSearchUrl(clean)) {
+                            a.setDirectWebSearch(provider, clean)
+                            toast.show(saved)
+                        } else {
+                            toast.show(invalidUrl)
+                        }
+                    },
+                    kind = BtnKind.Primary,
+                    height = 40.dp,
+                    radius = 11.dp,
+                    fontSize = 13.5.sp,
+                    horizontal = 12.dp,
+                )
+            },
+        )
+    }
+    SubNote(stringResource(R.string.w6_st_direct_search_note))
+}
+
+@Composable
+private fun ImageGenProviderGroup(ui: SettingsUi, a: SettingsActions) {
+    var selected by remember(ui.imageGenProvider) { mutableStateOf(ui.imageGenProvider) }
+    val options = listOf(
+        "OPENAI" to stringResource(R.string.w6_st_imggen_openai),
+        "GEMINI" to stringResource(R.string.w6_st_imggen_gemini),
+    )
+    GLabel(stringResource(R.string.w6_st_imggen))
+    StChips(
+        options = options.map { it.second },
+        selected = options.indexOfFirst { it.first == selected }.coerceAtLeast(0),
+        onSelect = { idx ->
+            val next = options[idx].first
+            selected = next
+            a.setImageGenProvider(next)
+        },
     )
 }
 

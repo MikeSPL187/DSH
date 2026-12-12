@@ -196,6 +196,9 @@ fun SettingsHomeScreen(
             ToastHost(toast)
             KSheet(sheet == "key", onDismiss = { sheet = null }) { KeySheet(custom = false, actions, toast) { sheet = null } }
             KSheet(sheet == "provider", onDismiss = { sheet = null }) { KeySheet(custom = true, actions, toast) { sheet = null } }
+            KSheet(sheet == "ollama", onDismiss = { sheet = null }) {
+                KeySheet(custom = true, actions, toast, initialName = "Ollama", initialUrl = "http://127.0.0.1:11434") { sheet = null }
+            }
             KSheet(sheet == "model", onDismiss = { sheet = null }) {
                 ModelSheet(stringResource(R.string.st_model_default), ui.models, ui.defaultModel, ui.reasoningLevels, ui.reasoningIndex) { m, r -> actions.setDefaultModel(m, r); sheet = null }
             }
@@ -278,7 +281,7 @@ fun SettingsHomeScreen(
             when (p) {
                 StPage.Root -> RootPage(ui, actions, stack::push)
                 StPage.Models -> ModelsPage(ui, actions, toast, onSheet = { sheet = it }, onDeleted = { stack.pop() }, onAddProvider = { stack.push(StPage.ProvAdd) })
-                StPage.ProvAdd -> ProviderAddPage(ui, onPick = { provSel = it; stack.push(StPage.ProvKey) }, onCustom = { sheet = "provider" })
+                StPage.ProvAdd -> ProviderAddPage(ui, onPick = { provSel = it; stack.push(StPage.ProvKey) }, onCustom = { sheet = "provider" }, onOllama = { sheet = "ollama" })
                 StPage.ProvKey -> ProviderKeyPage(provSel, actions, toast, initialProviderKey) { while (stack.top != StPage.Models && stack.top != StPage.Root) stack.pop() }
                 StPage.Look -> LookPage(ui, actions, toast)
                 StPage.Agent -> AgentPage(ui, actions, toast, stack::push, onInstruction = { editor.open(it); stack.push(StPage.Instructions) }) { sheet = LIMIT_SHEET + it.name }

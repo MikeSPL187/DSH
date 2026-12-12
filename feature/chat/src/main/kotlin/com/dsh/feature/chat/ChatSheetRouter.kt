@@ -17,34 +17,16 @@ import com.dsh.core.model.ComposerStats
 import com.dsh.core.model.HostCommandInfo
 import com.dsh.core.model.MessageRole
 import com.dsh.core.model.ModelProviderGroup
+import com.dsh.core.model.QuotedReply
 import com.dsh.core.model.SkillInfo
 import com.dsh.core.model.SubagentInfo
 import com.dsh.core.model.visibleText
-import com.dsh.core.protocol.ChangesDiffInfo
 import com.dsh.core.protocol.ChangesSummaryInfo
 import kotlinx.coroutines.launch
 
 /** Построитель активного нижнего листа для [ModernChatScreen]. */
 internal fun resolveChatSheet(
-    modelMenuOpen: Boolean,
-    permissionMenuOpen: Boolean,
-    toolDetail: ToolDetailData?,
-    changeDiffIndex: Int?,
-    changeDiff: ChangesDiffInfo?,
-    changeDiffLoading: Boolean,
-    commandSheetOpen: Boolean,
-    pendingConfirm: PermissionPreset?,
-    variantFor: ChatMessage?,
-    variantsOpen: Boolean,
-    shareOpen: Boolean,
-    rewindMessage: ChatMessage?,
-    rememberText: String?,
-    selectText: String?,
-    actionMessage: ChatMessage?,
-    subagentsOpen: Boolean,
-    contextOpen: Boolean,
-    trajectoryOpen: Boolean,
-    agentPresetMenuOpen: Boolean,
+    sheets: ChatSheetHolder,
     modelGroups: List<ModelProviderGroup>,
     availableModels: List<String>,
     selectedModel: String,
@@ -55,19 +37,12 @@ internal fun resolveChatSheet(
     onModelSelected: (provider: String, modelId: String, name: String) -> Unit,
     onReasoningSelected: (ReasoningOption) -> Unit,
     currentPermission: PermissionPreset,
-    onSelectPermissionDirect: (PermissionPreset) -> Unit,
-    onRequestPermissionConfirm: (PermissionPreset) -> Unit,
-    onConfirmPermission: (PermissionPreset) -> Unit,
-    onCancelConfirm: () -> Unit,
+    onPermissionCommitted: (PermissionPreset) -> Unit,
     changes: ChangesSummaryInfo?,
     messages: List<ChatMessage>,
     sessionTitle: String?,
     services: ChatServices,
     onSendMessage: (String) -> Unit,
-    onCloseCommandSheet: () -> Unit,
-    onOpenModelMenu: () -> Unit,
-    onOpenPermissionMenu: () -> Unit,
-    onOpenShareSheet: () -> Unit,
     onTakePhoto: (() -> Unit)?,
     onPickPhotos: () -> Unit,
     onPickAttachments: () -> Unit,
@@ -79,32 +54,23 @@ internal fun resolveChatSheet(
     onAppendToComposer: (String) -> Unit,
     onInsertReference: () -> Unit,
     onSetActiveCommand: (String) -> Unit,
-    onCloseVariantFor: () -> Unit,
-    onCloseVariants: () -> Unit,
-    onCloseShare: () -> Unit,
-    onCloseRewind: () -> Unit,
     memory: AgentMemory.State,
     memProject: String?,
-    onCloseRemember: () -> Unit,
-    onCloseActionMessage: () -> Unit,
-    onOpenRewindFor: (ChatMessage) -> Unit,
-    onOpenSelectText: (String) -> Unit,
-    onOpenRememberText: (String) -> Unit,
     reader: SpeechReader,
     subagents: List<SubagentInfo>,
     runningSessionIds: Set<String>,
     onOpenSubagent: (SubagentInfo) -> Unit,
-    onCloseSubagents: () -> Unit,
     stats: ComposerStats,
     spentToday: String?,
     onOpenSpending: () -> Unit,
     onCompactNow: () -> Unit,
-    onCloseContext: () -> Unit,
     agentPresetSelectedId: String,
     agentPresets: List<AgentPresetGroupInfo>,
     onSelectAgentPreset: (String) -> Unit,
+    wave6State: ChatWave6State,
+    wave6Actions: ChatWave6Actions,
 ): (@Composable ColumnScope.() -> Unit)? = when {
-    modelMenuOpen -> {
+    sheets.modelMenuOpen -> {
         {
             ModelSheetBody(
                 groups = remember(modelGroups) {
@@ -121,22 +87,26 @@ internal fun resolveChatSheet(
             )
         }
     }
-    permissionMenuOpen -> {
+    sheets.permissionMenuOpen -> {
         {
             PermissionSheetBody(currentPermission) { preset ->
-                if (preset.confirmTitleResId != null) onRequestPermissionConfirm(preset)
-                else onSelectPermissionDirect(preset)
+                sheets.permissionMenuOpen = false
+                if (preset.confirmTitleResId != null) sheets.pendingConfirm = preset
+                else onPermissionCommitted(preset)
             }
         }
     }
-    toolDetail != null -> {
-        { ToolDetailBody(toolDetail) }
+    sheets.toolDetail != null -> {
+        val detail = sheets.toolDetail!!
+        { ToolDetailBody(detail) }
     }
-    changeDiffIndex != null -> {
-        val file = changes?.files?.getOrNull(changeDiffIndex)
-        { ChangeDiffBody(file?.display.orEmpty(), changeDiff, changeDiffLoading) }
+    sheets.changeDiffIndex != null -> {
+        val file = changes?.files?.getOrNull(sheets.changeDiffIndex!!)
+        val diff = sheets.changeDiff
+        val loading = sheets.changeDiffLoading
+        { ChangeDiffBody(file?.display.orEmpty(), diff, loading) }
     }
-    commandSheetOpen -> {
+    sheets.commandSheetOpen -> {
         {
             val ctx = LocalContext.current
             val noLink = stringResource(R.string.ck_no_link)
@@ -144,75 +114,86 @@ internal fun resolveChatSheet(
             fun clip(): String? = (ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager)
                 .primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(ctx)?.toString()?.trim()?.takeIf { it.isNotEmpty() }
             fun command(token: String) {
-                onCloseCommandSheet()
+                sheets.commandSheetOpen = false
                 if (token == "export") { services.exportSession(); return }
                 if (commandLabelRes(token) != null) onSetActiveCommand(token) else onAppendToComposer("/$token ")
             }
             PlusSheetBody(
-                onCamera = onTakePhoto?.let { f -> { onCloseCommandSheet(); f() } },
-                onPhotos = { onCloseCommandSheet(); onPickPhotos() },
-                onFile = { onCloseCommandSheet(); onPickAttachments() },
-                onProject = { onCloseCommandSheet(); onAppendToComposer("@") },
+                onCamera = onTakePhoto?.let { f -> { sheets.commandSheetOpen = false; f() } },
+                onPhotos = { sheets.commandSheetOpen = false; onPickPhotos() },
+                onFile = { sheets.commandSheetOpen = false; onPickAttachments() },
+                onProject = { sheets.commandSheetOpen = false; onAppendToComposer("@") },
                 onPaste = {
-                    onCloseCommandSheet()
+                    sheets.commandSheetOpen = false
                     clip()?.let(onAppendToComposer) ?: android.widget.Toast.makeText(ctx, empty, android.widget.Toast.LENGTH_SHORT).show()
                 },
                 onLink = {
-                    onCloseCommandSheet()
+                    sheets.commandSheetOpen = false
                     clip()?.takeIf { android.util.Patterns.WEB_URL.matcher(it).matches() }?.let(onAppendToComposer)
                         ?: android.widget.Toast.makeText(ctx, noLink, android.widget.Toast.LENGTH_SHORT).show()
                 },
                 terminal = terminalContext,
-                onReference = {
-                    onCloseCommandSheet()
-                    onInsertReference()
-                },
+                onReference = { sheets.commandSheetOpen = false; onInsertReference() },
                 onTerminal = {
-                    onCloseCommandSheet()
+                    sheets.commandSheetOpen = false
                     terminalContext?.let { t -> onAppendToComposer("\n```\n$ ${t.command}\n${t.output.takeLast(3000)}\n```\n") }
                 },
                 planMode = planMode,
-                onPlan = { onCloseCommandSheet(); onPlanModeChange(!planMode) },
+                onPlan = { sheets.commandSheetOpen = false; onPlanModeChange(!planMode) },
                 onGoal = { command("goal") },
                 onCompact = { command("compact") },
+                isCodingMode = wave6State.isCodingMode,
                 commands = buildList {
-                    add(PlusCommand(DshGlyphs.Cpu, stringResource(R.string.cmd_model), stringResource(R.string.cmd_model_desc)) { onCloseCommandSheet(); onOpenModelMenu() })
-                    add(PlusCommand(DshGlyphs.Shield, stringResource(R.string.cmd_permission), stringResource(R.string.cmd_permission_desc)) { onCloseCommandSheet(); onOpenPermissionMenu() })
-                    add(PlusCommand(DshGlyphs.Msg, stringResource(R.string.cmd_feedback), stringResource(R.string.cmd_feedback_desc)) { command("feedback") })
+                    add(PlusCommand(DshGlyphs.Cpu, stringResource(R.string.cmd_model), stringResource(R.string.cmd_model_desc)) { sheets.commandSheetOpen = false; sheets.modelMenuOpen = true })
+                    if (wave6State.isCodingMode) {
+                        add(PlusCommand(DshGlyphs.Shield, stringResource(R.string.cmd_permission), stringResource(R.string.cmd_permission_desc)) { sheets.commandSheetOpen = false; sheets.permissionMenuOpen = true })
+                    }
+                    add(PlusCommand(DshGlyphs.Search, stringResource(R.string.w6_cmd_search_chat), null) { sheets.commandSheetOpen = false; wave6Actions.onToggleSearch() })
                     if (messages.any { it.role == MessageRole.USER }) {
-                        add(PlusCommand(DshGlyphs.Share, stringResource(R.string.sh_title), stringResource(R.string.dw_share_sub_chat)) { onCloseCommandSheet(); onOpenShareSheet() })
+                        add(PlusCommand(DshGlyphs.Tasks, stringResource(R.string.w6_cmd_outline), null) { sheets.commandSheetOpen = false; sheets.wave6Sheet = ChatWave6SheetTarget.Outline; wave6Actions.onOpenOutline() })
+                    }
+                    add(PlusCommand(DshGlyphs.Image, stringResource(R.string.w6_cmd_gen_image), null) { sheets.commandSheetOpen = false; sheets.wave6Sheet = ChatWave6SheetTarget.ImageGenPrompt() })
+                    if (wave6State.isCodingMode) {
+                        add(PlusCommand(DshGlyphs.Msg, stringResource(R.string.cmd_feedback), stringResource(R.string.cmd_feedback_desc)) { command("feedback") })
+                    }
+                    if (messages.any { it.role == MessageRole.USER }) {
+                        add(PlusCommand(DshGlyphs.Share, stringResource(R.string.sh_title), stringResource(R.string.dw_share_sub_chat)) { sheets.commandSheetOpen = false; sheets.shareOpen = true })
                     }
                     add(PlusCommand(DshGlyphs.Down, stringResource(R.string.cmd_export), stringResource(R.string.cmd_export_desc)) { command("export") })
-                    sheetSkills.forEach { sk ->
-                        add(PlusCommand(DshGlyphs.Spark, "/${sk.name}", sk.description.ifBlank { null }) { onCloseCommandSheet(); onAppendToComposer("/${sk.name} ") })
-                    }
-                    hostCommands.forEach { hc ->
-                        add(PlusCommand(DshGlyphs.Slash, "/${hc.name}", hc.description.ifBlank { null }) { command(hc.name) })
+                    if (wave6State.isCodingMode) {
+                        sheetSkills.forEach { sk ->
+                            add(PlusCommand(DshGlyphs.Spark, "/${sk.name}", sk.description.ifBlank { null }) { sheets.commandSheetOpen = false; onAppendToComposer("/${sk.name} ") })
+                        }
+                        hostCommands.forEach { hc ->
+                            add(PlusCommand(DshGlyphs.Slash, "/${hc.name}", hc.description.ifBlank { null }) { command(hc.name) })
+                        }
                     }
                 },
             )
         }
     }
-    pendingConfirm != null -> {
-        { RiskSheetBody(pendingConfirm, onCancel = onCancelConfirm) { onConfirmPermission(pendingConfirm) } }
+    sheets.pendingConfirm != null -> {
+        val confirm = sheets.pendingConfirm!!
+        { RiskSheetBody(confirm, onCancel = { sheets.pendingConfirm = null }) { onPermissionCommitted(confirm); sheets.pendingConfirm = null } }
     }
-    variantFor != null -> {
+    sheets.variantFor != null -> {
+        val target = sheets.variantFor!!
         {
             val ctx = LocalContext.current
-            VariantSheetBody(variantFor, services, onCancel = onCloseVariantFor) { withPoint ->
-                onCloseVariantFor()
+            VariantSheetBody(target, services, onCancel = { sheets.variantFor = null }) { withPoint ->
+                sheets.variantFor = null
                 if (withPoint) {
-                    services.startVariant(variantFor)
+                    services.startVariant(target)
                     val n = (services.variantsInfo()?.count ?: 1) + 1
                     android.widget.Toast.makeText(ctx, ctx.getString(R.string.vr_started, n), android.widget.Toast.LENGTH_SHORT).show()
-                } else onSendMessage(variantFor.content)
+                } else onSendMessage(target.content)
             }
         }
     }
-    variantsOpen -> {
-        { VariantsSheetBody(services) { i -> onCloseVariants(); services.keepVariant(i) } }
+    sheets.variantsOpen -> {
+        { VariantsSheetBody(services) { i -> sheets.variantsOpen = false; services.keepVariant(i) } }
     }
-    shareOpen -> {
+    sheets.shareOpen -> {
         {
             val ctx = LocalContext.current
             val copiedText = stringResource(R.string.sh_copied)
@@ -226,27 +207,29 @@ internal fun resolveChatSheet(
                     (ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager)
                         .setPrimaryClip(android.content.ClipData.newPlainText(title, text))
                     android.widget.Toast.makeText(ctx, copiedText, android.widget.Toast.LENGTH_SHORT).show()
-                    onCloseShare()
+                    sheets.shareOpen = false
                 },
-                onShare = { text, name -> onCloseShare(); services.shareText(title, text, name) },
+                onShare = { text, name -> sheets.shareOpen = false; services.shareText(title, text, name) },
             )
         }
     }
-    rewindMessage != null -> {
+    sheets.rewindMessage != null -> {
+        val msg = sheets.rewindMessage!!
         {
             val ctx = LocalContext.current
-            RewindSheetBody(rewindMessage, services) { text ->
-                onCloseRewind()
+            RewindSheetBody(msg, services) { text ->
+                sheets.rewindMessage = null
                 text?.let { android.widget.Toast.makeText(ctx, it, android.widget.Toast.LENGTH_SHORT).show() }
             }
         }
     }
-    rememberText != null -> {
+    sheets.rememberText != null -> {
+        val initText = sheets.rememberText!!
         {
             val ctx = LocalContext.current
             val saved = stringResource(R.string.mem_saved)
             MemoryFactSheet(
-                initial = AgentMemory.normalize(rememberText),
+                initial = AgentMemory.normalize(initText),
                 isNew = true,
                 scopes = if (memProject != null) listOf(
                     stringResource(com.dsh.core.designsystem.R.string.ds_mem_scope_all),
@@ -259,46 +242,62 @@ internal fun resolveChatSheet(
                 },
                 onSave = { text, scope ->
                     if (AgentMemory.add(text, fromChat = true, project = if (scope == 1) memProject else null) == null) {
-                        onCloseRemember()
+                        sheets.rememberText = null
                         android.widget.Toast.makeText(ctx, saved, android.widget.Toast.LENGTH_SHORT).show()
                     }
                 },
-                onCancel = onCloseRemember,
+                onCancel = { sheets.rememberText = null },
             )
         }
     }
-    selectText != null -> {
-        { SelectTextBody(selectText) }
+    sheets.selectText != null -> {
+        val rawText = sheets.selectText!!
+        {
+            val authorLabel = stringResource(R.string.w6_author_assistant)
+            SelectTextBody(
+                text = rawText,
+                onQuoteFragment = { fragment ->
+                    sheets.selectText = null
+                    wave6Actions.onQuoteSelection(
+                        QuotedReply(sourceMessageId = "", authorLabel = authorLabel, excerpt = fragment),
+                    )
+                },
+            )
+        }
     }
-    actionMessage != null -> {
+    sheets.actionMessage != null -> {
+        val msg = sheets.actionMessage!!
         {
             val ctx = LocalContext.current
             val copied = stringResource(R.string.ck_copied)
             val canUndo = services.canUndoRewind()
             val undoScope = rememberCoroutineScope()
             MessageActionsBody(
-                message = actionMessage,
+                message = msg,
                 onCopy = { text ->
                     (ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager)
                         .setPrimaryClip(android.content.ClipData.newPlainText("message", text))
                     android.widget.Toast.makeText(ctx, copied, android.widget.Toast.LENGTH_SHORT).show()
                 },
                 onFork = services::forkAt,
-                onDismiss = onCloseActionMessage,
-                onRewind = { onCloseActionMessage(); onOpenRewindFor(actionMessage) },
-                onEdit = if (actionMessage.seq > 0L) ({ onCloseActionMessage(); services.rewindConversation(actionMessage) }) else null,
-                onSelect = { onCloseActionMessage(); onOpenSelectText(actionMessage.visibleText()) },
-                onRemember = if (memory.on) ({ onCloseActionMessage(); onOpenRememberText(actionMessage.visibleText()) }) else null,
+                onDismiss = { sheets.actionMessage = null },
+                onRewind = { sheets.actionMessage = null; sheets.rewindMessage = msg },
+                onEdit = if (msg.seq > 0L) ({ sheets.actionMessage = null; services.rewindConversation(msg) }) else null,
+                onSelect = { sheets.actionMessage = null; sheets.selectText = msg.visibleText() },
+                onRemember = if (memory.on && !wave6State.isIncognito) ({ sheets.actionMessage = null; sheets.rememberText = msg.visibleText() }) else null,
                 onSpeak = {
-                    onCloseActionMessage()
+                    sheets.actionMessage = null
                     if (reader.speaking) reader.stop()
-                    else reader.speak(actionMessage.visibleText()) {
+                    else reader.speak(msg.visibleText()) {
                         android.widget.Toast.makeText(ctx, ctx.getString(R.string.tts_unavailable), android.widget.Toast.LENGTH_LONG).show()
                     }
                 },
                 speaking = reader.speaking,
+                onQuote = { quote -> wave6Actions.onQuoteSelection(quote) },
+                isBookmarked = msg.messageId in wave6State.bookmarkedMessageIds,
+                onToggleBookmark = if (!wave6State.isIncognito) ({ wave6Actions.onToggleBookmark(msg) }) else null,
                 onUndo = if (canUndo) ({
-                    onCloseActionMessage()
+                    sheets.actionMessage = null
                     undoScope.launch {
                         val r = services.undoRewind()
                         val text = r.fold({ n -> ctx.resources.getQuantityString(R.plurals.rw_undone, n, n) }, { ctx.getString(R.string.rw_failed) })
@@ -308,24 +307,24 @@ internal fun resolveChatSheet(
             )
         }
     }
-    subagentsOpen -> {
-        { SubagentsSheetBody(subagents, runningSessionIds) { s -> onCloseSubagents(); onOpenSubagent(s) } }
+    sheets.subagentsOpen -> {
+        { SubagentsSheetBody(subagents, runningSessionIds) { s -> sheets.subagentsOpen = false; onOpenSubagent(s) } }
     }
-    contextOpen -> {
+    sheets.contextOpen -> {
         {
             ContextSheetBody(
                 stats,
                 spentToday,
-                onMoney = { onCloseContext(); onOpenSpending() },
-                onCompact = { onCloseContext(); onCompactNow() },
+                onMoney = { sheets.contextOpen = false; onOpenSpending() },
+                onCompact = { sheets.contextOpen = false; onCompactNow() },
             )
         }
     }
-    trajectoryOpen -> {
+    sheets.trajectoryOpen -> {
         { TrajectoryBody() }
     }
-    agentPresetMenuOpen -> {
-        { PresetSheetBody(agentPresetSelectedId, agentPresets, onSelectAgentPreset) }
+    sheets.agentPresetMenuOpen -> {
+        { PresetSheetBody(agentPresetSelectedId, agentPresets) { id -> sheets.agentPresetMenuOpen = false; onSelectAgentPreset(id) } }
     }
     else -> null
 }

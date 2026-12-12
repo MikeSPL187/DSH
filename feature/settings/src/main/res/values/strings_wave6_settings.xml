@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="w6_st_coding_group">Workspace mode</string>
+    <string name="w6_st_coding_view">Developer mode</string>
+    <string name="w6_st_coding_view_sub">Shows IDE panels, Git, diff, terminal and LSP; turn off for a clean everyday chat</string>
+    <string name="w6_st_coding_saved">Mode updated</string>
+
+    <string name="w6_st_direct_search">0ms Search &amp; Deep Research</string>
+    <string name="w6_st_direct_search_note">Used in Direct Chat and Deep Research without starting Linux. API keys for Perplexity, Exa and Tavily are stored in Keystore under Providers.</string>
+    <string name="w6_st_ds_deepseek">DeepSeek Search</string>
+    <string name="w6_st_ds_perplexity">Perplexity Sonar</string>
+    <string name="w6_st_ds_exa">Exa</string>
+    <string name="w6_st_ds_tavily">Tavily</string>
+    <string name="w6_st_ds_searxng">SearXNG (custom URL)</string>
+    <string name="w6_st_ds_url_hint">https://search.example.com</string>
+    <string name="w6_st_ds_url_invalid">Enter a valid https:// URL</string>
+    <string name="w6_st_ds_saved">Search provider updated</string>
+
+    <string name="w6_st_imggen">Image generation</string>
+    <string name="w6_st_imggen_openai">OpenAI Images</string>
+    <string name="w6_st_imggen_gemini">Gemini Imagen</string>
+
+    <string name="w6_st_pv_ollama">Ollama (127.0.0.1:11434)</string>
+    <string name="w6_st_pv_ollama_sub">Local models on this phone without API key</string>
+    <string name="w6_st_pv_search_group">Web search &amp; research APIs</string>
+    <string name="w6_st_pv_perplexity_sub">Sonar web answers &amp; citations</string>
+    <string name="w6_st_pv_exa_sub">Neural web search for Deep Research</string>
+    <string name="w6_st_pv_tavily_sub">Agent web search API</string>
+    <string name="w6_st_pv_key_set">Key ••••%1$s</string>
+    <string name="w6_st_pv_key_unset">Not set</string>
+    <string name="w6_st_pv_search_lead">Stored encrypted in Android Keystore for 0ms web search and Deep Research.</string>
+    <string name="w6_st_pv_ollama_hint">API key optional for local Ollama</string>
+</resources>

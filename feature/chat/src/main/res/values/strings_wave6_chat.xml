@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="w6_sources_title">Sources</string>
+    <string name="w6_source_open_browser">Open in browser</string>
+    <string name="w6_source_fetch_failed">Preview unavailable</string>
+    <string name="w6_dr_phase_decomposing">Planning queries…</string>
+    <string name="w6_dr_phase_searching">Searching web…</string>
+    <string name="w6_dr_phase_reading">Reading sources %1$d/%2$d</string>
+    <string name="w6_dr_phase_synthesizing">Synthesizing report…</string>
+    <string name="w6_dr_phase_done">Research complete · %1$d sources</string>
+    <string name="w6_dr_phase_failed">Research failed</string>
+    <string name="w6_dr_phase_cancelled">Research stopped</string>
+    <string name="w6_dr_stop">Stop</string>
+
+    <string name="w6_quote_reply_to">Clarify · %1$s</string>
+    <string name="w6_quote_clear">Clear quote</string>
+    <string name="w6_quote_action">Clarify this</string>
+    <string name="w6_quote_selection">Clarify selection</string>
+    <string name="w6_quote_sub">Quote in your next message</string>
+    <string name="w6_bookmark_add">Save to bookmarks</string>
+    <string name="w6_bookmark_remove">Remove from bookmarks</string>
+    <string name="w6_branch_prev">Previous branch</string>
+    <string name="w6_branch_next">Next branch</string>
+    <string name="w6_branch_counter">%1$d / %2$d</string>
+    <string name="w6_search_placeholder">Search in chat</string>
+    <string name="w6_search_prev">Previous match</string>
+    <string name="w6_search_next">Next match</string>
+    <string name="w6_search_close">Close search</string>
+    <string name="w6_outline_title">Questions in this chat</string>
+    <string name="w6_outline_empty">No questions in this chat yet</string>
+    <string name="w6_author_you">You</string>
+    <string name="w6_author_assistant">DSH</string>
+
+    <string name="w6_arena_title">Arena comparison</string>
+    <string name="w6_arena_choose_best">Choose best</string>
+    <string name="w6_arena_selected">Selected</string>
+    <string name="w6_arena_waiting">Waiting for response…</string>
+    <string name="w6_arena_pick_model">Select 2nd model for Arena</string>
+    <string name="w6_arena_change_model">Change 2nd model</string>
+
+    <string name="w6_markup_title">Markup</string>
+    <string name="w6_markup_cancel">Cancel</string>
+    <string name="w6_markup_undo">Undo</string>
+    <string name="w6_markup_done">Done</string>
+    <string name="w6_markup_tool_pen">Marker</string>
+    <string name="w6_markup_tool_arrow">Arrow</string>
+    <string name="w6_markup_tool_rect">Box</string>
+    <string name="w6_markup_loading">Loading image…</string>
+    <string name="w6_markup_exporting">Exporting…</string>
+
+    <string name="w6_table_tab_table">Table</string>
+    <string name="w6_table_tab_chart">Chart</string>
+    <string name="w6_table_filter">Filter rows</string>
+    <string name="w6_table_rows_count">%1$d rows</string>
+    <string name="w6_table_truncated">Showing first %1$d of %2$d rows</string>
+    <string name="w6_table_needs_linux">Install or start Linux for full Python &amp; PDF analytics</string>
+    <string name="w6_table_install_linux">Install / Start Linux</string>
+    <string name="w6_table_no_chart">No chart data available</string>
+
+    <string name="w6_gen_img_gallery">Save</string>
+    <string name="w6_gen_img_markup">Markup</string>
+    <string name="w6_gen_img_edit">Edit</string>
+    <string name="w6_gen_img_retry">Retry</string>
+    <string name="w6_gen_img_sheet_title">Generate image</string>
+    <string name="w6_gen_img_edit_title">Edit image</string>
+    <string name="w6_gen_img_prompt_hint">Describe what to draw or change</string>
+    <string name="w6_gen_img_create">Create</string>
+
+    <string name="w6_mode_direct">Chat</string>
+    <string name="w6_mode_incognito">Incognito</string>
+    <string name="w6_mode_agent">Agent</string>
+    <string name="w6_pill_search">Search</string>
+    <string name="w6_pill_deep_research">Deep Research</string>
+    <string name="w6_pill_arena">Arena</string>
+    <string name="w6_pill_image">Image</string>
+    <string name="w6_incognito_clear">Clear &amp; close</string>
+    <string name="w6_incognito_banner">Incognito · RAM only, nothing saved to disk</string>
+    <string name="w6_escalate_agent">Continue with Agent / Open in Linux</string>
+    <string name="w6_att_markup">Markup</string>
+    <string name="w6_att_analyze">Analyze</string>
+    <string name="w6_cmd_search_chat">Search in chat</string>
+    <string name="w6_cmd_outline">Questions outline</string>
+    <string name="w6_cmd_gen_image">Generate image</string>
+</resources>

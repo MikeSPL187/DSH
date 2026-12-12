@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="dsh_widget_surface">#16171B</color>
+    <color name="dsh_widget_btn">#1E1F24</color>
+    <color name="dsh_widget_stroke">#1FFFFFFF</color>
+    <color name="dsh_widget_text">#EDEDF2</color>
+    <color name="dsh_widget_sub">#A9AAB6</color>
+    <color name="dsh_widget_accent">#8B80FF</color>
+</resources>

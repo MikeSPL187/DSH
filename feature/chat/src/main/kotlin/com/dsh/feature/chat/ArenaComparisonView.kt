@@ -1,0 +1,214 @@
+package com.dsh.feature.chat
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.dsh.core.designsystem.Dsh
+import com.dsh.core.designsystem.DshButton
+import com.dsh.core.designsystem.DshButtonKind
+import com.dsh.core.designsystem.DshGlyphs
+import com.dsh.core.designsystem.DshSegmented
+import com.dsh.core.designsystem.DshSpinner
+import com.dsh.core.designsystem.kit.BtnKind
+import com.dsh.core.designsystem.kit.DshStagePill
+import com.dsh.core.designsystem.kit.KBtn
+import com.dsh.core.designsystem.kit.Tone
+import com.dsh.core.model.ArenaComparisonState
+import com.dsh.core.model.ArenaSlotState
+
+/**
+ * Адаптивное сравнение 2 моделей (Arena):
+ * - при `maxWidth >= 600.dp` — две колонки side-by-side (`weight(1f)`),
+ * - на телефоне (`360/390/412 dp`) — переключаемые таб-карточки `Модель A | Модель B`.
+ */
+@Composable
+fun ArenaComparisonView(
+    state: ArenaComparisonState,
+    onSelectWinner: (slotId: String) -> Unit,
+    modifier: Modifier = Modifier,
+    onPickSecondModel: (() -> Unit)? = null,
+) {
+    val c = Dsh.colors
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            DshStagePill(
+                text = stringResource(R.string.w6_arena_title),
+                icon = DshGlyphs.Spark,
+                active = true,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            if (onPickSecondModel != null) {
+                KBtn(
+                    text = stringResource(R.string.w6_arena_change_model),
+                    onClick = onPickSecondModel,
+                    kind = BtnKind.Ghost,
+                    height = 40.dp,
+                    radius = 12.dp,
+                    fontSize = 12.5.sp,
+                    horizontal = 10.dp,
+                )
+            }
+        }
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            if (maxWidth >= 600.dp) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    ArenaSlotCard(
+                        slot = state.slotA,
+                        chosen = state.selectedSlot == state.slotA.slotId,
+                        onSelectWinner = { onSelectWinner(state.slotA.slotId) },
+                        modifier = Modifier.weight(1f),
+                    )
+                    ArenaSlotCard(
+                        slot = state.slotB,
+                        chosen = state.selectedSlot == state.slotB.slotId,
+                        onSelectWinner = { onSelectWinner(state.slotB.slotId) },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            } else {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    DshSegmented(
+                        options = listOf(
+                            slotTabLabel(state.slotA),
+                            slotTabLabel(state.slotB),
+                        ),
+                        selected = selectedTab,
+                        onSelect = { selectedTab = it },
+                    )
+                    val activeSlot = if (selectedTab == 0) state.slotA else state.slotB
+                    ArenaSlotCard(
+                        slot = activeSlot,
+                        chosen = state.selectedSlot == activeSlot.slotId,
+                        onSelectWinner = { onSelectWinner(activeSlot.slotId) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun slotTabLabel(slot: ArenaSlotState): String {
+    val dot = if (slot.streaming) " ●" else ""
+    return slot.modelLabel + dot
+}
+
+@Composable
+private fun ArenaSlotCard(
+    slot: ArenaSlotState,
+    chosen: Boolean,
+    onSelectWinner: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val c = Dsh.colors
+    val shape = RoundedCornerShape(18.dp)
+    val borderColor = if (chosen) c.accent else c.line
+    Column(
+        modifier = modifier
+            .clip(shape)
+            .background(c.s1)
+            .border(if (chosen) 1.5.dp else 1.dp, borderColor, shape)
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(
+                        when {
+                            slot.error != null -> c.danger
+                            slot.streaming -> c.accent
+                            slot.finished -> c.ok
+                            else -> c.t3
+                        },
+                    ),
+            )
+            Text(
+                text = slot.modelLabel,
+                style = ckBody(14.sp, 18.sp, FontWeight.SemiBold),
+                color = c.t1,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (slot.streaming) {
+                DshSpinner(c.accent, size = 14.dp, stroke = 1.75.dp)
+            }
+            if (slot.elapsedMs > 0L) {
+                val secs = String.format(java.util.Locale.getDefault(), "%.1fs", slot.elapsedMs / 1000.0)
+                Text(secs, style = ckMono(12.sp, 15.sp), color = c.t3)
+            }
+        }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(c.line))
+        if (slot.error != null && slot.text.isBlank()) {
+            DshStagePill(text = slot.error.orEmpty(), icon = DshGlyphs.Alert, tone = Tone.Red)
+        } else if (slot.text.isBlank()) {
+            Text(
+                text = stringResource(R.string.w6_arena_waiting),
+                style = ckBody(14.sp, 20.sp),
+                color = c.t3,
+            )
+        } else {
+            MarkdownMessageText(text = slot.text, color = c.t1)
+        }
+        if (slot.error != null && slot.text.isNotBlank()) {
+            Text(slot.error.orEmpty(), style = ckBody(12.5.sp, 17.sp), color = c.danger)
+        }
+        Spacer(Modifier.height(2.dp))
+        DshButton(
+            text = stringResource(if (chosen) R.string.w6_arena_selected else R.string.w6_arena_choose_best),
+            onClick = onSelectWinner,
+            kind = if (chosen) DshButtonKind.Primary else DshButtonKind.Ghost,
+            icon = if (chosen) DshGlyphs.Check else DshGlyphs.Spark,
+            enabled = slot.text.isNotBlank(),
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}

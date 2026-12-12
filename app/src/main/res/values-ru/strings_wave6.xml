@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="process_text_label">Спросить DSH</string>
+    <string name="process_text_title">Быстрый ответ DSH</string>
+    <string name="process_text_explain">Объяснить</string>
+    <string name="process_text_translate">Перевести</string>
+    <string name="process_text_summarize">Кратко</string>
+    <string name="process_text_reply">Ответить</string>
+    <string name="process_text_copy">Копировать</string>
+    <string name="process_text_replace">Заменить</string>
+    <string name="process_text_open_dsh">Открыть в DSH</string>
+    <string name="process_text_copied">Скопировано</string>
+    <string name="process_text_unlock_hint">Разблокируйте DSH, чтобы использовать сохранённые ключи</string>
+    <string name="process_text_unlock_btn">Разблокировать</string>
+    <string name="process_text_no_key">Добавьте API-ключ или локальную Ollama в DSH</string>
+
+    <string name="widget_desc">Быстрый запуск: Новый чат, Голос, Инкогнито, Код</string>
+    <string name="widget_new_chat">Новый чат</string>
+    <string name="widget_voice">Голос</string>
+    <string name="widget_incognito">Инкогнито</string>
+    <string name="widget_code">Код</string>
+
+    <string name="tile_quick_chat_label">Чат DSH</string>
+    <string name="tile_quick_chat_sub">Быстрый чат</string>
+
+    <string name="notify_progress_channel_name">Ход работы агента</string>
+    <string name="notify_progress_channel_desc">Статус активной задачи и быстрые кнопки</string>
+    <string name="notify_progress_running">Агент работает</string>
+    <string name="notify_progress_approval_title">Агент ждёт разрешения</string>
+    <string name="notify_progress_locked_body">Откройте и разблокируйте DSH, чтобы посмотреть детали</string>
+    <string name="notify_action_approve">Разрешить</string>
+    <string name="notify_action_stop">Стоп</string>
+
+    <string name="direct_no_key">Добавьте API-ключ (DeepSeek, Claude, OpenAI, Gemini, OpenRouter) или подключите Ollama для мгновенного общения</string>
+    <string name="direct_bad_key">Провайдер отклонил API-ключ</string>
+    <string name="direct_no_balance">Недостаточно средств на балансе провайдера</string>
+    <string name="direct_offline">Не удалось подключиться к провайдеру</string>
+    <string name="direct_escalate_title">Открыть в Linux-агенте</string>
+    <string name="direct_escalate_incognito_warn">Сообщения в инкогнито хранятся только в оперативной памяти. Переход к Агенту сохранит переписку в обычную сессию.</string>
+    <string name="direct_escalate_confirm">Продолжить с Агентом</string>
+    <string name="direct_escalate_failed">Не удалось создать сессию Агента</string>
+    <string name="direct_incognito_cleared">Инкогнито-сессия стёрта из памяти</string>
+    <string name="direct_gallery_saved">Сохранено в галерею (Pictures/DSH)</string>
+    <string name="direct_gallery_failed">Не удалось сохранить изображение в галерею</string>
+    <string name="direct_search_no_key">Укажите ключ веб-поиска (DeepSeek, Perplexity, Exa, Tavily) или адрес SearXNG в Настройках</string>
+    <string name="direct_image_no_key">Добавьте API-ключ OpenAI или Gemini для генерации изображений</string>
+    <string name="direct_interpreter_needs_linux">Установите или запустите Linux (Python) для глубокого разбора PDF</string>
+</resources>

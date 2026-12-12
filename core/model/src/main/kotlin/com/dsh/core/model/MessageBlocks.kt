@@ -50,6 +50,13 @@ sealed interface MessageBlock {
         val description: String? = null,
         val mediaType: String? = null,
     ) : MessageBlock
+
+    @Serializable
+    @SerialName("card")
+    data class Card(
+        val kind: String,
+        val json: String,
+    ) : MessageBlock
 }
 
 @Serializable
@@ -68,6 +75,7 @@ object MessageBlocksCodec {
     const val MAX_BLOCKS: Int = 256
     const val MAX_META_CHARS: Int = 256
     const val MAX_PATH_CHARS: Int = 1024
+    const val MAX_CARD_JSON_CHARS: Int = 256 * 1024
 
     private val codecJson = Json {
         ignoreUnknownKeys = true
@@ -84,10 +92,12 @@ object MessageBlocksCodec {
         val suffix = "\n… " + Tr.t("output truncated", "вывод обрезан")
         var current = blocks.take(MAX_BLOCKS).map { block ->
             val sanitized = clampMetadata(block, MAX_META_CHARS, MAX_PATH_CHARS)
-            if (sanitized is MessageBlock.ToolResult && sanitized.output.length > MAX_TOOL_OUTPUT_CHARS) {
-                sanitized.copy(output = sanitized.output.take(MAX_TOOL_OUTPUT_CHARS) + suffix)
-            } else {
-                sanitized
+            when {
+                sanitized is MessageBlock.ToolResult && sanitized.output.length > MAX_TOOL_OUTPUT_CHARS ->
+                    sanitized.copy(output = sanitized.output.take(MAX_TOOL_OUTPUT_CHARS) + suffix)
+                sanitized is MessageBlock.Card && sanitized.json.length > MAX_CARD_JSON_CHARS ->
+                    sanitized.copy(json = sanitized.json.take(MAX_CARD_JSON_CHARS))
+                else -> sanitized
             }
         }
         var encoded = codecJson.encodeToString(MessageContentEnvelope(v = 1, blocks = current))
@@ -152,6 +162,13 @@ object MessageBlocksCodec {
                 )
             }
         }
+        is MessageBlock.Card -> {
+            if (block.kind.length <= metaLimit) {
+                block
+            } else {
+                block.copy(kind = block.kind.take(metaLimit))
+            }
+        }
     }
 
     private fun hardClampBlock(block: MessageBlock, limit: Int): MessageBlock = when (block) {
@@ -174,6 +191,10 @@ object MessageBlocksCodec {
             path = block.path.take(limit),
             description = block.description?.take(limit),
             mediaType = block.mediaType?.take(limit),
+        )
+        is MessageBlock.Card -> block.copy(
+            kind = block.kind.take(limit),
+            json = block.json.take(limit),
         )
     }
 
@@ -224,6 +245,10 @@ object MessageBlocksCodec {
                     block.copy(text = text)
                 }
                 is MessageBlock.Artifact -> block
+                is MessageBlock.Card -> {
+                    val cardLimit = perBlock.coerceAtMost(MAX_CARD_JSON_CHARS)
+                    if (block.json.length > cardLimit) block.copy(json = block.json.take(cardLimit)) else block
+                }
             }
         }
     }

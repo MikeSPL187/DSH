@@ -81,10 +81,17 @@ internal fun StartupGate(
     }
 
 
-    LaunchedEffect(runtimeUi.rootfsInstallAttempt) {
+    val requiresLinux = ui.requiresLinuxRuntime
+
+    LaunchedEffect(runtimeUi.rootfsInstallAttempt, requiresLinux) {
         if (!runtimeUi.forceRootfsInstall && runtimeManager.isRootfsInstalled()) {
             runtimeUi.forceRootfsInstall = false
             runtimeUi.rootfsReady = true
+            return@LaunchedEffect
+        }
+        // В режиме мгновенного «Общения» / «Инкогнито» не качаем Linux (0 мс старт).
+        if (!requiresLinux && !runtimeUi.forceRootfsInstall) {
+            runtimeUi.rootfsReady = false
             return@LaunchedEffect
         }
         // Рабочий старый rootfs сам не перезаписывается: подсказка — только при **обязательной**
@@ -116,10 +123,10 @@ internal fun StartupGate(
         if (result.isSuccess) runtimeUi.rootfsReady = true
     }
 
-    // Локальный Host — только после готовности rootfs, иначе ошибка запуска без установки.
-    LaunchedEffect(runtimeUi.rootfsReady, ui.hasAllFilesAccess) {
+    // Локальный Host — только когда нужен Linux/Агент и rootfs готов.
+    LaunchedEffect(runtimeUi.rootfsReady, ui.hasAllFilesAccess, requiresLinux) {
         // На первом запуске Host ждёт выбора папки: он монтирует её в контейнер.
-        if (runtimeUi.rootfsReady == true && ui.hasAllFilesAccess &&
+        if (requiresLinux && runtimeUi.rootfsReady == true && ui.hasAllFilesAccess &&
             (status.phase == RuntimePhase.STOPPED ||
                 status.phase == RuntimePhase.UNINSTALLED ||
                 status.phase == RuntimePhase.ERROR)
@@ -128,6 +135,10 @@ internal fun StartupGate(
                 runtimeManager.warmUp(activeWorkspace.absolutePath)
             }
         }
+    }
+
+    if (!requiresLinux) {
+        return true
     }
 
     if (!runtimeUi.showOnboarding && runtimeUi.rootfsReady == null) {
@@ -171,8 +182,8 @@ internal fun StartupGate(
     // При каждом следующем открытии — ждём настоящей готовности Host (markReady / RUNNING).
     // Порта мало: DSH слушает порт ещё до того, как напечатает Web URL, а модели,
     // плагины и сессии ещё не готовы — главный экран был бы пустым или с «Не готово».
-    LaunchedEffect(runtimeUi.rootfsReady, runtimeUi.hostRetryKey, ui.hasAllFilesAccess) {
-        if (runtimeUi.rootfsReady != true || !ui.hasAllFilesAccess) return@LaunchedEffect
+    LaunchedEffect(runtimeUi.rootfsReady, runtimeUi.hostRetryKey, ui.hasAllFilesAccess, requiresLinux) {
+        if (!requiresLinux || runtimeUi.rootfsReady != true || !ui.hasAllFilesAccess) return@LaunchedEffect
         val startedAt = System.currentTimeMillis()
         while (!runtimeUi.hostProgressReady) {
             if (System.currentTimeMillis() - startedAt > 90_000L) {
