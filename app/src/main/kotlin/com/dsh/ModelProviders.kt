@@ -83,7 +83,7 @@ internal class ModelProviders(
         // Для уже настроенного провайдера сначала проверяем setSettings ДО мутации ключа/allowlist (DSH-172).
         var preAppliedSettings = false
         var stagedRemoteCred = false
-        try {
+        val saved = try {
             if (provider.configured && values.isNotEmpty()) {
                 if (!repository.hostSettings.setSettings(hostId, provider.settingsNs, values, null)) {
                     refresh(hostId)
@@ -111,12 +111,12 @@ internal class ModelProviders(
                     return false
                 }
             }
-            var saved = true
+            var ok = true
             if (!provider.configured && values.isNotEmpty()) {
-                saved = repository.hostSettings.setSettings(hostId, provider.settingsNs, values, null)
+                ok = repository.hostSettings.setSettings(hostId, provider.settingsNs, values, null)
             }
             // При отказе setSettings откатываем ключ под NonCancellable; saveLocalKey — только после успешного отката в Host (DSH-172, P1-4).
-            if (!saved && key.isNotBlank()) {
+            if (!ok && key.isNotBlank()) {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
                     if (previousKey != null) {
                         if (repository.plugins.setCredential(hostId, provider.keyRef, previousKey)) {
@@ -127,13 +127,13 @@ internal class ModelProviders(
                     }
                 }
             }
-            if (saved && baseUrl.isNotBlank()) {
+            if (ok && baseUrl.isNotBlank()) {
                 // Свой адрес API — разрешён сети агента только после подтверждённого сохранения (G-50, DSH-172).
                 hostOf(baseUrl)?.let { AgentNetworkPolicy.allowHost(it) }
             }
-            refresh(hostId)
-            repository.hostSettings.refreshModelCatalog(hostId)
-            return saved
+            preAppliedSettings = false
+            stagedRemoteCred = false
+            ok
         } catch (ce: kotlinx.coroutines.CancellationException) {
             kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
                 if (stagedRemoteCred && key.isNotBlank()) {
@@ -149,6 +149,10 @@ internal class ModelProviders(
             }
             throw ce
         }
+        // Пост-коммитное обновление каталога вынесено за пределы rollback-блока, чтобы закрытие диалога не откатывало сохранённый ключ.
+        refresh(hostId)
+        repository.hostSettings.refreshModelCatalog(hostId)
+        return saved
     }
 
     private suspend fun rollbackProviderSettings(
