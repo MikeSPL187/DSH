@@ -121,6 +121,10 @@ internal fun buildWorkspaceOps(
             com.dsh.runtime.host.CreatedProjects.rename(layout, from, to)
             com.dsh.runtime.host.ClonedProjects.rename(layout, from, to)
         }
+        override fun remove(name: String) {
+            com.dsh.runtime.host.CreatedProjects.remove(layout, name)
+            com.dsh.runtime.host.ClonedProjects.trust(layout, name)
+        }
     },
     hostIdOf = { path -> dshRepository.hostWorkspacesFlow.value.forFolder(path, activeWorkspace)?.id },
     onRenamed = { oldName, newName, oldPath, newPath ->

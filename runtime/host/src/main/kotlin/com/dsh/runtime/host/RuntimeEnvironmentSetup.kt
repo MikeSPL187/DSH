@@ -62,20 +62,17 @@ internal class RuntimeEnvironmentSetup(private val layout: RuntimeLayout) {
 
     /** Создать репозиторий git в каждой папке проекта, созданной DSH (повтор безопасен). */
     suspend fun ensureWorkspaceGitBaseline(userWorkspacePath: String) = withContext(Dispatchers.IO) {
-        runCatching {
+        com.dsh.core.model.runSuspendCatching {
             val root = File(userWorkspacePath)
             val created = CreatedProjects.names(layout)
             val directories = root.listFiles()
                 ?.filter { it.isDirectory && it.name != ".git" && it.name in created }
                 .orEmpty()
-            if (directories.isEmpty()) return@withContext
+            if (directories.isEmpty()) return@runSuspendCatching
             directories.forEach { directory ->
-                val gitDir = File(directory, ".git")
-                if (gitDir.exists()) {
-                    val complete = File(gitDir, "objects").isDirectory && File(gitDir, "refs").isDirectory
-                    if (complete) return@forEach
-                    runCatching { SafeFiles.deleteTree(gitDir) }
-                }
+                // Никогда не удаляем существующий `.git` (файл `gitdir:` у worktree/submodule или повреждённый репозиторий):
+                // выполняем `git init` только при полном отсутствии `.git` (DSH-087).
+                if (!shouldInitializeWorkspaceGit(directory)) return@forEach
                 val hostPath = "/workspace/" + directory.name
                 val exec = ProotCommandBuilder.buildExec(
                     layout,
@@ -92,6 +89,10 @@ internal class RuntimeEnvironmentSetup(private val layout: RuntimeLayout) {
         }
     }
 }
+
+/** `git init` допустим только при полном отсутствии `.git` (включая файлы `gitdir:` и симлинки) (DSH-087). */
+internal fun shouldInitializeWorkspaceGit(directory: File): Boolean =
+    !java.nio.file.Files.exists(File(directory, ".git").toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)
 
 /**
  * Строка для `sh -c`: каждый аргумент — в одинарных кавычках, кавычка внутри — `'\''`.

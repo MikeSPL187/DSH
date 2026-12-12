@@ -17,11 +17,13 @@ interface WorkspaceHost {
 interface CreatedProjectsLog {
     fun add(name: String)
     fun rename(from: String, to: String)
+    fun remove(name: String) {}
 
     companion object {
         val NONE = object : CreatedProjectsLog {
             override fun add(name: String) {}
             override fun rename(from: String, to: String) {}
+            override fun remove(name: String) {}
         }
     }
 }
@@ -102,6 +104,7 @@ class WorkspaceOps(
             !target.exists()
         }
         if (!removed) fail(WorkspaceProblem.DISK)
+        created.remove(name)
     }
 
     /** Переименовать сессию; false — то же имя или пустое (ничего не делать), отказ Host — исключение. */

@@ -29,6 +29,19 @@ object CreatedProjects {
         runCatching { SafeFiles.writeAtomically(file(layout), (current - from + to).sorted().joinToString("\n") + "\n") }
     }
 
-    fun names(layout: RuntimeLayout): Set<String> =
-        runCatching { file(layout).readLines().map { it.trim() }.filter { it.isNotEmpty() }.toSet() }.getOrDefault(emptySet()) + DEFAULT
+    /** Снять регистрацию удалённого проекта по имени, чтобы новая папка с тем же именем не получила авто-`git init` (DSH-088). */
+    @Synchronized
+    fun remove(layout: RuntimeLayout, name: String) {
+        if (name == DEFAULT || !com.dsh.core.model.WorkspacePathGuard.isSafeSegment(name)) return
+        val persisted = persistedNames(layout)
+        if (name !in persisted) return
+        val next = (persisted - name).sorted()
+        val payload = if (next.isEmpty()) "" else next.joinToString("\n") + "\n"
+        runCatching { SafeFiles.writeAtomically(file(layout), payload) }
+    }
+
+    fun names(layout: RuntimeLayout): Set<String> = persistedNames(layout) + DEFAULT
+
+    private fun persistedNames(layout: RuntimeLayout): Set<String> =
+        runCatching { file(layout).readLines().map { it.trim() }.filter { it.isNotEmpty() }.toSet() }.getOrDefault(emptySet())
 }

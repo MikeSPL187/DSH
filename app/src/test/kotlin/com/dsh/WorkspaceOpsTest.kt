@@ -128,11 +128,13 @@ class WorkspaceOpsTest {
         val tracked = WorkspaceOps(root, host, object : CreatedProjectsLog {
             override fun add(name: String) { log += name }
             override fun rename(from: String, to: String) { log += "$from>$to" }
+            override fun remove(name: String) { log += "-$name" }
         }) { null }
         File(root, "mine-already").mkdirs()
         tracked.create("mine-already").getOrThrow()
         tracked.create("fresh").getOrThrow()
         tracked.rename("fresh", "", "fresh2").getOrThrow()
-        assertEquals(listOf("fresh", "fresh>fresh2"), log)
+        tracked.delete("fresh2", "").getOrThrow()
+        assertEquals(listOf("fresh", "fresh>fresh2", "-fresh2"), log)
     }
 }

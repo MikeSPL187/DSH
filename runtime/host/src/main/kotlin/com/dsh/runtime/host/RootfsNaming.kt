@@ -26,6 +26,9 @@ object RootfsNaming {
 
     fun markerFile(baseDir: File): File = File(baseDir, "runtime/$MARKER_FILE")
 
+    /** Копия метки внутри самого дерева `rootfsDir`: переносится и откатывается атомарно вместе с образом (DSH-001). */
+    fun embeddedMarkerFile(rootfsDir: File): File = File(rootfsDir, ".dsh-$MARKER_FILE")
+
     fun releaseTag(runtimeVersion: String): String =
         if (runtimeVersion.startsWith(RELEASE_TAG_PREFIX)) runtimeVersion
         else "$RELEASE_TAG_PREFIX$runtimeVersion"

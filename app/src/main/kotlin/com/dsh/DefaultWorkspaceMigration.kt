@@ -23,24 +23,45 @@ internal const val HOST_SESSIONS_DIR = "rootfs/root/.dsh/sessions"
 internal fun migrateDefaultWorkspace(workspaceRoot: File, sessionsRoot: File): Boolean {
     val legacy = File(workspaceRoot, LEGACY_DEFAULT_WORKSPACE_DIR_NAME)
     val target = File(workspaceRoot, DEFAULT_WORKSPACE_DIR_NAME)
-    if (!legacy.isDirectory || target.exists() || !legacy.renameTo(target)) return false
-    moveSessions(
-        from = File(sessionsRoot, workspaceSessionDirName(LEGACY_DEFAULT_WORKSPACE_DIR_NAME)),
-        to = File(sessionsRoot, workspaceSessionDirName(DEFAULT_WORKSPACE_DIR_NAME)),
-    )
-    return true
+    var migratedWorkspace = false
+    if (legacy.isDirectory) {
+        if (target.exists() || !legacy.renameTo(target)) return false
+        migratedWorkspace = true
+    }
+    // Даже если сам каталог проекта уже был переименован на прошлом запуске, повторяем перенос
+    // оставшихся сессий legacy-каталога до полного завершения (DSH-006).
+    val legacySessions = File(sessionsRoot, workspaceSessionDirName(LEGACY_DEFAULT_WORKSPACE_DIR_NAME))
+    val targetSessions = File(sessionsRoot, workspaceSessionDirName(DEFAULT_WORKSPACE_DIR_NAME))
+    val movedSessions = if (!legacy.exists() && legacySessions.isDirectory) {
+        moveSessions(from = legacySessions, to = targetSessions)
+    } else {
+        false
+    }
+    return migratedWorkspace || movedSessions
 }
 
-/** Перенести сессии папки; сессии, которые уже есть на новом месте, не перезаписываются. */
-private fun moveSessions(from: File, to: File) {
-    if (!from.isDirectory) return
-    if (!to.exists()) {
-        from.renameTo(to)
-        return
+/** Перенести сессии папки с проверкой результата; уже существующие на новом месте не перезаписываются. */
+private fun moveSessions(from: File, to: File): Boolean {
+    if (!from.isDirectory) return false
+    if (!to.exists() && from.renameTo(to)) {
+        return true
     }
-    from.listFiles()?.forEach { session ->
+    if (!to.exists() && !to.mkdirs()) return false
+    var movedAny = false
+    var allMovedOrPresent = true
+    val children = from.listFiles() ?: return false
+    for (session in children) {
         val dest = File(to, session.name)
-        if (!dest.exists()) session.renameTo(dest)
+        if (!dest.exists()) {
+            if (session.renameTo(dest)) {
+                movedAny = true
+            } else {
+                allMovedOrPresent = false
+            }
+        }
     }
-    from.delete()
+    if (allMovedOrPresent && from.listFiles().isNullOrEmpty()) {
+        from.delete()
+    }
+    return movedAny
 }

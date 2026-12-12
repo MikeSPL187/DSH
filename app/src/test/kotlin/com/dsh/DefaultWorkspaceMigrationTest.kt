@@ -64,4 +64,15 @@ class DefaultWorkspaceMigrationTest {
         assertTrue(migrateDefaultWorkspace(root, sessions))
         assertFalse(migrateDefaultWorkspace(root, sessions))
     }
+
+    @Test
+    fun `leftover legacy sessions are retried after workspace folder already moved`() {
+        File(root, DEFAULT_WORKSPACE_DIR_NAME).mkdirs()
+        File(legacySessions(), "s-leftover").mkdirs()
+
+        assertTrue(migrateDefaultWorkspace(root, sessions))
+        assertTrue(File(newSessions(), "s-leftover").isDirectory)
+        assertFalse(legacySessions().exists())
+        assertFalse(migrateDefaultWorkspace(root, sessions))
+    }
 }
