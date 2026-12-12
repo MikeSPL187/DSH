@@ -31,6 +31,7 @@ class DshQuickTileService : TileService() {
         super.onClick()
         val launchIntent = Intent(this, MainActivity::class.java).apply {
             action = IncomingShare.ACTION_NEW_CHAT
+            putExtra(IncomingShare.EXTRA_INTERNAL_TOKEN, IncomingShare.internalToken(this@DshQuickTileService))
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {

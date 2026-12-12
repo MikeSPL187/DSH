@@ -194,12 +194,17 @@ fun ImageMarkupSheet(
                     text = stringResource(if (exporting) R.string.w6_markup_exporting else R.string.w6_markup_done),
                     onClick = {
                         val bmp = decodedBitmap ?: return@KBtn
-                        if (exporting) return@KBtn
+                        if (exporting || bmp.isRecycled) return@KBtn
+                        val workCopy = runCatching { bmp.copy(Bitmap.Config.ARGB_8888, true) }.getOrNull() ?: return@KBtn
                         exporting = true
                         val snapshot = strokes.toList()
                         scope.launch {
                             val bytes = withContext(Dispatchers.IO) {
-                                exportAnnotatedImageBytes(bmp, snapshot, MAX_EXPORT_BYTES)
+                                try {
+                                    exportAnnotatedBitmapCopyBytes(workCopy, snapshot, MAX_EXPORT_BYTES)
+                                } finally {
+                                    workCopy.recycle()
+                                }
                             }
                             exporting = false
                             if (bytes != null) onExport(bytes)
@@ -433,6 +438,17 @@ internal fun exportAnnotatedImageBytes(
 ): ByteArray? = runCatching {
     val out = source.copy(Bitmap.Config.ARGB_8888, true) ?: return@runCatching null
     try {
+        exportAnnotatedBitmapCopyBytes(out, strokes, maxBytes)
+    } finally {
+        out.recycle()
+    }
+}.getOrNull()
+
+internal fun exportAnnotatedBitmapCopyBytes(
+    out: Bitmap,
+    strokes: List<MarkupStroke>,
+    maxBytes: Int = MAX_EXPORT_BYTES,
+): ByteArray? = runCatching {
         val canvas = android.graphics.Canvas(out)
         val w = out.width.toFloat()
         val h = out.height.toFloat()
@@ -485,7 +501,4 @@ internal fun exportAnnotatedImageBytes(
             bytes = stream.toByteArray()
         }
         bytes
-    } finally {
-        out.recycle()
-    }
-}.getOrNull()
+    }.getOrNull()

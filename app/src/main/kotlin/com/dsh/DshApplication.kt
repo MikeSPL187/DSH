@@ -95,6 +95,17 @@ class DshApplication : Application() {
             // Явные миграции вместо «молча удалить базу» (аудит F-03/N-13). Разрушающая пересборка —
             // только с базы разработки v1 без известной схемы; дальше каждая версия — с Migration.
             .addMigrations(*com.dsh.core.data.DshMigrations.ALL)
+            .addCallback(
+                object : RoomDatabase.Callback() {
+                    override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                        db.execSQL(com.dsh.core.data.DshMigrations.CREATE_MESSAGES_FTS_DELETE_TRIGGER_SQL)
+                    }
+
+                    override fun onOpen(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                        db.execSQL(com.dsh.core.data.DshMigrations.CREATE_MESSAGES_FTS_DELETE_TRIGGER_SQL)
+                    }
+                },
+            )
             .fallbackToDestructiveMigrationFrom(true, 1)
             .build()
     }

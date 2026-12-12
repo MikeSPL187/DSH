@@ -178,34 +178,35 @@ class DirectChatCoordinator(
             .joinToString("\n\n")
             .ifBlank { trimmed }
 
-        if (isIncognito) {
+        val takenRamAttachments = if (isIncognito) {
             IncognitoStore.takeAndClearAttachments()
+        } else {
+            emptyList()
         }
-
-        val sessionId = ensureTargetSessionId(isIncognito, trimmed)
-        val userMsg = persistUserMessage(
-            isIncognito = isIncognito,
-            sessionId = sessionId,
-            displayText = trimmed.ifEmpty { attachments.joinToString(", ") { it.displayName } },
-            parentMessageId = parentBeforeSend,
-            quote = quote,
-            nextSeq = nextSequenceFor(isIncognito, existingAll),
-        )
-
-        if (resolvedProfile == null) {
-            val noKeyMsg = "⚠️ ${context.getString(R.string.direct_no_key)}"
-            persistAssistantMessage(
+        try {
+            val sessionId = ensureTargetSessionId(isIncognito, trimmed)
+            val userMsg = persistUserMessage(
                 isIncognito = isIncognito,
                 sessionId = sessionId,
-                parentMessageId = userMsg.messageId,
-                blocks = listOf(MessageBlock.Text(noKeyMsg)),
-                seq = userMsg.seq + 1L,
+                displayText = trimmed.ifEmpty { attachments.joinToString(", ") { it.displayName } },
+                parentMessageId = parentBeforeSend,
+                quote = quote,
+                nextSeq = nextSequenceFor(isIncognito, existingAll),
             )
-            return
-        }
 
-        val (profile, refs) = resolvedProfile
-        try {
+            if (resolvedProfile == null) {
+                val noKeyMsg = "⚠️ ${context.getString(R.string.direct_no_key)}"
+                persistAssistantMessage(
+                    isIncognito = isIncognito,
+                    sessionId = sessionId,
+                    parentMessageId = userMsg.messageId,
+                    blocks = listOf(MessageBlock.Text(noKeyMsg)),
+                    seq = userMsg.seq + 1L,
+                )
+                return
+            }
+
+            val (profile, refs) = resolvedProfile
             if (isDeepResearch) {
                 runDeepResearchTurn(
                     question = effectiveUserPrompt,
@@ -232,6 +233,7 @@ class DirectChatCoordinator(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } finally {
+            takenRamAttachments.forEach { it.bytes.fill(0) }
             clearStreaming(isIncognito)
         }
     }

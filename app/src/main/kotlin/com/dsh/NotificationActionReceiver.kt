@@ -42,11 +42,15 @@ class NotificationActionReceiver : BroadcastReceiver() {
         val sessionId = intent.getStringExtra(EXTRA_SESSION_ID)?.takeIf { it.isNotBlank() }
         val eventId = intent.getStringExtra(EXTRA_EVENT_ID)?.takeIf { it.isNotBlank() }
 
+        val km = context.getSystemService(android.app.KeyguardManager::class.java)
+        val screenLocked = (DshUserPrefs.biometric && BiometricLock.locked) ||
+            (km != null && (km.isKeyguardLocked || km.isDeviceLocked))
+
         when (action) {
             ACTION_APPROVE -> {
                 if (eventId == null) return
-                // При включённой биометрической блокировке не разрешаем действия вслепую с экрана блокировки.
-                if (DshUserPrefs.biometric && BiometricLock.locked) return
+                // На заблокированном экране не разрешаем действия вслепую из уведомления.
+                if (screenLocked) return
                 val pendingResult = goAsync()
                 app.applicationScope.launch {
                     try {
@@ -60,12 +64,13 @@ class NotificationActionReceiver : BroadcastReceiver() {
             }
 
             ACTION_STOP -> {
+                if (screenLocked) return
                 val pendingResult = goAsync()
                 app.applicationScope.launch {
                     try {
                         if (sessionId != null) {
                             runSuspendCatching {
-                                app.dshRepository.cancelSession(hostId, sessionId, since = null)
+                                app.dshRepository.cancelSession(hostId, sessionId, stopJobsSince = null)
                             }
                         }
                         if (eventId != null) {

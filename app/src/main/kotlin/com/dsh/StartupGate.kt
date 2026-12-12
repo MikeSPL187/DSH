@@ -191,7 +191,7 @@ internal fun StartupGate(
                 runtimeUi.hostStartupDetail = context.getString(R.string.host_startup_timeout)
                 break
             }
-            val current = runCatching { runtimeManager.getStatus() }.getOrNull()
+            val current = com.dsh.core.model.runSuspendCatching { runtimeManager.getStatus() }.getOrNull()
             if (current == null) {
                 kotlinx.coroutines.delay(300)
                 continue

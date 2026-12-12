@@ -236,9 +236,7 @@ object DirectProfileResolver {
                         com.dsh.core.model.ModelItem(
                             id = p.modelId,
                             name = p.displayName,
-                            provider = p.providerId,
-                            reasoning = p.modelId.contains("reasoner", ignoreCase = true) ||
-                                p.modelId.contains("r1", ignoreCase = true),
+                            description = p.providerId,
                         )
                     },
                 )

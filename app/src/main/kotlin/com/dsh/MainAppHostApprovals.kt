@@ -169,6 +169,8 @@ internal fun MainAppHostApprovalOverlays(
                     .clickable {
                         ui.activeHostId = bannerWaterfall.hostId
                         bannerWaterfall.agentId?.let { ui.selectedSessionId = it }
+                        ui.chatMode = com.dsh.core.model.ChatMode.AGENT
+                        ui.escalatedToAgent = true
                         ui.activePage = ActivePage.CHAT
                     }
                     .padding(start = 16.dp, end = 18.dp, top = 12.dp, bottom = 12.dp),

@@ -383,9 +383,14 @@ internal fun rememberWave6ChatPresentation(
             scope.launch { directCoordinator.analyzeAttachment(att, workspaceDir) }
         },
         onInstallLinux = {
-            ui.chatMode = ChatMode.AGENT
-            ui.escalatedToAgent = true
-            runtimeUi.forceRootfsInstall = true
+            if (ui.chatMode == ChatMode.INCOGNITO && IncognitoStore.isActiveWithData()) {
+                ui.showIncognitoEscalateConfirm = true
+            } else {
+                if (ui.chatMode == ChatMode.INCOGNITO) IncognitoStore.clear()
+                ui.chatMode = ChatMode.AGENT
+                ui.escalatedToAgent = true
+                runtimeUi.forceRootfsInstall = true
+            }
         },
         onSaveGeneratedImageToGallery = { artifact ->
             scope.launch {

@@ -54,6 +54,7 @@ class DshQuickWidgetProvider : AppWidgetProvider() {
         ): PendingIntent {
             val intent = Intent(context, MainActivity::class.java).apply {
                 this.action = action
+                putExtra(IncomingShare.EXTRA_INTERNAL_TOKEN, IncomingShare.internalToken(context))
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             }
             return PendingIntent.getActivity(

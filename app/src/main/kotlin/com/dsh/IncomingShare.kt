@@ -28,20 +28,50 @@ object IncomingShare {
     const val ACTION_VOICE = "app.dsh.action.VOICE"
     const val ACTION_INCOGNITO = "app.dsh.action.INCOGNITO"
     const val ACTION_CODE = "app.dsh.action.CODE"
+    const val EXTRA_INTERNAL_TOKEN = "app.dsh.extra.INTERNAL_TOKEN"
+    const val MAX_INCOMING_TEXT_CHARS = 32_000
 
     /** Больше — не копируем (телефон не должен забиться одним «поделиться»). */
     const val MAX_FILE_BYTES = 250L shl 20
     private const val MAX_FILES = 20
+    private const val IPC_PREFS = "dsh_internal_ipc"
+    private const val KEY_IPC_TOKEN = "shortcut_token"
+
+    /** Криптостойкий токен приложения для защиты внутренних Intent-действий (голос/инкогнито/код) от подмены. */
+    fun internalToken(context: Context): String {
+        val prefs = context.applicationContext.getSharedPreferences(IPC_PREFS, Context.MODE_PRIVATE)
+        val existing = prefs.getString(KEY_IPC_TOKEN, null)?.takeIf { it.isNotBlank() }
+        if (existing != null) return existing
+        val bytes = ByteArray(24).also { java.security.SecureRandom().nextBytes(it) }
+        val generated = bytes.joinToString("") { "%02x".format(it) }
+        prefs.edit().putString(KEY_IPC_TOKEN, generated).apply()
+        return generated
+    }
+
+    private fun hasTrustedInternalToken(context: Context?, intent: Intent?): Boolean {
+        if (context == null || intent == null) return false
+        val expected = internalToken(context).toByteArray(Charsets.UTF_8)
+        val candidate = intent.getStringExtra(EXTRA_INTERNAL_TOKEN)?.toByteArray(Charsets.UTF_8) ?: return false
+        return java.security.MessageDigest.isEqual(expected, candidate)
+    }
 
     /** Ярлык или действие виджета/плитки/ACTION_PROCESS_TEXT из [intent] → в ожидание; true — обработано. */
-    fun fromShortcut(intent: Intent?): Boolean {
+    fun fromShortcut(intent: Intent?, context: Context? = null): Boolean {
         val action = intent?.action
         if (action == Intent.ACTION_PROCESS_TEXT) {
-            val processText = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()?.trim()?.takeIf { it.isNotBlank() }
+            val processText = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)
+                ?.toString()
+                ?.trim()
+                ?.take(MAX_INCOMING_TEXT_CHARS)
+                ?.takeIf { it.isNotBlank() }
             if (processText != null) {
                 pending.value = Incoming(Incoming.Target.NEW_CHAT, text = processText)
                 return true
             }
+            return false
+        }
+        val privileged = action == ACTION_VOICE || action == ACTION_INCOGNITO || action == ACTION_CODE
+        if (privileged && !hasTrustedInternalToken(context, intent)) {
             return false
         }
         val target = when (action) {
@@ -53,7 +83,9 @@ object IncomingShare {
             ACTION_CODE -> Incoming.Target.CODE
             else -> return false
         }
-        val extraText = intent?.getStringExtra(Intent.EXTRA_TEXT)?.takeIf { it.isNotBlank() }
+        val extraText = intent?.getStringExtra(Intent.EXTRA_TEXT)
+            ?.take(MAX_INCOMING_TEXT_CHARS)
+            ?.takeIf { it.isNotBlank() }
         val current = pending.value
         if (extraText != null || current == null || current.target != target || (current.text.isNullOrBlank() && current.files.isEmpty())) {
             pending.value = Incoming(target, text = extraText)
@@ -69,9 +101,9 @@ object IncomingShare {
      * пока у DSH есть право их читать. Возвращает null, если в намерении ничего полезного нет.
      */
     fun fromSend(context: Context, intent: Intent): Incoming? {
-        val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)?.trim().orEmpty()
-        val body = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.trim().orEmpty()
-        val text = sharedText(subject, body)
+        val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)?.trim().orEmpty().take(MAX_INCOMING_TEXT_CHARS)
+        val body = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.trim().orEmpty().take(MAX_INCOMING_TEXT_CHARS)
+        val text = sharedText(subject, body)?.take(MAX_INCOMING_TEXT_CHARS)
         val uris: List<Uri> = when (intent.action) {
             Intent.ACTION_SEND -> listOfNotNull(streamOf(intent))
             Intent.ACTION_SEND_MULTIPLE -> streamsOf(intent)
@@ -133,11 +165,17 @@ object IncomingShare {
 
     /** Ярлыки на иконке: новая сессия, терминал, файлы (динамические — работают и в debug-сборке). */
     fun publishShortcuts(context: Context) = runCatching {
+        val token = internalToken(context)
         fun shortcut(id: String, action: String, label: Int, icon: Int) =
             androidx.core.content.pm.ShortcutInfoCompat.Builder(context, id)
                 .setShortLabel(context.getString(label))
                 .setIcon(androidx.core.graphics.drawable.IconCompat.createWithResource(context, icon))
-                .setIntent(Intent(context, MainActivity::class.java).setAction(action).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+                .setIntent(
+                    Intent(context, MainActivity::class.java)
+                        .setAction(action)
+                        .putExtra(EXTRA_INTERNAL_TOKEN, token)
+                        .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                )
                 .build()
         androidx.core.content.pm.ShortcutManagerCompat.setDynamicShortcuts(
             context,

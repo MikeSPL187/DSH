@@ -180,11 +180,15 @@ internal fun FirstRunOnboarding(
                     }
                     OnboardingKeyDraft.clear()
                 }
+                if (skipLinux) {
+                    runtimeUi.forceRootfsInstall = false
+                    runtimeUi.requiresLinuxForOnboarding = false
+                }
                 onboardingPreferences.markCompleted()
                 ui.chatMode = if (skipLinux) com.dsh.core.model.ChatMode.DIRECT else com.dsh.core.model.ChatMode.AGENT
                 ui.escalatedToAgent = !skipLinux
-                // Первый запуск включает вид работы с кодом и обычный пресет агента.
-                val updated = ui.currentAppSettings.copy(showCodingView = true, transcriptView = "standard")
+                // Первый запуск включает вид работы с кодом только при выборе Linux Агента.
+                val updated = ui.currentAppSettings.copy(showCodingView = !skipLinux, transcriptView = "standard")
                 ui.currentAppSettings = updated
                 settingsRepository.updateSettings { updated }
                 runtimeUi.showOnboarding = false
@@ -355,10 +359,17 @@ internal fun installEta(stageStartMs: Long, stageStartProgress: Float, nowMs: Lo
 
 internal val keyClient: OkHttpClient by lazy {
     OkHttpClient.Builder()
+        .dns(com.dsh.core.protocol.SafePublicDns(allowLoopback = false))
         .followRedirects(false)
         .followSslRedirects(false)
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
+        .build()
+}
+
+private val ollamaKeyClient: OkHttpClient by lazy {
+    keyClient.newBuilder()
+        .dns(com.dsh.core.protocol.SafePublicDns(allowLoopback = true))
         .build()
 }
 
@@ -385,14 +396,22 @@ internal suspend fun checkApiKey(provider: OnboardingProvider, baseUrl: String, 
                 else -> "$trimmedBase/models"
             }
         }
-        if (!url.startsWith("https://") && !isOllama) return@withContext KeyCheck.Bad
-        val reqBuilder = Request.Builder().url(url).get()
+        val validatedUrl = if (isOllama) {
+            com.dsh.core.model.PublicNetGuard.validateRemoteHttpUrl(url, allowLoopback = true)
+                ?.takeIf { com.dsh.feature.runtime.isLocalOllamaBaseUrl(it) }
+                ?: return@withContext KeyCheck.Bad
+        } else {
+            com.dsh.core.model.PublicNetGuard.validateRemoteHttpUrl(url, allowLoopback = false)
+                ?: return@withContext KeyCheck.Bad
+        }
+        val reqBuilder = Request.Builder().url(validatedUrl).get()
         if (cleanKey.isNotEmpty() && !(isOllama && cleanKey == "ollama")) {
             reqBuilder.header("Authorization", "Bearer $cleanKey")
         }
         val request = runCatching { reqBuilder.build() }.getOrNull() ?: return@withContext KeyCheck.Bad
+        val client = if (isOllama) ollamaKeyClient else keyClient
         try {
-            keyClient.newCall(request).execute().use { response ->
+            client.newCall(request).execute().use { response ->
                 when {
                     response.code == 401 || response.code == 403 -> KeyCheck.Bad
                     response.code == 404 && isOllama -> checkOllamaTagsFallback(trimmedBase)
@@ -414,10 +433,13 @@ internal suspend fun checkApiKey(provider: OnboardingProvider, baseUrl: String, 
 
 private fun checkOllamaTagsFallback(baseUrl: String): KeyCheck {
     val root = baseUrl.removeSuffix("/v1").trimEnd('/')
-    val request = runCatching { Request.Builder().url("$root/api/tags").get().build() }.getOrNull()
+    val safeRoot = com.dsh.core.model.PublicNetGuard.validateRemoteHttpUrl("$root/api/tags", allowLoopback = true)
+        ?.takeIf { com.dsh.feature.runtime.isLocalOllamaBaseUrl(it) }
+        ?: return KeyCheck.Bad
+    val request = runCatching { Request.Builder().url(safeRoot).get().build() }.getOrNull()
         ?: return KeyCheck.Offline
     return try {
-        keyClient.newCall(request).execute().use { resp ->
+        ollamaKeyClient.newCall(request).execute().use { resp ->
             if (!resp.isSuccessful) return KeyCheck.Offline
             val body = readBoundedResponseText(resp.body, MAX_KEY_CHECK_BODY_BYTES) ?: return KeyCheck.Ok()
             val obj = runCatching { onboardingModelsJson.parseHostJson(body) as? kotlinx.serialization.json.JsonObject }.getOrNull()

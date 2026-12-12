@@ -89,6 +89,16 @@ class ProcessTextActivity : ComponentActivity() {
         super.attachBaseContext(AppLanguage.wrap(newBase))
     }
 
+    override fun onPause() {
+        super.onPause()
+        BiometricLock.onPause()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        BiometricLock.onResume()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         AppLanguage.applySaved(this)
@@ -147,7 +157,8 @@ class ProcessTextActivity : ComponentActivity() {
                             startActivity(
                                 Intent(this, MainActivity::class.java).apply {
                                     action = IncomingShare.ACTION_NEW_CHAT
-                                    putExtra(Intent.EXTRA_TEXT, combined.take(32_000))
+                                    putExtra(Intent.EXTRA_TEXT, combined.take(IncomingShare.MAX_INCOMING_TEXT_CHARS))
+                                    putExtra(IncomingShare.EXTRA_INTERNAL_TOKEN, IncomingShare.internalToken(this@ProcessTextActivity))
                                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                                 },
                             )
@@ -240,7 +251,7 @@ private fun ProcessTextCard(
                             is DirectStreamEvent.Completed -> streaming = false
                             is DirectStreamEvent.Failed -> {
                                 streaming = false
-                                errorText = ev.message
+                                errorText = com.dsh.core.model.SecretScrubber.scrub(ev.message)
                             }
                         }
                     }
@@ -263,7 +274,7 @@ private fun ProcessTextCard(
                             is DirectStreamEvent.Completed -> streaming = false
                             is DirectStreamEvent.Failed -> {
                                 streaming = false
-                                errorText = ev.message
+                                errorText = com.dsh.core.model.SecretScrubber.scrub(ev.message)
                             }
                         }
                     }
@@ -275,7 +286,7 @@ private fun ProcessTextCard(
                 throw e
             } catch (e: Throwable) {
                 streaming = false
-                errorText = e.message ?: context.getString(R.string.direct_offline)
+                errorText = com.dsh.core.model.SecretScrubber.scrub(e.message ?: context.getString(R.string.direct_offline))
             } finally {
                 streaming = false
             }

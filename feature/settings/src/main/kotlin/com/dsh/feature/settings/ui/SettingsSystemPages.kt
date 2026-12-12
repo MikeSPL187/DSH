@@ -164,10 +164,8 @@ private fun WebSearchPart(ui: SettingsUi, a: SettingsActions, toast: ToastState,
     ImageGenProviderGroup(ui, a)
 }
 
-internal fun isValidDirectSearchUrl(url: String): Boolean {
-    val clean = url.trim()
-    return clean.startsWith("https://") && clean.length > 9
-}
+internal fun isValidDirectSearchUrl(url: String): Boolean =
+    com.dsh.core.model.PublicNetGuard.validateRemoteHttpUrl(url.trim(), allowLoopback = false) != null
 
 @Composable
 private fun DirectWebSearchGroup(ui: SettingsUi, a: SettingsActions, toast: ToastState) {

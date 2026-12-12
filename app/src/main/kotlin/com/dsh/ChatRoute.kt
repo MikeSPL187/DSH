@@ -144,8 +144,8 @@ internal fun ChatRoute(d: ChatDeps) {
         File(d.workspace, runtimeUi.activeWorkspaceName).takeIf { it.isDirectory } ?: d.workspace
     }
     val activeSessionTitle = d.sessions.find { it.sessionId == sessionId }?.title
-    val lastUserPrompt = remember(d.messages) {
-        d.messages.lastOrNull { it.role == MessageRole.USER }?.visibleText()
+    val lastUserPrompt = remember(d.messages, ui.chatMode) {
+        if (ui.chatMode == ChatMode.AGENT) d.messages.lastOrNull { it.role == MessageRole.USER }?.visibleText() else null
     }
     val wave6 = rememberWave6ChatPresentation(
         ui = ui,
@@ -502,9 +502,11 @@ internal fun ChatRoute(d: ChatDeps) {
                     scope.launch(kotlinx.coroutines.Dispatchers.IO) { com.dsh.runtime.host.ClonedProjects.trust(layout, runtimeUi.activeWorkspaceName) }
                 }
             }
-            withSession {
-                if (!repository.selectPermissionPreset(hostId, it, preset.hostId())) {
-                    toast(context.getString(R.string.perm_switch_failed), long = true)
+            if (ui.chatMode == ChatMode.AGENT) {
+                withSession {
+                    if (!repository.selectPermissionPreset(hostId, it, preset.hostId())) {
+                        toast(context.getString(R.string.perm_switch_failed), long = true)
+                    }
                 }
             }
         },
@@ -515,11 +517,13 @@ internal fun ChatRoute(d: ChatDeps) {
         onReasoningSelected = { option ->
             // Разделяем effort модели (`defaultReasoningEffort`) и пресет `defaultReasoningLevel` — не перезаписываем настройки.
             model.rememberEffort(option.id)
-            scope.launch {
-                // Без сессии уровень уйдёт с первым сообщением (ModelChoice.reasoningEffort); отказ Host — тост (G-24).
-                ui.selectedSessionId?.let { sid ->
-                    repository.selectModel(hostId, sid, model.id, model.providerGroup?.id, option.id).onFailure { error ->
-                        toast(context.getString(R.string.model_switch_failed, error.message.orEmpty()), long = true)
+            if (ui.chatMode == ChatMode.AGENT) {
+                scope.launch {
+                    // Без сессии уровень уйдёт с первым сообщением (ModelChoice.reasoningEffort); отказ Host — тост (G-24).
+                    ui.selectedSessionId?.let { sid ->
+                        repository.selectModel(hostId, sid, model.id, model.providerGroup?.id, option.id).onFailure { error ->
+                            toast(context.getString(R.string.model_switch_failed, error.message.orEmpty()), long = true)
+                        }
                     }
                 }
             }

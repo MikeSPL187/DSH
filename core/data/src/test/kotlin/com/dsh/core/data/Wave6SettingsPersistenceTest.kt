@@ -27,7 +27,7 @@ class Wave6SettingsPersistenceTest {
         val scope1 = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val scope2 = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
-            val repo1 = DefaultSettingsRepository(db.dao(), scope1, context = ctx)
+            val repo1 = DefaultSettingsRepository(db.dshDao(), scope1, context = ctx)
             runBlocking {
                 repo1.updateSettings {
                     it.copy(
@@ -39,8 +39,8 @@ class Wave6SettingsPersistenceTest {
                 }
             }
 
-            val repo2 = DefaultSettingsRepository(db.dao(), scope2, context = ctx)
-            val restored = repo2.currentSettings()
+            val repo2 = DefaultSettingsRepository(db.dshDao(), scope2, context = ctx)
+            val restored = runBlocking { repo2.getSettings() }
             assertEquals(true, restored.showCodingView)
             assertEquals("SEARXNG", restored.directSearchProvider)
             assertEquals("https://search.example.org/search", restored.directSearchCustomUrl)

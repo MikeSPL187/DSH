@@ -191,26 +191,53 @@ class Wave6SuperpowersAndChameleonTest {
     }
 
     @Test
-    fun `incoming shortcuts widget process text and tile preserve targets and text`() {
-        assertTrue(IncomingShare.fromShortcut(Intent(IncomingShare.ACTION_VOICE)))
+    fun `incoming shortcuts widget process text and tile reject spoofs and preserve trusted targets`() {
+        // Внешний спуфинг без внутреннего токена отклонён
+        assertFalse(IncomingShare.fromShortcut(Intent(IncomingShare.ACTION_VOICE), ctx))
+        assertNull(IncomingShare.pending.value)
+        assertFalse(IncomingShare.fromShortcut(Intent(IncomingShare.ACTION_INCOGNITO), ctx))
+        assertFalse(IncomingShare.fromShortcut(Intent(IncomingShare.ACTION_CODE), ctx))
+
+        val trustedToken = IncomingShare.internalToken(ctx)
+        assertTrue(
+            IncomingShare.fromShortcut(
+                Intent(IncomingShare.ACTION_VOICE).putExtra(IncomingShare.EXTRA_INTERNAL_TOKEN, trustedToken),
+                ctx,
+            ),
+        )
         assertEquals(Incoming.Target.VOICE, IncomingShare.pending.value?.target)
 
-        assertTrue(IncomingShare.fromShortcut(Intent(IncomingShare.ACTION_INCOGNITO)))
+        assertTrue(
+            IncomingShare.fromShortcut(
+                Intent(IncomingShare.ACTION_INCOGNITO).putExtra(IncomingShare.EXTRA_INTERNAL_TOKEN, trustedToken),
+                ctx,
+            ),
+        )
         assertEquals(Incoming.Target.INCOGNITO, IncomingShare.pending.value?.target)
 
-        assertTrue(IncomingShare.fromShortcut(Intent(IncomingShare.ACTION_CODE)))
+        assertTrue(
+            IncomingShare.fromShortcut(
+                Intent(IncomingShare.ACTION_CODE).putExtra(IncomingShare.EXTRA_INTERNAL_TOKEN, trustedToken),
+                ctx,
+            ),
+        )
         assertEquals(Incoming.Target.CODE, IncomingShare.pending.value?.target)
 
         // Сохраняем уже подготовленный ProcessTextActivity.onOpenInDsh текст, если ACTION_NEW_CHAT без EXTRA_TEXT
         IncomingShare.pending.value = Incoming(text = "Explain: val x = 1", target = Incoming.Target.NEW_CHAT)
-        assertTrue(IncomingShare.fromShortcut(Intent(IncomingShare.ACTION_NEW_CHAT)))
+        assertTrue(
+            IncomingShare.fromShortcut(
+                Intent(IncomingShare.ACTION_NEW_CHAT).putExtra(IncomingShare.EXTRA_INTERNAL_TOKEN, trustedToken),
+                ctx,
+            ),
+        )
         assertEquals("Explain: val x = 1", IncomingShare.pending.value?.text)
 
-        // ACTION_PROCESS_TEXT
+        // ACTION_PROCESS_TEXT (публичное системное меню выделенного текста)
         val processTextIntent = Intent(Intent.ACTION_PROCESS_TEXT).apply {
             putExtra(Intent.EXTRA_PROCESS_TEXT, "Rust ownership model")
         }
-        assertTrue(IncomingShare.fromShortcut(processTextIntent))
+        assertTrue(IncomingShare.fromShortcut(processTextIntent, ctx))
         assertEquals(Incoming.Target.NEW_CHAT, IncomingShare.pending.value?.target)
         assertEquals("Rust ownership model", IncomingShare.pending.value?.text)
 
@@ -259,7 +286,10 @@ class Wave6SuperpowersAndChameleonTest {
         assertEquals(ui.activeHostId, ui.effectiveChatHostId)
 
         // 0ms подключение локальной Ollama без Host через applyKeyDirectOnly
-        val oauthManager = com.dsh.core.protocol.DeepSeekOAuthManager(okhttp3.OkHttpClient())
+        val oauthManager = com.dsh.core.protocol.DeepSeekOAuthManager()
+        assertFalse(com.dsh.feature.runtime.isLocalOllamaBaseUrl("http://localhost.evil.com"))
+        assertFalse(com.dsh.feature.runtime.isLocalOllamaBaseUrl("http://localhost:11434@evil.com"))
+        assertTrue(com.dsh.feature.runtime.isLocalOllamaBaseUrl("http://127.0.0.1:11434/v1"))
         applyKeyDirectOnly(
             key = OnboardingKey(
                 provider = OnboardingProvider.CUSTOM,

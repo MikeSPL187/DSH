@@ -18,7 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -76,7 +76,7 @@ fun SourceCarouselRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             contentPadding = PaddingValues(end = 8.dp),
         ) {
-            items(sources, key = { "${it.index}_${it.url}" }) { source ->
+            itemsIndexed(sources, key = { idx, source -> "${idx}_${source.index}_${source.url}" }) { _, source ->
                 SourceCard(source = source, onClick = {
                     if (source.url.isNotBlank()) onOpenSourceUrl(source.url)
                 })

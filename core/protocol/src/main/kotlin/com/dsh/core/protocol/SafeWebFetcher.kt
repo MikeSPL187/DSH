@@ -136,13 +136,63 @@ class SafeWebFetcher internal constructor(
         )
         private val CHARSET_REGEX = Regex("""(?i)charset\s*=\s*([^\s;]+)""")
         private val TITLE_REGEX = Regex("""(?is)<title\b[^>]*>(.*?)</title>""")
-        private val COMMENT_REGEX = Regex("""(?s)<!--.*?-->""")
-        private val SCRIPT_STYLE_REGEX = Regex("""(?is)<(script|style|noscript|svg)\b[^>]*>.*?</\1>""")
         private val BLOCK_BREAK_REGEX = Regex("""(?is)</?(?:p|div|br|li|tr|h[1-6]|section|article|blockquote)\b[^>]*>""")
-        private val TAG_REGEX = Regex("""(?s)<[^>]+>""")
+        private val TAG_REGEX = Regex("""<[^>]{0,2048}>""")
         private val MULTI_SPACE_REGEX = Regex("""[ \t\u000B\f]+""")
         private val MULTI_NEWLINE_REGEX = Regex("""\n{3,}""")
         private val NUMERIC_ENTITY_REGEX = Regex("""&#(x?[0-9a-fA-F]+);""")
+        private val IGNORED_HTML_TAGS = listOf("script", "style", "noscript", "svg")
+
+        private fun stripHtmlCommentsLinear(html: String): String {
+            var idx = html.indexOf("<!--")
+            if (idx < 0) return html
+            val sb = StringBuilder(html.length)
+            var pos = 0
+            while (idx >= 0) {
+                sb.append(html, pos, idx).append(' ')
+                val end = html.indexOf("-->", idx + 4)
+                if (end < 0) {
+                    return sb.toString()
+                }
+                pos = end + 3
+                idx = html.indexOf("<!--", pos)
+            }
+            sb.append(html, pos, html.length)
+            return sb.toString()
+        }
+
+        private fun stripIgnoredTagBlocksLinear(html: String): String {
+            var current = html
+            for (tag in IGNORED_HTML_TAGS) {
+                val openToken = "<$tag"
+                val closeToken = "</$tag>"
+                var search = current.indexOf(openToken, ignoreCase = true)
+                if (search < 0) continue
+                val sb = StringBuilder(current.length)
+                var pos = 0
+                while (search >= 0) {
+                    val afterNameIdx = search + openToken.length
+                    val nextChar = current.getOrNull(afterNameIdx)
+                    val isTagMatch = nextChar == null || nextChar.isWhitespace() || nextChar == '>' || nextChar == '/'
+                    if (!isTagMatch) {
+                        sb.append(current, pos, afterNameIdx)
+                        pos = afterNameIdx
+                        search = current.indexOf(openToken, pos, ignoreCase = true)
+                        continue
+                    }
+                    sb.append(current, pos, search).append(' ')
+                    val openEnd = current.indexOf('>', afterNameIdx)
+                    if (openEnd < 0) return sb.toString()
+                    val closeStart = current.indexOf(closeToken, openEnd + 1, ignoreCase = true)
+                    if (closeStart < 0) return sb.toString()
+                    pos = closeStart + closeToken.length
+                    search = current.indexOf(openToken, pos, ignoreCase = true)
+                }
+                sb.append(current, pos, current.length)
+                current = sb.toString()
+            }
+            return current
+        }
 
         fun extractHtmlTitle(html: String): String {
             val raw = TITLE_REGEX.find(html)?.groupValues?.getOrNull(1) ?: return ""
@@ -150,8 +200,8 @@ class SafeWebFetcher internal constructor(
         }
 
         fun stripHtmlToText(html: String): String {
-            var text = COMMENT_REGEX.replace(html, " ")
-            text = SCRIPT_STYLE_REGEX.replace(text, " ")
+            var text = stripHtmlCommentsLinear(html)
+            text = stripIgnoredTagBlocksLinear(text)
             text = BLOCK_BREAK_REGEX.replace(text, "\n")
             text = TAG_REGEX.replace(text, " ")
             text = decodeEntities(text)

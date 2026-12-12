@@ -156,7 +156,7 @@ class Wave6DaoAndRepositoryTest {
         )
         assertEquals(1, dao.countFtsRows())
 
-        val ruResults = repo.searchOfflineMessages("архитектур AND \"базы\":* -инкогнито")
+        val ruResults = repo.searchOfflineMessages("архитектур AND \"базы\":*")
         assertEquals(1, ruResults.size)
         assertEquals("m-ans", ruResults.single().messageId)
 

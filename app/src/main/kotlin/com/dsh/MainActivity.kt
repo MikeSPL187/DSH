@@ -63,7 +63,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        IncomingShare.fromShortcut(intent)
+        IncomingShare.fromShortcut(intent, applicationContext)
     }
 
     override fun attachBaseContext(newBase: android.content.Context) {
@@ -77,7 +77,7 @@ class MainActivity : ComponentActivity() {
         // поле ввода чата поднималось дважды. На старых системах enableEdgeToEdge совместим.
         androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
         // Ярлык на иконке («Новая сессия», «Терминал», «Файлы») и сами ярлыки.
-        if (savedInstanceState == null) IncomingShare.fromShortcut(intent)
+        if (savedInstanceState == null) IncomingShare.fromShortcut(intent, applicationContext)
         IncomingShare.publishShortcuts(applicationContext)
 
         workspaceManager = WorkspaceManager(
@@ -218,7 +218,8 @@ class MainActivity : ComponentActivity() {
 internal fun applyRecentsProtection(activity: android.app.Activity, protect: Boolean) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         activity.setRecentsScreenshotEnabled(!protect)
-    } else if (protect) {
+    }
+    if (protect) {
         activity.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
     } else {
         activity.window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)

@@ -125,11 +125,13 @@ private val Languages = listOf("ru" to "Русский", "en" to "English")
 
 /** Локальный адрес Ollama на loopback (`http://127.0.0.1...` / `http://localhost...`). */
 internal fun isLocalOllamaBaseUrl(raw: String): Boolean {
-    val clean = raw.trim().lowercase()
-    return clean == "http://127.0.0.1" || clean.startsWith("http://127.0.0.1:") ||
-        clean.startsWith("http://127.0.0.1/") ||
-        clean == "http://localhost" || clean.startsWith("http://localhost:") ||
-        clean.startsWith("http://localhost/")
+    val clean = raw.trim()
+    val valid = com.dsh.core.model.PublicNetGuard.validateRemoteHttpUrl(clean, allowLoopback = true) ?: return false
+    val uri = runCatching { java.net.URI(valid) }.getOrNull() ?: return false
+    val host = uri.host.orEmpty()
+    return uri.scheme.equals("http", ignoreCase = true) &&
+        uri.userInfo == null &&
+        com.dsh.core.model.PublicNetGuard.isExplicitLoopbackHost(host)
 }
 
 /** Автокоммит адреса «Свой API» без нажатия Done: валидный HTTPS URL с доменом или локальная Ollama. */

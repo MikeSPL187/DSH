@@ -114,7 +114,7 @@ class Wave6DirectAndIncognitoTest {
                 else -> emptyFlow<Any>()
             }
         } as DshClientProtocol
-        repo = DshRepository(db.dao(), fakeClient, repoScope)
+        repo = DshRepository(db.dshDao(), fakeClient, repoScope)
     }
 
     @After
@@ -200,14 +200,8 @@ class Wave6DirectAndIncognitoTest {
         val secretCsv = "account,secret\nAlice,42".toByteArray()
         assertTrue(IncognitoStore.addRamAttachment("secret.csv", "text/csv", secretCsv))
         val ramAtt = IncognitoStore.state.value.attachments.single()
+        val storedBytes = ramAtt.bytes
 
-        coordinator.sendSuspend(
-            text = "Analyze secret incognito budget",
-            preferredProviderId = "openai",
-            preferredModelId = "gpt-4o",
-            attachments = emptyList(),
-            workspaceDir = workspace,
-        )
         coordinator.analyzeAttachment(
             ChatAttachment(
                 displayName = ramAtt.displayName,
@@ -217,13 +211,22 @@ class Wave6DirectAndIncognitoTest {
             ),
             workspaceDir = workspace,
         )
+        coordinator.sendSuspend(
+            text = "Analyze secret incognito budget",
+            preferredProviderId = "openai",
+            preferredModelId = "gpt-4o",
+            attachments = emptyList(),
+            workspaceDir = workspace,
+        )
+        // Оба вызова (takeAndClearAttachments внутри sendSuspend и clear) обязаны занулить внутренний буфер в RAM
+        assertArrayEquals(ByteArray(storedBytes.size), storedBytes)
 
         val incState = IncognitoStore.state.value
         assertTrue(IncognitoStore.isActiveWithData())
         assertEquals(3, incState.messages.size)
         assertTrue(incState.messages.all { it.hostId == INCOGNITO_HOST_ID })
         assertTrue(incState.messages.any { it.visibleText().contains("Zero trace reply") })
-        val tableCard = incState.messages.last().resolvedBlocks()
+        val tableCard = incState.messages.first { it.messageId.startsWith("inc_tbl_") }.resolvedBlocks()
             .filterIsInstance<MessageBlock.Card>()
             .firstOrNull { it.kind == Wave6CardCodec.CARD_DATA_TABLE }
         assertNotNull(tableCard)
@@ -235,11 +238,13 @@ class Wave6DirectAndIncognitoTest {
         assertTrue(repo.searchOfflineMessages("incognito OR Zero trace OR Alice").isEmpty())
         assertTrue(workspace.listFiles().orEmpty().isEmpty())
 
-        // Очистка затирает буфер нулями и сбрасывает состояние RAM
+        // Очистка повторно гарантирует пустоту и зануление новых буферов
+        assertTrue(IncognitoStore.addRamAttachment("second.csv", "text/csv", "a,b\n1,2".toByteArray()))
+        val secondBytes = IncognitoStore.state.value.attachments.single().bytes
         IncognitoStore.clear()
         assertFalse(IncognitoStore.isActiveWithData())
         assertTrue(IncognitoStore.state.value.messages.isEmpty())
-        assertArrayEquals(ByteArray(secretCsv.size), secretCsv)
+        assertArrayEquals(ByteArray(secondBytes.size), secondBytes)
     }
 
     @Test

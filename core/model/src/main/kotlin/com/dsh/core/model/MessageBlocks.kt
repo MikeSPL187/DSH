@@ -96,7 +96,7 @@ object MessageBlocksCodec {
                 sanitized is MessageBlock.ToolResult && sanitized.output.length > MAX_TOOL_OUTPUT_CHARS ->
                     sanitized.copy(output = sanitized.output.take(MAX_TOOL_OUTPUT_CHARS) + suffix)
                 sanitized is MessageBlock.Card && sanitized.json.length > MAX_CARD_JSON_CHARS ->
-                    sanitized.copy(json = sanitized.json.take(MAX_CARD_JSON_CHARS))
+                    sanitized.copy(json = "{}")
                 else -> sanitized
             }
         }
@@ -194,7 +194,7 @@ object MessageBlocksCodec {
         )
         is MessageBlock.Card -> block.copy(
             kind = block.kind.take(limit),
-            json = block.json.take(limit),
+            json = if (block.json.length > limit) "{}" else block.json,
         )
     }
 
@@ -247,7 +247,7 @@ object MessageBlocksCodec {
                 is MessageBlock.Artifact -> block
                 is MessageBlock.Card -> {
                     val cardLimit = perBlock.coerceAtMost(MAX_CARD_JSON_CHARS)
-                    if (block.json.length > cardLimit) block.copy(json = block.json.take(cardLimit)) else block
+                    if (block.json.length > cardLimit) block.copy(json = "{}") else block
                 }
             }
         }

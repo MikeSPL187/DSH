@@ -85,9 +85,8 @@ internal class SettingsAgentActions(
     suspend fun addProvider(name: String, baseUrl: String, key: String): Boolean {
         val cleanUrl = baseUrl.trim().trimEnd('/')
         val cleanKey = key.trim()
-        val isOllama = cleanUrl.lowercase().let {
-            it.startsWith("http://127.0.0.1") || it.startsWith("http://localhost")
-        }
+        val isOllama = com.dsh.core.model.PublicNetGuard.validateRemoteHttpUrl(cleanUrl, allowLoopback = true)
+            ?.let { com.dsh.feature.runtime.isLocalOllamaBaseUrl(it) } == true
         if (isOllama) {
             val normalizedUrl = if (cleanUrl.endsWith("/v1")) cleanUrl else "$cleanUrl/v1"
             com.dsh.feature.settings.logic.DshUserPrefs.ollamaBaseUrl = normalizedUrl
@@ -97,8 +96,10 @@ internal class SettingsAgentActions(
             onKeyTick()
             return true
         }
+        val safeRemoteUrl = com.dsh.core.model.PublicNetGuard.validateRemoteHttpUrl(cleanUrl, allowLoopback = false)
+            ?: return false
         if (ProviderCatalog.isSubscriptionToken(cleanKey)) return false
-        val models = (checkApiKey(OnboardingProvider.CUSTOM, cleanUrl, cleanKey) as? KeyCheck.Ok)?.models.orEmpty()
+        val models = (checkApiKey(OnboardingProvider.CUSTOM, safeRemoteUrl, cleanKey) as? KeyCheck.Ok)?.models.orEmpty()
         val hostReady = d.runtimeUi.localHostBound || hostId != com.dsh.core.model.HostDescriptor.Local().id
         if (hostReady) {
             val id = customProviderId(name, providers().map { it.id }.toSet())
@@ -110,17 +111,17 @@ internal class SettingsAgentActions(
                 keyConfigured = false,
                 settingsNs = "llm-pi-ai",
                 settingsPath = listOf("providers", id),
-                baseUrl = cleanUrl,
+                baseUrl = safeRemoteUrl,
                 declared = false,
                 configured = false,
             )
-            if (d.modelProviders.save(hostId, provider, cleanKey, cleanUrl, models)) {
+            if (d.modelProviders.save(hostId, provider, cleanKey, safeRemoteUrl, models)) {
                 onKeyTick()
                 return true
             }
             return false
         }
-        com.dsh.feature.settings.logic.DshUserPrefs.customDirectBaseUrl = cleanUrl
+        com.dsh.feature.settings.logic.DshUserPrefs.customDirectBaseUrl = safeRemoteUrl
         com.dsh.feature.settings.logic.DshUserPrefs.customDirectModels = models.joinToString(",")
         val ok = com.dsh.feature.settings.logic.ApiKeyVault.save("CUSTOM_API_API_KEY", cleanKey)
         if (ok) onKeyTick()

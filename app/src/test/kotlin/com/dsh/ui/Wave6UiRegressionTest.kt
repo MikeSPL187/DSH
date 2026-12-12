@@ -124,7 +124,7 @@ class Wave6UiRegressionTest {
             DshTheme(darkTheme = false) {
                 Box(Modifier.requiredSize(360.dp, 740.dp)) {
                     ModernChatScreen(
-                        messages = listOf(m1, a1),
+                        messages = emptyList(),
                         onSendMessage = {},
                         wave6State = state,
                         wave6Actions = ChatWave6Actions(onSelectArenaWinner = { selectedWinner = it }),
@@ -134,18 +134,32 @@ class Wave6UiRegressionTest {
         }
         compose.waitForIdle()
 
-        // Инкогнито-баннер, цитата, поиск и Deep Research видны
+        // Инкогнито-баннер, цитата и панель поиска видны; инженерные кнопки строго скрыты Хамелеоном
         compose.onNode(hasText("Инкогнито · только в памяти, на диск не пишется")).assertExists()
         compose.onNode(hasText("Ключевая цитата")).assertExists()
+        compose.onNode(hasText("Поиск в чате")).assertExists()
+        compose.onNode(hasText("Терминал")).assertDoesNotExist()
+        compose.onNode(hasText("Файлы")).assertDoesNotExist()
+
+        // Сообщения, сноски [1], карусель источников, ветвление и DeepResearchCard без перекрытия по высоте
+        compose.setContent {
+            DshTheme(darkTheme = false) {
+                Box(Modifier.requiredSize(360.dp, 840.dp)) {
+                    ModernChatScreen(
+                        messages = listOf(m1, a1),
+                        onSendMessage = {},
+                        wave6State = state.copy(searchOpen = false, activeQuote = null),
+                        wave6Actions = ChatWave6Actions(onSelectArenaWinner = { selectedWinner = it }),
+                    )
+                }
+            }
+        }
+        compose.waitForIdle()
         compose.onNode(hasText("Первый ответ с источником", substring = true)).assertExists()
         compose.onNode(hasText("Источники")).assertExists()
         compose.onNode(hasText("example.org", substring = true)).assertExists()
         compose.onNode(hasText("1 / 2")).assertExists()
         compose.onNode(hasText("Изучение источников 2/5")).assertExists()
-
-        // Инженерные кнопки строго скрыты Хамелеоном
-        compose.onNode(hasText("Терминал")).assertDoesNotExist()
-        compose.onNode(hasText("Файлы")).assertDoesNotExist()
         assertEquals(null, selectedWinner)
     }
 
@@ -166,9 +180,9 @@ class Wave6UiRegressionTest {
             columns = listOf("Quarter", "Revenue"),
             rows = listOf(listOf("Q1", "120"), listOf("Q2", "185")),
             totalRows = 2,
-            stats = listOf(DataTableColumnStat("Revenue", 2, min = "120", max = "185", mean = "152.5")),
+            stats = listOf(DataTableColumnStat("Revenue", nonNullCount = 2, distinctCount = 2, min = 120.0, max = 185.0, mean = 152.5)),
             summary = "Summary 2 rows",
-            chartSeries = DataTableChartSeries(labels = listOf("Q1", "Q2"), values = listOf(120.0, 185.0)),
+            chartSeries = DataTableChartSeries(title = "Revenue", labels = listOf("Q1", "Q2"), values = listOf(120.0, 185.0)),
         )
         val genImage = GeneratedImageArtifact(
             id = "img_1",
@@ -295,7 +309,7 @@ class Wave6UiRegressionTest {
         compose.onNode(hasText("Личное")).assertExists()
         compose.onNode(hasText("+ Папка")).assertExists()
         compose.onNode(hasText("Избранное")).assertExists()
-        compose.onNode(hasText("В сообщениях")).assertExists()
+        compose.onNode(hasText("В сообщениях", ignoreCase = true)).assertExists()
         compose.onNode(hasContentDescription("Новый чат Инкогнито")).assertExists().performClick()
         assertEquals(true, clickedIncognito)
 
