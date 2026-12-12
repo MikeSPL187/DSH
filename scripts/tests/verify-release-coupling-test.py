@@ -58,6 +58,45 @@ class VerifyReleaseCouplingTest(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 MOD.parse_sha256_digest(bad, "arm64-v8a")
 
+    def test_main_verifies_bridge_archive_digest_and_optional_pin(self) -> None:
+        rootfs_manifest = {
+            "bridgeVersion": "2.0.8",
+            "releaseTag": "rootfs-v2.0.4",
+            "downloadUrls": {
+                "arm64-v8a": "https://github.com/MikeSPL187/DSH/releases/download/rootfs-v2.0.4/dsh-rootfs-arm64.tar.gz",
+            },
+            "downloadSha256": {"arm64-v8a": "1" * 64},
+        }
+        bridge_manifest = {
+            "packageName": "dsh-mobile-bridge-plugin",
+            "version": "2.0.8",
+            "repository": "https://github.com/MikeSPL187/DSH",
+            "contentSha256": "2" * 64,
+            "archiveSha256": "3" * 64,
+        }
+
+        def fake_load(path: str) -> dict:
+            return bridge_manifest if "bridge-plugin.json" in path else rootfs_manifest
+
+        def fake_release(_repo: str, tag: str) -> dict:
+            if tag == "rootfs-v2.0.4":
+                return {"assets": [{"name": "dsh-rootfs-arm64.tar.gz", "digest": "sha256:" + "1" * 64}]}
+            return {"assets": [{"name": "dsh-mobile-bridge-plugin-2.0.8.zip", "digest": "sha256:" + "3" * 64}]}
+
+        with (
+            mock.patch.object(MOD, "load_json", side_effect=fake_load),
+            mock.patch.object(MOD, "release", side_effect=fake_release),
+        ):
+            MOD.main()
+
+        bridge_manifest["archiveSha256"] = "4" * 64
+        with (
+            mock.patch.object(MOD, "load_json", side_effect=fake_load),
+            mock.patch.object(MOD, "release", side_effect=fake_release),
+            self.assertRaises(SystemExit),
+        ):
+            MOD.main()
+
 
 if __name__ == "__main__":
     unittest.main()

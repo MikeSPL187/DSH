@@ -29,18 +29,17 @@ class DshApplication : Application() {
     }
 
     /**
-     * Защита от EOF в потоке чтения WebSocket.
+     * Защита от EOF строго в потоках чтения OkHttp WebSocket.
      *
      * Когда система останавливает Host, долгие соединения кончаются EOF, а поток чтения OkHttp 4
-     * в редкой гонке при закрытии выбрасывает `EOFException` наружу, и процесс падает. Это лишь
-     * «соединение уже закрыто»: пишем в журнал и живём дальше (переподключение произойдёт
-     * при следующем вызове). Остальные необработанные исключения падают как обычно.
+     * в редкой гонке при закрытии выбрасывает `EOFException` наружу, и процесс падает.
+     * Сужаем фильтр до потоков `OkHttp*` и/или фреймов `okhttp3.internal.ws`, чтобы не скрывать чужие `EOFException`.
      */
     private fun installTransportEofGuard() {
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
-            val cause = generateSequence(error) { it.cause }.lastOrNull() ?: error
-            if (cause is java.io.EOFException) {
+            if (isOkHttpWebSocketEof(thread, error)) {
+                val cause = generateSequence(error) { it.cause }.lastOrNull() ?: error
                 android.util.Log.w(
                     "DshTransport",
                     "websocket closed abruptly on ${thread.name}: ${cause.message}",
@@ -49,6 +48,22 @@ class DshApplication : Application() {
                 previous?.uncaughtException(thread, error)
             }
         }
+    }
+
+    private fun installDebugStrictMode() {
+        if (!BuildConfig.DEBUG) return
+        android.os.StrictMode.setThreadPolicy(
+            android.os.StrictMode.ThreadPolicy.Builder()
+                .detectAll()
+                .penaltyLog()
+                .build(),
+        )
+        android.os.StrictMode.setVmPolicy(
+            android.os.StrictMode.VmPolicy.Builder()
+                .detectAll()
+                .penaltyLog()
+                .build(),
+        )
     }
 
     val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -269,6 +284,7 @@ class DshApplication : Application() {
         // Сначала запись сбоев, поверх — защита от EOF: проглоченный разрыв не даёт отчёта о сбое.
         TestCrashRecorder.install(this)
         installTransportEofGuard()
+        installDebugStrictMode()
         super.onCreate()
         com.dsh.runtime.host.HostStrings.init(this)
         com.dsh.feature.settings.logic.ApiKeyVault.init(this)
@@ -367,6 +383,20 @@ class DshApplication : Application() {
         return runCatching {
             java.io.File("/proc/self/cmdline").readText().substringBefore('\u0000').trim()
         }.getOrDefault("")
+    }
+}
+
+/**
+ * Проверяет, относится ли необработанное `EOFException` именно к WebSocket-потоку OkHttp
+ * (имя потока начинается с `"OkHttp"` или в стеке есть кадры `okhttp3.internal.ws`), чтобы
+ * не проглатывать чужие `EOFException` из Room, файлов или других библиотек.
+ */
+internal fun isOkHttpWebSocketEof(thread: Thread, error: Throwable): Boolean {
+    val chain = generateSequence(error) { it.cause }.toList()
+    if (chain.none { it is java.io.EOFException }) return false
+    if (thread.name.startsWith("OkHttp")) return true
+    return chain.any { t ->
+        t.stackTrace.any { frame -> frame.className.startsWith("okhttp3.internal.ws.") }
     }
 }
 

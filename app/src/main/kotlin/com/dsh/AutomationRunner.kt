@@ -15,6 +15,9 @@ import com.dsh.feature.settings.logic.AutomationStore
 import com.dsh.feature.settings.logic.DshUserPrefs
 import com.dsh.runtime.host.RuntimePhase
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -23,6 +26,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.collectAsState
 import com.dsh.core.model.ScheduleInfo
+import com.dsh.core.model.runSuspendCatching
 import java.io.File
 
 /**
@@ -155,37 +159,75 @@ object AutomationScheduler {
         AutomationStore.items.forEach { if (it.on) schedule(context, it, preservePending = preservePending) else cancel(context, it.id) }
     }
 
+    private val _statuses = MutableStateFlow<Map<String, String>>(emptyMap())
+    /** Фоновый кэш статусов расписания (id -> строка), обновляемый на `Dispatchers.IO` без UI Binder-поллинга. */
+    val statusesFlow: StateFlow<Map<String, String>> = _statuses.asStateFlow()
+
+    suspend fun refreshStatuses(context: Context) {
+        val snapshot = AutomationStore.items.toList()
+        val computed = withContext(Dispatchers.IO) {
+            snapshot.associate { it.id to status(context, it) }
+        }
+        _statuses.value = computed
+    }
+
     internal fun idOf(params: JobParameters): String? = params.extras.getString(EXTRA_ID)
     internal fun plannedOf(params: JobParameters): Long = params.extras.getLong(EXTRA_AT)
 }
 
-/** Задание JobScheduler: запускает автоматизацию в фоне и сразу планирует следующий запуск. */
+/** Задание JobScheduler: запускает автоматизацию в фоне и гарантированно вызывает `jobFinished` в `finally`. */
 class AutomationJobService : JobService() {
-    private val jobs = mutableMapOf<Int, kotlinx.coroutines.Job>()
+    private val jobs = java.util.concurrent.ConcurrentHashMap<Int, kotlinx.coroutines.Job>()
+    private val stoppedBySystem = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
+
     override fun onStartJob(params: JobParameters): Boolean {
         val id = AutomationScheduler.idOf(params) ?: return false
         val app = applicationContext as DshApplication
+        stoppedBySystem.remove(params.jobId)
         jobs[params.jobId] = app.applicationScope.launch {
+            var needsReschedule = false
             try {
                 val a = AutomationStore.get(id)
-                if (a == null || !a.on) { jobFinished(params, false); return@launch }
-                if (AutomationScheduler.waitingReason(app, a) != null) { jobFinished(params, true); return@launch }
+                if (a == null || !a.on) {
+                    needsReschedule = false
+                    return@launch
+                }
+                if (AutomationScheduler.waitingReason(app, a) != null) {
+                    needsReschedule = true
+                    return@launch
+                }
                 val accepted = AutomationRunner.run(app, id, AutomationScheduler.plannedOf(params))
-                jobFinished(params, !accepted)
+                needsReschedule = !accepted
                 if (accepted) AutomationStore.get(id)?.let { AutomationScheduler.schedule(app, it) }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+                needsReschedule = true
             } finally {
-                if (jobs[params.jobId] === kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]) jobs.remove(params.jobId)
+                if (!stoppedBySystem.remove(params.jobId)) {
+                    runCatching { jobFinished(params, needsReschedule) }
+                }
+                val current = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
+                if (current != null) jobs.remove(params.jobId, current)
             }
         }
         return true
     }
+
     override fun onStopJob(params: JobParameters): Boolean {
+        stoppedBySystem.add(params.jobId)
         jobs.remove(params.jobId)?.cancel()
         val id = AutomationScheduler.idOf(params) ?: return false
         return AutomationStore.get(id)?.on == true &&
             (android.os.Build.VERSION.SDK_INT < 31 || params.stopReason != JobParameters.STOP_REASON_CANCELLED_BY_APP)
     }
-    override fun onDestroy() { jobs.values.toList().forEach { it.cancel() }; jobs.clear(); super.onDestroy() }
+
+    override fun onDestroy() {
+        stoppedBySystem.clear()
+        jobs.values.toList().forEach { it.cancel() }
+        jobs.clear()
+        super.onDestroy()
+    }
 }
 
 /** Перерасчёт расписания при смене часов/пояса, загрузке устройства и обновлении приложения. */
@@ -219,8 +261,15 @@ object AutomationRunner {
     /** Автоматизации, которые сейчас идут в этом процессе. */
     private val active = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val activeSessions = java.util.concurrent.ConcurrentHashMap<String, ActiveRun>()
+    private val _activeRunIds = MutableStateFlow<Set<String>>(emptySet())
+    /** Реактивный поток активных запусков автоматизаций (без 5-секундного UI-поллинга). */
+    val activeRunIdsFlow: StateFlow<Set<String>> = _activeRunIds.asStateFlow()
 
     fun hasActiveRuns(): Boolean = active.isNotEmpty() || activeSessions.isNotEmpty()
+
+    private fun publishActiveRuns() {
+        _activeRunIds.value = (active + activeSessions.keys).toSet()
+    }
 
     internal fun ownsSession(sessionId: String?): Boolean =
         sessionId != null && activeSessions.values.any { it.sessionId == sessionId }
@@ -236,6 +285,7 @@ object AutomationRunner {
      */
     internal fun claim(id: String, interrupted: String): Boolean {
         if (!active.add(id)) return false
+        publishActiveRuns()
         com.dsh.runtime.host.HostRuntimeHolder.onTaskActivityChanged?.invoke()
         AutomationStore.get(id)?.history?.firstOrNull()?.takeIf { it.status == "run" }?.let { stale ->
             AutomationStore.addRun(id, stale.copy(status = "err", result = interrupted))
@@ -245,6 +295,7 @@ object AutomationRunner {
 
     internal fun release(id: String) {
         active.remove(id)
+        publishActiveRuns()
         com.dsh.runtime.host.HostRuntimeHolder.onTaskActivityChanged?.invoke()
     }
 
@@ -449,12 +500,16 @@ internal fun DshAutomationRoute(
             resolveAutomationModel(legacy, modelCatalog, default)?.let(AutomationStore::upsert)
         }
     }
-    var scheduleTick by androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(0) }
-    androidx.compose.runtime.LaunchedEffect(Unit) { while (true) { kotlinx.coroutines.delay(5000); scheduleTick++ } }
+    val activeRunIds by AutomationRunner.activeRunIdsFlow.collectAsState()
+    val scheduleStatuses by AutomationScheduler.statusesFlow.collectAsState()
+    val itemsSnapshot = AutomationStore.items.toList()
+    androidx.compose.runtime.LaunchedEffect(itemsSnapshot, activeRunIds) {
+        AutomationScheduler.refreshStatuses(context)
+    }
     val actions = object : com.dsh.feature.settings.ui.AutomationActions {
         override fun scheduleStatus(id: String): String {
-            @Suppress("UNUSED_VARIABLE") val tick = scheduleTick
-            return AutomationStore.get(id)?.let { AutomationScheduler.status(context, it) }.orEmpty()
+            if (id in activeRunIds) return context.getString(R.string.au_run_working)
+            return scheduleStatuses[id].orEmpty()
         }
         override fun save(a: Automation): Boolean {
             val selected = resolveAutomationModel(a, modelCatalog, default) ?: run {
@@ -462,10 +517,19 @@ internal fun DshAutomationRoute(
                 return false
             }
             AutomationStore.upsert(selected)
-            AutomationScheduler.schedule(context, selected)
+            app.applicationScope.launch(Dispatchers.IO) {
+                AutomationScheduler.schedule(context, selected)
+                AutomationScheduler.refreshStatuses(context)
+            }
             return true
         }
-        override fun delete(id: String) { AutomationScheduler.cancel(context, id); AutomationStore.delete(id) }
+        override fun delete(id: String) {
+            AutomationStore.delete(id)
+            app.applicationScope.launch(Dispatchers.IO) {
+                AutomationScheduler.cancel(context, id)
+                AutomationScheduler.refreshStatuses(context)
+            }
+        }
         override fun runNow(id: String) {
             val a = AutomationStore.get(id) ?: return
             val selected = resolveAutomationModel(a, modelCatalog, default) ?: run {
@@ -473,7 +537,10 @@ internal fun DshAutomationRoute(
             }
             AutomationStore.upsert(selected)
             AutomationStore.get(id)?.let { toast.show(context.getString(R.string.au_run_started, it.name)) }
-            app.applicationScope.launch { AutomationRunner.run(app, id, 0) }
+            app.applicationScope.launch {
+                AutomationRunner.run(app, id, 0)
+                AutomationScheduler.refreshStatuses(context)
+            }
         }
         override fun openSession(sessionId: String) = onOpenSession(sessionId)
         override fun cancelAgentTask(id: String) { hostTasks.firstOrNull { it.id == id }?.let(HostSchedules::cancel) }
@@ -524,11 +591,11 @@ object HostSchedules {
         scope: kotlinx.coroutines.CoroutineScope,
     ) {
         flow = repository.tasks.scheduleCatalogFlow
-        refresh = { runCatching { repository.tasks.refreshScheduleCatalog(hostId) } }
+        refresh = { runSuspendCatching { repository.tasks.refreshScheduleCatalog(hostId) } }
         scope.launch { refresh?.invoke() }
         canceller = { schedule ->
             scope.launch {
-                runCatching {
+                runSuspendCatching {
                     repository.tasks.deleteSchedule(hostId, schedule.sessionId, schedule.id)
                 }
             }

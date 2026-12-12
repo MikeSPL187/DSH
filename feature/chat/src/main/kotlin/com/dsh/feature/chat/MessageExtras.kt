@@ -51,6 +51,9 @@ class SpeechReader internal constructor(private val context: android.content.Con
     private var tts: android.speech.tts.TextToSpeech? = null
     private var ready = false
     private var pending: List<String>? = null
+    private var sessionSeq: Long = 0L
+    @Volatile private var activePrefix: String = ""
+    @Volatile private var activeLastUtteranceId: String = ""
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
 
     /** Прочитать [text]; false — голосового движка на телефоне нет (вызывающий говорит об этом). */
@@ -71,9 +74,24 @@ class SpeechReader internal constructor(private val context: android.content.Con
                         e.language = java.util.Locale.getDefault()
                         e.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
                             override fun onStart(id: String?) = Unit
-                            override fun onDone(id: String?) { if (id == LAST) main.post { speaking = false } }
-                            @Deprecated("API < 21") override fun onError(id: String?) { main.post { speaking = false } }
-                            override fun onStop(id: String?, interrupted: Boolean) { main.post { speaking = false } }
+                            override fun onDone(id: String?) {
+                                if (id != null && id == activeLastUtteranceId) {
+                                    main.post { if (id == activeLastUtteranceId) speaking = false }
+                                }
+                            }
+                            @Deprecated("API < 21")
+                            override fun onError(id: String?) {
+                                val prefix = activePrefix
+                                if (id == null || (prefix.isNotEmpty() && id.startsWith(prefix))) {
+                                    main.post { if (activePrefix == prefix) speaking = false }
+                                }
+                            }
+                            override fun onStop(id: String?, interrupted: Boolean) {
+                                val prefix = activePrefix
+                                if (id == null || (prefix.isNotEmpty() && id.startsWith(prefix))) {
+                                    main.post { if (activePrefix == prefix) speaking = false }
+                                }
+                            }
                         })
                         pending?.let { play(e, it) }
                         pending = null
@@ -84,26 +102,36 @@ class SpeechReader internal constructor(private val context: android.content.Con
     }
 
     private fun play(engine: android.speech.tts.TextToSpeech, parts: List<String>) {
+        val seq = ++sessionSeq
+        val prefix = "dsh-tts-$seq-"
+        activePrefix = prefix
+        activeLastUtteranceId = "${prefix}${parts.lastIndex}"
         speaking = true
         parts.forEachIndexed { i, p ->
-            engine.speak(p, if (i == 0) android.speech.tts.TextToSpeech.QUEUE_FLUSH else android.speech.tts.TextToSpeech.QUEUE_ADD, null, if (i == parts.lastIndex) LAST else "part$i")
+            val utteranceId = "${prefix}$i"
+            engine.speak(p, if (i == 0) android.speech.tts.TextToSpeech.QUEUE_FLUSH else android.speech.tts.TextToSpeech.QUEUE_ADD, null, utteranceId)
         }
     }
 
     fun stop() {
+        sessionSeq++
+        activePrefix = ""
+        activeLastUtteranceId = ""
         pending = null
         tts?.stop()
         speaking = false
     }
 
     internal fun shutdown() {
+        sessionSeq++
+        activePrefix = ""
+        activeLastUtteranceId = ""
+        pending = null
         tts?.shutdown()
         tts = null
         ready = false
         speaking = false
     }
-
-    private companion object { const val LAST = "dsh-last" }
 }
 
 /** Один чтец на экран чата: останавливается и освобождается вместе с экраном. */

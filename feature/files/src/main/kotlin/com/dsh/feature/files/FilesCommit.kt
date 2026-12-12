@@ -29,15 +29,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
@@ -57,6 +60,7 @@ import com.dsh.core.designsystem.DshSheetTitle
 import com.dsh.core.designsystem.kit.BtnKind
 import com.dsh.core.designsystem.kit.GLabel
 import com.dsh.core.designsystem.kit.KBtn
+import com.dsh.core.model.runSuspendCatching
 import kotlinx.coroutines.launch
 
 /** Почта похожа на настоящую: что-то@что-то, без пробелов (git сам её не проверяет). */
@@ -89,15 +93,45 @@ internal fun ColumnScope.CommitSheetBody(
     var name by remember { mutableStateOf("") }
     var email by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
+    val stagedFiles = remember(info.changes) { info.changes.filter { it.staged } }
+    var stagedOnly by remember(info.changes) { mutableStateOf(stagedFiles.isNotEmpty()) }
     LaunchedEffect(git) {
-        known = git.identity()
+        known = runSuspendCatching { git.identity() }.getOrNull()
         known?.let { (n, e) -> name = n; email = e }
     }
     val whoFailed = stringResource(R.string.fs_cm_who_failed)
     val askWho = known == null || editWho
-    val ready = message.isNotBlank() && name.isNotBlank() && plausibleEmail(email) && !busy
+    val activeFiles = if (stagedOnly) stagedFiles else info.changes
+    val ready = message.isNotBlank() && name.isNotBlank() && plausibleEmail(email) && activeFiles.isNotEmpty() && !busy
 
     DshSheetTitle(if (info.branch.isNotEmpty()) stringResource(R.string.fs_cm_title, info.branch) else stringResource(R.string.fs_cm_title_plain))
+    if (stagedFiles.isNotEmpty()) {
+        Row(
+            Modifier.padding(bottom = 10.dp).fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(c.s2).padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            listOf(
+                true to "${stringResource(R.string.fs_cm_scope_staged)} (${stagedFiles.size})",
+                false to "${stringResource(R.string.fs_cm_scope_all)} (${info.changes.size})",
+            ).forEach { (onlyStaged, label) ->
+                val on = stagedOnly == onlyStaged
+                Box(
+                    Modifier.weight(1f).height(40.dp).clip(RoundedCornerShape(10.dp))
+                        .then(if (on) Modifier.shadow(1.dp, RoundedCornerShape(10.dp)).background(c.s1) else Modifier)
+                        .clickable(role = Role.Tab) { stagedOnly = onlyStaged; error = null }
+                        .semantics { selected = on },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        label,
+                        style = TextStyle(fontFamily = DshFonts.body, fontWeight = FontWeight.Medium, fontSize = 13.sp),
+                        color = if (on) c.t1 else c.t2,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
     CmField(
         message, { message = it; error = null }, stringResource(R.string.fs_cm_ph), minHeight = 96.dp, singleLine = false,
         description = stringResource(R.string.fs_cm_msg_label), capitalize = true,
@@ -108,7 +142,11 @@ internal fun ColumnScope.CommitSheetBody(
                 .clickable(enabled = !writing, role = Role.Button) {
                     writing = true
                     scope.launch {
-                        writeMessage(info).onSuccess { message = it.trim(); error = null }.onFailure { onToast(it.message.orEmpty()) }
+                        val scopeInfo = if (stagedOnly) info.copy(changes = stagedFiles) else info
+                        runSuspendCatching { writeMessage(scopeInfo) }
+                            .getOrElse { Result.failure(it) }
+                            .onSuccess { message = it.trim(); error = null }
+                            .onFailure { onToast(it.message.orEmpty()) }
                         writing = false
                     }
                 }
@@ -124,7 +162,7 @@ internal fun ColumnScope.CommitSheetBody(
             )
         }
     }
-    val files = info.changes
+    val files = activeFiles
     val plus = files.sumOf { it.added.coerceAtLeast(0) }
     val minus = files.sumOf { it.deleted.coerceAtLeast(0) }
     Row(Modifier.padding(start = 4.dp, end = 4.dp, top = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -137,7 +175,7 @@ internal fun ColumnScope.CommitSheetBody(
                     append(diffStat(plus, minus, c.ok, c.danger))
                     append(" · ")
                 }
-                append(stringResource(R.string.fs_cm_all))
+                append(stringResource(if (stagedOnly) R.string.fs_cm_staged else R.string.fs_cm_all))
             },
             style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.5.sp, lineHeight = 18.sp), color = c.t2,
         )
@@ -174,9 +212,14 @@ internal fun ColumnScope.CommitSheetBody(
                 busy = true
                 scope.launch {
                     val who = name.trim() to email.trim()
-                    if (who != known && !git.setIdentity(who.first, who.second)) { busy = false; error = whoFailed; return@launch }
-                    val subject = message.trim().lineSequence().first()
-                    git.commit(message.trim()).onSuccess { onCommitted(it, subject) }.onFailure { error = it.message }
+                    val identityOk = who == known || runSuspendCatching { git.setIdentity(who.first, who.second) }.getOrDefault(false)
+                    if (!identityOk) { busy = false; error = whoFailed; return@launch }
+                    val trimmed = message.trim()
+                    val subject = trimmed.lineSequence().first()
+                    val res = runSuspendCatching {
+                        if (stagedOnly) git.commitStaged(trimmed) else git.commit(trimmed)
+                    }.getOrElse { Result.failure(it) }
+                    res.onSuccess { onCommitted(it, subject) }.onFailure { error = it.message }
                     busy = false
                 }
             },
@@ -334,8 +377,8 @@ internal fun ColumnScope.BranchSheetBody(suggested: String, base: String, git: F
         BranchNameProblem.IS_BASE -> stringResource(R.string.fs_br_is_base, base)
         null -> null
     }
+    val res = LocalContext.current.resources
     val exists = stringResource(R.string.fs_br_exists)
-    val failed = stringResource(R.string.fs_br_failed, "%s")
     DshSheetTitle(stringResource(R.string.fs_br_title))
     Text(
         stringResource(R.string.fs_br_hint, base), style = TextStyle(fontFamily = DshFonts.body, fontSize = 14.sp, lineHeight = 20.3.sp), color = c.t2,
@@ -352,9 +395,10 @@ internal fun ColumnScope.BranchSheetBody(suggested: String, base: String, git: F
             stringResource(R.string.fs_br_go), {
                 busy = true
                 scope.launch {
-                    git.moveToBranch(n)
+                    runSuspendCatching { git.moveToBranch(n) }
+                        .getOrElse { Result.failure(it) }
                         .onSuccess { onMoved() }
-                        .onFailure { failure = if (it is BranchExistsException) exists else failed.format(it.message.orEmpty()) }
+                        .onFailure { failure = if (it is BranchExistsException) exists else res.getString(R.string.fs_br_failed, it.message.orEmpty()) }
                     busy = false
                 }
             },
@@ -388,8 +432,9 @@ internal fun ColumnScope.PullSheetBody(
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var commits by remember { mutableStateOf<List<String>>(emptyList()) }
+    val res = LocalContext.current.resources
     LaunchedEffect(git, state.branch) {
-        commits = git.branchCommits()
+        commits = runSuspendCatching { git.branchCommits() }.getOrDefault(emptyList())
         if (title.isEmpty()) title = commits.firstOrNull()?.lineSequence()?.first()?.trim()
             ?: state.branch.removePrefix("dsh/").replace('-', ' ').replaceFirstChar { it.uppercase() }
     }
@@ -399,7 +444,6 @@ internal fun ColumnScope.PullSheetBody(
         PullProblem.DRAFT_UNSUPPORTED to stringResource(R.string.fs_pr_draft_unsupported),
         PullProblem.NOT_GITHUB to stringResource(R.string.fs_pr_not_github),
     )
-    val failed = stringResource(R.string.fs_pr_failed, "%s")
 
     DshSheetTitle(stringResource(R.string.fs_pr_title))
     // `.pr-route`: ветка (обрезается многоточием) → база.
@@ -439,13 +483,14 @@ internal fun ColumnScope.PullSheetBody(
             stringResource(if (busy) R.string.fs_pr_creating else R.string.fs_pr_go), {
                 busy = true
                 scope.launch {
-                    git.createPull(title.trim(), body.trim(), draft)
+                    runSuspendCatching { git.createPull(title.trim(), body.trim(), draft) }
+                        .getOrElse { Result.failure(it) }
                         .onSuccess(onCreated)
                         .onFailure { e ->
                             when (val p = (e as? PullException)?.problem ?: PullProblem.OTHER) {
                                 PullProblem.NEED_LOGIN, PullProblem.AUTH -> onNeedLogin(p == PullProblem.AUTH)
                                 PullProblem.EXISTS -> onExists()
-                                else -> error = texts[p] ?: failed.format(e.message.orEmpty())
+                                else -> error = texts[p] ?: res.getString(R.string.fs_pr_failed, e.message.orEmpty())
                             }
                         }
                     busy = false
@@ -491,14 +536,18 @@ private fun Modifier.layoutUp(dp: Int): Modifier = this.then(
     },
 )
 
-/** Тексты итогов отправки: успех и объяснение каждой причины отказа. */
-internal class PushMessages(val done: String, private val texts: Map<PushProblem, String>, private val other: String) {
-    fun of(problem: PushProblem, detail: String): String = texts[problem] ?: other.format(detail)
+/** Тексты итогов отправки: успех и объяснение каждой причины отказа (без двухпроходного `.format`). */
+internal class PushMessages(
+    private val resources: android.content.res.Resources,
+    private val texts: Map<PushProblem, String>,
+) {
+    fun pushed(target: String): String = resources.getString(R.string.fs_pushed, target)
+    fun of(problem: PushProblem, detail: String): String = texts[problem] ?: resources.getString(R.string.fs_push_failed, detail)
 
     companion object {
         @Composable
         fun load() = PushMessages(
-            done = stringResource(R.string.fs_pushed, "%s"),
+            resources = LocalContext.current.resources,
             texts = mapOf(
                 PushProblem.NOT_GITHUB to stringResource(R.string.fs_push_not_github),
                 PushProblem.UNSAFE_CONFIG to stringResource(R.string.fs_push_unsafe),
@@ -507,7 +556,6 @@ internal class PushMessages(val done: String, private val texts: Map<PushProblem
                 PushProblem.AUTH to stringResource(R.string.fs_push_auth),
                 PushProblem.NEED_LOGIN to stringResource(R.string.fs_push_hint),
             ),
-            other = stringResource(R.string.fs_push_failed, "%s"),
         )
     }
 }

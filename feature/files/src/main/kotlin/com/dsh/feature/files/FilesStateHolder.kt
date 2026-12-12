@@ -1,0 +1,275 @@
+package com.dsh.feature.files
+
+import android.content.res.Resources
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.dsh.core.model.WorkspacePathGuard
+import com.dsh.core.model.runSuspendCatching
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+/** Что открыто в стеке экрана «Файлы». */
+internal sealed interface Entry {
+    data class Dir(val path: String) : Entry
+    data class Doc(val path: String) : Entry
+    data class Diff(val path: String) : Entry
+    /** Правка файла. */
+    data class Edit(val path: String) : Entry
+    data object Changes : Entry
+    data object DiffReview : Entry
+    data object Search : Entry
+    /** Вся история ветки. */
+    data object Log : Entry
+    /** Коммит: шапка, «Спросить DSH», файлы. */
+    data class Commit(val info: CommitInfo) : Entry
+    /** Разница файла в коммите. */
+    data class CommitDiff(val info: CommitInfo, val file: CommitFile) : Entry
+}
+
+/** Открытый лист. */
+internal sealed interface Sheet {
+    data class Actions(val path: String) : Sheet
+    data object Add : Sheet
+    data class Rename(val path: String) : Sheet
+    data class Delete(val path: String) : Sheet
+    data class NewItem(val folder: Boolean) : Sheet
+    data object Clone : Sheet
+    data class Commit(val info: GitInfo) : Sheet
+    /** Вход в GitHub; после входа — сразу действие, ради которого он понадобился. */
+    data object GitHubLogin : Sheet
+    /** Новая ветка для неотправленных коммитов. */
+    data class Branch(val suggested: String, val base: String) : Sheet
+    /** Запрос на слияние из текущей ветки. */
+    data class Pull(val state: BranchState) : Sheet
+    /** Выйти из правки без сохранения? */
+    data object EditDiscard : Sheet
+    /** Файл изменился извне, пока его правили. */
+    data object EditConflict : Sheet
+    /** Диагностики LSP в текущем файле. */
+    data object EditDiagnostics : Sheet
+    /** Структура файла (Outline). */
+    data object EditOutline : Sheet
+    /** Выбор определения символа (Go to Definition). */
+    data class EditDefinitions(val targets: List<DefinitionTarget>) : Sheet
+    /** Ветки, Pull (FF-only) и Git Worktrees. */
+    data object BranchesWorktrees : Sheet
+}
+
+/** Картинки и PDF не правятся текстом; остальное решает [openForEdit] (не текст — честное объяснение). */
+internal val NOT_EDITABLE = setOf(
+    "png", "jpg", "jpeg", "webp", "gif", "bmp", "ico", "pdf",
+    "zip", "gz", "tgz", "jar", "apk", "aar", "so", "class", "jks", "keystore",
+)
+
+internal fun editable(path: String): Boolean =
+    path.substringAfterLast('.', "").lowercase() !in NOT_EDITABLE
+
+/**
+ * Состояние навигации, редактора и фоновых операций экрана «Файлы».
+ * Гарантирует проверку `editor.dirty` и отправку `LSP didClose` при выходе, смене вкладки или закрытии экрана.
+ */
+@Stable
+internal class FilesStateHolder(
+    initialTab: Int,
+    private val scope: CoroutineScope,
+    private val root: File,
+    private val onClose: () -> Unit,
+    private val onToast: (String) -> Unit,
+    private val resources: Resources,
+) {
+    var tab by mutableIntStateOf(initialTab)
+    var stack by mutableStateOf(listOf<Entry>(if (initialTab == 0) Entry.Dir("") else Entry.Changes))
+    var forward by mutableStateOf(true)
+    var query by mutableStateOf("")
+    var sheet by mutableStateOf<Sheet?>(null)
+    var tick by mutableIntStateOf(0)
+
+    val editor = FileEditor()
+    var pendingJumpTarget by mutableStateOf<Triple<String, Int, Int>?>(null)
+    var pendingTabSwitch by mutableStateOf<Int?>(null)
+    var outlineSymbols by mutableStateOf<List<OutlineSymbol>>(emptyList())
+    var outlineBusy by mutableStateOf(false)
+    var defBusy by mutableStateOf(false)
+    var pushing by mutableStateOf(false)
+    var loginTick by mutableIntStateOf(0)
+    var afterLogin by mutableStateOf<(() -> Unit)?>(null)
+
+    private var openLspDocPath: String? = null
+
+    fun file(path: String): File? =
+        WorkspacePathGuard.resolveInside(root, path, allowRoot = path.isEmpty())
+
+    fun refresh() {
+        tick++
+    }
+
+    fun push(e: Entry) {
+        forward = true
+        if (e is Entry.Edit) openLspDocPath = e.path
+        stack = stack + e
+    }
+
+    fun closeActiveDocument(codeIntel: FilesCodeIntel?, detached: Boolean = false) {
+        val leaving = (stack.lastOrNull() as? Entry.Edit)?.path ?: openLspDocPath ?: return
+        openLspDocPath = null
+        if (codeIntel == null) return
+        val runner = if (detached) CoroutineScope(SupervisorJob() + Dispatchers.IO) else scope
+        runner.launch { runSuspendCatching { codeIntel.closeDocument(leaving) } }
+    }
+
+    fun pop(codeIntel: FilesCodeIntel?, force: Boolean = false) {
+        if (!force && stack.lastOrNull() is Entry.Edit && editor.dirty) {
+            pendingJumpTarget = null
+            pendingTabSwitch = null
+            sheet = Sheet.EditDiscard
+            return
+        }
+        if (stack.lastOrNull() is Entry.Edit) {
+            closeActiveDocument(codeIntel)
+        }
+        if (stack.size <= 1) onClose() else {
+            forward = false
+            stack = stack.dropLast(1)
+        }
+    }
+
+    fun edit(path: String, codeIntel: FilesCodeIntel? = null) {
+        if (openLspDocPath != null && openLspDocPath != path) {
+            closeActiveDocument(codeIntel)
+        }
+        editor.reset(path)
+        openLspDocPath = path
+        push(Entry.Edit(path))
+    }
+
+    fun editAtHit(path: String, hit: TextHit, searchQuery: String, codeIntel: FilesCodeIntel? = null) {
+        if (openLspDocPath != null && openLspDocPath != path) {
+            closeActiveDocument(codeIntel)
+        }
+        editor.reset(path)
+        editor.findAtLine(
+            query = searchQuery,
+            line = hit.line,
+            colStart = hit.colStart,
+            snippet = hit.snippet,
+            snippetStart = hit.start,
+        )
+        openLspDocPath = path
+        push(Entry.Edit(path))
+    }
+
+    fun jumpToTarget(target: DefinitionTarget, codeIntel: FilesCodeIntel?, force: Boolean = false) {
+        val current = editor.path
+        if (current == target.relativePath && stack.lastOrNull() is Entry.Edit) {
+            editor.jumpTo(target.line, target.col)
+            return
+        }
+        if (!force && stack.lastOrNull() is Entry.Edit && editor.dirty) {
+            pendingTabSwitch = null
+            pendingJumpTarget = Triple(target.relativePath, target.line, target.col)
+            sheet = Sheet.EditDiscard
+            return
+        }
+        closeActiveDocument(codeIntel)
+        editor.reset(target.relativePath)
+        editor.jumpToAfterLoad(target.line, target.col)
+        openLspDocPath = target.relativePath
+        push(Entry.Edit(target.relativePath))
+    }
+
+    fun setTab(i: Int, codeIntel: FilesCodeIntel?, force: Boolean = false) {
+        if (!force && stack.lastOrNull() is Entry.Edit && editor.dirty) {
+            pendingJumpTarget = null
+            pendingTabSwitch = i
+            sheet = Sheet.EditDiscard
+            return
+        }
+        if (stack.lastOrNull() is Entry.Edit) {
+            closeActiveDocument(codeIntel)
+        }
+        tab = i
+        forward = true
+        stack = listOf(if (i == 0) Entry.Dir("") else Entry.Changes)
+    }
+
+    fun saveEditor(force: Boolean = false, then: () -> Unit = {}) {
+        val path = editor.path ?: return
+        val doc = editor.doc ?: return
+        val target = file(path) ?: return
+        if (editor.saving) return
+        editor.saving = true
+        val text = editor.value.text
+        val savedText = resources.getString(R.string.fe_saved)
+        scope.launch {
+            val r = withContext(Dispatchers.IO) { saveEdit(target, text, doc.crlf, doc.stamp, root = root, force = force) }
+            editor.saving = false
+            r.onSuccess { res ->
+                when (res) {
+                    is SaveResult.Saved -> {
+                        editor.doc = doc.copy(text = text, stamp = res.stamp)
+                        onToast(savedText)
+                        refresh()
+                        then()
+                    }
+                    SaveResult.Conflict -> sheet = Sheet.EditConflict
+                }
+            }.onFailure {
+                onToast(resources.getString(R.string.fe_save_failed, it.message.orEmpty()))
+            }
+        }
+    }
+
+    fun resolvePendingAfterDiscardOrSave(codeIntel: FilesCodeIntel?) {
+        val nextTab = pendingTabSwitch
+        val nextJump = pendingJumpTarget
+        pendingTabSwitch = null
+        pendingJumpTarget = null
+        when {
+            nextTab != null -> setTab(nextTab, codeIntel, force = true)
+            nextJump != null -> jumpToTarget(DefinitionTarget(nextJump.first, nextJump.second, nextJump.third), codeIntel, force = true)
+            else -> pop(codeIntel, force = true)
+        }
+    }
+
+    fun needLogin(then: () -> Unit) {
+        afterLogin = then
+        sheet = Sheet.GitHubLogin
+    }
+
+    fun openPull(git: FilesGit?) {
+        val g = git ?: return
+        scope.launch {
+            runSuspendCatching { g.branchState() }.getOrNull()
+                ?.takeIf { it.branch != it.base }
+                ?.let { sheet = Sheet.Pull(it) }
+        }
+    }
+
+    fun doPush(git: FilesGit?, gitHub: FilesGitHub?, pushMsgs: PushMessages, thenPull: Boolean = false) {
+        val g = git ?: return
+        if (pushing) return
+        pushing = true
+        scope.launch {
+            runSuspendCatching { g.push() }
+                .getOrElse { Result.failure(it) }
+                .onSuccess { target ->
+                    onToast(pushMsgs.pushed(target))
+                    refresh()
+                    if (thenPull) openPull(g)
+                }
+                .onFailure { e ->
+                    val problem = (e as? PushException)?.problem ?: PushProblem.OTHER
+                    if (problem == PushProblem.NEED_LOGIN && gitHub != null) needLogin { doPush(g, gitHub, pushMsgs, thenPull) }
+                    else onToast(pushMsgs.of(problem, e.message.orEmpty()))
+                }
+            pushing = false
+        }
+    }
+}

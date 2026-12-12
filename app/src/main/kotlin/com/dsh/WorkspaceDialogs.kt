@@ -110,6 +110,10 @@ internal fun WorkspaceDialogs(
                         close()
                         scope.launch {
                             ops.delete(folder.name, folder.path, busy).onSuccess {
+                                // Закрываем и сбрасываем все PTY-вкладки сессий удалённого проекта без утечек.
+                                folder.sessions.forEach { session ->
+                                    com.dsh.terminal.TerminalHub.dropSession(ui.activeHostId, session.sessionId)
+                                }
                                 if (folder.name == runtimeUi.activeWorkspaceName) runtimeUi.activeWorkspaceName = DEFAULT_WORKSPACE_DIR_NAME
                                 // Открытая сессия удалённого проекта больше не выбрана.
                                 if (folder.sessions.any { it.sessionId == ui.selectedSessionId }) ui.selectedSessionId = null

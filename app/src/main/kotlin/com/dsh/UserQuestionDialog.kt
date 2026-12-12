@@ -12,14 +12,53 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
-/** Разобранный вопрос. */
-private data class ParsedQuestion(
+/** Разобранный вопрос с уникальным локальным ключом `q_<index>`. */
+internal data class ParsedQuestion(
+    val key: String,
     val id: String,
     val text: String,
     val detail: String?,
     val options: List<String>,
     val multi: Boolean,
 )
+
+/**
+ * Разобрать массив `user-questions/request`, назначив каждому вопросу уникальный ключ `q_$index`,
+ * чтобы одинаковые заголовки или пустые/повторяющиеся `id` не перезаписывали ответы друг друга.
+ */
+internal fun parseUserQuestions(questions: JsonArray): List<ParsedQuestion> =
+    questions.mapIndexedNotNull { index, element ->
+        val obj = element as? JsonObject ?: return@mapIndexedNotNull null
+        ParsedQuestion(
+            key = "q_$index",
+            id = obj.optString("id").orEmpty(),
+            text = obj.optString("question").orEmpty(),
+            detail = obj.optString("detail"),
+            options = (obj["options"] as? JsonArray)?.mapNotNull { option ->
+                (option as? JsonObject)?.optString("label")
+            } ?: emptyList(),
+            multi = obj.optBoolean("multiSelect") == true,
+        )
+    }
+
+/** Собрать JSON ответа `AskUserQuestionAnswer`, сопоставив уникальные ключи `q_$index` обратно с `id`. */
+internal fun buildUserQuestionAnswersJson(
+    parsed: List<ParsedQuestion>,
+    selection: Map<String, Set<String>>,
+    custom: Map<String, String>,
+): String = buildJsonObject {
+    put("answers", buildJsonArray {
+        parsed.forEach { question ->
+            add(buildJsonObject {
+                put("id", question.id.ifBlank { question.key })
+                put("selected", buildJsonArray {
+                    selection[question.key].orEmpty().forEach { add(JsonPrimitive(it)) }
+                })
+                custom[question.key]?.takeIf { it.isNotBlank() }?.let { put("custom", it) }
+            })
+        }
+    })
+}.toString()
 
 /**
  * Нативное окно ответа на `user-questions/request`.
@@ -39,43 +78,16 @@ fun UserQuestionDialog(
     ) {
         return
     }
-    val parsed = remember(questions) {
-        questions.mapNotNull { element ->
-            val obj = element as? JsonObject ?: return@mapNotNull null
-            ParsedQuestion(
-                id = obj.optString("id").orEmpty(),
-                text = obj.optString("question").orEmpty(),
-                detail = obj.optString("detail"),
-                options = (obj["options"] as? JsonArray)?.mapNotNull { option ->
-                    (option as? JsonObject)?.optString("label")
-                } ?: emptyList(),
-                multi = obj.optBoolean("multiSelect") == true,
-            )
-        }
-    }
+    val parsed = remember(questions) { parseUserQuestions(questions) }
     val selection = remember(questions) { mutableStateMapOf<String, Set<String>>() }
     val custom = remember(questions) { mutableStateMapOf<String, String>() }
 
-    fun answersJson(): String = buildJsonObject {
-        put("answers", buildJsonArray {
-            parsed.forEach { question ->
-                add(buildJsonObject {
-                    put("id", question.id)
-                    put("selected", buildJsonArray {
-                        selection[question.id].orEmpty().forEach { add(JsonPrimitive(it)) }
-                    })
-                    custom[question.id]?.takeIf { it.isNotBlank() }?.let { put("custom", it) }
-                })
-            }
-        })
-    }.toString()
-
     com.dsh.feature.chat.AgentQuestionSheet(
-        questions = parsed.map { com.dsh.feature.chat.AgentQuestion(it.id, it.text, it.detail, it.options, it.multi) },
+        questions = parsed.map { com.dsh.feature.chat.AgentQuestion(it.key, it.text, it.detail, it.options, it.multi) },
         onSubmit = { sel, cus ->
             selection.clear(); selection.putAll(sel)
             custom.clear(); custom.putAll(cus)
-            onSubmit(answersJson())
+            onSubmit(buildUserQuestionAnswersJson(parsed, selection, custom))
         },
         onDismiss = onDismiss,
     )

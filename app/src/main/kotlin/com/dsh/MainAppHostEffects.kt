@@ -1,0 +1,402 @@
+package com.dsh
+
+import android.content.Context
+import android.net.Uri
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.SnapshotStateList
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.dsh.core.data.DshRepository
+import com.dsh.core.model.ChatMessage
+import com.dsh.core.model.MessageRole
+import com.dsh.core.model.ModelItem
+import com.dsh.core.model.ModelProviderGroup
+import com.dsh.core.model.SessionInfo
+import com.dsh.core.model.runSuspendCatching
+import com.dsh.core.model.visibleText
+import com.dsh.core.protocol.parseHostJson
+import com.dsh.feature.chat.ChatAttachment
+import com.dsh.runtime.host.HostProcessRunner
+import com.dsh.runtime.host.HostRuntimeManager
+import com.dsh.runtime.host.PluginBundleInstaller
+import com.dsh.runtime.host.RuntimeLayout
+import com.dsh.runtime.host.RuntimePhase
+import com.dsh.runtime.host.RuntimeStatus
+import com.dsh.terminal.TerminalHub
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import java.io.File
+
+/**
+ * Побочные эффекты корневого экрана [MainAppHost]: прогрев Host и рабочей папки на IO,
+ * восстановление сессии, кэш моделей, уведомления, статистика, слежение за `job/follow`,
+ * очистка PTY при удалении сессий и входящие `Share`-интенты.
+ */
+@Composable
+internal fun MainAppHostPreGateEffects(
+    context: Context,
+    application: DshApplication,
+    ui: AppUiState,
+    runtimeUi: AppRuntimeUiState,
+    dshRepository: DshRepository,
+    runtimeManager: HostRuntimeManager,
+    runner: HostProcessRunner,
+    layout: RuntimeLayout,
+    appPluginInstaller: PluginBundleInstaller,
+    activeWorkspace: File,
+    workspaceChoiceKey: Int,
+    storageAccessTick: Int,
+    status: RuntimeStatus,
+    sessions: List<SessionInfo>,
+    activeSession: SessionInfo?,
+    liveSessionIds: Set<String>,
+    runningSessionIds: Set<String>,
+    messages: List<ChatMessage>,
+    savedPrompts: List<SavedPrompt>,
+    chatAttachments: SnapshotStateList<ChatAttachment>,
+    catalogGroups: List<ModelProviderGroup>,
+    hostModels: List<ModelItem>,
+    cachedModels: ModelCatalogCacheState,
+    claudeCodeModsEnabled: Boolean,
+    agentTeamEnabled: Boolean,
+) {
+    LaunchedEffect(workspaceChoiceKey) {
+        if (workspaceChoiceKey > 0) {
+            ui.filesDir = activeWorkspace
+            withContext(Dispatchers.IO) {
+                if (runner.statusFlow.value.phase == RuntimePhase.RUNNING) {
+                    runSuspendCatching { runtimeManager.stop() }
+                    runSuspendCatching { runtimeManager.start(activeWorkspace.absolutePath) }
+                }
+            }
+        }
+    }
+
+    // Обновляем статус доступа к файлам по ON_RESUME и после legacy-запроса (без 1-секундного поллинга).
+    val appLifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(appLifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                ui.hasAllFilesAccess = StorageAccess.hasAccess(context)
+            }
+        }
+        appLifecycle.addObserver(observer)
+        onDispose { appLifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(storageAccessTick) {
+        ui.hasAllFilesAccess = StorageAccess.hasAccess(context)
+    }
+
+    // Подготовка рабочей папки и прогрев Host выполняются на Dispatchers.IO.
+    LaunchedEffect(activeWorkspace) {
+        withContext(Dispatchers.IO) {
+            runCatching {
+                activeWorkspace.mkdirs()
+                migrateDefaultWorkspace(activeWorkspace, File(context.filesDir, HOST_SESSIONS_DIR))
+                File(activeWorkspace, DEFAULT_WORKSPACE_DIR_NAME).mkdirs()
+            }
+            if (File(context.filesDir, "rootfs/etc/os-release").exists()) {
+                runSuspendCatching { runtimeManager.warmUp(activeWorkspace.absolutePath) }
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        val loaded = application.remoteHostRegistry.load()
+        ui.activeHostId = loaded.activeHostId
+    }
+
+    // При смене сессии неотправленные вложения очищаются, чтобы не уйти в другую сессию.
+    LaunchedEffect(ui.selectedSessionId) {
+        chatAttachments.clear()
+        if (ui.selectedSessionId != null) ui.pendingPermissionPreset = null
+    }
+
+    // Новый чат в проекте с клонированным чужим кодом — «Только чтение» (G-50), пока пользователь не выберет другое.
+    LaunchedEffect(ui.selectedSessionId, runtimeUi.activeWorkspaceName) {
+        clonedProjectPreset(
+            cloned = withContext(Dispatchers.IO) { com.dsh.runtime.host.ClonedProjects.contains(layout, runtimeUi.activeWorkspaceName) },
+            sessionId = ui.selectedSessionId,
+            pending = ui.pendingPermissionPreset,
+        )?.let { ui.pendingPermissionPreset = it }
+    }
+
+    LaunchedEffect(ui.activeHostId, ui.selectedSessionId) {
+        dshRepository.markSessionViewed(ui.activeHostId, ui.selectedSessionId)
+    }
+
+    // При удалении сессии освобождаем её PTY-вкладки в TerminalHub, чтобы не было утечек процессов.
+    var previousSessionIds by remember(ui.activeHostId) { mutableStateOf<Set<String>>(emptySet()) }
+    LaunchedEffect(ui.activeHostId, sessions) {
+        val currentIds = sessions.mapTo(HashSet()) { it.sessionId }
+        if (previousSessionIds.isNotEmpty() && currentIds.isNotEmpty()) {
+            (previousSessionIds - currentIds).forEach { removedSid ->
+                TerminalHub.dropSession(ui.activeHostId, removedSid)
+            }
+        }
+        if (currentIds.isNotEmpty()) {
+            previousSessionIds = currentIds
+        }
+    }
+
+    LaunchedEffect(sessions, liveSessionIds) {
+        val journal = application.chatRunJournal
+        if (ui.resumePendingConversation(journal)) {
+            runtimeUi.didInitialResume = true
+            return@LaunchedEffect
+        }
+        if (!runtimeUi.didInitialResume) {
+            val draft = journal.records.value.lastOrNull { it.hostId == ui.activeHostId && it.sessionId == null }
+            if (draft != null && draft.createdAt >= (sessions.maxOfOrNull { it.updatedAt } ?: 0L)) {
+                ui.pendingChatId = draft.conversationId
+                runtimeUi.didInitialResume = true
+                return@LaunchedEffect
+            }
+        }
+        if (!runtimeUi.didInitialResume && sessions.isNotEmpty()) {
+            if (ui.selectedSessionId != null) { runtimeUi.didInitialResume = true; return@LaunchedEffect }
+            runtimeUi.didInitialResume = true
+            val candidates = sessions.filter { !it.archived }.ifEmpty { sessions }
+            ui.selectedSessionId = (
+                candidates.filter { it.sessionId in liveSessionIds }.ifEmpty { candidates }
+                    .maxByOrNull { it.updatedAt }
+                )?.sessionId
+        }
+    }
+
+    // Синхронизируем activeWorkspaceName с workdir выбранной сессии (ProjectCheckpoints, AgentMemory и G-50).
+    LaunchedEffect(activeSession?.sessionId, activeSession?.workspacePath, activeWorkspace) {
+        val wp = activeSession?.workspacePath?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        val wsRoot = activeWorkspace.absolutePath.trimEnd('/')
+        val folderName = when {
+            wp.startsWith("/workspace/") -> wp.removePrefix("/workspace/").substringBefore('/')
+            wp.startsWith("$wsRoot/") -> wp.removePrefix("$wsRoot/").substringBefore('/')
+            else -> null
+        }?.takeIf { it.isNotBlank() && it != "." && it != ".." }
+        if (folderName != null && folderName != runtimeUi.activeWorkspaceName) {
+            runtimeUi.activeWorkspaceName = folderName
+        }
+    }
+
+    LaunchedEffect(ui.activeHostId, ui.pendingChatId, savedPrompts) {
+        if (ui.resumePendingConversation(application.chatRunJournal)) {
+            runtimeUi.didInitialResume = true
+        }
+    }
+    LaunchedEffect(ui.activeHostId, status.phase, savedPrompts.map { it.sessionId }.distinct()) {
+        if (runner.statusFlow.value.phase == RuntimePhase.RUNNING) {
+            savedPrompts.filter { it.hostId == ui.activeHostId }.mapNotNull { it.sessionId }.distinct().forEach {
+                dshRepository.watchSession(ui.activeHostId, it)
+            }
+            dshRepository.refreshSessions(ui.activeHostId)
+        }
+    }
+
+    // Уведомление о завершении хода (строго для той же пары hostId, sessionId).
+    val activeSessionKey = ui.selectedSessionId?.let { com.dsh.core.model.SessionKey(ui.activeHostId, it) }
+    val sessionRunningNow = ui.selectedSessionId != null && ui.selectedSessionId in runningSessionIds
+    val latestMessages by rememberUpdatedState(messages)
+    LaunchedEffect(activeSessionKey, sessionRunningNow) {
+        val sameSession = activeSessionKey != null && runtimeUi.wasSessionRunningKey == activeSessionKey
+        if (sameSession && runtimeUi.wasSessionRunning && !sessionRunningNow) {
+            val settings = ui.currentAppSettings
+            val title = sessions.find { it.sessionId == activeSessionKey.sessionId }?.title ?: context.getString(R.string.notify_session)
+            val failed = latestMessages.lastOrNull()?.let {
+                it.role == MessageRole.ASSISTANT && it.visibleText().trimStart().startsWith("⚠️")
+            } == true
+            if (settings.notificationsEnabled) {
+                if (failed && settings.notifyOnError) {
+                    DshNotifications.notify(context, context.getString(R.string.notify_error_title), context.getString(R.string.notify_error_body, title))
+                } else if (!failed && settings.notifyOnTurnComplete) {
+                    DshNotifications.notify(context, context.getString(R.string.notify_done_title), context.getString(R.string.notify_done_body, title))
+                }
+            }
+        }
+        runtimeUi.wasSessionRunningKey = activeSessionKey
+        runtimeUi.wasSessionRunning = sessionRunningNow
+    }
+
+    // Кэш каталога моделей на Dispatchers.IO.
+    LaunchedEffect(Unit) {
+        val loaded = withContext(Dispatchers.IO) { readCachedModelCatalog(context) }
+        cachedModels.applyIfEmpty(loaded)
+    }
+    LaunchedEffect(catalogGroups) {
+        if (catalogGroups.isNotEmpty()) {
+            cachedModels.groups = catalogGroups
+            withContext(Dispatchers.IO) { writeCachedModelGroups(context, catalogGroups) }
+        }
+    }
+    LaunchedEffect(hostModels) {
+        if (hostModels.isNotEmpty()) {
+            cachedModels.names = hostModels.map { it.name }
+            cachedModels.ids = hostModels.map { it.id }
+            withContext(Dispatchers.IO) { writeCachedModelNames(context, cachedModels.names, cachedModels.ids) }
+        }
+    }
+
+    LaunchedEffect(ui.activeHostId, ui.selectedSessionId, claudeCodeModsEnabled) {
+        runtimeUi.bandSnapshot = null
+        val sid = ui.selectedSessionId
+        if (claudeCodeModsEnabled && sid != null) {
+            dshRepository.claudeCodeBand(ui.activeHostId, sid).collect { snapshot -> runtimeUi.bandSnapshot = snapshot }
+        }
+    }
+    LaunchedEffect(ui.sessionInspectorOpen, ui.selectedSessionId) {
+        while (ui.sessionInspectorOpen) {
+            runtimeUi.rawSessionFrames = ui.selectedSessionId?.let { dshRepository.rawSessionFrames(it) } ?: emptyList()
+            delay(1_000)
+        }
+    }
+    LaunchedEffect(ui.selectedSessionId, ui.activeHostId, agentTeamEnabled) {
+        if (agentTeamEnabled) {
+            runtimeUi.agentTeamLoading = true
+            dshRepository.tasks.refreshAgentTeam(ui.activeHostId, ui.selectedSessionId)
+            runtimeUi.agentTeamLoading = false
+        }
+    }
+    LaunchedEffect(ui.activeHostId, ui.selectedSessionId, messages.size) {
+        ui.selectedSessionId?.let { sid -> dshRepository.refreshSessionStats(ui.activeHostId, sid) }
+    }
+    LaunchedEffect(ui.activeHostId, ui.selectedSessionId, sessionRunningNow) {
+        val sid = ui.selectedSessionId ?: return@LaunchedEffect
+        if (sessionRunningNow) {
+            while (true) {
+                if (UserActivity.isForeground) dshRepository.refreshSessionStats(ui.activeHostId, sid)
+                delay(1200)
+            }
+        } else {
+            dshRepository.refreshSessionStats(ui.activeHostId, sid)
+        }
+    }
+    LaunchedEffect(appPluginInstaller) {
+        runtimeUi.managedPluginPackages = withContext(Dispatchers.IO) {
+            runCatching { appPluginInstaller.managedPackages() }.getOrDefault(emptySet())
+        }
+    }
+    LaunchedEffect(ui.currentAppSettings.keepAliveOnTask) {
+        com.dsh.runtime.host.HostService.setKeepAliveOnTaskRemoved(context, ui.currentAppSettings.keepAliveOnTask)
+    }
+    LaunchedEffect(ui.activeHostId, status.phase) {
+        if (status.phase == RuntimePhase.RUNNING) {
+            ensureOfficialWorkflowEnabled(dshRepository, ui.activeHostId)
+            withContext(Dispatchers.IO) { com.dsh.core.data.AgentMemory.sync() }
+        }
+    }
+    LaunchedEffect(ui.pendingComposerText, ui.activePage) {
+        val text = ui.pendingComposerText
+        if (text != null && ui.activePage == ActivePage.CHAT) {
+            runtimeUi.voiceTranscript = text
+            ui.pendingComposerText = null
+        }
+    }
+}
+
+/** Эффекты после прохождения [StartupGate]: прогрев чекпойнтов, память проекта, входящий Share, браузер, `job/follow`. */
+@Composable
+internal fun MainAppHostPostGateEffects(
+    context: Context,
+    application: DshApplication,
+    ui: AppUiState,
+    runtimeUi: AppRuntimeUiState,
+    dshRepository: DshRepository,
+    runtimeManager: HostRuntimeManager,
+    layout: RuntimeLayout,
+    status: RuntimeStatus,
+    activeWorkspaceFolderPath: String,
+    importAttachments: (List<Uri>, () -> Unit) -> Unit,
+) {
+    LaunchedEffect(activeWorkspaceFolderPath) {
+        withContext(Dispatchers.IO) { ProjectCheckpoints.of(File(activeWorkspaceFolderPath), layout).warm() }
+    }
+    LaunchedEffect(activeWorkspaceFolderPath) {
+        withContext(Dispatchers.IO) { com.dsh.core.data.AgentMemory.setProject(File(activeWorkspaceFolderPath)) }
+    }
+
+    val incoming by IncomingShare.pending.collectAsState()
+    LaunchedEffect(incoming) {
+        val inc = incoming ?: return@LaunchedEffect
+        IncomingShare.pending.value = null
+        when (inc.target) {
+            Incoming.Target.TERMINAL -> ui.activePage = ActivePage.TERMINAL
+            Incoming.Target.FILES -> ui.activePage = ActivePage.FILES
+            Incoming.Target.NEW_CHAT -> {
+                ui.selectedSessionId = null
+                ui.activePage = ActivePage.CHAT
+                if (inc.files.isNotEmpty()) {
+                    importAttachments(inc.files.map { Uri.fromFile(it) }) { inc.files.forEach { it.delete() } }
+                }
+                if (!inc.text.isNullOrBlank()) ui.pendingComposerText = inc.text
+                if (inc.skipped.isNotEmpty()) android.widget.Toast.makeText(
+                    context,
+                    context.resources.getQuantityString(R.plurals.share_skipped, inc.skipped.size, inc.skipped.size),
+                    android.widget.Toast.LENGTH_LONG,
+                ).show()
+            }
+        }
+    }
+
+    LaunchedEffect(ui.browser) {
+        val target = ui.browser ?: return@LaunchedEffect
+        ui.browser = null
+        val blockedPorts = setOf(
+            application.localHostPort,
+            status.port ?: 0,
+            runtimeManager.bridgePort,
+            runtimeManager.proxyPort,
+        ).filter { it in 1..65535 }.toSet()
+        runCatching { BrowserActivity.launch(context, target, blockedPorts) }
+    }
+
+    LaunchedEffect(runtimeUi.jobOutputTarget?.id, ui.activeHostId) {
+        val job = runtimeUi.jobOutputTarget ?: return@LaunchedEffect
+        runtimeUi.jobOutputText = ""
+        runtimeUi.jobOutputStatus = null
+        runSuspendCatching {
+            dshRepository.tasks.followJob(
+                ui.activeHostId,
+                job.owner ?: ui.selectedSessionId,
+                job.id,
+            ).collect { frameJson ->
+                val frame = runCatching { Json.parseHostJson(frameJson) as? JsonObject }.getOrNull() ?: return@collect
+                when ((frame["type"] as? JsonPrimitive)?.content) {
+                    "output" -> {
+                        val chunks = frame["chunks"] as? JsonArray
+                        chunks?.forEach { chunk ->
+                            val text = ((chunk as? JsonObject)?.get("text") as? JsonPrimitive)?.content
+                            if (!text.isNullOrEmpty()) {
+                                runtimeUi.jobOutputText = (runtimeUi.jobOutputText + text).takeLast(60000)
+                            }
+                        }
+                    }
+                    "status" -> {
+                        val settled = frame["job"] as? JsonObject
+                        val jobStatus = (settled?.get("status") as? JsonPrimitive)?.content.orEmpty()
+                        val detail = (settled?.get("detail") as? JsonPrimitive)?.content
+                        runtimeUi.jobOutputStatus = buildString {
+                            append(jobStatus)
+                            if (!detail.isNullOrBlank()) {
+                                append(" · ")
+                                append(detail)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

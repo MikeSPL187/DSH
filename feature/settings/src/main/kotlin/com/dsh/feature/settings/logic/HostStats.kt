@@ -8,10 +8,38 @@ import java.io.File
  * CPU — доля всех ядер между двумя замерами.
  */
 class HostStats {
+    private var lastPid = -1L
     private var lastTicks = 0L
     private var lastAt = 0L
 
     data class Sample(val rssBytes: Long, val cpuPercent: Int?)
+
+    /**
+     * Вычислить загрузку CPU (%) по суммарным тикам дерева процесса [pid].
+     * При смене PID сбрасывает предыдущие счётчики, чтобы не смешивать тики разных процессов.
+     */
+    internal fun computeCpuPercent(
+        pid: Long,
+        totalTicks: Long,
+        nowNanos: Long,
+        cores: Int = Runtime.getRuntime().availableProcessors().coerceAtLeast(1),
+    ): Int? {
+        if (pid != lastPid) {
+            lastPid = pid
+            lastTicks = totalTicks
+            lastAt = nowNanos
+            return null
+        }
+        val elapsedNanos = nowNanos - lastAt
+        val cpu = if (lastAt > 0L && elapsedNanos > 0L && totalTicks >= lastTicks) {
+            val hz = 100.0
+            val sec = elapsedNanos / 1e9
+            (((totalTicks - lastTicks) / hz) / sec / cores.coerceAtLeast(1) * 100).toInt().coerceIn(0, 100)
+        } else null
+        lastTicks = totalTicks
+        lastAt = nowNanos
+        return cpu
+    }
 
     fun sample(pid: Long): Sample? {
         val procs = File("/proc").listFiles { f -> f.name.all(Char::isDigit) } ?: return null
@@ -39,14 +67,7 @@ class HostStats {
             }
         }
         val total = tree.sumOf { ticks[it] ?: 0 }
-        val now = System.nanoTime()
-        val cpu = if (lastAt > 0 && total >= lastTicks) {
-            val hz = 100.0
-            val sec = (now - lastAt) / 1e9
-            val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
-            (((total - lastTicks) / hz) / sec / cores * 100).toInt().coerceIn(0, 100)
-        } else null
-        lastTicks = total; lastAt = now
+        val cpu = computeCpuPercent(pid = pid, totalTicks = total, nowNanos = System.nanoTime())
         return Sample(rss, cpu)
     }
 }

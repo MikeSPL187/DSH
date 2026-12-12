@@ -10,22 +10,29 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import com.deepseek.dsh.plugin.nativesdk.contract.PluginCapabilities
 import com.deepseek.dsh.plugin.nativesdk.host.PluginHostApi
+import com.deepseek.dsh.plugin.nativesdk.host.PluginStorage
 import com.deepseek.dsh.plugin.nativesdk.ipc.DshPluginIpcClient
+import com.deepseek.dsh.plugin.nativesdk.ipc.PluginIpcActionResult
 import com.deepseek.dsh.plugin.nativesdk.ipc.PluginIpcDescriptor
+import com.deepseek.dsh.plugin.nativesdk.ipc.PluginIpcHostCall
 import com.deepseek.dsh.plugin.nativesdk.ipc.PluginIpcSurfaceDecl
 import com.deepseek.dsh.plugin.nativesdk.pages.PageContent
 import com.deepseek.dsh.plugin.nativesdk.pages.PageEntry
 import com.deepseek.dsh.plugin.nativesdk.render.DshUiSpec
+import com.deepseek.dsh.plugin.nativesdk.render.DshUiSpecParser
 import com.deepseek.dsh.plugin.nativesdk.render.SpecRenderer
 import com.deepseek.dsh.plugin.nativesdk.slots.NativeSlot
 import com.deepseek.dsh.plugin.nativesdk.slots.SlotContribution
 import com.deepseek.dsh.plugin.nativesdk.slots.SlotRegistry
 import com.deepseek.dsh.plugin.nativesdk.theme.PluginTheme
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -37,6 +44,7 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -73,16 +81,29 @@ class NativePluginLoader(private val context: Context) {
     private val appContext = context.applicationContext
     private val bindingLock = Any()
     private val bindings = ConcurrentHashMap<String, ActiveBinding>()
+    private val generationCounter = AtomicLong(0L)
+    private val pluginGenerations = HashMap<String, Long>()
 
     /**
      * Привязаться к READY-плагину по явному `Intent` с повторной проверкой подписи (TOFU SHA-256)
      * и permission сервиса (защита от TOCTOU). Должен вызываться вне главного потока (`Dispatchers.IO`).
+     *
+     * Блокирующие IPC-вызовы (`bindService`, `latch.await`, `getDescriptor`) выполняются СТРОГО вне
+     * [bindingLock], чтобы исключить deadlock с `ServiceConnection` на главном потоке и не тормозить
+     * остальные плагины.
      */
     fun bind(
         plugin: InstalledNativePlugin,
         expectedBindPermission: String,
         hostApiFactory: (descriptor: PluginIpcDescriptor, capabilities: Set<String>, urlHosts: Set<String>) -> PluginHostApi,
     ): BoundNativePlugin? {
+        if (plugin.isIncompatibleV1) {
+            android.util.Log.w(
+                "NativePluginLoader",
+                "INCOMPATIBLE_V1 plugin rejected: ${plugin.pluginId} (apiVersion=${plugin.apiVersion})",
+            )
+            return null
+        }
         if (plugin.status != InstalledNativePlugin.Status.READY) return null
         if (!NativePluginDiscovery.isValidPluginId(plugin.pluginId)) return null
         if (expectedBindPermission.isBlank()) return null
@@ -90,6 +111,8 @@ class NativePluginLoader(private val context: Context) {
         // TOCTOU: повторная проверка подписи и permission сервиса прямо перед bindService.
         if (!verifyPackageBeforeBind(plugin, expectedBindPermission)) return null
 
+        val bindGeneration: Long
+        val displacedBeforeBind: ActiveBinding?
         synchronized(bindingLock) {
             val existing = bindings[plugin.pluginId]
             if (existing != null &&
@@ -102,146 +125,190 @@ class NativePluginLoader(private val context: Context) {
             ) {
                 return existing.bound
             }
-            unbindLocked(plugin.pluginId)
-
-            val latch = CountDownLatch(1)
-            val binderRef = AtomicReference<IBinder?>(null)
-            val disconnected = AtomicBoolean(false)
-            val connection = object : ServiceConnection {
-                override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-                    binderRef.set(service)
-                    latch.countDown()
-                }
-
-                override fun onServiceDisconnected(name: ComponentName?) {
-                    disconnected.set(true)
-                    unbindIfCurrent(plugin.pluginId, this)
-                }
-
-                override fun onBindingDied(name: ComponentName?) {
-                    disconnected.set(true)
-                    unbindIfCurrent(plugin.pluginId, this)
-                }
-
-                override fun onNullBinding(name: ComponentName?) {
-                    disconnected.set(true)
-                    latch.countDown()
-                }
-            }
-
-            val intent = Intent(NativePluginDiscovery.ACTION_PLUGIN_UI).setComponent(plugin.serviceComponent)
-            val started = runCatching {
-                appContext.bindService(intent, connection, Context.BIND_AUTO_CREATE)
-            }.getOrDefault(false)
-            if (!started) {
-                runCatching { appContext.unbindService(connection) }
-                return null
-            }
-
-            val connected = runCatching { latch.await(BIND_TIMEOUT_MS, TimeUnit.MILLISECONDS) }.getOrDefault(false)
-            val remote = if (connected && !disconnected.get()) binderRef.get() else null
-            if (remote == null) {
-                runCatching { appContext.unbindService(connection) }
-                return null
-            }
-
-            val client = DshPluginIpcClient(remote)
-            val descriptor = runBoundedIpc { client.getDescriptor() }
-            if (descriptor == null || descriptor.id != plugin.pluginId || disconnected.get() || !client.isAlive) {
-                android.util.Log.w("NativePluginLoader", "IPC descriptor mismatch or timeout for ${plugin.pluginId}")
-                runCatching { appContext.unbindService(connection) }
-                return null
-            }
-
-            val effectiveCapabilities = resolveCapabilities(plugin, descriptor)
-            val effectiveHosts = resolveAllowedHosts(plugin, descriptor)
-            val scopedHost = hostApiFactory(descriptor, effectiveCapabilities, effectiveHosts)
-
-            val pages = mutableListOf<PageContent>()
-            val slots = mutableListOf<SlotContribution>()
-            for (surface in descriptor.surfaces.take(MAX_SURFACES)) {
-                if (surface.id.isBlank()) continue
-                when (surface.kind) {
-                    PluginIpcSurfaceDecl.KIND_SETTINGS_PAGE,
-                    PluginIpcSurfaceDecl.KIND_PLUGINS_PAGE,
-                    -> {
-                        if (PluginCapabilities.PAGE_ENTRY in effectiveCapabilities) {
-                            pages.add(IpcSpecPageContent(plugin.pluginId, surface, client, scopedHost))
-                        }
-                    }
-
-                    PluginIpcSurfaceDecl.KIND_SLOT -> {
-                        val slot = surface.slot?.let { runCatching { NativeSlot.valueOf(it) }.getOrNull() }
-                        if (slot != null) {
-                            slots.add(IpcSpecSlotContribution(plugin.pluginId, slot, surface, client, scopedHost))
-                        }
-                    }
-                }
-            }
-
-            if (disconnected.get() || !client.isAlive) {
-                (scopedHost as? PluginHostApiImpl)?.close()
-                runCatching { appContext.unbindService(connection) }
-                return null
-            }
-
-            val bound = BoundNativePlugin(
-                plugin = plugin,
-                descriptor = descriptor,
-                effectiveCapabilities = effectiveCapabilities,
-                allowedUrlHosts = effectiveHosts,
-                pages = pages,
-                slotContributions = slots,
-            )
-            slots.forEach { SlotRegistry.register(it) }
-            val displaced = bindings.put(
-                plugin.pluginId,
-                ActiveBinding(
-                    packageName = plugin.packageName,
-                    fingerprint = plugin.signatureFingerprint.lowercase(),
-                    connection = connection,
-                    client = client,
-                    scopedHost = scopedHost,
-                    bound = bound,
-                ),
-            )
-            if (displaced != null) {
-                (displaced.scopedHost as? PluginHostApiImpl)?.close()
-                runCatching { appContext.unbindService(displaced.connection) }
-            }
-            return bound
+            bindGeneration = generationCounter.incrementAndGet()
+            pluginGenerations[plugin.pluginId] = bindGeneration
+            displacedBeforeBind = detachLocked(plugin.pluginId)
         }
+        disposeDetachedBinding(displacedBeforeBind)
+
+        val latch = CountDownLatch(1)
+        val binderRef = AtomicReference<IBinder?>(null)
+        val disconnected = AtomicBoolean(false)
+        val connection = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+                binderRef.set(service)
+                latch.countDown()
+            }
+
+            override fun onServiceDisconnected(name: ComponentName?) {
+                disconnected.set(true)
+                latch.countDown()
+                unbindIfCurrent(plugin.pluginId, this)
+            }
+
+            override fun onBindingDied(name: ComponentName?) {
+                disconnected.set(true)
+                latch.countDown()
+                unbindIfCurrent(plugin.pluginId, this)
+            }
+
+            override fun onNullBinding(name: ComponentName?) {
+                disconnected.set(true)
+                latch.countDown()
+            }
+        }
+
+        val intent = Intent(NativePluginDiscovery.ACTION_PLUGIN_UI).setComponent(plugin.serviceComponent)
+        val started = runCatching {
+            appContext.bindService(intent, connection, Context.BIND_AUTO_CREATE)
+        }.getOrDefault(false)
+        if (!started) {
+            runCatching { appContext.unbindService(connection) }
+            return null
+        }
+
+        val connected = runCatching { latch.await(BIND_TIMEOUT_MS, TimeUnit.MILLISECONDS) }.getOrDefault(false)
+        val remote = if (connected && !disconnected.get()) binderRef.get() else null
+        if (remote == null) {
+            runCatching { appContext.unbindService(connection) }
+            return null
+        }
+
+        val client = DshPluginIpcClient(remote)
+        val descriptor = runBoundedIpc { client.getDescriptor() }
+        if (descriptor == null || descriptor.id != plugin.pluginId || disconnected.get() || !client.isAlive) {
+            android.util.Log.w("NativePluginLoader", "IPC descriptor mismatch or timeout for ${plugin.pluginId}")
+            runCatching { appContext.unbindService(connection) }
+            return null
+        }
+
+        val effectiveCapabilities = resolveCapabilities(plugin, descriptor)
+        val effectiveHosts = resolveAllowedHosts(plugin, descriptor)
+        val scopedHost = hostApiFactory(descriptor, effectiveCapabilities, effectiveHosts)
+
+        val pages = mutableListOf<PageContent>()
+        val slots = mutableListOf<SlotContribution>()
+        for (surface in descriptor.surfaces.take(MAX_SURFACES)) {
+            if (surface.id.isBlank()) continue
+            when (surface.kind) {
+                PluginIpcSurfaceDecl.KIND_SETTINGS_PAGE,
+                PluginIpcSurfaceDecl.KIND_PLUGINS_PAGE,
+                -> {
+                    if (PluginCapabilities.PAGE_ENTRY in effectiveCapabilities) {
+                        pages.add(IpcSpecPageContent(plugin.pluginId, surface, client, scopedHost))
+                    }
+                }
+
+                PluginIpcSurfaceDecl.KIND_SLOT -> {
+                    val slot = surface.slot?.let { runCatching { NativeSlot.valueOf(it) }.getOrNull() }
+                    if (slot != null) {
+                        slots.add(IpcSpecSlotContribution(plugin.pluginId, slot, surface, client, scopedHost))
+                    }
+                }
+            }
+        }
+
+        val bound = BoundNativePlugin(
+            plugin = plugin,
+            descriptor = descriptor,
+            effectiveCapabilities = effectiveCapabilities,
+            allowedUrlHosts = effectiveHosts,
+            pages = pages,
+            slotContributions = slots,
+        )
+
+        var superseded = false
+        var displacedOnCommit: ActiveBinding? = null
+        synchronized(bindingLock) {
+            val stillCurrent = pluginGenerations[plugin.pluginId] == bindGeneration
+            if (!stillCurrent || disconnected.get() || !client.isAlive) {
+                superseded = true
+            } else {
+                SlotRegistry.unregisterAll { it is IpcSpecSlotContribution && it.ownerPluginId == plugin.pluginId }
+                slots.forEach { SlotRegistry.register(it) }
+                displacedOnCommit = bindings.put(
+                    plugin.pluginId,
+                    ActiveBinding(
+                        packageName = plugin.packageName,
+                        fingerprint = plugin.signatureFingerprint.lowercase(),
+                        connection = connection,
+                        client = client,
+                        scopedHost = scopedHost,
+                        bound = bound,
+                    ),
+                )
+            }
+        }
+
+        if (superseded) {
+            (scopedHost as? PluginHostApiImpl)?.close()
+            runCatching { appContext.unbindService(connection) }
+            return null
+        }
+        disposeDetachedBinding(displacedOnCommit)
+        return bound
+    }
+
+    /**
+     * Отправить действие пользователя активному IPC-плагину (`TX_DISPATCH_ACTION`)
+     * и безопасно выполнить возвращённые `hostCalls` через [ActiveBinding.scopedHost].
+     */
+    fun dispatchAction(
+        pluginId: String,
+        surfaceId: String,
+        actionId: String,
+        payload: JsonObject = JsonObject(emptyMap()),
+    ): PluginIpcActionResult? {
+        val active = bindings[pluginId] ?: return null
+        if (!active.client.isAlive) return null
+        val result = runBoundedIpc {
+            active.client.dispatchAction(surfaceId, actionId, payload.toString())
+        } ?: return null
+        executeActionHostCalls(active.scopedHost, result.hostCalls)
+        return result
     }
 
     /** Отвязать конкретный плагин и удалить его IPC-вклады из [SlotRegistry]. */
     fun unbind(pluginId: String) {
-        synchronized(bindingLock) {
-            unbindLocked(pluginId)
+        val detached = synchronized(bindingLock) {
+            pluginGenerations[pluginId] = generationCounter.incrementAndGet()
+            detachLocked(pluginId)
         }
+        disposeDetachedBinding(detached)
     }
 
     /** Отвязать плагин, только если активное соединение совпадает с [connection] (защита от запоздалых колбэков). */
     private fun unbindIfCurrent(pluginId: String, connection: ServiceConnection) {
-        synchronized(bindingLock) {
+        val detached = synchronized(bindingLock) {
             val active = bindings[pluginId] ?: return
             if (active.connection !== connection) return
-            unbindLocked(pluginId)
+            pluginGenerations[pluginId] = generationCounter.incrementAndGet()
+            detachLocked(pluginId)
         }
+        disposeDetachedBinding(detached)
     }
 
-    private fun unbindLocked(pluginId: String) {
+    private fun detachLocked(pluginId: String): ActiveBinding? {
         SlotRegistry.unregisterAll { it is IpcSpecSlotContribution && it.ownerPluginId == pluginId }
-        val active = bindings.remove(pluginId) ?: return
+        return bindings.remove(pluginId)
+    }
+
+    private fun disposeDetachedBinding(active: ActiveBinding?) {
+        active ?: return
         (active.scopedHost as? PluginHostApiImpl)?.close()
         runCatching { appContext.unbindService(active.connection) }
     }
 
     /** Отвязать все активные IPC-плагины. */
     fun unbindAll() {
-        synchronized(bindingLock) {
-            val ids = bindings.keys.toList()
-            ids.forEach(::unbindLocked)
+        val detached = synchronized(bindingLock) {
+            val ids = (bindings.keys + pluginGenerations.keys).toSet()
+            ids.mapNotNull { id ->
+                pluginGenerations[id] = generationCounter.incrementAndGet()
+                detachLocked(id)
+            }
         }
+        detached.forEach(::disposeDetachedBinding)
     }
 
     fun activePluginIds(): Set<String> = bindings.keys.toSet()
@@ -272,6 +339,7 @@ class NativePluginLoader(private val context: Context) {
         private const val BIND_TIMEOUT_MS = 3_000L
         private const val IPC_TIMEOUT_MS = 2_500L
         private const val MAX_SURFACES = 32
+        internal const val MAX_ACTION_HOST_CALLS = 16
 
         private val ipcExecutor: ExecutorService = Executors.newFixedThreadPool(2) { runnable ->
             Thread(runnable, "dsh-plugin-ipc").apply { isDaemon = true }
@@ -284,6 +352,25 @@ class NativePluginLoader(private val context: Context) {
             } catch (_: Throwable) {
                 future.cancel(true)
                 null
+            }
+        }
+
+        /** Выполнить `hostCalls` из ответа `TX_DISPATCH_ACTION` строго через [scopedHost] с проверкой capabilities и allowlist. */
+        fun executeActionHostCalls(scopedHost: PluginHostApi, calls: List<PluginIpcHostCall>) {
+            for (call in calls.take(MAX_ACTION_HOST_CALLS)) {
+                when (call.type) {
+                    "openUrl" -> {
+                        val url = call.url?.trim().orEmpty()
+                        if (url.isNotEmpty()) runCatching { scopedHost.openUrl(url) }
+                    }
+                    "dispatchEvent" -> {
+                        val componentId = call.componentId?.trim().orEmpty()
+                        val event = call.event?.trim().orEmpty()
+                        if (componentId.isNotEmpty() && event.isNotEmpty()) {
+                            runCatching { scopedHost.dispatchEvent(componentId, event, call.payload) }
+                        }
+                    }
+                }
             }
         }
 
@@ -316,6 +403,42 @@ class NativePluginLoader(private val context: Context) {
 private fun encodeThemeSnapshot(theme: PluginTheme): String = buildJsonObject {
     put("isDark", theme.isDark)
 }.toString()
+
+/**
+ * Обёртка [PluginHostApi] для IPC-поверхности: перенаправляет UI-события в компаньон через
+ * `TX_DISPATCH_ACTION`, обновляет `DshUiSpec` при получении свежего spec и проксирует `hostCalls`
+ * строго через [scopedHost].
+ */
+private class IpcSurfaceHostApi(
+    private val pluginId: String,
+    private val surfaceId: String,
+    private val client: DshPluginIpcClient,
+    private val scopedHost: PluginHostApi,
+    private val scope: CoroutineScope,
+    private val onSpecUpdated: (DshUiSpec) -> Unit,
+) : PluginHostApi {
+    override fun dispatchEvent(componentId: String, event: String, payload: JsonObject) {
+        if (!PluginHostApiImpl.ownsComponent(pluginId, componentId)) return
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                NativePluginLoader.runBoundedIpc {
+                    client.dispatchAction(surfaceId, event, payload.toString())
+                }
+            } ?: return@launch
+            result.spec?.let { updated ->
+                DshUiSpecParser.fromRaw(updated.toString())?.let(onSpecUpdated)
+            }
+            if (result.hostCalls.isNotEmpty()) {
+                NativePluginLoader.executeActionHostCalls(scopedHost, result.hostCalls)
+            }
+        }
+    }
+
+    override fun openUrl(url: String) = scopedHost.openUrl(url)
+    override fun currentTheme(): PluginTheme = scopedHost.currentTheme()
+    override fun requestCapability(capability: String): Boolean = scopedHost.requestCapability(capability)
+    override fun storage(): PluginStorage = scopedHost.storage()
+}
 
 /**
  * Страница настроек/плагинов, отрисовываемая силами DSH ([SpecRenderer]) из `DshUiSpec`,
@@ -353,6 +476,10 @@ private class IpcSpecPageContent(
     ) {
         var renderedSpec by remember(pluginId, surface.id) { mutableStateOf<DshUiSpec?>(null) }
         var refreshTick by remember(pluginId, surface.id) { mutableStateOf(0) }
+        val actionScope = rememberCoroutineScope()
+        val surfaceHost = remember(pluginId, surface.id, client, scopedHost, actionScope) {
+            IpcSurfaceHostApi(pluginId, surface.id, client, scopedHost, actionScope) { renderedSpec = it }
+        }
 
         LaunchedEffect(refreshEvents) {
             refreshEvents?.collect { refreshTick += 1 }
@@ -366,7 +493,7 @@ private class IpcSpecPageContent(
             if (loaded != null) renderedSpec = loaded
         }
         renderedSpec?.let { uiSpec ->
-            SpecRenderer.Render(spec = uiSpec, theme = theme, host = scopedHost)
+            SpecRenderer.Render(spec = uiSpec, theme = theme, host = surfaceHost)
         }
     }
 }
@@ -391,6 +518,10 @@ private class IpcSpecSlotContribution(
     @Composable
     override fun Render(spec: JsonObject, theme: PluginTheme, host: PluginHostApi) {
         var renderedSpec by remember(ownerPluginId, surface.id) { mutableStateOf<DshUiSpec?>(null) }
+        val actionScope = rememberCoroutineScope()
+        val surfaceHost = remember(ownerPluginId, surface.id, client, scopedHost, actionScope) {
+            IpcSurfaceHostApi(ownerPluginId, surface.id, client, scopedHost, actionScope) { renderedSpec = it }
+        }
         LaunchedEffect(surface.id, spec, theme.isDark) {
             val loaded = withContext(Dispatchers.IO) {
                 NativePluginLoader.runBoundedIpc {
@@ -400,7 +531,7 @@ private class IpcSpecSlotContribution(
             if (loaded != null) renderedSpec = loaded
         }
         renderedSpec?.let { uiSpec ->
-            SpecRenderer.Render(spec = uiSpec, theme = theme, host = scopedHost)
+            SpecRenderer.Render(spec = uiSpec, theme = theme, host = surfaceHost)
         }
     }
 }

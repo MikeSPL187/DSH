@@ -29,6 +29,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -67,6 +68,27 @@ import com.dsh.feature.settings.R
 import com.dsh.feature.settings.logic.AgentInstructions
 import com.dsh.feature.settings.logic.InstructionScope
 import kotlinx.coroutines.launch
+
+/** Размер строки в байтах UTF-8 без аллокации `ByteArray`. */
+internal fun utf8ByteLength(text: CharSequence): Long {
+    var bytes = 0L
+    var i = 0
+    val len = text.length
+    while (i < len) {
+        val ch = text[i]
+        when {
+            ch.code < 0x80 -> bytes += 1L
+            ch.code < 0x800 -> bytes += 2L
+            Character.isHighSurrogate(ch) && i + 1 < len && Character.isLowSurrogate(text[i + 1]) -> {
+                bytes += 4L
+                i++
+            }
+            else -> bytes += 3L
+        }
+        i++
+    }
+    return bytes
+}
 
 /** Строка группы «Инструкции для агента»: имя файла, путь для подписи и вес (null — файла нет). */
 data class InstructionRow(val scope: InstructionScope, val name: String, val path: String, val bytes: Long?)
@@ -196,7 +218,7 @@ internal fun InstructionsPage(
                     }
                 }
                 val others = rows.filter { it.scope != editor.scope }.sumOf { it.bytes ?: 0L }
-                val size = draft.toByteArray().size.toLong()
+                val size = remember(draft) { utf8ByteLength(draft) }
                 val over = others + size > AgentInstructions.BUDGET
                 Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(

@@ -6,6 +6,9 @@ package com.dsh.plugin.nativehost
  * ниже или равна — работаем с проверкой возможностей.
  */
 object NativeAbi {
+    /** Минимально поддерживаемая версия ABI (v2: legacy v1 in-process APKs отклоняются как INCOMPATIBLE_V1). */
+    const val MIN_SUPPORTED: Int = 2
+
     /** Версия ABI нативного SDK в приложении (v2: строго IPC Bound Service + DshUiSpec). */
     const val CURRENT: Int = 2
 }

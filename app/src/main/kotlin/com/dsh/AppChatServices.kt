@@ -18,6 +18,7 @@ import androidx.compose.runtime.setValue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.dsh.core.model.ChatMessage
+import com.dsh.core.model.runSuspendCatching
 import com.dsh.feature.chat.RewindChange
 import com.dsh.feature.chat.RewindPlan
 
@@ -71,7 +72,7 @@ class AppChatServices(
             val forked = repository.forkSession(host, sid, seq)
             if (forked != null) {
                 ui.selectedSessionId = forked
-                runCatching { repository.watchSession(host, forked) }
+                runSuspendCatching { repository.watchSession(host, forked) }
             } else {
                 android.widget.Toast.makeText(context, context.getString(R.string.session_fork_failed), android.widget.Toast.LENGTH_LONG).show()
             }
@@ -122,7 +123,20 @@ class AppChatServices(
     private var groups by androidx.compose.runtime.mutableStateOf<List<com.dsh.runtime.host.FileCheckpoints.Group>>(emptyList())
     private var groupsOf: com.dsh.runtime.host.FileCheckpoints? = null
 
-    private fun reloadGroups() { val cp = checkpoints(); groupsOf = cp; groups = cp?.groups().orEmpty() }
+    /** Асинхронная загрузка `variants.json` на `Dispatchers.IO`, чтобы не делать дисковый I/O в композиции. */
+    private fun reloadGroupsAsync(cp: com.dsh.runtime.host.FileCheckpoints? = checkpoints()) {
+        groupsOf = cp
+        if (cp == null) {
+            groups = emptyList()
+            return
+        }
+        scope.launch {
+            val loaded = withContext(Dispatchers.IO) { runCatching { cp.groups() }.getOrDefault(emptyList()) }
+            if (groupsOf === cp) {
+                groups = loaded
+            }
+        }
+    }
 
     private fun draftOf(message: ChatMessage) = message.content.removePrefix(context.getString(R.string.plan_prompt_prefix)).trim()
 
@@ -130,7 +144,8 @@ class AppChatServices(
     private fun filesOf(p: com.dsh.runtime.host.FileCheckpoints.Preview) = p.modified + p.restored + p.removed
 
     override fun variantsInfo(): com.dsh.feature.chat.VariantsInfo? {
-        if (groupsOf !== checkpoints()) reloadGroups()
+        val cp = checkpoints()
+        if (groupsOf !== cp) reloadGroupsAsync(cp)
         val sid = ui.selectedSessionId ?: return null
         val g = groups.lastOrNull { g -> g.variants.any { it.session == sid } }?.takeIf { it.variants.size >= 2 } ?: return null
         return com.dsh.feature.chat.VariantsInfo(g.variants.indexOfFirst { it.session == sid }, g.variants.size)
@@ -163,21 +178,23 @@ class AppChatServices(
                 android.widget.Toast.makeText(context, context.getString(com.dsh.feature.chat.R.string.vr_failed), android.widget.Toast.LENGTH_LONG).show()
                 return@launch
             }
-            fun register(newSid: String) {
-                cp.groupOf(sid)?.let { g -> cp.putGroup(g.copy(variants = g.variants + com.dsh.runtime.host.FileCheckpoints.Variant(newSid))) }
-                reloadGroups()
+            suspend fun register(newSid: String) {
+                withContext(Dispatchers.IO) {
+                    cp.groupOf(sid)?.let { g -> cp.putGroup(g.copy(variants = g.variants + com.dsh.runtime.host.FileCheckpoints.Variant(newSid))) }
+                }
+                reloadGroupsAsync(cp)
             }
             // Разговор — развилка до сообщения; первое сообщение — новая сессия, её id появится после отправки.
             val forked = if (message.seq > 1) repository.forkSession(host, sid, (message.seq - 1).toInt()) else null
             ui.selectedSessionId = forked
             if (forked != null) {
-                runCatching { repository.watchSession(host, forked) }
+                runSuspendCatching { repository.watchSession(host, forked) }
                 register(forked)
             } else {
                 scope.launch {
                     kotlinx.coroutines.withTimeoutOrNull(120_000) {
                         androidx.compose.runtime.snapshotFlow { ui.selectedSessionId }.first { it != null && it != sid }
-                    }?.let(::register)
+                    }?.let { register(it) }
                 }
             }
             ui.pendingAutoSend = draft
@@ -208,13 +225,13 @@ class AppChatServices(
                 cp.putGroup(g.copy(variants = g.variants.map { if (it.session == sid) it.copy(result = result.id) else it }))
                 target.takeIf { cp.restore(point, sid).isSuccess }
             }
-            reloadGroups()
+            reloadGroupsAsync(cp)
             if (target == null) {
                 android.widget.Toast.makeText(context, context.getString(com.dsh.feature.chat.R.string.vr_failed), android.widget.Toast.LENGTH_LONG).show()
                 return@launch
             }
             ui.selectedSessionId = target.session
-            runCatching { repository.watchSession(host, target.session) }
+            runSuspendCatching { repository.watchSession(host, target.session) }
             android.widget.Toast.makeText(context, context.getString(com.dsh.feature.chat.R.string.vr_kept, index + 1), android.widget.Toast.LENGTH_SHORT).show()
         }
     }
@@ -228,7 +245,7 @@ class AppChatServices(
         scope.launch {
             val forked = if (message.seq > 1) repository.forkSession(host, message.sessionId, (message.seq - 1).toInt()) else null
             ui.selectedSessionId = forked
-            if (forked != null) runCatching { repository.watchSession(host, forked) }
+            if (forked != null) runSuspendCatching { repository.watchSession(host, forked) }
             onDraft(draft)
         }
     }

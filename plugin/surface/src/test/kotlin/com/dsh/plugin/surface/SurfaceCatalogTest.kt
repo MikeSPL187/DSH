@@ -96,4 +96,16 @@ class SurfaceCatalogTest {
         assertEquals(1, store.catalogFlow.value.surfaces.size)
         assertEquals("valid-plugin", store.catalogFlow.value.surfaces.single().pluginId)
     }
+
+    @Test
+    fun testSanitizeFiniteFloatRejectsNonFiniteValues() {
+        assertEquals(42.5f, sanitizeFiniteFloat(42.5f, 10f), 0.001f)
+        assertEquals(10f, sanitizeFiniteFloat(Float.NaN, 10f), 0.001f)
+        assertEquals(10f, sanitizeFiniteFloat(Float.POSITIVE_INFINITY, 10f), 0.001f)
+        assertEquals(10f, sanitizeFiniteFloat(Float.NEGATIVE_INFINITY, 10f), 0.001f)
+
+        assertEquals(43, safeRoundOffset(42.6f, 0))
+        assertEquals(100, safeRoundOffset(Float.NaN, 100))
+        assertEquals(100, safeRoundOffset(Float.POSITIVE_INFINITY, 100))
+    }
 }

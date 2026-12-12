@@ -1073,8 +1073,9 @@ fun rememberArm(): ArmState = remember { ArmState() }.also { it.AutoDisarm() }
 fun KSlider(value: Int, range: IntRange, onChange: (Int) -> Unit, onDone: () -> Unit, description: String, modifier: Modifier = Modifier) {
     val c = Dsh.colors
     val steps = (range.last - range.first).coerceAtLeast(1)
-    val frac = (value - range.first).toFloat() / steps
-    val anim by androidx.compose.animation.core.animateFloatAsState(frac, DshMotion.snappy(), label = "slider")
+    val frac = ((value - range.first).toFloat() / steps).coerceIn(0f, 1f)
+    val animRaw by androidx.compose.animation.core.animateFloatAsState(frac, DshMotion.snappy(), label = "slider")
+    val anim = animRaw.coerceIn(0f, 1f)
     BoxWithConstraints(
         modifier
             .height(40.dp)

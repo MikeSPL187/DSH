@@ -10,6 +10,7 @@ package com.dsh.feature.chat
 object TexUnicodeFallback {
 
     private val commandRegex = Regex("""\\([A-Za-z]+)""")
+    private val multiHorizontalSpaceRegex = Regex("""[ \t]{2,}""")
 
     private val greekAndSymbols: Map<String, String> = mapOf(
         // Строчные греческие
@@ -97,11 +98,15 @@ object TexUnicodeFallback {
         return commandRegex.containsMatchIn(inner)
     }
 
-    /** Преобразовать TeX-выражение (с разделителями или без) в читаемый Unicode. */
+    /** Преобразовать TeX-выражение (с разделителями или без) в читаемый Unicode, сохраняя переносы строк `\n`. */
     fun render(tex: String): String {
         val inner = stripDelimiters(tex)
         if (inner.isEmpty()) return ""
-        return renderSegment(inner, depth = 0).replace(Regex("\\s{2,}"), " ").trim()
+        return renderSegment(inner, depth = 0)
+            .replace("\r\n", "\n")
+            .split('\n')
+            .joinToString("\n") { line -> line.replace(multiHorizontalSpaceRegex, " ").trim() }
+            .trim()
     }
 
     private fun renderSegment(input: String, depth: Int): String {

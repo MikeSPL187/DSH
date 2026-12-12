@@ -303,7 +303,7 @@ fun TerminalScreen(
                             keyboardOptions = KeyboardOptions(
                                 capitalization = KeyboardCapitalization.None,
                                 autoCorrectEnabled = false,
-                                keyboardType = if (secretInput) KeyboardType.Password else KeyboardType.Ascii,
+                                keyboardType = if (secretInput) KeyboardType.Password else KeyboardType.Text,
                                 imeAction = ImeAction.Send,
                             ),
                             keyboardActions = KeyboardActions(onSend = { submit() }, onDone = { submit() }),

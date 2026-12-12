@@ -12,23 +12,46 @@ import kotlinx.coroutines.withContext
  * Последняя строка `FIX: <команда>` становится кнопкой, которая подставляет команду в ввод.
  */
 object TermExplainer {
-    suspend fun explain(context: Context, block: TermBlock, into: Explain) = withContext(Dispatchers.IO) {
-        into.text = ""; into.fix = null; into.error = null; into.done = false
-        val tail = block.out.plain().lines().takeLast(40).joinToString("\n").takeLast(4000)
-        val user = "$ ${block.cmd}\n(exit ${block.code})\n$tail"
-        val res = DeepSeekQuick.ask(context.getString(R.string.tm_explain_prompt), user, maxTokens = 300) { into.text = split(it).first }
-        into.error = when (res) {
+    suspend fun explain(context: Context, block: TermBlock, into: Explain) {
+        withContext(Dispatchers.Main.immediate) {
+            into.text = ""
+            into.fix = null
+            into.error = null
+            into.done = false
+        }
+        val (prompt, user) = withContext(Dispatchers.IO) {
+            val tail = block.out.plain().lines().takeLast(40).joinToString("\n").takeLast(4000)
+            context.getString(R.string.tm_explain_prompt) to "$ ${block.cmd}\n(exit ${block.code})\n$tail"
+        }
+        val mainHandler = runCatching {
+            android.os.Looper.getMainLooper()?.let { android.os.Handler(it) }
+        }.getOrNull()
+        val res = withContext(Dispatchers.IO) {
+            DeepSeekQuick.ask(prompt, user, maxTokens = 300) { partial ->
+                val text = split(partial).first
+                if (mainHandler != null) {
+                    mainHandler.post { if (!into.done) into.text = text }
+                } else {
+                    into.text = text
+                }
+            }
+        }
+        val errorMsg = when (res) {
             is DeepSeekQuick.Outcome.Ok -> null
             DeepSeekQuick.Outcome.NoKey -> context.getString(R.string.tm_explain_nokey)
             DeepSeekQuick.Outcome.BadKey -> context.getString(R.string.tm_explain_badkey)
             DeepSeekQuick.Outcome.NoBalance -> context.getString(R.string.tm_explain_balance)
             DeepSeekQuick.Outcome.Offline -> context.getString(R.string.tm_explain_offline)
         }
-        if (res is DeepSeekQuick.Outcome.Ok) {
-            val (text, fix) = split(res.text)
-            into.text = text; into.fix = fix
+        val parsed = (res as? DeepSeekQuick.Outcome.Ok)?.let { split(it.text) }
+        withContext(Dispatchers.Main.immediate) {
+            into.error = errorMsg
+            if (parsed != null) {
+                into.text = parsed.first
+                into.fix = parsed.second
+            }
+            into.done = true
         }
-        into.done = true
     }
 
     /** Текст без строки `FIX:` и сама команда-исправление. */

@@ -50,9 +50,16 @@ class VoiceVad(
         silenceFrames = 0
     }
 
-    /** Обработать один PCM16 LE 20ms фрейм из `ByteArray`. */
+    /** Обработать один PCM16 LE 20ms фрейм из `ByteArray`. Защищено от отрицательных кодов `AudioRecord.read`. */
     fun processPcm16(bytes: ByteArray, length: Int = bytes.size, ttsPlaying: Boolean = false): VadDecision {
-        val count = (length / 2).coerceAtMost(bytes.size / 2)
+        if (length <= 0 || bytes.isEmpty()) {
+            return VadDecision(0.0, 0.0, noiseFloor, inSpeech, false, false, false)
+        }
+        val safeLength = length.coerceAtMost(bytes.size)
+        val count = safeLength / 2
+        if (count <= 0) {
+            return VadDecision(0.0, 0.0, noiseFloor, inSpeech, false, false, false)
+        }
         val samples = ShortArray(count)
         var i = 0
         var sIdx = 0

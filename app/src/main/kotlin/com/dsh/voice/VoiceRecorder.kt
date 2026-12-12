@@ -5,9 +5,10 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Запись для голосового ввода: 16 кГц, моно, PCM16.
+ * Запись для голосового ввода: 16 кГц, моно, PCM16 (`AudioFormat.ENCODING_PCM_16BIT`).
  *
  * Веб-версия пишет через `MediaRecorder`, затем `decodeAudioData` и `OfflineAudioContext`
  * пересчитывает в WAV 16 кГц моно PCM16; на Android `AudioRecord` сразу пишет с нужной
@@ -17,15 +18,18 @@ import java.io.ByteArrayOutputStream
 internal class VoiceRecorder {
     /** Частота дискретизации — как требует Host. */
     private val sampleRate = 16_000
+    private val encoding = AudioFormat.ENCODING_PCM_16BIT
+    private val channelConfig = AudioFormat.CHANNEL_IN_MONO
 
+    private val lock = Any()
     private var record: AudioRecord? = null
     private var worker: Thread? = null
     private var pcm: ByteArrayOutputStream? = null
 
-    @Volatile
-    private var running = false
+    private val running = AtomicBoolean(false)
 
     /** Уровень записи (RMS 0..1 для индикатора). */
+    @Volatile
     var onLevel: ((Float) -> Unit)? = null
 
     /**
@@ -33,59 +37,64 @@ internal class VoiceRecorder {
      * @returns удалось ли начать (нет микрофона или он занят — false).
      */
     @SuppressLint("MissingPermission")
-    fun start(): Boolean {
-        if (running) return true
-        val minBuffer = AudioRecord.getMinBufferSize(
-            sampleRate,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT,
-        )
+    fun start(): Boolean = synchronized(lock) {
+        if (running.get()) return true
+        val minBuffer = AudioRecord.getMinBufferSize(sampleRate, channelConfig, encoding)
         if (minBuffer <= 0) return false
         val bufferSize = minBuffer * 2
         val recorder = try {
             AudioRecord(
                 MediaRecorder.AudioSource.MIC,
                 sampleRate,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
+                channelConfig,
+                encoding,
                 bufferSize,
             )
         } catch (_: Exception) {
             return false
         }
-        if (recorder.state != AudioRecord.STATE_INITIALIZED) {
-            recorder.release()
+        if (recorder.state != AudioRecord.STATE_INITIALIZED || recorder.audioFormat != AudioFormat.ENCODING_PCM_16BIT) {
+            runCatching { recorder.release() }
             return false
         }
         val output = ByteArrayOutputStream()
+        try {
+            recorder.startRecording()
+        } catch (_: Exception) {
+            runCatching { recorder.release() }
+            return false
+        }
         pcm = output
-        running = true
         record = recorder
-        recorder.startRecording()
-        worker = Thread {
+        running.set(true)
+        worker = Thread({
             val buffer = ByteArray(minBuffer)
-            while (running) {
-                val read = runCatching { recorder.read(buffer, 0, buffer.size) }.getOrDefault(0)
+            while (running.get()) {
+                val read = runCatching { recorder.read(buffer, 0, buffer.size) }.getOrDefault(-1)
+                if (read < 0) {
+                    running.set(false)
+                    break
+                }
                 if (read > 0) {
                     output.write(buffer, 0, read)
                     // Уровень RMS: корень из среднего квадрата отсчётов PCM16, в диапазоне 0..1.
                     var sum = 0.0
                     var index = 0
+                    val samplePairs = read / 2
                     while (index + 1 < read) {
                         val sample = ((buffer[index + 1].toInt() shl 8) or (buffer[index].toInt() and 0xFF)).toShort()
                         val value = sample / 32768.0
                         sum += value * value
                         index += 2
                     }
-                    val rms = if (read > 0) kotlin.math.sqrt(sum / (read / 2)) else 0.0
+                    val rms = if (samplePairs > 0) kotlin.math.sqrt(sum / samplePairs) else 0.0
                     onLevel?.invoke((rms * 4).coerceIn(0.0, 1.0).toFloat())
                 }
             }
-        }.apply {
-            name = "dsh-voice-recorder"
+        }, "dsh-voice-recorder").apply {
             start()
         }
-        return true
+        true
     }
 
     /**
@@ -93,37 +102,58 @@ internal class VoiceRecorder {
      * @returns WAV; null — ничего не записано.
      */
     fun stop(): ByteArray? {
-        if (!running) return null
-        running = false
-        runCatching { worker?.join(300) }
-        worker = null
-        val recorder = record
-        record = null
-        if (recorder != null) {
-            runCatching { recorder.stop() }
-            runCatching { recorder.release() }
+        val recorder: AudioRecord?
+        val thread: Thread?
+        val output: ByteArrayOutputStream?
+        synchronized(lock) {
+            if (!running.getAndSet(false)) return null
+            recorder = record
+            record = null
+            thread = worker
+            worker = null
+            output = pcm
+            pcm = null
         }
-        val data = pcm?.toByteArray()
-        pcm = null
-        onLevel?.invoke(0f)
+        try {
+            // Сначала stop(), чтобы разблокировать audio.read() до join(), затем освобождение в finally.
+            if (recorder != null) {
+                runCatching { recorder.stop() }
+            }
+            runCatching { thread?.join(300) }
+        } finally {
+            if (recorder != null) {
+                runCatching { recorder.release() }
+            }
+            onLevel?.invoke(0f)
+        }
+        val data = output?.toByteArray()
         if (data == null || data.size < 320) return null
         return encodeWav(data)
     }
 
     /** Отбросить текущую запись. */
     fun cancel() {
-        if (!running) return
-        running = false
-        runCatching { worker?.join(200) }
-        worker = null
-        val recorder = record
-        record = null
-        if (recorder != null) {
-            runCatching { recorder.stop() }
-            runCatching { recorder.release() }
+        val recorder: AudioRecord?
+        val thread: Thread?
+        synchronized(lock) {
+            if (!running.getAndSet(false)) return
+            recorder = record
+            record = null
+            thread = worker
+            worker = null
+            pcm = null
         }
-        pcm = null
-        onLevel?.invoke(0f)
+        try {
+            if (recorder != null) {
+                runCatching { recorder.stop() }
+            }
+            runCatching { thread?.join(200) }
+        } finally {
+            if (recorder != null) {
+                runCatching { recorder.release() }
+            }
+            onLevel?.invoke(0f)
+        }
     }
 
     /** Обернуть сырые PCM16 в WAV со стандартным заголовком 44 байта. */

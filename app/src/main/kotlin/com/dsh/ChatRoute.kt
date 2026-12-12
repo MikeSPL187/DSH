@@ -25,8 +25,13 @@ import com.dsh.feature.chat.ModernChatScreen
 import com.dsh.feature.chat.PermissionPreset
 import com.dsh.feature.chat.ReasoningLevel
 import com.dsh.feature.chat.agentPresetLabel
+import com.dsh.feature.chat.asMessageReference
+import com.dsh.feature.chat.isImageAttachment
+import com.dsh.feature.chat.parseBtwCommand
 import com.dsh.terminal.TerminalHub
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 /** Всё, что странице чата нужно от [MainAppHost]; данные открытой сессии она читает из репозитория сама. */
@@ -106,6 +111,10 @@ internal fun ChatRoute(d: ChatDeps) {
                 .getOrDefault(ReasoningLevel.FAST),
         )
     }
+    LaunchedEffect(ui.currentAppSettings.defaultReasoningLevel) {
+        val parsed = runCatching { ReasoningLevel.valueOf(ui.currentAppSettings.defaultReasoningLevel) }.getOrNull()
+        if (parsed != null) reasoningLevel = parsed
+    }
     val pluginSnapshot by repository.plugins.pluginSnapshotFlow.collectAsState()
     val dynamicPresets = pluginSnapshot?.agentPresets.orEmpty()
     val agentPreset = ui.pendingAgentPreset ?: ui.currentAppSettings.transcriptView
@@ -124,6 +133,57 @@ internal fun ChatRoute(d: ChatDeps) {
     fun toast(text: String, long: Boolean = false) =
         Toast.makeText(context, text, if (long) Toast.LENGTH_LONG else Toast.LENGTH_SHORT).show()
 
+    fun launchBtw(question: String) {
+        btwJob?.cancel()
+        btwState = com.dsh.feature.chat.BtwState(prompt = question, streaming = true)
+        btwJob = scope.launch {
+            val sid = ui.selectedSessionId
+            val acc = StringBuilder()
+            var rpcSucceeded = false
+            if (!sid.isNullOrBlank()) {
+                com.dsh.core.model.runSuspendCatching {
+                    repository.streamBtw(hostId, sid, question).collect { chunk ->
+                        when (chunk) {
+                            is com.dsh.core.protocol.SessionBtwChunk.Delta -> {
+                                acc.append(chunk.text)
+                                btwState = com.dsh.feature.chat.BtwState(prompt = question, answer = acc.toString(), streaming = true, source = "session/btw")
+                            }
+                            is com.dsh.core.protocol.SessionBtwChunk.Done -> {
+                                rpcSucceeded = acc.isNotEmpty()
+                            }
+                            is com.dsh.core.protocol.SessionBtwChunk.Error -> Unit
+                            is com.dsh.core.protocol.SessionBtwChunk.Reasoning -> Unit
+                        }
+                    }
+                }
+            }
+            if (rpcSucceeded || acc.isNotEmpty()) {
+                btwState = com.dsh.feature.chat.BtwState(prompt = question, answer = acc.toString(), streaming = false, source = "session/btw")
+                return@launch
+            }
+            // Fallback на модельно-независимый QuickLlm (0 записей в Session).
+            val fallback = com.dsh.ai.QuickLlm.ask(
+                system = "Answer concisely in the user's language. Ephemeral side question (/btw).",
+                user = question,
+                maxTokens = 1024,
+            ) { partial ->
+                btwState = com.dsh.feature.chat.BtwState(prompt = question, answer = partial, streaming = true, source = "quick-llm")
+            }
+            btwState = when (fallback) {
+                is com.dsh.ai.DeepSeekQuick.Outcome.Ok ->
+                    com.dsh.feature.chat.BtwState(prompt = question, answer = fallback.text, streaming = false, source = "quick-llm")
+                com.dsh.ai.DeepSeekQuick.Outcome.NoKey ->
+                    com.dsh.feature.chat.BtwState(prompt = question, streaming = false, error = context.getString(R.string.btw_no_key))
+                com.dsh.ai.DeepSeekQuick.Outcome.BadKey ->
+                    com.dsh.feature.chat.BtwState(prompt = question, streaming = false, error = context.getString(R.string.btw_bad_key))
+                com.dsh.ai.DeepSeekQuick.Outcome.NoBalance ->
+                    com.dsh.feature.chat.BtwState(prompt = question, streaming = false, error = context.getString(R.string.btw_no_balance))
+                com.dsh.ai.DeepSeekQuick.Outcome.Offline ->
+                    com.dsh.feature.chat.BtwState(prompt = question, streaming = false, error = context.getString(R.string.btw_offline))
+            }
+        }
+    }
+
     val subagents by repository.subagentsFlow.collectAsState()
     // Разговор субагента закрыт другим путём (меню, новая сессия) — плашка уходит вместе с ним.
     LaunchedEffect(ui.selectedSessionId) {
@@ -131,13 +191,19 @@ internal fun ChatRoute(d: ChatDeps) {
         if (view != null && ui.selectedSessionId != view.childSessionId) ui.subagentView = null
     }
     val send: (String) -> Unit = { text ->
-        val view = ui.subagentView
-        if (view != null && view.mode == com.dsh.core.model.SubagentInfo.Mode.CONTINUABLE) {
-            scope.launch {
-                repository.context.promptSubagent(hostId, view.parentSessionId, view.childSessionId, text)
-                    .onFailure { toast(context.getString(R.string.send_failed_toast, it.message.orEmpty()).trimEnd(' ', ':'), long = true) }
-            }
-        } else d.sender.send(text, ModelChoice(model.id, model.providerGroup?.id ?: defaultProvider, model.reasoningId))
+        // Перехватываем `/btw` ДО прикрепления/очистки вложений основной сессии.
+        val btwPrompt = extractBtwPrompt(text, d.attachments)
+        if (btwPrompt != null) {
+            launchBtw(btwPrompt)
+        } else {
+            val view = ui.subagentView
+            if (view != null && view.mode == com.dsh.core.model.SubagentInfo.Mode.CONTINUABLE) {
+                scope.launch {
+                    repository.context.promptSubagent(hostId, view.parentSessionId, view.childSessionId, text)
+                        .onFailure { toast(context.getString(R.string.send_failed_toast, it.message.orEmpty()).trimEnd(' ', ':'), long = true) }
+                }
+            } else d.sender.send(text, ModelChoice(model.id, model.providerGroup?.id ?: defaultProvider, model.reasoningId))
+        }
     }
     // «Проверить с агентом» и подобные действия отправляют запрос сразу, как в прототипе.
     LaunchedEffect(ui.pendingAutoSend) {
@@ -288,56 +354,7 @@ internal fun ChatRoute(d: ChatDeps) {
             btwJob = null
             btwState = null
         },
-        onBtwPrompt = { question ->
-            btwJob?.cancel()
-            btwState = com.dsh.feature.chat.BtwState(prompt = question, streaming = true)
-            btwJob = scope.launch {
-                val sid = ui.selectedSessionId
-                val acc = StringBuilder()
-                var rpcSucceeded = false
-                if (!sid.isNullOrBlank()) {
-                    com.dsh.core.model.runSuspendCatching {
-                        repository.streamBtw(hostId, sid, question).collect { chunk ->
-                            when (chunk) {
-                                is com.dsh.core.protocol.SessionBtwChunk.Delta -> {
-                                    acc.append(chunk.text)
-                                    btwState = com.dsh.feature.chat.BtwState(prompt = question, answer = acc.toString(), streaming = true, source = "session/btw")
-                                }
-                                is com.dsh.core.protocol.SessionBtwChunk.Done -> {
-                                    rpcSucceeded = acc.isNotEmpty()
-                                }
-                                is com.dsh.core.protocol.SessionBtwChunk.Error -> Unit
-                                is com.dsh.core.protocol.SessionBtwChunk.Reasoning -> Unit
-                            }
-                        }
-                    }
-                }
-                if (rpcSucceeded || acc.isNotEmpty()) {
-                    btwState = com.dsh.feature.chat.BtwState(prompt = question, answer = acc.toString(), streaming = false, source = "session/btw")
-                    return@launch
-                }
-                // Fallback на модельно-независимый QuickLlm (0 записей в Session).
-                val fallback = com.dsh.ai.QuickLlm.ask(
-                    system = "Answer concisely in the user's language. Ephemeral side question (/btw).",
-                    user = question,
-                    maxTokens = 1024,
-                ) { partial ->
-                    btwState = com.dsh.feature.chat.BtwState(prompt = question, answer = partial, streaming = true, source = "quick-llm")
-                }
-                btwState = when (fallback) {
-                    is com.dsh.ai.DeepSeekQuick.Outcome.Ok ->
-                        com.dsh.feature.chat.BtwState(prompt = question, answer = fallback.text, streaming = false, source = "quick-llm")
-                    com.dsh.ai.DeepSeekQuick.Outcome.NoKey ->
-                        com.dsh.feature.chat.BtwState(prompt = question, streaming = false, error = context.getString(R.string.btw_no_key))
-                    com.dsh.ai.DeepSeekQuick.Outcome.BadKey ->
-                        com.dsh.feature.chat.BtwState(prompt = question, streaming = false, error = context.getString(R.string.btw_bad_key))
-                    com.dsh.ai.DeepSeekQuick.Outcome.NoBalance ->
-                        com.dsh.feature.chat.BtwState(prompt = question, streaming = false, error = context.getString(R.string.btw_no_balance))
-                    com.dsh.ai.DeepSeekQuick.Outcome.Offline ->
-                        com.dsh.feature.chat.BtwState(prompt = question, streaming = false, error = context.getString(R.string.btw_offline))
-                }
-            }
-        },
+        onBtwPrompt = { question -> launchBtw(question) },
         onAgentPresetSelected = { preset ->
             // Новый пресет — для новых сессий; текущая остаётся как есть.
             ui.pendingAgentPreset = preset
@@ -383,9 +400,9 @@ internal fun ChatRoute(d: ChatDeps) {
         selectedReasoningId = model.reasoningId,
         effortLabelOverride = model.effortLabel,
         onReasoningSelected = { option ->
-            model.reasoningId = option.id
+            // Разделяем effort модели (`defaultReasoningEffort`) и пресет `defaultReasoningLevel` — не перезаписываем настройки.
+            model.rememberEffort(option.id)
             scope.launch {
-                d.settingsRepository.updateSettings { it.copy(defaultReasoningLevel = option.id) }
                 // Без сессии уровень уйдёт с первым сообщением (ModelChoice.reasoningEffort); отказ Host — тост (G-24).
                 ui.selectedSessionId?.let { sid ->
                     repository.selectModel(hostId, sid, model.id, model.providerGroup?.id, option.id).onFailure { error ->
@@ -399,12 +416,14 @@ internal fun ChatRoute(d: ChatDeps) {
             scope.launch { d.settingsRepository.updateSettings { it.copy(defaultReasoningLevel = level.name) } }
         },
         stats = stats,
-        // Provider usage is recorded from durable events, independently of opening Settings.
-        spentToday = remember(sessionId, stats) {
-            val usage = com.dsh.feature.settings.logic.UsageLedger.peek(context)
-            usage.todayCost.display()?.let { if (usage.todayCost.unknown > 0) "$it *" else it }
-                ?: context.getString(R.string.usage_tokens, usage.today)
-        },
+        // Provider usage is recorded from durable events, independently of opening Settings; read off the main thread.
+        spentToday = androidx.compose.runtime.produceState<String?>(null, sessionId, stats) {
+            value = withContext(Dispatchers.IO) {
+                val usage = com.dsh.feature.settings.logic.UsageLedger.peek(context)
+                usage.todayCost.display()?.let { if (usage.todayCost.unknown > 0) "$it *" else it }
+                    ?: context.getString(R.string.usage_tokens, usage.today)
+            }
+        }.value,
         onOpenSpending = {
             ui.settingsInitialSection = com.dsh.feature.settings.ui.StPage.Models
             ui.activePage = ActivePage.SETTINGS
@@ -443,12 +462,28 @@ internal fun ChatRoute(d: ChatDeps) {
         onPickAttachments = d.onPickAttachments,
         onPickPhotos = d.onPickPhotos,
         onTakePhoto = d.onTakePhoto,
-        terminalContext = (sessionId ?: d.sessions.firstOrNull()?.sessionId)?.let { sid ->
+        terminalContext = sessionId?.let { sid ->
             TerminalHub.lastFailed(hostId, sid)?.let { b -> ChatTerminalContext(b.cmd, b.code, b.out.plain()) }
         },
         planMode = runtimeUi.chatPlanMode,
         onPlanModeChange = { enabled -> runtimeUi.chatPlanMode = enabled },
     )
+}
+
+/**
+ * Извлечь эфемерный запрос `/btw <вопрос>` ДО прикрепления вложений (даже если экран чата
+ * уже добавил префикс `@файл` для не-графических вложений основной сессии).
+ */
+internal fun extractBtwPrompt(text: String, attachments: List<ChatAttachment>): String? {
+    parseBtwCommand(text)?.let { return it }
+    val nonImagePrefix = attachments
+        .filterNot { it.isImageAttachment() }
+        .joinToString(" ") { it.asMessageReference() }
+    if (nonImagePrefix.isNotBlank() && text.startsWith(nonImagePrefix)) {
+        val remainder = text.removePrefix(nonImagePrefix).trimStart()
+        parseBtwCommand(remainder)?.let { return it }
+    }
+    return null
 }
 
 /** Корень рабочих папок внутри Host. */

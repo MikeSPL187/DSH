@@ -52,8 +52,6 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.dsh.core.designsystem.Dsh
 import com.dsh.core.designsystem.DshFonts
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.Closeable
 import java.io.File
@@ -200,14 +198,17 @@ internal fun HtmlStaticPreview(html: String) {
     }
 }
 
-/** Открытый PDF: `PdfRenderer` не потокобезопасен — страницы рисуются по одной под замком. */
+/** Открытый PDF: `PdfRenderer` не потокобезопасен — страницы рисуются и закрываются под единым замком. */
 internal class PdfDoc private constructor(private val pfd: ParcelFileDescriptor, private val renderer: PdfRenderer) : Closeable {
-    private val lock = Mutex()
-    val pages: Int get() = renderer.pageCount
+    private val lock = Any()
+    @Volatile
+    private var closed = false
+    val pages: Int = renderer.pageCount
 
     /** Страница [index] шириной [widthPx] на белом фоне (у PDF прозрачный фон — бумага белая). */
-    suspend fun render(index: Int, widthPx: Int): Bitmap? = lock.withLock {
-        withContext(Dispatchers.IO) {
+    suspend fun render(index: Int, widthPx: Int): Bitmap? = withContext(Dispatchers.IO) {
+        synchronized(lock) {
+            if (closed) return@withContext null
             runCatching {
                 renderer.openPage(index).use { page ->
                     val w = widthPx.coerceIn(1, MAX_PAGE_PX)
@@ -222,15 +223,20 @@ internal class PdfDoc private constructor(private val pfd: ParcelFileDescriptor,
     }
 
     /** Соотношение сторон страницы (ширина / высота) — место под неё до того, как она нарисована. */
-    suspend fun ratio(index: Int): Float = lock.withLock {
-        withContext(Dispatchers.IO) {
+    suspend fun ratio(index: Int): Float = withContext(Dispatchers.IO) {
+        synchronized(lock) {
+            if (closed) return@withContext A4
             runCatching { renderer.openPage(index).use { it.width.toFloat() / it.height.coerceAtLeast(1) } }.getOrDefault(A4)
         }
     }
 
     override fun close() {
-        runCatching { renderer.close() }
-        runCatching { pfd.close() }
+        synchronized(lock) {
+            if (closed) return
+            closed = true
+            runCatching { renderer.close() }
+            runCatching { pfd.close() }
+        }
     }
 
     companion object {

@@ -602,13 +602,23 @@ internal fun parseMarkdownBlocks(text: String): List<MarkdownBlock> {
  * жирный, код, ссылка, курсив (как раньше).
  */
 private val inlineRegex = Regex(
-    "(\\$\\$[^$]*\\$\\$|\\\\\\([^\\n]*?\\\\\\)|\\\\\\[[^\\n]*?\\\\\\]|\\$[^$\\n]+\\$)" +
+    "(\\$\\$[^$]*\\$\\$|\\\\\\([^\\n]*?\\\\\\)|\\\\\\[[^\\n]*?\\\\\\]|(?<![\\\\$A-Za-z0-9_])\\$(?!\\s)(?:[^$\\n]*[^$\\n\\s\\\\]|[^$\\n\\s\\\\])\\$(?![A-Za-z0-9_\\\\]))" +
         "|\\*\\*([^*]+)\\*\\*" +
         "|`([^`]+)`" +
         "|\\[([^\\]]+)]\\(((?:[^()\\s]|\\([^()\\s]*\\))+)\\)" +
         "|(?<!\\*)\\*([^*]+)\\*(?!\\*)" +
         "|(https?://[^\\s<>\"'`\\]\\(\\)]+(?:\\([^\\s<>\"'`\\(\\)]*\\)[^\\s<>\"'`\\]\\(\\)]*)*)",
 )
+
+private val currencyProsePrefixRegex = Regex("""^\d+(?:[.,]\d+)?(?:\s+[A-Za-zА-Яа-яЁё]|/[A-Za-z])""")
+private val envVarPrefixRegex = Regex("""^[A-Z_][A-Z0-9_]{1,}(?:[\s/]|$)""")
+
+internal fun isLikelyInlineDollarMath(inner: String): Boolean {
+    if (inner.isBlank()) return false
+    if (currencyProsePrefixRegex.containsMatchIn(inner)) return false
+    if (envVarPrefixRegex.containsMatchIn(inner)) return false
+    return true
+}
 
 private fun trimTrailingUrlPunctuation(raw: String): Pair<String, String> {
     var end = raw.length
@@ -647,8 +657,10 @@ internal fun inlineMarkdownOf(
             g[1] != null -> {
                 val rawMath = g[1]!!.value
                 val isDisplay = rawMath.startsWith("$$") || rawMath.startsWith("\\[")
+                val isSingleDollar = rawMath.startsWith("$") && !rawMath.startsWith("$$")
                 val inner = TexUnicodeFallback.stripDelimiters(rawMath)
-                if (isDisplay || TexUnicodeFallback.hasTexConstructs(inner)) {
+                val validInline = !isSingleDollar || isLikelyInlineDollarMath(inner)
+                if (isDisplay || (validInline && TexUnicodeFallback.hasTexConstructs(inner))) {
                     withStyle(
                         SpanStyle(
                             fontFamily = com.dsh.core.designsystem.DshFonts.mono,

@@ -51,10 +51,11 @@ import com.dsh.core.designsystem.kit.small
 @Composable
 internal fun MemoryProposalCard(messageId: String, p: MemoryProposal, project: String?, onOpenMemory: () -> Unit) {
     val c = Dsh.colors
+    val canonicalId = hostMessageIdOf(messageId)
     val state by AgentMemory.state.collectAsState()
     val where = if (p.project) project else null
     val saved = state.facts.any { it.project == where && it.text.equals(p.text, ignoreCase = true) }
-    val handled = messageId in state.handled
+    val handled = canonicalId in state.handled || messageId in state.handled
     val projectName = where?.let { java.io.File(it).name }
     AnimatedVisibility(saved || !handled, exit = fadeOut() + shrinkVertically()) {
         Column(
@@ -85,13 +86,13 @@ internal fun MemoryProposalCard(messageId: String, p: MemoryProposal, project: S
                             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(start = 2.dp),
                         )
                         LinkBtn(stringResource(R.string.mem_card_open), onOpenMemory)
-                        LinkBtn(stringResource(R.string.mem_card_undo)) { AgentMemory.forget(p.text, where); AgentMemory.markHandled(messageId) }
+                        LinkBtn(stringResource(R.string.mem_card_undo)) { AgentMemory.forget(p.text, where); AgentMemory.markHandled(canonicalId) }
                     }
                 } else {
                     Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
-                        KBtn(stringResource(R.string.mem_card_no), { AgentMemory.markHandled(messageId) }, height = 40.dp, radius = 12.dp, fontSize = 14.5.sp, horizontal = 16.dp)
+                        KBtn(stringResource(R.string.mem_card_no), { AgentMemory.markHandled(canonicalId) }, height = 40.dp, radius = 12.dp, fontSize = 14.5.sp, horizontal = 16.dp)
                         KBtn(
-                            stringResource(R.string.mem_card_yes), { AgentMemory.add(p.text, fromChat = true, project = where); AgentMemory.markHandled(messageId) },
+                            stringResource(R.string.mem_card_yes), { AgentMemory.add(p.text, fromChat = true, project = where); AgentMemory.markHandled(canonicalId) },
                             kind = BtnKind.Primary, height = 40.dp, radius = 12.dp, fontSize = 14.5.sp, horizontal = 16.dp,
                         )
                     }

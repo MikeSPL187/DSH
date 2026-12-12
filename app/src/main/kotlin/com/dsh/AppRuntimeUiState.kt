@@ -39,6 +39,7 @@ class AppRuntimeUiState(
 
     // Голосовой ввод
     var voiceRecording by mutableStateOf(false)
+    var voiceDuplexActive by mutableStateOf(false)
     var voiceSeconds by mutableStateOf(0)
     var voiceLevel by mutableStateOf(0f)
     var voiceBusy by mutableStateOf(false)

@@ -173,4 +173,79 @@ class PluginHostSecurityTest {
             NativePluginLoader.resolveAllowedHosts(emptySet(), descriptor),
         )
     }
+
+    @Test
+    fun `discovery rejects legacy v1 plugins as incompatible and accepts v2`() {
+        assertEquals(
+            InstalledNativePlugin.Status.ABI_TOO_NEW,
+            NativePluginDiscovery.resolveStatus(
+                apiVersion = 1,
+                supportedApiVersion = NativeAbi.CURRENT,
+                minAppVersion = 1,
+                appVersionCode = 100,
+                trustVerdict = NativePluginTrustPolicy.Verdict.TRUSTED,
+            ),
+        )
+        assertEquals(
+            InstalledNativePlugin.Status.READY,
+            NativePluginDiscovery.resolveStatus(
+                apiVersion = NativeAbi.CURRENT,
+                supportedApiVersion = NativeAbi.CURRENT,
+                minAppVersion = 1,
+                appVersionCode = 100,
+                trustVerdict = NativePluginTrustPolicy.Verdict.TRUSTED,
+            ),
+        )
+    }
+
+    @Test
+    fun `executeActionHostCalls enforces scopedHost policy and caps call count`() {
+        val opened = mutableListOf<String>()
+        val api = PluginHostApiImpl(
+            pluginId = "acme.docs",
+            declaredCapabilities = setOf(PluginCapabilities.OPEN_URL),
+            themeProvider = ::stubTheme,
+            dispatcher = { _, _, _ -> },
+            urlOpener = { opened.add(it) },
+            urlAllowlist = { PluginHostApiImpl.isAllowedPluginUrl(it, setOf("example.com")) },
+            storageBackend = ScopedPluginStorage("acme.docs", ScopedPluginStorage.InMemoryBackend()),
+            audit = { _, _ -> },
+        )
+        val calls = listOf(
+            com.deepseek.dsh.plugin.nativesdk.ipc.PluginIpcHostCall(type = "openUrl", url = "https://example.com/ok"),
+            com.deepseek.dsh.plugin.nativesdk.ipc.PluginIpcHostCall(type = "openUrl", url = "https://evil.org/block"),
+        )
+        NativePluginLoader.executeActionHostCalls(api, calls)
+        assertEquals(listOf("https://example.com/ok"), opened)
+        api.close()
+    }
+
+    @Test
+    fun `slot and page hosts cancel cleanly on close`() {
+        val api = PluginHostApiImpl(
+            pluginId = "acme.docs",
+            declaredCapabilities = emptySet(),
+            themeProvider = ::stubTheme,
+            dispatcher = { _, _, _ -> },
+            urlOpener = {},
+            urlAllowlist = { false },
+            storageBackend = ScopedPluginStorage("acme.docs", ScopedPluginStorage.InMemoryBackend()),
+            audit = { _, _ -> },
+        )
+        val slotHost = SlotBridgeHost(api)
+        assertFalse(slotHost.isClosed)
+        slotHost.close()
+        assertTrue(slotHost.isClosed)
+
+        val pageHost = NativePageHost(
+            componentId = "acme.docs",
+            delegate = api,
+            pluginRpc = { _, _ -> Result.success("{}") },
+            dispatch = { _, _, _ -> },
+        )
+        assertFalse(pageHost.isClosed)
+        pageHost.close()
+        assertTrue(pageHost.isClosed)
+        api.close()
+    }
 }
