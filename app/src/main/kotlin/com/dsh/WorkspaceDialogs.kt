@@ -74,7 +74,14 @@ internal fun WorkspaceDialogs(
                         scope.launch {
                             ops.rename(folder.name, folder.path, newName).onSuccess { renamed ->
                                 if (folder.name == runtimeUi.activeWorkspaceName) runtimeUi.activeWorkspaceName = renamed
-                            }.onFailure(::report)
+                            }.onFailure { err ->
+                                // Если откат переименования на диске не удался, синхронизируем UI с фактическим именем (DSH-184).
+                                val diskName = (err as? WorkspaceOpException)?.actualDiskName
+                                if (!diskName.isNullOrBlank() && folder.name == runtimeUi.activeWorkspaceName) {
+                                    runtimeUi.activeWorkspaceName = diskName
+                                }
+                                report(err)
+                            }
                             runtimeUi.workspaceRevision += 1
                         }
                     },
@@ -158,5 +165,6 @@ internal fun workspaceProblemText(problem: WorkspaceProblem?): Int = when (probl
     WorkspaceProblem.DEFAULT_PROTECTED -> R.string.workspace_err_default
     WorkspaceProblem.SESSION_RUNNING -> R.string.workspace_delete_busy_short
     WorkspaceProblem.HOST_REJECTED -> R.string.workspace_err_host
+    WorkspaceProblem.HOST_REJECTED_ROLLBACK_FAILED -> R.string.workspace_err_host_rollback
     WorkspaceProblem.DISK, null -> R.string.workspace_err_disk
 }

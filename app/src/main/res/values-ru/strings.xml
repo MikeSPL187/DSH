@@ -146,6 +146,7 @@
     <string name="workspace_err_outside">Папка вне рабочей папки</string>
     <string name="workspace_err_default">Проект Default нельзя переименовать или удалить</string>
     <string name="workspace_err_host">Host не принял изменение — ничего не изменено</string>
+    <string name="workspace_err_host_rollback">Host не принял переименование, но на диске папка осталась под новым именем</string>
     <string name="workspace_err_disk">Не удалось изменить папку на диске — проверьте место и доступ</string>
     <string name="time_just_now">Только что</string>
     <string name="time_minutes">%1$d мин</string>

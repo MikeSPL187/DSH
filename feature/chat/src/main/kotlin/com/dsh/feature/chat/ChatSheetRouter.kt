@@ -180,19 +180,17 @@ internal fun resolveChatSheet(
     sheets.variantFor != null -> {
         val target = sheets.variantFor!!
         {
-            val ctx = LocalContext.current
             VariantSheetBody(target, services, onCancel = { sheets.variantFor = null }) { withPoint ->
                 sheets.variantFor = null
                 if (withPoint) {
+                    // Тост `vr_started` показывается внутри AppChatServices только после успешного создания развилки (DSH-179).
                     services.startVariant(target)
-                    val n = (services.variantsInfo()?.count ?: 1) + 1
-                    android.widget.Toast.makeText(ctx, ctx.getString(R.string.vr_started, n), android.widget.Toast.LENGTH_SHORT).show()
                 } else onSendMessage(target.content)
             }
         }
     }
     sheets.variantsOpen -> {
-        { VariantsSheetBody(services) { i -> sheets.variantsOpen = false; services.keepVariant(i) } }
+        { VariantsSheetBody(services, onClose = { sheets.variantsOpen = false }) { i -> sheets.variantsOpen = false; services.keepVariant(i) } }
     }
     sheets.shareOpen -> {
         {
@@ -298,7 +296,11 @@ internal fun resolveChatSheet(
                     })
                     wave6State.chatMode == ChatMode.AGENT && msg.seq > 0L -> ({
                         sheets.actionMessage = null
-                        services.rewindConversation(msg)
+                        undoScope.launch {
+                            if (!services.rewindConversation(msg)) {
+                                android.widget.Toast.makeText(ctx, ctx.getString(R.string.vr_failed), android.widget.Toast.LENGTH_LONG).show()
+                            }
+                        }
                     })
                     else -> null
                 },

@@ -152,6 +152,7 @@
     <string name="workspace_err_outside">The folder is outside the working folder</string>
     <string name="workspace_err_default">The Default project cannot be renamed or deleted</string>
     <string name="workspace_err_host">Host did not accept the change — nothing was changed</string>
+    <string name="workspace_err_host_rollback">Host rejected the rename, and the folder remained under the new name on disk</string>
     <string name="workspace_err_disk">Could not change the folder on disk — check free space and access</string>
     <string name="time_just_now">Just now</string>
     <string name="time_minutes">%1$d min</string>

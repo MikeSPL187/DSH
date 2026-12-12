@@ -311,6 +311,7 @@ fun MainAppHost(
             context, application.applicationScope, dshRepository, ui, runtimeUi, runtimeManager, chatAttachments,
             { currentWorkspace.value },
             checkpoints = { ProjectCheckpoints.of(File(currentWorkspace.value, runtimeUi.activeWorkspaceName), layout) },
+            checkpointsForWorkspace = { wsRoot, wsName -> ProjectCheckpoints.of(File(wsRoot, wsName), layout) },
         )
     }
     val directCoordinator = remember(dshRepository, layout) {

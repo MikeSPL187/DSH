@@ -128,6 +128,10 @@ internal fun buildWorkspaceOps(
     },
     hostIdOf = { path -> dshRepository.hostWorkspacesFlow.value.forFolder(path, activeWorkspace)?.id },
     onRenamed = { oldName, newName, oldPath, newPath ->
+        // Переносим каталог контрольных точек при переименовании проекта (DSH-020).
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching { ProjectCheckpoints.onProjectRenamed(File(oldPath), File(newPath), layout) }
+        }
         runSuspendCatching { dshRepository.renameWorkspacePaths(ui.activeHostId, oldName, newName, oldPath, newPath) }
         runSuspendCatching { dshRepository.refreshSessions(ui.activeHostId) }
     },

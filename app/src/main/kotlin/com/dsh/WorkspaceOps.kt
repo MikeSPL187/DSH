@@ -29,9 +29,16 @@ interface CreatedProjectsLog {
 }
 
 /** Почему операция с проектом не выполнена — для понятного сообщения (G-28). */
-enum class WorkspaceProblem { INVALID_NAME, NAME_TOO_LONG, NAME_TAKEN, OUTSIDE_ROOT, DEFAULT_PROTECTED, SESSION_RUNNING, DISK, HOST_REJECTED }
+enum class WorkspaceProblem {
+    INVALID_NAME, NAME_TOO_LONG, NAME_TAKEN, OUTSIDE_ROOT, DEFAULT_PROTECTED,
+    SESSION_RUNNING, DISK, HOST_REJECTED, HOST_REJECTED_ROLLBACK_FAILED,
+}
 
-class WorkspaceOpException(val problem: WorkspaceProblem) : Exception(problem.name)
+class WorkspaceOpException(
+    val problem: WorkspaceProblem,
+    /** Фактическое имя папки на диске, если откат переименования не удался (DSH-184). */
+    val actualDiskName: String? = null,
+) : Exception(problem.name)
 
 /**
  * Операции над папками проектов внутри корня [root] (DSH-Workspace): создать,
@@ -61,7 +68,14 @@ class WorkspaceOps(
         if (!ok) fail(WorkspaceProblem.DISK)
         // Папку создал DSH — Host может сделать в ней git init для «Изменений»; чужую существующую — нет (G-38).
         if (!existed) created.add(name)
-        if (!runSuspendCatching { host.create(dir.absolutePath) }.getOrDefault(false)) fail(WorkspaceProblem.HOST_REJECTED)
+        if (!runSuspendCatching { host.create(dir.absolutePath) }.getOrDefault(false)) {
+            // Откат созданной папки и её регистрации при отказе Host (DSH-025).
+            if (!existed) {
+                withContext(Dispatchers.IO) { com.dsh.runtime.host.SafeFiles.deleteTree(dir) }
+                created.remove(name)
+            }
+            fail(WorkspaceProblem.HOST_REJECTED)
+        }
         name
     }
 
@@ -79,8 +93,11 @@ class WorkspaceOps(
         }
         val id = hostIdOf(path.ifBlank { target.absolutePath })
         if (id != null && !runSuspendCatching { host.rename(id, newName) }.getOrDefault(false)) {
-            // Host не принял новое имя — вернуть папку, иначе Host и диск разойдутся.
-            withContext(Dispatchers.IO) { renamed.renameTo(target) }
+            // Host не принял новое имя — вернуть папку и проверить успех отката (DSH-184).
+            val rolledBack = withContext(Dispatchers.IO) { renamed.renameTo(target) }
+            if (!rolledBack) {
+                throw WorkspaceOpException(WorkspaceProblem.HOST_REJECTED_ROLLBACK_FAILED, actualDiskName = newName)
+            }
             fail(WorkspaceProblem.HOST_REJECTED)
         }
         created.rename(name, newName)

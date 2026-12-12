@@ -286,6 +286,7 @@
         <item quantity="other">Возврат файлов отменён · %d файла</item>
     </plurals>
     <string name="rw_failed">Не удалось вернуть файлы</string>
+    <string name="rw_preview_changed">Файлы изменились, пока окно было открыто — проверьте обновлённый список и подтвердите снова</string>
     <string name="rw_talk_new">Новая ветка разговора</string>
     <!-- Поделиться разговором -->
     <string name="sh_title">Поделиться разговором</string>

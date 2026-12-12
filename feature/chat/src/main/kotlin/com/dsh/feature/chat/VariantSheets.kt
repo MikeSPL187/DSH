@@ -108,7 +108,7 @@ fun VariantsBar(info: VariantsInfo, onClick: () -> Unit, modifier: Modifier = Mo
 
 /** Лист «Варианты» (`#sheet-variants`): что изменил каждый вариант, открытый — «сейчас»; касание оставляет вариант. */
 @Composable
-fun ColumnScope.VariantsSheetBody(services: ChatServices, onKeep: (Int) -> Unit) {
+fun ColumnScope.VariantsSheetBody(services: ChatServices, onClose: () -> Unit = {}, onKeep: (Int) -> Unit) {
     val c = Dsh.colors
     var rows by remember { mutableStateOf<List<VariantRow>?>(null) }
     LaunchedEffect(Unit) { rows = services.variantRows() }
@@ -128,7 +128,11 @@ fun ColumnScope.VariantsSheetBody(services: ChatServices, onKeep: (Int) -> Unit)
     DshSheetList {
         list.forEachIndexed { i, r ->
             DshSheetItem(
-                DshGlyphs.Flow, stringResource(R.string.vr_n, r.number), { onKeep(i) }, first = i == 0, sub = filesLine(r.files),
+                DshGlyphs.Flow,
+                stringResource(R.string.vr_n, r.number),
+                { if (r.current) onClose() else onKeep(i) },
+                first = i == 0,
+                sub = filesLine(r.files),
                 trailing = if (r.current) ({ Text(stringResource(R.string.vr_now), style = TextStyle(fontFamily = DshFonts.body, fontWeight = FontWeight.Medium, fontSize = 12.5.sp), color = c.ok) }) else null,
             )
         }

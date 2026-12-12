@@ -60,6 +60,8 @@ class WorkspaceOpsTest {
     fun hostRefusalIsReported() = runBlocking {
         hostAgrees = false
         assertEquals(WorkspaceProblem.HOST_REJECTED, ops.create("app").problem())
+        // DSH-025: отказ Host при создании проекта откатывает созданную папку
+        assertFalse(File(root, "app").exists())
         File(root, "app").mkdirs()
         // Host не принял новое имя — папка возвращается.
         assertEquals(WorkspaceProblem.HOST_REJECTED, ops.rename("app", File(root, "app").absolutePath, "android").problem())

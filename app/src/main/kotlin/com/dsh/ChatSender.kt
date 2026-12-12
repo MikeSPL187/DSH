@@ -40,6 +40,8 @@ class ChatSender(
     private val workspaceRoot: () -> File,
     /** Точки возврата файлов открытого проекта; null — недоступны. */
     private val checkpoints: () -> com.dsh.runtime.host.FileCheckpoints? = { null },
+    /** Точки возврата для конкретного проекта из очереди `SavedPrompt` (DSH-059). */
+    private val checkpointsForWorkspace: ((workspaceRoot: File, workspaceName: String) -> com.dsh.runtime.host.FileCheckpoints?)? = null,
     /** Реактивный поток статуса Host (по умолчанию из DshApplication.hostRunner). */
     private val hostStatusFlow: StateFlow<RuntimeStatus>? = (context.applicationContext as? DshApplication)?.hostRunner?.statusFlow,
 ) {
@@ -257,20 +259,37 @@ class ChatSender(
                 requireNotNull(PromptImageEncoder.encode(resolved, image.mediaType, image.name)) { context.getString(R.string.send_attachment_missing) }
             }
         }
-        snapshotBefore(sid, outgoing.prompt)
+        snapshotBefore(outgoing, sid, localId)
         return repository.sendMessage(outgoing.hostId, sid, outgoing.prompt, encodedImages, requestId = localId)
             .exceptionOrNull()?.let { friendlySendError(it.message.orEmpty(), (it as? com.dsh.core.data.HostRequestException)?.code) }
     }
 
     /**
-     * Точка возврата файлов перед сообщением. Ждём её не дольше [SNAPSHOT_WAIT_MS]: обычно снимок после прогрева
-     * занимает доли секунды, а первая правка агента случается не раньше ответа модели. Не успела — снимок
-     * доделается в фоне, отправка не задерживается; не снялась — отправка от этого не зависит.
+     * Точка возврата файлов перед сообщением.
+     * - Использует проект, зафиксированный в момент постановки `SavedPrompt` в очередь (DSH-059).
+     * - Либо дожидается завершения снимка до `sendMessage`, либо отменяет и полностью останавливает его,
+     *   чтобы фоновый `snapshot` никогда не захватил начавшиеся правки агента (DSH-050).
      */
-    private suspend fun snapshotBefore(sid: String, prompt: String) {
-        val cp = checkpoints() ?: return
-        val job = scope.launch(kotlinx.coroutines.Dispatchers.IO) { cp.snapshot(sid, prompt) }
-        kotlinx.coroutines.withTimeoutOrNull(SNAPSHOT_WAIT_MS) { job.join() }
+    private suspend fun snapshotBefore(outgoing: SavedPrompt, sid: String, requestId: String) {
+        val wsRoot = outgoing.workspace.takeIf { it.isNotBlank() }?.let(::File) ?: workspaceRoot()
+        val cp = checkpointsForWorkspace?.invoke(wsRoot, outgoing.workspaceName) ?: checkpoints() ?: return
+        val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
+        val job = scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            cp.snapshot(
+                session = sid,
+                text = outgoing.prompt,
+                requestId = requestId,
+                cancelCheck = { cancelled.get() },
+            )
+        }
+        val completed = kotlinx.coroutines.withTimeoutOrNull(SNAPSHOT_WAIT_MS) { job.join() } != null
+        if (!completed) {
+            cancelled.set(true)
+            job.cancel()
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                kotlinx.coroutines.withTimeoutOrNull(1_500L) { job.join() }
+            }
+        }
     }
 
     private fun toast(text: String, long: Boolean = false) {
