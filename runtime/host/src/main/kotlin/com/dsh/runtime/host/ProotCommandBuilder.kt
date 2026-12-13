@@ -20,7 +20,8 @@ object ProotCommandBuilder {
         val userWorkspacePath: String,
         val internalStoragePath: String = "/storage/emulated/0",
         val port: Int = 0, // 0 — случайный порт
-        val customEnv: Map<String, String> = emptyMap()
+        val customEnv: Map<String, String> = emptyMap(),
+        val maxOldSpaceMb: Int = DEFAULT_MAX_OLD_SPACE_MB,
     )
 
     /**
@@ -102,6 +103,7 @@ object ProotCommandBuilder {
         cmd.add("DSH_ANDROID_CONSENT_ENFORCED=1")
         cmd.add("PATH=/opt/dsh/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
         cmd.add("NODE_ENV=production")
+        cmd.add("NODE_COMPILE_CACHE=/root/.dsh/node-compile-cache")
         cmd.add("LANG=C.UTF-8")
         cmd.add("TMPDIR=/root/.dsh/tmp")
         customEnv.forEach { (k, v) ->
@@ -206,6 +208,9 @@ object ProotCommandBuilder {
         // bin.js dsh запускается прямо через node, в обход обёртки /opt/dsh/bin/dsh, —
         // так import.meta.url указывает на настоящую папку установки (иначе опора разбора bundle профиля неверна).
         cmd.add("/usr/local/bin/node")
+        // Бюджет кучи V8 под Android (512/768/1024 МиБ по RAM) + компактный nursery 16 МиБ (AG-OPT-09).
+        cmd.add("--max-old-space-size=${config.maxOldSpaceMb.coerceIn(256, 2048)}")
+        cmd.add("--max-semi-space-size=16")
         // Профиль запуска: найти горячие места холодного старта Host (--cpu-prof только в отладочной сборке).
         if (config.customEnv["DSH_CPU_PROFILE"] == "1") {
             cmd.add("--cpu-prof")
@@ -237,6 +242,7 @@ object ProotCommandBuilder {
         return cmd
     }
 
+    private const val DEFAULT_MAX_OLD_SPACE_MB = 512
     private val PROTECTED_ENV_KEYS = setOf("DSH_PERMISSION_MODE", "DSH_ANDROID_CONSENT_ENFORCED", "LD_PRELOAD")
 
     private fun validateEnvEntry(key: String, value: String) {

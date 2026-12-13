@@ -11,8 +11,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import com.dsh.core.data.DshRepository
-import com.dsh.core.data.getResolvedBranchMessages
-import com.dsh.core.data.observeActiveBranchByParent
+import com.dsh.core.data.observeResolvedBranchMessages
 import com.dsh.core.data.observeSessionBookmarkIds
 import com.dsh.core.data.toggleBookmark
 import com.dsh.core.designsystem.DshDialog
@@ -99,34 +98,14 @@ internal fun rememberWave6ChatPresentation(
         Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
     }
 
-    val directRawMessages by remember(repository, sessionId, chatMode) {
+    // Единый однопроходный поток DIRECT-сессии на Dispatchers.Default вместо 3 наблюдателей/чтений Room (OPT-28, AG-OPT-06).
+    val directResolved by remember(repository, sessionId, chatMode) {
         if (chatMode == ChatMode.DIRECT && !sessionId.isNullOrBlank()) {
-            repository.getMessages(DIRECT_HOST_ID, sessionId)
+            repository.observeResolvedBranchMessages(DIRECT_HOST_ID, sessionId)
         } else {
             kotlinx.coroutines.flow.flowOf(emptyList())
         }
     }.collectAsState(initial = emptyList())
-
-    val directActiveBranchMap by remember(repository, sessionId, chatMode) {
-        if (chatMode == ChatMode.DIRECT && !sessionId.isNullOrBlank()) {
-            repository.observeActiveBranchByParent(DIRECT_HOST_ID, sessionId)
-        } else {
-            kotlinx.coroutines.flow.flowOf(emptyMap())
-        }
-    }.collectAsState(initial = emptyMap())
-
-    val directResolved by produceState<List<BranchResolvedMessage>>(
-        initialValue = emptyList(),
-        key1 = chatMode,
-        key2 = sessionId,
-        key3 = directRawMessages to directActiveBranchMap,
-    ) {
-        value = if (chatMode == ChatMode.DIRECT && !sessionId.isNullOrBlank()) {
-            repository.getResolvedBranchMessages(DIRECT_HOST_ID, sessionId, directActiveBranchMap)
-        } else {
-            emptyList()
-        }
-    }
 
     val incognitoResolved = remember(incognitoState.messages, incognitoState.activeBranchByParent) {
         BranchTreeResolver.resolve(incognitoState.messages, incognitoState.activeBranchByParent)
@@ -526,149 +505,9 @@ internal fun rememberWave6ChatPresentation(
     )
 }
 
-/**
- * Запуск эфемерного побочного вопроса `/btw` (через `session/btw` Host RPC с fallback на [com.dsh.ai.QuickLlm]
- * и передачей активной выбранной пользователем модели [preferredProviderId] / [preferredModelId]).
- */
-internal fun launchBtwSideThread(
-    context: android.content.Context,
-    scope: CoroutineScope,
-    repository: DshRepository,
-    hostId: String,
-    sessionId: String?,
-    question: String,
-    preferredProviderId: String?,
-    preferredModelId: String?,
-    onStateChanged: (com.dsh.feature.chat.BtwState) -> Unit,
-): Job {
-    onStateChanged(com.dsh.feature.chat.BtwState(prompt = question, streaming = true))
-    return scope.launch {
-        val acc = StringBuilder()
-        var rpcSucceeded = false
-        if (!sessionId.isNullOrBlank()) {
-            com.dsh.core.model.runSuspendCatching {
-                repository.streamBtw(hostId, sessionId, question).collect { chunk ->
-                    when (chunk) {
-                        is com.dsh.core.protocol.SessionBtwChunk.Delta -> {
-                            acc.append(chunk.text)
-                            onStateChanged(
-                                com.dsh.feature.chat.BtwState(
-                                    prompt = question,
-                                    answer = acc.toString(),
-                                    streaming = true,
-                                    source = "session/btw",
-                                ),
-                            )
-                        }
-                        is com.dsh.core.protocol.SessionBtwChunk.Done -> {
-                            rpcSucceeded = acc.isNotEmpty()
-                        }
-                        is com.dsh.core.protocol.SessionBtwChunk.Error -> Unit
-                        is com.dsh.core.protocol.SessionBtwChunk.Reasoning -> Unit
-                    }
-                }
-            }
-        }
-        if (rpcSucceeded || acc.isNotEmpty()) {
-            onStateChanged(
-                com.dsh.feature.chat.BtwState(
-                    prompt = question,
-                    answer = acc.toString(),
-                    streaming = false,
-                    source = "session/btw",
-                ),
-            )
-            return@launch
-        }
-        val fallback = com.dsh.ai.QuickLlm.ask(
-            system = "Answer concisely in the user's language. Ephemeral side question (/btw).",
-            user = question,
-            maxTokens = 1024,
-            preferredProviderId = preferredProviderId,
-            preferredModelId = preferredModelId,
-        ) { partial ->
-            onStateChanged(
-                com.dsh.feature.chat.BtwState(
-                    prompt = question,
-                    answer = partial,
-                    streaming = true,
-                    source = "quick-llm",
-                ),
-            )
-        }
-        val finalState = when (fallback) {
-            is com.dsh.ai.DeepSeekQuick.Outcome.Ok ->
-                com.dsh.feature.chat.BtwState(prompt = question, answer = fallback.text, streaming = false, source = "quick-llm")
-            com.dsh.ai.DeepSeekQuick.Outcome.NoKey ->
-                com.dsh.feature.chat.BtwState(prompt = question, streaming = false, error = context.getString(R.string.btw_no_key))
-            com.dsh.ai.DeepSeekQuick.Outcome.BadKey ->
-                com.dsh.feature.chat.BtwState(prompt = question, streaming = false, error = context.getString(R.string.btw_bad_key))
-            com.dsh.ai.DeepSeekQuick.Outcome.NoBalance ->
-                com.dsh.feature.chat.BtwState(prompt = question, streaming = false, error = context.getString(R.string.btw_no_balance))
-            com.dsh.ai.DeepSeekQuick.Outcome.Offline ->
-                com.dsh.feature.chat.BtwState(prompt = question, streaming = false, error = context.getString(R.string.btw_offline))
-        }
-        onStateChanged(finalState)
-    }
-}
-
 private val ACTIVE_DEEP_RESEARCH_PHASES = setOf(
     DeepResearchPhase.DECOMPOSING,
     DeepResearchPhase.SEARCHING,
     DeepResearchPhase.READING,
     DeepResearchPhase.SYNTHESIZING,
 )
-
-/**
- * При выборе пользовательского пресета/субагента с заданным `model` в `.md` frontmatter
- * автоматически применяет его модель к будущей/текущей сессии.
- */
-internal suspend fun applyPresetConfiguredModel(
-    presetId: String,
-    dynamicPresets: List<com.dsh.core.model.AgentPresetGroupInfo>,
-    dshHomeDir: File,
-    projectDir: File,
-    effectiveModelGroups: List<com.dsh.core.model.ModelProviderGroup>,
-    modelIdByName: Map<String, String>,
-    defaultProvider: String,
-    modelSelection: ChatModelSelection,
-    settingsRepository: com.dsh.core.data.DefaultSettingsRepository,
-    repository: DshRepository,
-    hostId: String,
-    chatMode: ChatMode,
-    sessionId: String?,
-) {
-    val presetModel = dynamicPresets.firstOrNull { it.id == presetId }?.model?.trim()?.takeIf { it.isNotEmpty() }
-        ?: kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            com.dsh.feature.settings.logic.SubagentsStore.resolvePresetModel(dshHomeDir, projectDir, presetId)
-        }
-    if (presetModel == null) {
-        settingsRepository.updateSettings { it.copy(transcriptView = presetId) }
-        return
-    }
-    var matchedGroup: com.dsh.core.model.ModelProviderGroup? = null
-    var matchedItem: com.dsh.core.model.ModelItem? = null
-    for (grp in effectiveModelGroups) {
-        val found = grp.models.firstOrNull {
-            it.id.equals(presetModel, ignoreCase = true) || it.name.equals(presetModel, ignoreCase = true)
-        }
-        if (found != null) {
-            matchedGroup = grp
-            matchedItem = found
-            break
-        }
-    }
-    val resolvedModelId = matchedItem?.id ?: modelIdByName[presetModel] ?: presetModel
-    val resolvedName = matchedItem?.name
-        ?: modelIdByName.entries.firstOrNull { it.value.equals(resolvedModelId, ignoreCase = true) }?.key
-        ?: resolvedModelId
-    val resolvedProvider = matchedGroup?.id ?: defaultProvider
-    modelSelection.rememberChoice(resolvedName)
-    DirectProfileResolver.setActiveSelection(resolvedProvider, resolvedModelId)
-    settingsRepository.updateSettings {
-        it.copy(transcriptView = presetId, defaultModel = resolvedModelId)
-    }
-    if (chatMode == ChatMode.AGENT && sessionId != null) {
-        repository.selectModel(hostId, sessionId, resolvedModelId, resolvedProvider, displayName = resolvedName)
-    }
-}

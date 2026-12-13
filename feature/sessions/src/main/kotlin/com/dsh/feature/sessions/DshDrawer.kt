@@ -77,10 +77,11 @@ import com.dsh.core.designsystem.kit.DshStagePill
 import com.dsh.core.designsystem.pressScale
 import com.dsh.core.model.ChatFolderInfo
 import kotlinx.coroutines.delay
-import java.text.SimpleDateFormat
-import java.util.Calendar
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 private val CssLeading = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None)
 private fun body(size: TextUnit, lh: TextUnit = size * 1.25f, weight: FontWeight = FontWeight.Normal) =
@@ -254,20 +255,20 @@ fun DshDrawerContent(
             }
         }
         val groupedState = remember(filteredByFolder, showArchived) {
-            val now = Calendar.getInstance()
-            fun dayStart(offsetDays: Int): Long = (now.clone() as Calendar).apply {
-                set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
-                add(Calendar.DAY_OF_YEAR, -offsetDays)
-            }.timeInMillis
+            val zone = ZoneId.systemDefault()
+            val todayDate = Instant.now().atZone(zone).toLocalDate()
+            val todayStart = todayDate.atStartOfDay(zone).toInstant().toEpochMilli()
+            val yesterdayStart = todayDate.minusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+            val weekStart = todayDate.minusDays(7).atStartOfDay(zone).toInstant().toEpochMilli()
             val visible = filteredByFolder.filter { it.archived == showArchived }
             val pinned = visible.filter { it.pinned }
             val rest = visible.filterNot { it.pinned }.sortedByDescending { it.updatedAt }
             val groups = listOf(
                 R.string.dw_pinned to pinned,
-                R.string.dw_today to rest.filter { it.updatedAt >= dayStart(0) },
-                R.string.dw_yesterday to rest.filter { it.updatedAt in dayStart(1) until dayStart(0) },
-                R.string.dw_week to rest.filter { it.updatedAt in dayStart(7) until dayStart(1) },
-                R.string.dw_earlier to rest.filter { it.updatedAt < dayStart(7) },
+                R.string.dw_today to rest.filter { it.updatedAt >= todayStart },
+                R.string.dw_yesterday to rest.filter { it.updatedAt in yesterdayStart until todayStart },
+                R.string.dw_week to rest.filter { it.updatedAt in weekStart until yesterdayStart },
+                R.string.dw_earlier to rest.filter { it.updatedAt < weekStart },
             ).filter { it.second.isNotEmpty() }
             visible.isEmpty() to groups
         }
@@ -435,16 +436,23 @@ private fun SessRow(s: DrawerSession, on: Boolean, snippet: String?, onSelect: (
     }
 }
 
-/** Время в строке сессии, как `.tm`: сегодня и вчера — «09:20», на этой неделе — «пн», раньше — «12 окт». */
+private val drawerTimeFormatters = ConcurrentHashMap<Pair<String, Locale>, DateTimeFormatter>()
+
+private fun cachedDrawerFormatter(pattern: String, locale: Locale): DateTimeFormatter =
+    drawerTimeFormatters.computeIfAbsent(pattern to locale) { (p, loc) ->
+        DateTimeFormatter.ofPattern(p, loc)
+    }
+
+/** Время в строке сессии, как `.tm`: сегодня и вчера — «09:20», на этой неделе — «пн», раньше — «12 окт» (`OPT-23`). */
 fun drawerTime(updatedAt: Long, now: Long = System.currentTimeMillis(), locale: Locale = Locale.getDefault()): String {
     if (updatedAt <= 0L) return ""
-    val cal = Calendar.getInstance().apply { timeInMillis = now }
-    cal.set(Calendar.HOUR_OF_DAY, 0); cal.set(Calendar.MINUTE, 0); cal.set(Calendar.SECOND, 0); cal.set(Calendar.MILLISECOND, 0)
-    val today = cal.timeInMillis
+    val zone = ZoneId.systemDefault()
+    val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate().atStartOfDay(zone).toInstant().toEpochMilli()
     val pattern = when {
         updatedAt >= today - 24L * 60 * 60 * 1000 -> "HH:mm"
         updatedAt >= today - 6L * 24 * 60 * 60 * 1000 -> "EEE"
         else -> "d MMM"
     }
-    return SimpleDateFormat(pattern, locale).format(Date(updatedAt)).trimEnd('.').lowercase(locale)
+    val zoned = Instant.ofEpochMilli(updatedAt).atZone(zone)
+    return cachedDrawerFormatter(pattern, locale).format(zoned).trimEnd('.').lowercase(locale)
 }

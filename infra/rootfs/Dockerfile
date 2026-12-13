@@ -166,8 +166,10 @@ RUN mkdir -p /opt/dsh/sbom \
   && node -e "console.log(process.versions.node)" > /opt/dsh/sbom/node-version.txt \
   && pnpm --version > /opt/dsh/sbom/pnpm-version.txt
 
-# 6. Проверка: агент запускается, npm в образ не попадает (ставить пакеты — только через pnpm профиля).
-RUN node /usr/local/lib/node_modules/@deepseek-ai/dsh/lib/bin.js --version \
+# 6. Проверка + прогрев V8 compile-cache (AG-OPT-10): агент запускается, npm в образ не попадает.
+RUN mkdir -p /root/.dsh/node-compile-cache \
+  && NODE_COMPILE_CACHE=/root/.dsh/node-compile-cache node /usr/local/lib/node_modules/@deepseek-ai/dsh/lib/bin.js --version \
+  && NODE_COMPILE_CACHE=/root/.dsh/node-compile-cache node /usr/local/lib/node_modules/@deepseek-ai/dsh/lib/bin.js --help >/dev/null \
   && rm -rf /root/.npm /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
        /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack
 ENV BRIDGE_VERSION=${BRIDGE_VERSION}

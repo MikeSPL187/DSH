@@ -146,19 +146,23 @@ fun localFileCandidates(root: java.io.File, query: String, limit: Int = 50): Lis
     val base = runCatching { root.canonicalFile }.getOrNull() ?: return emptyList()
     val dir = com.dsh.core.model.WorkspacePathGuard.resolveInside(base, dirPart.trimEnd('/'), allowRoot = true)
         ?: return emptyList()
-    val children = dir.listFiles().orEmpty().filter {
-        it.name != ".git" &&
-            !com.dsh.core.model.WorkspacePathGuard.isSymlink(it) &&
-            com.dsh.core.model.WorkspacePathGuard.contains(base, it, allowRoot = false) &&
-            it.name.contains(needle, ignoreCase = true)
-    }
+    val children = com.dsh.core.model.WorkspacePathGuard.listSafeChildren(base, dir)
+        .filterTo(ArrayList()) { stat ->
+            stat.file.name != ".git" && stat.file.name.contains(needle, ignoreCase = true)
+        }
+    children.sortWith(
+        compareBy<com.dsh.core.model.SafeChildStat>(
+            { !it.isDirectory },
+            { !it.file.name.startsWith(needle, ignoreCase = true) },
+            { it.lowerName },
+        ),
+    )
     return children
-        .sortedWith(compareBy<java.io.File>({ !it.isDirectory }, { !it.name.startsWith(needle, ignoreCase = true) }, { it.name.lowercase() }))
         .take(limit)
-        .map { file ->
-            val path = dirPart + file.name + if (file.isDirectory) "/" else ""
+        .map { stat ->
+            val path = dirPart + stat.file.name + if (stat.isDirectory) "/" else ""
             ReferenceCandidate(
-                kind = if (file.isDirectory) ReferenceCandidate.Kind.DIRECTORY else ReferenceCandidate.Kind.FILE,
+                kind = if (stat.isDirectory) ReferenceCandidate.Kind.DIRECTORY else ReferenceCandidate.Kind.FILE,
                 title = path,
                 mention = fileMention(path),
             )
@@ -277,19 +281,18 @@ fun localDocCandidates(root: java.io.File, query: String, limit: Int = 12): List
 
     fun walk(dir: java.io.File, relPrefix: String, depth: Int) {
         if (depth > 3 || found.size >= limit * 3) return
-        val children = dir.listFiles().orEmpty().sortedBy { it.name.lowercase() }
-        for (child in children) {
+        val children = com.dsh.core.model.WorkspacePathGuard.listSafeChildren(base, dir)
+            .sortedBy { it.lowerName }
+        for (stat in children) {
             if (found.size >= limit * 3) break
-            val name = child.name
-            if (name.startsWith(".") || name == "node_modules" || name == "build") continue
-            if (com.dsh.core.model.WorkspacePathGuard.isSymlink(child)) continue
-            if (!com.dsh.core.model.WorkspacePathGuard.contains(base, child, allowRoot = false)) continue
+            val name = stat.file.name
+            if (stat.isHidden || name == "node_modules" || name == "build") continue
             val rel = if (relPrefix.isEmpty()) name else "$relPrefix/$name"
-            if (child.isDirectory) {
+            if (stat.isDirectory) {
                 if (depth == 0 && (name.equals("docs", ignoreCase = true) || name.equals("doc", ignoreCase = true)) || depth > 0) {
-                    walk(child, rel, depth + 1)
+                    walk(stat.file, rel, depth + 1)
                 }
-            } else if (child.isFile && (name.endsWith(".md", ignoreCase = true) || name.startsWith("README", ignoreCase = true))) {
+            } else if (stat.isRegularFile && (name.endsWith(".md", ignoreCase = true) || name.startsWith("README", ignoreCase = true))) {
                 if (filterPrefix.isEmpty() || rel.contains(filterPrefix, ignoreCase = true)) {
                     found += rel
                 }

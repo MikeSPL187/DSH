@@ -94,7 +94,8 @@ internal fun SearchView(
     }
     val hits = remember(matchedFiles) { matchedFiles.take(200) }
     val hitsCapped = matchedFiles.size > 200
-    val text by produceState<TextSearch?>(null, walk, q, globTrimmed, search, version) {
+    // Быстрый поиск `rg` не зависит от завершения `walk`, чтобы не перезапускать подпроцесс (OPT-10).
+    val fastAttempt by produceState<Pair<Boolean, TextSearch?>?>(null, q, globTrimmed, search, version) {
         value = null
         if (q.length < 2) return@produceState
         kotlinx.coroutines.delay(GREP_DELAY_MS)
@@ -105,9 +106,17 @@ internal fun SearchView(
                 }
             }.getOrNull()
         } else null
-        value = fast ?: if (all.isEmpty()) TextSearch(emptyList(), 0, capped = walk.capped)
-        else withContext(Dispatchers.IO) { searchText(root, all, q, glob = globTrimmed, walkCapped = walk.capped, active = { isActive }) }
+        value = (fast != null) to fast
     }
+    val fallbackText by produceState<TextSearch?>(null, fastAttempt, walk, q, globTrimmed) {
+        value = null
+        if (q.length < 2 || fastAttempt == null || fastAttempt?.first == true) return@produceState
+        value = if (all.isEmpty()) TextSearch(emptyList(), 0, capped = walk.capped)
+        else withContext(Dispatchers.IO) {
+            searchText(root, all, q, glob = globTrimmed, walkCapped = walk.capped, active = { isActive })
+        }
+    }
+    val text: TextSearch? = if (fastAttempt?.first == true) fastAttempt?.second else fallbackText
     val searching = q.length >= 2 && text == null
     Column(Modifier.fillMaxSize().background(c.bg).verticalScroll(rememberScrollState()).padding(ViewPadding)) {
         val globLabel = stringResource(R.string.fs_search_glob_label)

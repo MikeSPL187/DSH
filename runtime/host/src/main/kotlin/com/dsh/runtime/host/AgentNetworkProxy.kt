@@ -32,15 +32,32 @@ class AgentNetworkProxy(
     private val decide: (host: String) -> Boolean,
     private val onBlocked: (host: String) -> Unit = {},
     private val connect: ((host: String, port: Int) -> Socket)? = null,
-    private val resolve: (String) -> Array<InetAddress> = { InetAddress.getAllByName(it) },
+    private val resolve: (String) -> Array<InetAddress> = DEFAULT_RESOLVER,
     private val connectAddress: (InetAddress, Int) -> Socket = { address, port ->
-        Socket().apply { connect(InetSocketAddress(address, port), CONNECT_TIMEOUT_MS) }
+        Socket().apply {
+            tcpNoDelay = true
+            connect(InetSocketAddress(address, port), CONNECT_TIMEOUT_MS)
+        }
     },
     private val headerTimeoutMs: Int = HEADER_TIMEOUT_MS,
 ) {
     /** Пароль прокси: другие приложения на телефоне через этот порт не ходят. */
     val token: String = BridgeAuth.newToken()
 
+    private data class CachedDnsEntry(
+        val addresses: Array<InetAddress>,
+        val expiresAtNanos: Long,
+    )
+
+    private data class ParsedHead(
+        val head: String,
+        val leftover: ByteArray,
+        val leftoverOffset: Int,
+        val leftoverLength: Int,
+    )
+
+    private val useDnsCache: Boolean = (resolve === DEFAULT_RESOLVER)
+    private val dnsCache = ConcurrentHashMap<String, CachedDnsEntry>()
     private var server: ServerSocket? = null
     private val permits = Semaphore(MAX_CLIENTS)
     private val activeSockets = ConcurrentHashMap.newKeySet<Socket>()
@@ -109,6 +126,7 @@ class AgentNetworkProxy(
         server = null
         activeSockets.forEach { runCatching { it.close() } }
         activeSockets.clear()
+        dnsCache.clear()
         clientExecutor?.shutdownNow()
         pipeExecutor?.shutdownNow()
         clientExecutor = null
@@ -116,9 +134,11 @@ class AgentNetworkProxy(
     }
 
     private fun handle(client: Socket) {
+        runCatching { client.tcpNoDelay = true }
         val input = client.getInputStream()
         val output = client.getOutputStream()
-        val head = readHead(client, input) ?: return
+        val parsedHead = readHead(client, input) ?: return
+        val head = parsedHead.head
         val lines = head.split("\r\n")
         val parts = lines.first().split(' ')
         if (parts.size != 3) return reply(output, 400, "Bad Request")
@@ -145,8 +165,13 @@ class AgentNetworkProxy(
             activeSockets.add(upstream)
             try {
                 upstream.use {
+                    runCatching { it.tcpNoDelay = true }
                     output.write("HTTP/1.1 200 Connection Established\r\n\r\n".toByteArray())
                     output.flush()
+                    if (parsedHead.leftoverLength > 0) {
+                        it.getOutputStream().write(parsedHead.leftover, parsedHead.leftoverOffset, parsedHead.leftoverLength)
+                        it.getOutputStream().flush()
+                    }
                     pipe(client, upstream)
                 }
             } finally {
@@ -173,6 +198,7 @@ class AgentNetworkProxy(
         activeSockets.add(upstream)
         try {
             upstream.use {
+                runCatching { it.tcpNoDelay = true }
                 val canonicalHost = if (port == 80) host else "$host:$port"
                 val forwarded = buildString {
                     append("$method $path $version\r\n")
@@ -184,8 +210,12 @@ class AgentNetworkProxy(
                     }.forEach { append(it).append("\r\n") }
                     append("Connection: close\r\n\r\n")
                 }
-                upstream.getOutputStream().write(forwarded.toByteArray(Charsets.ISO_8859_1))
-                upstream.getOutputStream().flush()
+                val upstreamOut = upstream.getOutputStream()
+                upstreamOut.write(forwarded.toByteArray(Charsets.ISO_8859_1))
+                if (parsedHead.leftoverLength > 0) {
+                    upstreamOut.write(parsedHead.leftover, parsedHead.leftoverOffset, parsedHead.leftoverLength)
+                }
+                upstreamOut.flush()
                 pipe(client, upstream)
             }
         } finally {
@@ -201,14 +231,35 @@ class AgentNetworkProxy(
         if (isBlockedLiteralHost(host)) return BLOCKED_SENTINEL
         val custom = connect
         if (custom != null) return runCatching { custom(host, port) }.getOrNull()
-        val addresses = runCatching { resolve(host) }.getOrNull() ?: return null
-        if (addresses.isEmpty()) return null
-        if (addresses.any { isBlockedAddress(it) }) return BLOCKED_SENTINEL
+        val addresses = resolveValidated(host) ?: return null
+        if (addresses === BLOCKED_ADDRESSES) return BLOCKED_SENTINEL
         for (addr in addresses) {
             val socket = runCatching { connectAddress(addr, port) }.getOrNull()
             if (socket != null) return socket
         }
         return null
+    }
+
+    private fun resolveValidated(host: String): Array<InetAddress>? {
+        val cacheKey = host.lowercase().trimEnd('.')
+        val now = System.nanoTime()
+        if (useDnsCache) {
+            val cached = dnsCache[cacheKey]
+            if (cached != null && now < cached.expiresAtNanos) {
+                return cached.addresses
+            }
+        }
+        val addresses = runCatching { resolve(host) }.getOrNull() ?: return null
+        if (addresses.isEmpty()) return null
+        if (addresses.any { isBlockedAddress(it) }) return BLOCKED_ADDRESSES
+        if (useDnsCache) {
+            if (dnsCache.size >= DNS_CACHE_MAX_ENTRIES) {
+                dnsCache.entries.removeIf { now >= it.value.expiresAtNanos }
+                if (dnsCache.size >= DNS_CACHE_MAX_ENTRIES) dnsCache.clear()
+            }
+            dnsCache[cacheKey] = CachedDnsEntry(addresses, now + TimeUnit.MILLISECONDS.toNanos(DNS_CACHE_TTL_MS))
+        }
+        return addresses
     }
 
     private fun allowed(host: String): Boolean = runCatching { decide(host.lowercase().trimEnd('.')) }.getOrDefault(false)
@@ -224,25 +275,40 @@ class AgentNetworkProxy(
         return decoded.substringBefore(':') == USER && BridgeAuth.verify(token, decoded.substringAfter(':'))
     }
 
-    /** Заголовок запроса до пустой строки с монотонным дедлайном; длиннее [MAX_HEAD_BYTES] или таймаут — null. */
-    private fun readHead(client: Socket, input: InputStream): String? {
+    /**
+     * Заголовок запроса до `\r\n\r\n` буферизованно блоками 4 КиБ (один `setsockopt(SO_RCVTIMEO)` на блокирующее чтение,
+     * а не на каждый байт, OPT-33/AG-OPT-08). Возвращает также остаток байт после `\r\n\r\n` для проброса в upstream.
+     */
+    private fun readHead(client: Socket, input: InputStream): ParsedHead? {
         val deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(headerTimeoutMs.coerceAtLeast(1).toLong())
-        val buffer = ByteArrayOutputStream()
+        val buffer = ByteArrayOutputStream(HEAD_READ_CHUNK_BYTES)
+        val chunk = ByteArray(HEAD_READ_CHUNK_BYTES)
         var tail = 0
         while (true) {
             val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime())
             if (remainingMs <= 0L) return null
             client.soTimeout = remainingMs.coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
-            val b = try {
-                input.read()
+            val n = try {
+                input.read(chunk, 0, chunk.size)
             } catch (_: IOException) {
                 return null
             }
-            if (b < 0) return null
-            buffer.write(b)
-            tail = (tail shl 8) or b
-            if (tail == 0x0D0A0D0A) return buffer.toString(Charsets.ISO_8859_1.name()).removeSuffix("\r\n\r\n")
-            if (buffer.size() > MAX_HEAD_BYTES) return null
+            if (n < 0) return null
+            for (i in 0 until n) {
+                val b = chunk[i].toInt() and 0xFF
+                tail = (tail shl 8) or b
+                if (tail == 0x0D0A0D0A) {
+                    val headerPartInChunk = i + 1
+                    buffer.write(chunk, 0, headerPartInChunk)
+                    if (buffer.size() > MAX_HEAD_BYTES + 4) return null
+                    val head = buffer.toString(Charsets.ISO_8859_1.name()).removeSuffix("\r\n\r\n")
+                    val leftoverOffset = headerPartInChunk
+                    val leftoverLength = n - leftoverOffset
+                    return ParsedHead(head, chunk, leftoverOffset, leftoverLength)
+                }
+            }
+            if (buffer.size() + n > MAX_HEAD_BYTES) return null
+            buffer.write(chunk, 0, n)
         }
     }
 
@@ -255,21 +321,21 @@ class AgentNetworkProxy(
         }
     }
 
-    /** Перекачка в обе стороны с конечным таймаутом простоя и ограниченным пулом потоков. */
+    /** Перекачка в обе стороны с конечным таймаутом простоя, 32 КиБ буфером и ограниченным пулом потоков. */
     private fun pipe(client: Socket, upstream: Socket) {
         client.soTimeout = PIPE_IDLE_TIMEOUT_MS
         upstream.soTimeout = PIPE_IDLE_TIMEOUT_MS
         val pool = pipeExecutor ?: return
         val back = try {
             pool.submit {
-                runCatching { upstream.getInputStream().copyTo(client.getOutputStream()) }
+                runCatching { upstream.getInputStream().copyTo(client.getOutputStream(), PIPE_BUFFER_BYTES) }
                 runCatching { client.shutdownOutput() }
             }
         } catch (_: RejectedExecutionException) {
             return
         }
         try {
-            runCatching { client.getInputStream().copyTo(upstream.getOutputStream()) }
+            runCatching { client.getInputStream().copyTo(upstream.getOutputStream(), PIPE_BUFFER_BYTES) }
             runCatching { upstream.shutdownOutput() }
             runCatching { back.get(PIPE_IDLE_TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS) }
         } finally {
@@ -283,11 +349,17 @@ class AgentNetworkProxy(
         const val USER = "dsh"
         private const val MAX_CLIENTS = 64
         private const val MAX_HEAD_BYTES = 32 * 1024
+        private const val HEAD_READ_CHUNK_BYTES = 4 * 1024
+        private const val PIPE_BUFFER_BYTES = 32 * 1024
+        private const val DNS_CACHE_TTL_MS = 10_000L
+        private const val DNS_CACHE_MAX_ENTRIES = 256
         private const val HEADER_TIMEOUT_MS = 15_000
         private const val CONNECT_TIMEOUT_MS = 15_000
         private const val PIPE_IDLE_TIMEOUT_MS = 5 * 60 * 1000
         private val METHOD_RE = Regex("^[A-Z]+$")
         private val BLOCKED_SENTINEL = Socket()
+        private val BLOCKED_ADDRESSES = emptyArray<InetAddress>()
+        private val DEFAULT_RESOLVER: (String) -> Array<InetAddress> = { InetAddress.getAllByName(it) }
 
         /** Блокирует loopback, link-local, RFC1918, CGNAT, multicast, IPv6 ULA и IPv4-mapped IPv6 адреса. */
         internal fun isBlockedAddress(address: InetAddress): Boolean {

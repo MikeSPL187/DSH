@@ -15,18 +15,23 @@ internal class RuntimeEnvironmentSetup(private val layout: RuntimeLayout) {
     /** Завершить зависшие процессы предыдущего запуска (`libproot.so` / `dsh/lib/bin.js`). */
     fun killStaleHostProcesses() {
         val procRoot = File("/proc")
+        var killedAny = false
         procRoot.listFiles()?.forEach { dir ->
             val pid = dir.name.toIntOrNull() ?: return@forEach
             if (pid == android.os.Process.myPid()) return@forEach
             val cmdline = runCatching { File(dir, "cmdline").readText() }.getOrNull() ?: return@forEach
             if (isStaleHostProcessCmdline(cmdline)) {
-                runCatching { android.os.Process.sendSignal(pid, 9) }
+                runCatching {
+                    android.os.Process.sendSignal(pid, 9)
+                    killedAny = true
+                }
             }
         }
-        Thread.sleep(50)
+        // Пауза 50 мс нужна только если реально убивали висящий процесс (OPT-36).
+        if (killedAny) Thread.sleep(50)
     }
 
-    /** Разобрать домены параллельно с жёстким таймаутом и записать в `/etc/hosts`. */
+    /** Разобрать домены параллельно с жёстким таймаутом и атомарно записать в `/etc/hosts` (OPT-36). */
     fun writeHostsFile(hosts: List<String>) {
         val unique = hosts.distinct().take(160)
         if (unique.isEmpty()) return
@@ -52,11 +57,73 @@ internal class RuntimeEnvironmentSetup(private val layout: RuntimeLayout) {
             }
             if (entries.isNotEmpty()) {
                 runCatching {
-                    File(layout.rootfsDir, "etc/hosts").writeText(entries.joinToString("\n", postfix = "\n"))
+                    val target = File(layout.rootfsDir, "etc/hosts")
+                    target.parentFile?.mkdirs()
+                    val payload = "127.0.0.1 localhost\n" + entries.joinToString("\n", postfix = "\n")
+                    val tmp = File(target.parentFile, ".hosts.${java.util.UUID.randomUUID()}.tmp")
+                    try {
+                        tmp.writeText(payload)
+                        try {
+                            java.nio.file.Files.move(
+                                tmp.toPath(),
+                                target.toPath(),
+                                java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                                java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                            )
+                        } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+                            java.nio.file.Files.move(
+                                tmp.toPath(),
+                                target.toPath(),
+                                java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                            )
+                        }
+                    } finally {
+                        if (tmp.exists()) runCatching { tmp.delete() }
+                    }
                 }
             }
         } finally {
             pool.shutdownNow()
+        }
+    }
+
+    /** Создать обязательные каталоги гостя и записать `/etc/resolv.conf` из активной сети Android. */
+    fun prepareGuestDirsAndResolvConf(context: android.content.Context, workspacePath: String) {
+        File(layout.rootfsDir, "root/.dsh/profiles/web").mkdirs()
+        listOf(
+            "root/.dsh/sessions/--workspace--",
+            "root/.dsh/storages",
+            "root/.dsh/storages/session-projection",
+            "root/.dsh/genui/.designs",
+            "root/.dsh/plugins",
+            "root/.dsh/node-compile-cache",
+            "root/.dsh/cpu-prof",
+            "root/.dsh/tmp/spill",
+            "root/.dsh/tmp/launch",
+            "root/.dsh/tmp/shell",
+            "root/.dsh/tmp/staging",
+            "root/.dsh/tmp",
+        ).forEach { File(layout.rootfsDir, it).mkdirs() }
+        File(workspacePath).mkdirs()
+        File(layout.rootfsDir, "workspace").apply {
+            mkdirs()
+            setReadable(true, false)
+            setWritable(true, false)
+            setExecutable(true, false)
+        }
+        val dnsServers = runCatching {
+            val manager = context.getSystemService(android.net.ConnectivityManager::class.java)
+            manager?.activeNetwork?.let { network ->
+                manager.getLinkProperties(network)?.dnsServers?.mapNotNull { it.hostAddress }
+            }.orEmpty()
+        }.getOrDefault(emptyList())
+        val resolvers = (dnsServers + listOf("8.8.8.8", "1.1.1.1"))
+            .filter { it.isNotBlank() && !it.contains(':') }
+            .distinct()
+            .take(3)
+        File(layout.rootfsDir, "etc/resolv.conf").apply {
+            parentFile?.mkdirs()
+            writeText(resolvers.joinToString("") { "nameserver $it\n" })
         }
     }
 

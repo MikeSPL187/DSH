@@ -66,4 +66,17 @@ class StreamingTextBufferTest {
             withTimeout(5000) { stream.snapshots.first { it == "restored snapshot + tail" } }
         } finally { scope.cancel() }
     }
+
+    @Test fun firstNonEmptyChunkPublishesImmediatelyAndFlushNowCommitsPending() = runBlocking<Unit> {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val stream = StreamingTextBuffer(scope, coalesceMs = 5_000L)
+            stream.append("hello", baseline = false)
+            assertEquals("hello", stream.snapshots.value)
+            stream.append(" world", baseline = false)
+            assertEquals("hello", stream.snapshots.value)
+            stream.flushNow()
+            assertEquals("hello world", stream.snapshots.value)
+        } finally { scope.cancel() }
+    }
 }

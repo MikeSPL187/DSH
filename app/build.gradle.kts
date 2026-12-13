@@ -37,8 +37,28 @@ android {
         }.standardOutput.asText.get().trim()
         val sourceRevision = revision.takeIf { it.matches(Regex("[A-Za-z0-9._-]+")) } ?: "unknown"
         buildConfigField("String", "SOURCE_REVISION", "\"$sourceRevision\"")
-        ndk {
-            abiFilters += listOf("arm64-v8a", "x86_64")
+        // По умолчанию собирается единый APK (app-debug.apk / app-release.apk) для совместимости с CI и UpdateCenter;
+        // ABI splits включаются опционально через -PdshAbiSplits=true (AG-OPT-18).
+        if (providers.gradleProperty("dshAbiSplits").orNull != "true") {
+            ndk {
+                abiFilters += listOf("arm64-v8a", "x86_64")
+            }
+        }
+    }
+
+    // Убираем неиспользуемые локали сторонних библиотек синхронно с res/xml/locales_config.xml (AG-OPT-18).
+    androidResources {
+        localeFilters += listOf("en", "ru")
+    }
+
+    if (providers.gradleProperty("dshAbiSplits").orNull == "true") {
+        splits {
+            abi {
+                isEnable = true
+                reset()
+                include("arm64-v8a", "x86_64")
+                isUniversalApk = true
+            }
         }
     }
 
@@ -153,6 +173,7 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
 
     implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.profileinstaller)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.navigation.compose)

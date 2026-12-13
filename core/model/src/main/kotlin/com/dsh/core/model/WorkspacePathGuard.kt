@@ -2,7 +2,23 @@ package com.dsh.core.model
 
 import java.io.File
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
+import java.nio.file.attribute.BasicFileAttributes
+
+/**
+ * Безопасные метаданные дочернего элемента каталога, полученные за один `lstat` (`LinkOption.NOFOLLOW_LINKS`)
+ * после проверки отсутствия симлинков в родительском каталоге и безопасного имени сегмента.
+ */
+data class SafeChildStat(
+    val file: File,
+    val isDirectory: Boolean,
+    val isHidden: Boolean,
+    val lowerName: String,
+    val size: Long,
+    val lastModifiedMillis: Long,
+    val isRegularFile: Boolean = !isDirectory,
+)
 
 /**
  * Единая защита путей внутри рабочей папки и корней приложения.
@@ -100,6 +116,59 @@ object WorkspacePathGuard {
     fun isSafeTarget(file: File, root: File? = null): Boolean {
         if (isSymlink(file)) return false
         return root == null || contains(root, file, allowRoot = false)
+    }
+
+    /**
+     * Получить список безопасных дочерних элементов [dir] внутри [root] (если [root] задан),
+     * проверяя границы и симлинки родителя один раз, а затем читая атрибуты каждого элемента
+     * за один `lstat` (`LinkOption.NOFOLLOW_LINKS`) без повторных `canonicalFile`/`isDirectory`.
+     */
+    fun listSafeChildren(root: File?, dir: File): List<SafeChildStat> {
+        if (isSymlink(dir)) return emptyList()
+        if (root != null && !contains(root, dir, allowRoot = true)) return emptyList()
+        val entries = dir.listFiles() ?: return emptyList()
+        val out = ArrayList<SafeChildStat>(entries.size)
+        for (entry in entries) {
+            val name = entry.name
+            if (!isSafeSegment(name)) continue
+            val attrs = runCatching {
+                Files.readAttributes(entry.toPath(), BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+            }.getOrNull() ?: continue
+            if (attrs.isSymbolicLink) continue
+            val isDir = attrs.isDirectory
+            out += SafeChildStat(
+                file = entry,
+                isDirectory = isDir,
+                isHidden = name.startsWith("."),
+                lowerName = name.lowercase(),
+                size = attrs.size(),
+                lastModifiedMillis = attrs.lastModifiedTime().toMillis(),
+                isRegularFile = attrs.isRegularFile,
+            )
+        }
+        return out
+    }
+
+    /**
+     * Подсчитать безопасные дочерние элементы [dir] без сортировки и выделения [SafeChildStat].
+     * Возвращает `null`, если [dir] невалидна, является симлинком, вне [root] или недоступна для чтения.
+     */
+    fun countSafeChildren(root: File?, dir: File, excludeDotGit: Boolean = true): Int? {
+        if (isSymlink(dir)) return null
+        if (root != null && !contains(root, dir, allowRoot = true)) return null
+        val entries = dir.listFiles() ?: return null
+        var count = 0
+        for (entry in entries) {
+            val name = entry.name
+            if (excludeDotGit && name == ".git") continue
+            if (!isSafeSegment(name)) continue
+            val attrs = runCatching {
+                Files.readAttributes(entry.toPath(), BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+            }.getOrNull() ?: continue
+            if (attrs.isSymbolicLink) continue
+            count++
+        }
+        return count
     }
 
     private fun hasSymlinkSegment(base: Path, target: Path): Boolean {

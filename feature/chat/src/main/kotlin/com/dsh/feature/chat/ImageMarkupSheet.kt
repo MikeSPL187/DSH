@@ -126,6 +126,59 @@ private const val MAX_EXPORT_BYTES = 8 * 1024 * 1024
  * Полноэкранный редактор разметки фото/скриншотов на Compose Canvas (маркер, стрелка, рамка,
  * 6 цветов, 3 толщины, Undo, загрузка и PNG-экспорт <= 8 MiB строго на Dispatchers.IO).
  */
+private class BitmapExportGuard {
+    private val lock = Any()
+    private var activeExports = 0
+    private var pendingRecycle: Bitmap? = null
+
+    fun acquireForExport(bitmap: Bitmap): Boolean = synchronized(lock) {
+        if (bitmap.isRecycled || pendingRecycle === bitmap) return false
+        activeExports++
+        true
+    }
+
+    fun releaseAfterExport(bitmap: Bitmap) {
+        val toRecycle: Bitmap? = synchronized(lock) {
+            activeExports = (activeExports - 1).coerceAtLeast(0)
+            if (activeExports == 0 && pendingRecycle === bitmap) {
+                pendingRecycle = null
+                bitmap
+            } else {
+                null
+            }
+        }
+        if (toRecycle != null && !toRecycle.isRecycled) toRecycle.recycle()
+    }
+
+    fun disposeBitmap(bitmap: Bitmap?) {
+        bitmap ?: return
+        val recycleNow = synchronized(lock) {
+            if (activeExports > 0) {
+                pendingRecycle = bitmap
+                false
+            } else {
+                true
+            }
+        }
+        if (recycleNow && !bitmap.isRecycled) bitmap.recycle()
+    }
+}
+
+private class CachedStrokePath(
+    var rect: FitRect,
+    val path: Path,
+)
+
+private class ActiveStrokeState {
+    var active: Boolean = false
+    var tool: MarkupTool = MarkupTool.PEN
+    var colorArgb: Long = MARKUP_COLORS[0]
+    var widthRatio: Float = MARKUP_WIDTH_RATIOS[1]
+    val points: ArrayList<MarkupNormPoint> = ArrayList(128)
+    val path: Path = Path()
+    var pathRect: FitRect = FitRect(0f, 0f, 0f, 0f)
+}
+
 @Composable
 fun ImageMarkupSheet(
     sourcePath: String? = null,
@@ -136,6 +189,7 @@ fun ImageMarkupSheet(
     if (LocalScreenLocked.current || ScreenLockState.locked) return
     val c = Dsh.colors
     val scope = rememberCoroutineScope()
+    val bitmapGuard = remember(sourcePath, sourceBytes) { BitmapExportGuard() }
     var decodedBitmap by remember(sourcePath, sourceBytes) { mutableStateOf<Bitmap?>(null) }
     var imageBitmap by remember(sourcePath, sourceBytes) { mutableStateOf<ImageBitmap?>(null) }
     var exporting by remember { mutableStateOf(false) }
@@ -149,14 +203,16 @@ fun ImageMarkupSheet(
     }
     DisposableEffect(decodedBitmap) {
         val ref = decodedBitmap
-        onDispose { ref?.recycle() }
+        onDispose { bitmapGuard.disposeBitmap(ref) }
     }
 
     var selectedTool by remember { mutableStateOf(MarkupTool.PEN) }
     var selectedColorIdx by remember { mutableIntStateOf(0) }
     var selectedWidthIdx by remember { mutableIntStateOf(1) }
     val strokes = remember { mutableStateListOf<MarkupStroke>() }
-    var activeStroke by remember { mutableStateOf<MarkupStroke?>(null) }
+    val cachedPaths = remember { HashMap<MarkupStroke, CachedStrokePath>() }
+    val activeState = remember { ActiveStrokeState() }
+    var activeTick by remember { mutableIntStateOf(0) }
     var fitRect by remember { mutableStateOf(FitRect(0f, 0f, 0f, 0f)) }
 
     Dialog(
@@ -188,22 +244,32 @@ fun ImageMarkupSheet(
                     icon = DshGlyphs.Undo,
                     description = stringResource(R.string.w6_markup_undo),
                     tint = if (strokes.isNotEmpty()) c.t1 else c.t3,
-                    onClick = { if (strokes.isNotEmpty()) strokes.removeAt(strokes.lastIndex) },
+                    onClick = {
+                        if (strokes.isNotEmpty()) {
+                            val removed = strokes.removeAt(strokes.lastIndex)
+                            cachedPaths.remove(removed)
+                        }
+                    },
                 )
                 KBtn(
                     text = stringResource(if (exporting) R.string.w6_markup_exporting else R.string.w6_markup_done),
                     onClick = {
                         val bmp = decodedBitmap ?: return@KBtn
-                        if (exporting || bmp.isRecycled) return@KBtn
-                        val workCopy = runCatching { bmp.copy(Bitmap.Config.ARGB_8888, true) }.getOrNull() ?: return@KBtn
+                        if (exporting || !bitmapGuard.acquireForExport(bmp)) return@KBtn
                         exporting = true
                         val snapshot = strokes.toList()
                         scope.launch {
                             val bytes = withContext(Dispatchers.IO) {
                                 try {
-                                    exportAnnotatedBitmapCopyBytes(workCopy, snapshot, MAX_EXPORT_BYTES)
+                                    val workCopy = runCatching { bmp.copy(Bitmap.Config.ARGB_8888, true) }.getOrNull()
+                                        ?: return@withContext null
+                                    try {
+                                        exportAnnotatedBitmapCopyBytes(workCopy, snapshot, MAX_EXPORT_BYTES)
+                                    } finally {
+                                        workCopy.recycle()
+                                    }
                                 } finally {
-                                    workCopy.recycle()
+                                    bitmapGuard.releaseAfterExport(bmp)
                                 }
                             }
                             exporting = false
@@ -246,39 +312,110 @@ fun ImageMarkupSheet(
                                         val rect = computeFitRect(size.width.toFloat(), size.height.toFloat(), img.width, img.height)
                                         fitRect = rect
                                         val p = mapScreenToNormalized(offset.x, offset.y, rect)
-                                        activeStroke = MarkupStroke(
-                                            tool = selectedTool,
-                                            colorArgb = MARKUP_COLORS[selectedColorIdx],
-                                            widthRatio = MARKUP_WIDTH_RATIOS[selectedWidthIdx],
-                                            points = listOf(p, p),
-                                        )
+                                        activeState.active = true
+                                        activeState.tool = selectedTool
+                                        activeState.colorArgb = MARKUP_COLORS[selectedColorIdx]
+                                        activeState.widthRatio = MARKUP_WIDTH_RATIOS[selectedWidthIdx]
+                                        activeState.points.clear()
+                                        activeState.points.add(p)
+                                        activeState.points.add(p)
+                                        activeState.path.reset()
+                                        activeState.pathRect = rect
+                                        if (selectedTool == MarkupTool.PEN && rect.width > 0f && rect.height > 0f) {
+                                            val sx = rect.left + p.x * rect.width
+                                            val sy = rect.top + p.y * rect.height
+                                            activeState.path.moveTo(sx, sy)
+                                            activeState.path.lineTo(sx, sy)
+                                        }
+                                        activeTick++
                                     },
                                     onDrag = { change, _ ->
                                         change.consume()
-                                        val cur = activeStroke ?: return@detectDragGestures
-                                        val p = mapScreenToNormalized(change.position.x, change.position.y, fitRect)
-                                        activeStroke = if (cur.tool == MarkupTool.PEN) {
-                                            cur.copy(points = cur.points + p)
+                                        if (!activeState.active) return@detectDragGestures
+                                        val rect = fitRect
+                                        val p = mapScreenToNormalized(change.position.x, change.position.y, rect)
+                                        if (activeState.tool == MarkupTool.PEN) {
+                                            activeState.points.add(p)
+                                            if (rect.width > 0f && rect.height > 0f) {
+                                                activeState.path.lineTo(rect.left + p.x * rect.width, rect.top + p.y * rect.height)
+                                            }
                                         } else {
-                                            cur.copy(points = listOf(cur.points.first(), p))
+                                            if (activeState.points.size >= 2) {
+                                                activeState.points[1] = p
+                                            } else {
+                                                activeState.points.add(p)
+                                            }
                                         }
+                                        activeTick++
                                     },
                                     onDragEnd = {
-                                        activeStroke?.let { strokes += it }
-                                        activeStroke = null
+                                        if (activeState.active && activeState.points.isNotEmpty()) {
+                                            val finished = MarkupStroke(
+                                                tool = activeState.tool,
+                                                colorArgb = activeState.colorArgb,
+                                                widthRatio = activeState.widthRatio,
+                                                points = ArrayList(activeState.points),
+                                            )
+                                            if (finished.tool == MarkupTool.PEN) {
+                                                val pCopy = Path().apply {
+                                                    buildPenPathInto(this, finished.points, activeState.pathRect)
+                                                }
+                                                cachedPaths[finished] = CachedStrokePath(activeState.pathRect, pCopy)
+                                            }
+                                            strokes += finished
+                                        }
+                                        activeState.active = false
+                                        activeState.points.clear()
+                                        activeState.path.reset()
+                                        activeTick++
                                     },
-                                    onDragCancel = { activeStroke = null },
+                                    onDragCancel = {
+                                        activeState.active = false
+                                        activeState.points.clear()
+                                        activeState.path.reset()
+                                        activeTick++
+                                    },
                                 )
                             },
                     ) {
+                        @Suppress("UNUSED_VARIABLE")
+                        val drawTick = activeTick
                         val rect = computeFitRect(size.width, size.height, img.width, img.height)
                         drawImage(
                             image = img,
                             dstOffset = IntOffset(rect.left.roundToInt(), rect.top.roundToInt()),
                             dstSize = IntSize(rect.width.roundToInt().coerceAtLeast(1), rect.height.roundToInt().coerceAtLeast(1)),
                         )
-                        strokes.forEach { drawComposeStroke(it, rect) }
-                        activeStroke?.let { drawComposeStroke(it, rect) }
+                        strokes.forEach { stroke ->
+                            val cached = if (stroke.tool == MarkupTool.PEN) {
+                                val existing = cachedPaths[stroke]
+                                if (existing != null && existing.rect == rect) {
+                                    existing.path
+                                } else {
+                                    val target = existing?.path ?: Path()
+                                    target.reset()
+                                    buildPenPathInto(target, stroke.points, rect)
+                                    cachedPaths[stroke] = CachedStrokePath(rect, target)
+                                    target
+                                }
+                            } else null
+                            drawComposeStroke(stroke, rect, cachedPath = cached)
+                        }
+                        if (activeState.active && activeState.points.isNotEmpty()) {
+                            if (activeState.tool == MarkupTool.PEN && activeState.pathRect != rect) {
+                                activeState.path.reset()
+                                buildPenPathInto(activeState.path, activeState.points, rect)
+                                activeState.pathRect = rect
+                            }
+                            drawComposeStrokeFields(
+                                tool = activeState.tool,
+                                colorArgb = activeState.colorArgb,
+                                widthRatio = activeState.widthRatio,
+                                points = activeState.points,
+                                rect = rect,
+                                cachedPath = if (activeState.tool == MarkupTool.PEN) activeState.path else null,
+                            )
+                        }
                     }
                 }
             }
@@ -370,26 +507,40 @@ fun ImageMarkupSheet(
     }
 }
 
-private fun DrawScope.drawComposeStroke(stroke: MarkupStroke, rect: FitRect) {
-    if (stroke.points.isEmpty() || rect.width <= 0f || rect.height <= 0f) return
-    val color = Color(stroke.colorArgb)
-    val strokePx = (stroke.widthRatio * min(rect.width, rect.height)).coerceIn(3f, 36f)
+private fun buildPenPathInto(path: Path, points: List<MarkupNormPoint>, rect: FitRect) {
+    if (points.isEmpty() || rect.width <= 0f || rect.height <= 0f) return
+    val p0 = points[0]
+    path.moveTo(rect.left + p0.x * rect.width, rect.top + p0.y * rect.height)
+    for (i in 1 until points.size) {
+        val p = points[i]
+        path.lineTo(rect.left + p.x * rect.width, rect.top + p.y * rect.height)
+    }
+}
+
+private fun DrawScope.drawComposeStroke(stroke: MarkupStroke, rect: FitRect, cachedPath: Path? = null) {
+    drawComposeStrokeFields(stroke.tool, stroke.colorArgb, stroke.widthRatio, stroke.points, rect, cachedPath)
+}
+
+private fun DrawScope.drawComposeStrokeFields(
+    tool: MarkupTool,
+    colorArgb: Long,
+    widthRatio: Float,
+    points: List<MarkupNormPoint>,
+    rect: FitRect,
+    cachedPath: Path?,
+) {
+    if (points.isEmpty() || rect.width <= 0f || rect.height <= 0f) return
+    val color = Color(colorArgb)
+    val strokePx = (widthRatio * min(rect.width, rect.height)).coerceIn(3f, 36f)
     fun pt(p: MarkupNormPoint) = Offset(rect.left + p.x * rect.width, rect.top + p.y * rect.height)
-    when (stroke.tool) {
+    when (tool) {
         MarkupTool.PEN -> {
-            val path = Path().apply {
-                val p0 = pt(stroke.points.first())
-                moveTo(p0.x, p0.y)
-                for (i in 1 until stroke.points.size) {
-                    val p = pt(stroke.points[i])
-                    lineTo(p.x, p.y)
-                }
-            }
+            val path = cachedPath ?: Path().also { buildPenPathInto(it, points, rect) }
             drawPath(path, color = color, style = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round))
         }
         MarkupTool.ARROW -> {
-            val p0 = pt(stroke.points.first())
-            val p1 = pt(stroke.points.last())
+            val p0 = pt(points.first())
+            val p1 = pt(points.last())
             drawLine(color = color, start = p0, end = p1, strokeWidth = strokePx, cap = StrokeCap.Round)
             val angle = atan2(p1.y - p0.y, p1.x - p0.x)
             val headLen = (strokePx * 3.5f).coerceAtLeast(18f)
@@ -400,8 +551,8 @@ private fun DrawScope.drawComposeStroke(stroke: MarkupStroke, rect: FitRect) {
             drawLine(color = color, start = p1, end = wing2, strokeWidth = strokePx, cap = StrokeCap.Round)
         }
         MarkupTool.RECT -> {
-            val p0 = pt(stroke.points.first())
-            val p1 = pt(stroke.points.last())
+            val p0 = pt(points.first())
+            val p1 = pt(points.last())
             val r = Rect(min(p0.x, p1.x), min(p0.y, p1.y), max(p0.x, p1.x), max(p0.y, p1.y))
             drawRect(color = color, topLeft = r.topLeft, size = Size(r.width, r.height), style = Stroke(width = strokePx, join = StrokeJoin.Round))
         }

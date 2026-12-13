@@ -99,6 +99,22 @@ object DshMigrations {
         }
     }
 
+    /** v6 → v7: покрывающий суффикс `messageId` в составных индексах `messages` (без temp B-tree при сортировке, OPT-26). */
+    val MIGRATION_6_7 = object : Migration(6, 7) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("DROP INDEX IF EXISTS `index_messages_hostId_sessionId_createdAt_seq`")
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_messages_hostId_sessionId_createdAt_seq` " +
+                    "ON `messages` (`hostId`, `sessionId`, `createdAt`, `seq`, `messageId`)",
+            )
+            db.execSQL("DROP INDEX IF EXISTS `index_messages_hostId_role_sessionId_createdAt_seq`")
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_messages_hostId_role_sessionId_createdAt_seq` " +
+                    "ON `messages` (`hostId`, `role`, `sessionId`, `createdAt`, `seq`, `messageId`)",
+            )
+        }
+    }
+
     const val CREATE_MESSAGES_FTS_DELETE_TRIGGER_SQL =
         "CREATE TRIGGER IF NOT EXISTS `trg_messages_ad_fts` " +
             "AFTER DELETE ON `messages` BEGIN " +
@@ -106,5 +122,5 @@ object DshMigrations {
             "WHERE `hostId` = old.`hostId` AND `sessionId` = old.`sessionId` AND `messageId` = old.`messageId`; " +
             "END"
 
-    val ALL: Array<Migration> = arrayOf(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+    val ALL: Array<Migration> = arrayOf(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
 }

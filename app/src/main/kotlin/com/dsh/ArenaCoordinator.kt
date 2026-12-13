@@ -2,6 +2,7 @@ package com.dsh
 
 import android.content.Context
 import com.dsh.core.data.DshRepository
+import com.dsh.core.data.StreamingTextBuffer
 import com.dsh.core.data.createBranchMessage
 import com.dsh.core.data.getResolvedBranchMessages
 import com.dsh.core.data.observeActiveBranchByParent
@@ -30,6 +31,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
@@ -252,37 +254,58 @@ class ArenaCoordinator(
         val reasonAcc = StringBuilder()
         var failure: String? = null
 
-        suspend fun runWithKey(apiKey: String) {
-            chatClient.streamChat(
-                profile = profile,
-                apiKey = apiKey,
-                messages = turns,
-                systemPrompt = DirectChatDefaults.MINIMAL_SYSTEM_PROMPT,
-            ).collect { ev ->
-                when (ev) {
-                    is DirectStreamEvent.ThinkingDelta -> {
-                        reasonAcc.append(ev.text)
-                        updateSlot(isIncognito, slotId) { slot ->
-                            slot.copy(
-                                reasoning = reasonAcc.toString(),
-                                elapsedMs = System.currentTimeMillis() - startMs,
-                            )
-                        }
-                    }
-                    is DirectStreamEvent.TextDelta -> {
-                        textAcc.append(ev.text)
-                        updateSlot(isIncognito, slotId) { slot ->
-                            slot.copy(
-                                text = textAcc.toString(),
-                                elapsedMs = System.currentTimeMillis() - startMs,
-                            )
-                        }
-                    }
-                    is DirectStreamEvent.Completed -> Unit
-                    is DirectStreamEvent.Failed -> {
-                        failure = SecretScrubber.scrub(ev.message.ifBlank { "HTTP ${ev.httpCode}" })
+        suspend fun runWithKey(apiKey: String) = coroutineScope {
+            val textBuffer = StreamingTextBuffer(this)
+            val reasonBuffer = StreamingTextBuffer(this)
+            val textPublisher = launch {
+                textBuffer.snapshots.collect { snapshot ->
+                    if (snapshot.isEmpty()) return@collect
+                    updateSlot(isIncognito, slotId) { slot ->
+                        slot.copy(
+                            text = snapshot,
+                            elapsedMs = System.currentTimeMillis() - startMs,
+                        )
                     }
                 }
+            }
+            val reasonPublisher = launch {
+                reasonBuffer.snapshots.collect { snapshot ->
+                    if (snapshot.isEmpty()) return@collect
+                    updateSlot(isIncognito, slotId) { slot ->
+                        slot.copy(
+                            reasoning = snapshot,
+                            elapsedMs = System.currentTimeMillis() - startMs,
+                        )
+                    }
+                }
+            }
+            try {
+                chatClient.streamChat(
+                    profile = profile,
+                    apiKey = apiKey,
+                    messages = turns,
+                    systemPrompt = DirectChatDefaults.MINIMAL_SYSTEM_PROMPT,
+                ).collect { ev ->
+                    when (ev) {
+                        is DirectStreamEvent.ThinkingDelta -> {
+                            reasonAcc.append(ev.text)
+                            reasonBuffer.append(ev.text, baseline = false)
+                        }
+                        is DirectStreamEvent.TextDelta -> {
+                            textAcc.append(ev.text)
+                            textBuffer.append(ev.text, baseline = false)
+                        }
+                        is DirectStreamEvent.Completed -> Unit
+                        is DirectStreamEvent.Failed -> {
+                            failure = SecretScrubber.scrub(ev.message.ifBlank { "HTTP ${ev.httpCode}" })
+                        }
+                    }
+                }
+                textBuffer.flushNow()
+                reasonBuffer.flushNow()
+            } finally {
+                textPublisher.cancel()
+                reasonPublisher.cancel()
             }
         }
 
@@ -301,8 +324,12 @@ class ArenaCoordinator(
             if (err is CancellationException) throw err
             failure = SecretScrubber.scrub(err?.message ?: context.getString(R.string.direct_offline))
         }
+        val finalText = textAcc.toString()
+        val finalReasoning = reasonAcc.toString()
         updateSlot(isIncognito, slotId) { slot ->
             slot.copy(
+                text = finalText,
+                reasoning = finalReasoning,
                 streaming = false,
                 finished = true,
                 error = failure,

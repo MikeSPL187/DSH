@@ -5,7 +5,9 @@ import com.dsh.core.model.parseBoundedJson
 import com.dsh.core.model.runSuspendCatching
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -13,8 +15,9 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import java.io.ByteArrayOutputStream
+import java.io.BufferedReader
 import java.io.File
+import java.io.InputStreamReader
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -82,15 +85,28 @@ class WorkspaceSearch(
             val proc = pb.start()
             val timedOut = AtomicBoolean(false)
             val truncatedByLimit = AtomicBoolean(false)
+            val parser = StreamingRgParser(
+                stripPrefix = "$guestRoot/",
+                queryLength = query.length,
+                maxLines = maxLines,
+                perFileKeep = perFileKeep,
+            )
+            val cancelHook = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+                if (cause != null) {
+                    proc.destroyForcibly()
+                    runCatching { proc.inputStream.close() }
+                }
+            }
             try {
-                val stdout = coroutineScope {
+                coroutineScope {
                     val watchdog = launch {
                         delay(TIMEOUT_SECONDS * 1_000L)
                         timedOut.set(true)
                         proc.destroyForcibly()
+                        runCatching { proc.inputStream.close() }
                     }
                     try {
-                        readBoundedStdout(proc, MAX_STDOUT_BYTES, truncatedByLimit)
+                        streamRgOutput(proc, parser, MAX_STDOUT_BYTES, truncatedByLimit)
                     } finally {
                         watchdog.cancel()
                     }
@@ -103,19 +119,17 @@ class WorkspaceSearch(
                 }
                 val exitCode = if (!proc.isAlive) runCatching { proc.exitValue() }.getOrNull() else null
                 val forcedStop = timedOut.get() || truncatedByLimit.get() || exitCode == 137 || exitCode == 143
-                evaluateProcessOutput(
-                    stdout = stdout,
-                    exitCode = exitCode,
-                    forcedStop = forcedStop,
-                    stripPrefix = "$guestRoot/",
-                    queryLength = query.length,
-                    maxLines = maxLines,
-                    perFileKeep = perFileKeep,
-                )
+                when {
+                    forcedStop -> parser.build(forcedCapped = true)
+                    exitCode != 0 && exitCode != 1 -> null
+                    else -> parser.build(forcedCapped = false)
+                }
             } catch (ce: CancellationException) {
                 proc.destroyForcibly()
+                runCatching { proc.inputStream.close() }
                 throw ce
             } finally {
+                cancelHook?.dispose()
                 if (proc.isAlive) proc.destroyForcibly()
             }
         }.getOrNull()
@@ -126,27 +140,31 @@ class WorkspaceSearch(
         return WorkspacePathGuard.resolveInside(workspaceRoot, project)
     }
 
-    private fun readBoundedStdout(proc: Process, maxBytes: Int, truncatedByLimit: AtomicBoolean): String {
-        val out = ByteArrayOutputStream()
-        proc.inputStream.use { input ->
-            val buf = ByteArray(16 * 1024)
-            var total = 0
-            while (true) {
-                val n = input.read(buf)
-                if (n <= 0) break
-                val take = minOf(n, maxBytes - total)
-                if (take > 0) {
-                    out.write(buf, 0, take)
-                    total += take
-                }
-                if (total >= maxBytes) {
-                    truncatedByLimit.set(true)
-                    proc.destroyForcibly()
-                    break
+    private fun streamRgOutput(
+        proc: Process,
+        parser: StreamingRgParser,
+        maxBytes: Int,
+        truncatedByLimit: AtomicBoolean,
+    ) {
+        var bytesApprox = 0L
+        runCatching {
+            BufferedReader(InputStreamReader(proc.inputStream, Charsets.UTF_8), 16 * 1024).use { reader ->
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    bytesApprox += line.length.toLong() + 1L
+                    if (bytesApprox > maxBytes) {
+                        truncatedByLimit.set(true)
+                        proc.destroyForcibly()
+                        break
+                    }
+                    if (parser.feedLine(line)) {
+                        truncatedByLimit.set(true)
+                        proc.destroyForcibly()
+                        break
+                    }
                 }
             }
         }
-        return out.toString(Charsets.UTF_8.name())
     }
 
     companion object {
@@ -230,39 +248,38 @@ class WorkspaceSearch(
         }
 
         /**
-         * Чистый парсер NDJSON-вывода `rg --json` (проверяется юнит-тестами без PRoot).
-         * Использует [parseBoundedJson] (глубина <= 256).
+         * Потоковый NDJSON-парсер вывода `rg --json`: возвращает `true` из [feedLine], как только достигнут
+         * глобальный лимит [maxLines], чтобы немедленно остановить подпроцесс без буферизации 8 MiB (AG-OPT-11).
          */
-        fun parseRgJsonOutput(
-            raw: String,
-            stripPrefix: String = "",
-            queryLength: Int = 1,
-            maxLines: Int = DEFAULT_MAX_LINES,
-            perFileKeep: Int = DEFAULT_PER_FILE_KEEP,
-        ): ResultSet {
-            if (raw.isBlank()) return ResultSet(emptyList(), 0, capped = false)
-            val grouped = linkedMapOf<String, MutableList<MatchHit>>()
-            val totals = linkedMapOf<String, Int>()
-            var totalLines = 0
-            var capped = false
-            val normPrefix = stripPrefix.trimStart('/').let { if (it.isEmpty()) "" else "$it/".replace("//", "/") }
+        internal class StreamingRgParser(
+            private val stripPrefix: String = "",
+            private val queryLength: Int = 1,
+            private val maxLines: Int = DEFAULT_MAX_LINES,
+            private val perFileKeep: Int = DEFAULT_PER_FILE_KEEP,
+        ) {
+            private val grouped = linkedMapOf<String, MutableList<MatchHit>>()
+            private val totals = linkedMapOf<String, Int>()
+            private val normPrefix = stripPrefix.trimStart('/').let { if (it.isEmpty()) "" else "$it/".replace("//", "/") }
+            private var totalLines = 0
+            private var capped = false
 
-            for (rawLine in raw.lineSequence()) {
+            /** Возвращает `true`, если глобальный лимит [maxLines] достигнут и дальнейшее чтение не нужно. */
+            fun feedLine(rawLine: String): Boolean {
                 val trimmed = rawLine.trim()
-                if (trimmed.isEmpty()) continue
-                val obj = runCatching { json.parseBoundedJson(trimmed) as? JsonObject }.getOrNull() ?: continue
-                if (obj.str("type") != "match") continue
-                val data = obj["data"] as? JsonObject ?: continue
-                val rawPath = (data["path"] as? JsonObject)?.str("text") ?: continue
+                if (trimmed.isEmpty()) return false
+                val obj = runCatching { json.parseBoundedJson(trimmed) as? JsonObject }.getOrNull() ?: return false
+                if (obj.str("type") != "match") return false
+                val data = obj["data"] as? JsonObject ?: return false
+                val rawPath = (data["path"] as? JsonObject)?.str("text") ?: return false
                 val relPath = normalizePath(rawPath, stripPrefix, normPrefix)
-                if (relPath.isEmpty()) continue
+                if (relPath.isEmpty()) return false
 
                 if (totalLines >= maxLines) {
                     capped = true
-                    break
+                    return true
                 }
 
-                val lineNumber = data.int("line_number") ?: continue
+                val lineNumber = data.int("line_number") ?: return false
                 val absoluteOffset = data.int("absolute_offset") ?: 0
                 val lineText = ((data["lines"] as? JsonObject)?.str("text") ?: "").trimEnd('\r', '\n')
                 val submatches = data["submatches"] as? JsonArray
@@ -282,12 +299,43 @@ class WorkspaceSearch(
                     val offset = (absoluteOffset + colStart).coerceAtLeast(0)
                     bucket += MatchHit(line = lineNumber, offset = offset, snippet = snippet, start = s, end = e)
                 }
+                if (totalLines >= maxLines) {
+                    capped = true
+                    return true
+                }
+                return false
             }
 
-            val files = grouped.entries
-                .sortedBy { it.key.lowercase() }
-                .map { (path, hits) -> FileMatch(path = path, hits = hits, total = totals[path] ?: hits.size) }
-            return ResultSet(files = files, lines = totalLines, capped = capped || totalLines >= maxLines)
+            fun build(forcedCapped: Boolean): ResultSet {
+                val files = grouped.entries
+                    .sortedBy { it.key.lowercase() }
+                    .map { (path, hits) -> FileMatch(path = path, hits = hits, total = totals[path] ?: hits.size) }
+                return ResultSet(files = files, lines = totalLines, capped = forcedCapped || capped || totalLines >= maxLines)
+            }
+        }
+
+        /**
+         * Чистый парсер NDJSON-вывода `rg --json` (проверяется юнит-тестами без PRoot).
+         * Использует [parseBoundedJson] (глубина <= 256).
+         */
+        fun parseRgJsonOutput(
+            raw: String,
+            stripPrefix: String = "",
+            queryLength: Int = 1,
+            maxLines: Int = DEFAULT_MAX_LINES,
+            perFileKeep: Int = DEFAULT_PER_FILE_KEEP,
+        ): ResultSet {
+            if (raw.isBlank()) return ResultSet(emptyList(), 0, capped = false)
+            val parser = StreamingRgParser(
+                stripPrefix = stripPrefix,
+                queryLength = queryLength,
+                maxLines = maxLines,
+                perFileKeep = perFileKeep,
+            )
+            for (rawLine in raw.lineSequence()) {
+                if (parser.feedLine(rawLine)) break
+            }
+            return parser.build(forcedCapped = false)
         }
 
         private fun normalizePath(rawPath: String, stripPrefix: String, normPrefix: String): String {

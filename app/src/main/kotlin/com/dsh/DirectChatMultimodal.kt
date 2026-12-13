@@ -249,6 +249,7 @@ internal suspend fun DirectChatCoordinator.runDeepResearchTurn(
     val acc = StringBuilder()
     var completedSources: List<CitationSource> = emptyList()
     var failureText: String? = null
+    var streamingStarted = false
 
     deepResearchOrchestrator.run(
         question = question,
@@ -261,14 +262,19 @@ internal suspend fun DirectChatCoordinator.runDeepResearchTurn(
         when (update) {
             is DeepResearchUpdate.Stage -> deepResearchProgressFlow.value = update.progress
             is DeepResearchUpdate.Delta -> {
+                if (!streamingStarted) {
+                    streamingStarted = true
+                    beginStreaming(isIncognito)
+                }
                 acc.append(update.text)
-                publishStreaming(isIncognito, acc.toString(), "")
+                appendStreamingText(isIncognito, update.text)
             }
             is DeepResearchUpdate.Completed -> {
                 if (update.reportMarkdown.isNotBlank()) {
                     acc.clear()
                     acc.append(update.reportMarkdown)
                 }
+                if (streamingStarted) flushStreaming(isIncognito)
                 completedSources = update.sources
                 deepResearchProgressFlow.value = DeepResearchProgress(
                     phase = DeepResearchPhase.DONE,
@@ -277,6 +283,7 @@ internal suspend fun DirectChatCoordinator.runDeepResearchTurn(
                 )
             }
             is DeepResearchUpdate.Failed -> {
+                if (streamingStarted) flushStreaming(isIncognito)
                 failureText = update.message
                 deepResearchProgressFlow.value = DeepResearchProgress(
                     phase = DeepResearchPhase.FAILED,
@@ -296,11 +303,12 @@ internal suspend fun DirectChatCoordinator.encodeAttachmentsForDirect(
     isIncognito: Boolean,
 ): Pair<List<PromptImagePart>, Boolean> = withContext(Dispatchers.IO) {
     var hadTooLarge = false
+    var totalInlineBytes = 0L
     val encoded = attachments.mapNotNull { att ->
         if (!att.isImageAttachment()) return@mapNotNull null
         val mime = mimeTypeForImage(att.displayName)
         val ram = att.inMemoryBytes ?: resolveIncognitoRamBytes(att.workspaceRelativePath)
-        if (ram != null) {
+        val part = if (ram != null) {
             if (ram.size.toLong() > PromptImageEncoder.MAX_SOURCE_BYTES) {
                 hadTooLarge = true
                 null
@@ -316,6 +324,18 @@ internal suspend fun DirectChatCoordinator.encodeAttachmentsForDirect(
                     null
                 }
                 else -> null
+            }
+        } else {
+            null
+        }
+        if (part != null) {
+            val nextTotal = totalInlineBytes + PromptImageEncoder.estimatedPayloadBytes(part)
+            if (nextTotal > PromptImageEncoder.MAX_REQUEST_INLINE_IMAGE_BYTES) {
+                hadTooLarge = true
+                null
+            } else {
+                totalInlineBytes = nextTotal
+                part
             }
         } else {
             null

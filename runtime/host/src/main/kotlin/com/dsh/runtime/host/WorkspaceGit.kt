@@ -87,12 +87,12 @@ class WorkspaceGit(private val layout: RuntimeLayout, private val workspaceRoot:
 
     fun available(): Boolean = layout.prootBinary.isFile && File(layout.rootfsDir, "usr/bin/git").exists()
 
-    /** Типизированный статус Git с различением `Unavailable`, `UnsafeConfig`, `NotARepo` и `Ready` (DSH-164). */
+    /** Типизированный статус Git с различением `Unavailable`, `UnsafeConfig`, `NotARepo` и `Ready` (DSH-164, OPT-11). */
     suspend fun statusDetailed(project: String): StatusResult = withContext(Dispatchers.IO) {
         if (!available()) return@withContext StatusResult.Unavailable
         val projectDir = resolveProjectDir(project) ?: return@withContext StatusResult.Unavailable
         if (!isSafeRepoDir(projectDir)) return@withContext StatusResult.UnsafeConfig
-        val exec = runGitExec(project, listOf("status", "--porcelain=v1", "-z", "-uall"))
+        val exec = runGitExec(project, listOf("status", "--porcelain=v2", "--branch", "-z", "-uall"))
         if (exec.truncated) return@withContext StatusResult.Unavailable
         if (exec.code != 0) {
             return@withContext if (exec.stderr.contains("not a git repository", ignoreCase = true)) {
@@ -101,24 +101,31 @@ class WorkspaceGit(private val layout: RuntimeLayout, private val workspaceRoot:
                 StatusResult.Unavailable
             }
         }
-        val porcelain = exec.stdout
-        val branch = git(project, "symbolic-ref", "--short", "HEAD")?.trim()?.ifEmpty { null }
-            ?: git(project, "rev-parse", "--short", "HEAD")?.trim().orEmpty()
-        val hasHead = git(project, "rev-parse", "--verify", "-q", "HEAD") != null
-        val numstat = if (hasHead) parseNumstat(git(project, "diff", "--no-ext-diff", "--no-textconv", "--numstat", "-z", "HEAD").orEmpty()) else emptyMap()
-        val stagedPaths = parseStagedPaths(porcelain)
-        val changes = parsePorcelainEntries(porcelain).map { entry ->
+        val parsed = WorkspaceGitParsers.parsePorcelainV2Status(exec.stdout)
+        val numstat = if (parsed.hasHead && parsed.hasTrackedChanges) {
+            parseNumstat(git(project, "diff", "--no-ext-diff", "--no-textconv", "--numstat", "-z", "HEAD").orEmpty())
+        } else {
+            emptyMap()
+        }
+        val changes = parsed.entries.map { entry ->
             val path = entry.path
             val kind = entry.kind
             val stat = numstat[path]
-            val isStaged = path in stagedPaths
+            val isStaged = path in parsed.stagedPaths
             when {
                 stat != null -> Change(path, kind, stat.first, stat.second, binary = stat.first < 0, staged = isStaged, oldPath = entry.oldPath)
-                kind == Kind.ADDED -> Change(path, kind, WorkspacePathGuard.resolveInside(projectDir, path)?.let(::countLines) ?: 0, 0, staged = isStaged, oldPath = entry.oldPath)
+                kind == Kind.ADDED -> {
+                    val file = WorkspacePathGuard.resolveInside(projectDir, path)
+                    if (file != null && WorkspaceGitParsers.isBinaryFile(file)) {
+                        Change(path, kind, -1, -1, binary = true, staged = isStaged, oldPath = entry.oldPath)
+                    } else {
+                        Change(path, kind, file?.let(::countLines) ?: 0, 0, staged = isStaged, oldPath = entry.oldPath)
+                    }
+                }
                 else -> Change(path, kind, 0, 0, staged = isStaged, oldPath = entry.oldPath)
             }
         }
-        StatusResult.Ready(Status(branch, changes))
+        StatusResult.Ready(Status(parsed.branch, changes))
     }
 
     suspend fun status(project: String): Status? = (statusDetailed(project) as? StatusResult.Ready)?.status
@@ -128,9 +135,12 @@ class WorkspaceGit(private val layout: RuntimeLayout, private val workspaceRoot:
      * Поддерживает проиндексированные удаления (`git rm`, DSH-028) и потоковое чтение новых файлов с лимитом байт (DSH-029).
      */
     suspend fun diff(project: String, path: String, scope: DiffScope = DiffScope.HEAD_TO_WORKTREE): List<DiffLine> = withContext(Dispatchers.IO) {
-        val hasHead = git(project, "rev-parse", "--verify", "-q", "HEAD") != null
-        val inIndex = git(project, "ls-files", "--error-unmatch", "--", path) != null
-        val inHead = hasHead && git(project, "cat-file", "-e", "HEAD:$path") != null
+        val projectDir = resolveProjectDir(project) ?: return@withContext emptyList()
+        if (!isSafeRepoDir(projectDir)) return@withContext emptyList()
+        val meta = WorkspaceGitJGit.diffMetadata(projectDir, workspaceRoot, path)
+        val hasHead = meta?.hasHead ?: (git(project, "rev-parse", "--verify", "-q", "HEAD") != null)
+        val inIndex = meta?.inIndex ?: (git(project, "ls-files", "--error-unmatch", "--", path) != null)
+        val inHead = meta?.inHead ?: (hasHead && git(project, "cat-file", "-e", "HEAD:$path") != null)
         when (scope) {
             DiffScope.HEAD_TO_INDEX -> {
                 if (!hasHead && !inIndex) return@withContext emptyList()
@@ -144,7 +154,6 @@ class WorkspaceGit(private val layout: RuntimeLayout, private val workspaceRoot:
             DiffScope.INDEX_TO_WORKTREE -> {
                 if (!inIndex) {
                     if (inHead) return@withContext emptyList()
-                    val projectDir = resolveProjectDir(project) ?: return@withContext emptyList()
                     val file = WorkspacePathGuard.resolveInside(projectDir, path) ?: return@withContext emptyList()
                     return@withContext WorkspaceGitParsers.readUntrackedFileDiff(file)
                 }
@@ -153,7 +162,6 @@ class WorkspaceGit(private val layout: RuntimeLayout, private val workspaceRoot:
             DiffScope.HEAD_TO_WORKTREE -> {
                 val tracked = hasHead && (inIndex || inHead)
                 if (!tracked) {
-                    val projectDir = resolveProjectDir(project) ?: return@withContext emptyList()
                     val file = WorkspacePathGuard.resolveInside(projectDir, path) ?: return@withContext emptyList()
                     return@withContext WorkspaceGitParsers.readUntrackedFileDiff(file)
                 }
@@ -291,6 +299,9 @@ class WorkspaceGit(private val layout: RuntimeLayout, private val workspaceRoot:
     }
 
     suspend fun branches(project: String): BranchList? = withContext(Dispatchers.IO) {
+        val projectDir = resolveProjectDir(project) ?: return@withContext null
+        if (!isSafeRepoDir(projectDir)) return@withContext null
+        WorkspaceGitJGit.branches(projectDir, workspaceRoot)?.let { return@withContext it }
         if (!available()) return@withContext null
         val current = git(project, "symbolic-ref", "--short", "HEAD")?.trim().orEmpty()
         val raw = git(project, "branch", "--format=%(refname:short)") ?: return@withContext null
@@ -394,8 +405,15 @@ class WorkspaceGit(private val layout: RuntimeLayout, private val workspaceRoot:
         }
     }
 
-    /** Неотправленные в `origin/<branch>` коммиты и тема последнего (DSH-165). */
+    /** Неотправленные в `origin/<branch>` коммиты и тема последнего (DSH-165, OPT-11). */
     suspend fun unpushed(project: String): Unpushed? = withContext(Dispatchers.IO) {
+        val projectDir = resolveProjectDir(project) ?: return@withContext null
+        if (!isSafeRepoDir(projectDir)) return@withContext null
+        when (val fast = WorkspaceGitJGit.unpushed(projectDir, workspaceRoot)) {
+            is WorkspaceGitJGit.UnpushedLookup.Ready -> return@withContext fast.value
+            WorkspaceGitJGit.UnpushedLookup.NoHead -> return@withContext null
+            WorkspaceGitJGit.UnpushedLookup.Fallback -> Unit
+        }
         if (!available() || git(project, "rev-parse", "--verify", "-q", "HEAD") == null) return@withContext null
         val revArgs = originComparisonArgs(project) ?: listOf("HEAD")
         val count = git(project, *(listOf("rev-list", "--count") + revArgs).toTypedArray())?.trim()?.toIntOrNull()
@@ -577,9 +595,7 @@ class WorkspaceGit(private val layout: RuntimeLayout, private val workspaceRoot:
         }
     }.getOrDefault(ExecResult(-1, "", "", false))
 
-    private fun countLines(file: File): Int = runCatching {
-        if (!file.isFile || file.length() > 2_000_000) 0 else file.bufferedReader().useLines { it.count() }
-    }.getOrDefault(0)
+    private fun countLines(file: File): Int = WorkspaceGitParsers.countTextLines(file)
 
     companion object {
         private const val GIT = "/usr/bin/git"

@@ -122,4 +122,61 @@ class WorkspaceGitParseTest {
         )
         assertEquals(WorkspaceGit.RevertStrategy.UNSTAGE_AND_DELETE_OR_RESTORE, intentPlan.strategy)
     }
+
+    @Test
+    fun porcelainV2ParsesBranchUnbornRenameIntentToAddAndUntracked() {
+        val raw = listOf(
+            "# branch.oid 1234567890abcdef1234567890abcdef12345678",
+            "# branch.head main",
+            "1 .M N... 100644 100644 100644 aaaa bbbb src/App.kt",
+            "1 .A N... 000000 100644 100644 0000 cccc intent.kt",
+            "2 R. N... 100644 100644 100644 dddd eeee R100 new name.kt",
+            "old name.kt",
+            "? untracked.txt",
+        ).joinToString("\u0000") + "\u0000"
+        val status = WorkspaceGitParsers.parsePorcelainV2Status(raw)
+        assertEquals("main", status.branch)
+        assertEquals(true, status.hasHead)
+        assertEquals(true, status.hasTrackedChanges)
+        assertEquals(4, status.entries.size)
+        assertEquals(WorkspaceGit.Kind.MODIFIED, status.entries[0].kind)
+        assertEquals("src/App.kt", status.entries[0].path)
+        assertEquals(WorkspaceGit.Kind.ADDED, status.entries[1].kind)
+        assertEquals(' ', status.entries[1].x)
+        assertEquals('A', status.entries[1].y)
+        assertEquals(WorkspaceGit.Kind.RENAMED, status.entries[2].kind)
+        assertEquals("new name.kt", status.entries[2].path)
+        assertEquals("old name.kt", status.entries[2].oldPath)
+        assertEquals(setOf("new name.kt"), status.stagedPaths)
+        assertEquals("untracked.txt", status.entries[3].path)
+
+        val unborn = WorkspaceGitParsers.parsePorcelainV2Status(
+            "# branch.oid (initial)\u0000# branch.head main\u0000? fresh.txt\u0000",
+        )
+        assertEquals("main", unborn.branch)
+        assertEquals(false, unborn.hasHead)
+        assertEquals(false, unborn.hasTrackedChanges)
+    }
+
+    @Test
+    fun readUntrackedFileDiffDetectsBinaryAndCapsSingleLineLength() {
+        val dir = java.nio.file.Files.createTempDirectory("dsh-git-untracked").toFile()
+        try {
+            val bin = java.io.File(dir, "blob.bin")
+            bin.writeBytes(byteArrayOf(0x50, 0x4B, 0x00, 0x01, 0x02))
+            val binDiff = WorkspaceGitParsers.readUntrackedFileDiff(bin)
+            assertEquals(listOf(WorkspaceGit.DiffLine.Hunk("Binary file")), binDiff)
+            assertEquals(0, WorkspaceGitParsers.countTextLines(bin))
+
+            val longFile = java.io.File(dir, "long.min.js")
+            longFile.writeText("a".repeat(5_000) + "\nok\n")
+            val longDiff = WorkspaceGitParsers.readUntrackedFileDiff(longFile)
+            val firstLine = longDiff[1] as WorkspaceGit.DiffLine.Line
+            assertEquals(WorkspaceGitParsers.MAX_SINGLE_LINE_CHARS + 1, firstLine.text.length)
+            assertEquals('…', firstLine.text.last())
+            assertEquals(2, WorkspaceGitParsers.countTextLines(longFile))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

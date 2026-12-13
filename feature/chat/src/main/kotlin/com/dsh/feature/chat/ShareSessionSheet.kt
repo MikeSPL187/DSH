@@ -41,6 +41,7 @@ import com.dsh.core.designsystem.DshSwitch
 import com.dsh.core.designsystem.kit.BtnKind
 import com.dsh.core.designsystem.kit.KBtn
 import com.dsh.core.model.ChatMessage
+import com.dsh.core.model.MessageBlocksCodec
 
 /**
  * Лист «Поделиться разговором» (`#sheet-share`): карточка с названием, числом реплик и шагов и началом текста,
@@ -62,19 +63,22 @@ fun ColumnScope.ShareSessionSheetBody(
     val labels = SessionTranscript.Labels(stringResource(R.string.sh_you), stringResource(R.string.sh_agent), stringResource(R.string.sh_failed))
     val list = messages.orEmpty()
     val prepared by produceState(
-        initialValue = Pair("", SessionTranscript.Counts(0, 0)),
+        initialValue = Triple("", SessionTranscript.Counts(0, 0), 0),
         key1 = list,
         key2 = steps,
         key3 = title,
         key4 = header,
     ) {
         value = withContext(Dispatchers.Default) {
-            SessionTranscript.markdown(title, header, list, steps, labels) to SessionTranscript.counts(list)
+            val md = SessionTranscript.markdown(title, header, list, steps, labels)
+            val cCounts = SessionTranscript.counts(list)
+            val kbVal = (MessageBlocksCodec.utf8ByteLength(md) + 1023) / 1024
+            Triple(md, cCounts, kbVal)
         }
     }
     val text = prepared.first
     val counts = prepared.second
-    val kb = (text.toByteArray().size + 1023) / 1024
+    val kb = prepared.third
 
     DshSheetTitle(stringResource(R.string.sh_title))
     // `.sh-pre`: название, «N сообщений · M шагов · K КБ», начало текста с растворением книзу.

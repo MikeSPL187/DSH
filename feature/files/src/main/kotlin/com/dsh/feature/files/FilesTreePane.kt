@@ -50,15 +50,108 @@ import com.dsh.core.designsystem.Dsh
 import com.dsh.core.designsystem.DshFonts
 import com.dsh.core.designsystem.DshGlyphs
 import com.dsh.core.designsystem.pressScale
+import com.dsh.core.model.WorkspacePathGuard
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 
-private data class RecentEntry(
+internal data class RecentEntry(
     val file: File,
     val relativePath: String,
     val modified: Long,
 )
+
+private data class ChildCountKey(
+    val rootPath: String,
+    val relativePath: String,
+    val modified: Long,
+    val version: Int,
+)
+
+private data class CachedChildCount(val count: Int?)
+
+/** Ограниченный кэш и дедупликатор подсчёта видимых элементов подкаталогов (`Semaphore(2)`). */
+internal object DirChildCountLoader {
+    private const val MAX_CACHE_ENTRIES = 512
+    private val semaphore = Semaphore(permits = 2)
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val inFlight = ConcurrentHashMap<ChildCountKey, Deferred<Int?>>()
+    private val cache = object : LinkedHashMap<ChildCountKey, CachedChildCount>(128, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<ChildCountKey, CachedChildCount>?): Boolean =
+            size > MAX_CACHE_ENTRIES
+    }
+
+    suspend fun load(root: File, entry: DirectoryEntry, version: Int): Int? {
+        val key = ChildCountKey(root.absolutePath, entry.relativePath, entry.modified, version)
+        synchronized(cache) {
+            cache[key]?.let { return it.count }
+        }
+        inFlight[key]?.let { return it.await() }
+        val created = ioScope.async(start = CoroutineStart.LAZY) {
+            try {
+                val result = semaphore.withPermit {
+                    countVisibleChildren(entry.file, root)
+                }
+                synchronized(cache) {
+                    cache[key] = CachedChildCount(result)
+                }
+                result
+            } finally {
+                inFlight.remove(key)
+            }
+        }
+        val winner = inFlight.putIfAbsent(key, created)
+        val deferred = if (winner != null) {
+            created.cancel()
+            winner
+        } else {
+            created.start()
+            created
+        }
+        return deferred.await()
+    }
+}
+
+/** Предварительная карта числа Git-изменений по каждому родительскому каталогу (`O(1)` lookup, строго по `/`). */
+internal fun buildDirChangeCounts(changed: Map<String, GitChange>): Map<String, Int> {
+    if (changed.isEmpty()) return emptyMap()
+    val counts = HashMap<String, Int>(changed.size * 2)
+    for (path in changed.keys) {
+        var slash = path.indexOf('/')
+        while (slash > 0) {
+            val dirPrefix = path.substring(0, slash)
+            counts[dirPrefix] = (counts[dirPrefix] ?: 0) + 1
+            slash = path.indexOf('/', slash + 1)
+        }
+    }
+    return counts
+}
+
+/** Выбрать [limit] самых свежих файлов за один проход `O(N)` без сортировки всего дерева. */
+internal fun topRecentFiles(root: File, files: List<File>, limit: Int = 4): List<RecentEntry> {
+    if (limit <= 0 || files.isEmpty()) return emptyList()
+    val top = ArrayList<RecentEntry>(limit + 1)
+    for (f in files) {
+        val modified = f.lastModified()
+        if (top.size >= limit && modified <= top.last().modified) continue
+        val candidate = RecentEntry(f, relPath(root, f), modified)
+        var pos = top.size
+        while (pos > 0 && top[pos - 1].modified < modified) {
+            pos--
+        }
+        top.add(pos, candidate)
+        if (top.size > limit) top.removeAt(limit)
+    }
+    return top
+}
 
 /** Папка: в корне — недавние и «Все файлы», внутри — крошки пути. */
 @Composable
@@ -71,19 +164,28 @@ internal fun DirView(
     onOpen: (File) -> Unit,
     onCrumb: (String) -> Unit,
     onMore: (String) -> Unit,
+    preloadedState: DirLoadState? = null,
 ) {
     val c = Dsh.colors
-    val dir = if (path.isEmpty()) root else File(root, path)
-    val entries by produceState(emptyList<DirectoryEntry>(), dir, version) {
-        value = withContext(Dispatchers.IO) { directoryEntries(root, dir) }
+    val fallbackState by produceState<DirLoadState>(DirLoadState.Loading, root, path, version, preloadedState != null) {
+        if (preloadedState != null) return@produceState
+        value = DirLoadState.Loading
+        value = withContext(Dispatchers.IO) {
+            val target = WorkspacePathGuard.resolveInside(root, path, allowRoot = path.isEmpty())
+            if (target == null || !target.isDirectory) {
+                DirLoadState.Error
+            } else {
+                DirLoadState.Loaded(directoryEntries(root, target))
+            }
+        }
     }
+    val dirState = preloadedState ?: fallbackState
+    val entries = (dirState as? DirLoadState.Loaded)?.entries.orEmpty()
+    val dirChangeCounts = remember(changed) { buildDirChangeCounts(changed) }
     val recent by produceState(emptyList<RecentEntry>(), root, version, path) {
         value = if (path.isEmpty()) {
             withContext(Dispatchers.IO) {
-                walkFiles(root)
-                    .map { f -> RecentEntry(f, relPath(root, f), f.lastModified()) }
-                    .sortedByDescending { it.modified }
-                    .take(4)
+                topRecentFiles(root, walkFiles(root), limit = 4)
             }
         } else emptyList()
     }
@@ -104,18 +206,24 @@ internal fun DirView(
                 }
             }
         }
-        if (path.isEmpty()) item(key = "all-h") { Section(stringResource(R.string.fs_all), objects(entries.size)) }
+        if (path.isEmpty()) {
+            item(key = "all-h") {
+                Section(
+                    stringResource(R.string.fs_all),
+                    if (dirState is DirLoadState.Loaded) objects(entries.size) else "",
+                )
+            }
+        }
         if (entries.isEmpty()) {
-            item(key = "empty") { Empty(stringResource(R.string.fs_empty_dir), stringResource(R.string.fs_empty_dir_hint)) }
+            if (dirState !is DirLoadState.Loading) {
+                item(key = "empty") { Empty(stringResource(R.string.fs_empty_dir), stringResource(R.string.fs_empty_dir_hint)) }
+            }
         } else {
             itemsIndexed(entries, key = { _, entry -> entry.file.absolutePath }, contentType = { _, _ -> "file-row" }) { index, entry ->
                 val childCount by produceState<Int?>(null, entry, version) {
-                    if (entry.directory) value = withContext(Dispatchers.IO) { listDir(entry.file, root).size }
+                    if (entry.directory) value = DirChildCountLoader.load(root, entry, version)
                 }
-                val changedCount = remember(changed, entry.relativePath) {
-                    val prefix = entry.relativePath + "/"
-                    changed.keys.count { it.startsWith(prefix) }
-                }
+                val changedCount = dirChangeCounts[entry.relativePath] ?: 0
                 val meta = if (entry.directory) {
                     childCount?.let { objects(it) }.orEmpty() +
                         if (changedCount > 0) " · " + stringResource(R.string.fs_changed_in, changedCount) else ""

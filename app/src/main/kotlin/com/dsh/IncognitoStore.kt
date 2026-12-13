@@ -1,5 +1,6 @@
 package com.dsh
 
+import com.dsh.core.data.StreamingTextBuffer
 import com.dsh.core.model.ArenaComparisonState
 import com.dsh.core.model.ChatMessage
 import com.dsh.core.model.INCOGNITO_HOST_ID
@@ -8,6 +9,9 @@ import com.dsh.core.model.MessageBlocksCodec
 import com.dsh.core.model.MessageRole
 import com.dsh.core.model.QuotedReply
 import com.dsh.core.model.Wave6CardCodec
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -21,6 +25,7 @@ import java.util.UUID
  * - НИКОГДА не обращается к Room (`DshDao`), `messages_fts`, `ChatRunJournal`, `AgentMemory`,
  *   `SharedPreferences` или файловой системе (включая `attachments/` и `SessionDraftStore`).
  * - Вложения (фото/разметка) хранятся в RAM-буферах с общим порогом [MAX_RAM_BYTES] и зануляются при очистке.
+ * - Потоковый текст хранится исключительно в листовых [StreamingTextBuffer]-потоках, не мутируя [State] на каждый токен (`AG-OPT-01`).
  */
 object IncognitoStore {
     const val SESSION_ID = "incognito-session"
@@ -37,20 +42,19 @@ object IncognitoStore {
         val messages: List<ChatMessage> = emptyList(),
         val activeBranchByParent: Map<String, String> = emptyMap(),
         val attachments: List<RamAttachment> = emptyList(),
-        val streamingText: String = "",
-        val streamingReasoning: String = "",
         val isStreaming: Boolean = false,
         val arenaState: ArenaComparisonState? = null,
     )
 
+    private val streamScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val textBuffer = StreamingTextBuffer(streamScope)
+    private val reasoningBuffer = StreamingTextBuffer(streamScope)
+
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state.asStateFlow()
 
-    private val streamTextFlowInternal = MutableStateFlow("")
-    val streamingTextFlow: StateFlow<String> = streamTextFlowInternal.asStateFlow()
-
-    private val streamReasoningFlowInternal = MutableStateFlow("")
-    val streamingReasoningFlow: StateFlow<String> = streamReasoningFlowInternal.asStateFlow()
+    val streamingTextFlow: StateFlow<String> = textBuffer.snapshots
+    val streamingReasoningFlow: StateFlow<String> = reasoningBuffer.snapshots
 
     fun isActiveWithData(): Boolean {
         val current = _state.value
@@ -125,10 +129,33 @@ object IncognitoStore {
         return taken
     }
 
+    fun beginStreaming() {
+        textBuffer.clear()
+        reasoningBuffer.clear()
+        _state.update { if (it.isStreaming) it else it.copy(isStreaming = true) }
+    }
+
+    fun appendStreamingText(delta: String) {
+        if (delta.isEmpty()) return
+        textBuffer.append(delta, baseline = false)
+        _state.update { if (it.isStreaming) it else it.copy(isStreaming = true) }
+    }
+
+    fun appendStreamingReasoning(delta: String) {
+        if (delta.isEmpty()) return
+        reasoningBuffer.append(delta, baseline = false)
+        _state.update { if (it.isStreaming) it else it.copy(isStreaming = true) }
+    }
+
+    fun flushStreaming() {
+        textBuffer.flushNow()
+        reasoningBuffer.flushNow()
+    }
+
     fun setStreaming(streaming: Boolean, text: String = "", reasoning: String = "") {
-        streamTextFlowInternal.value = text
-        streamReasoningFlowInternal.value = reasoning
-        _state.update { it.copy(isStreaming = streaming, streamingText = text, streamingReasoning = reasoning) }
+        textBuffer.restore(text)
+        reasoningBuffer.restore(reasoning)
+        _state.update { it.copy(isStreaming = streaming) }
     }
 
     fun updateArena(arena: ArenaComparisonState?) {
@@ -137,8 +164,8 @@ object IncognitoStore {
 
     /** Бесследно стирает всю инкогнито-переписку и зануляет байтовые буферы в RAM. */
     fun clear() {
-        streamTextFlowInternal.value = ""
-        streamReasoningFlowInternal.value = ""
+        textBuffer.clear()
+        reasoningBuffer.clear()
         _state.update { cur ->
             cur.attachments.forEach { it.bytes.fill(0) }
             State()

@@ -47,6 +47,17 @@ class WebSearchClient internal constructor(
 ) {
     constructor(baseClient: OkHttpClient = OkHttpClient()) : this(baseClient, false)
 
+    private val safeClient: OkHttpClient by lazy {
+        baseClient.newBuilder()
+            .cookieJar(okhttp3.CookieJar.NO_COOKIES)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .dns(SafePublicDns(allowLoopback = allowLoopbackForTest, delegate = baseClient.dns))
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .build()
+    }
+
     private val json = Json {
         ignoreUnknownKeys = true
         isLenient = true
@@ -68,13 +79,7 @@ class WebSearchClient internal constructor(
             val targetUrl = resolveEndpoint(provider, cleanQuery, customUrl)
                 ?: throw IllegalArgumentException("Blocked or invalid search endpoint URL")
 
-            val client = baseClient.newBuilder()
-                .followRedirects(false)
-                .followSslRedirects(false)
-                .dns(SafePublicDns(allowLoopback = allowLoopbackForTest, delegate = baseClient.dns))
-                .connectTimeout(15, TimeUnit.SECONDS)
-                .readTimeout(30, TimeUnit.SECONDS)
-                .build()
+            val client = safeClient
 
             val request = buildRequest(
                 provider = provider,

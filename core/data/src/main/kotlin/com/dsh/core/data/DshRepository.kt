@@ -151,6 +151,9 @@ class DshRepository(
     /** Кэш `requestId` сообщений пользователя по `(hostId, sessionId, messageId)` для дедупликации оптимистичных и серверных записей. */
     internal val messageRequestIds = BoundedLruCache<Triple<String, String, String>, String>(maxSize = 512)
 
+    /** LRU-кэш декодированных [ChatMessage] (однократный `MessageBlocksCodec.decode` на строку Room, `OPT-27`). */
+    internal val decodedMessageCache = BoundedLruCache<MessageDecodeKey, ChatMessage>(maxSize = 2048)
+
     /** Кэш `workspacePath` по `(hostId, sessionId)` для привязки гранулярных правил к проекту. */
     private val sessionWorkspaces = java.util.concurrent.ConcurrentHashMap<String, String>()
 
@@ -303,9 +306,17 @@ class DshRepository(
             else map.entries.lastOrNull { it.key.sessionId == sessionId }?.value ?: ComposerStats()
         }
 
+    private val inFlightStatsRefresh = java.util.concurrent.ConcurrentHashMap.newKeySet<SessionKey>()
+
     suspend fun refreshSessionStats(hostId: String, sessionId: String) {
-        val stats = (client.getSessionStats(hostId, sessionId) as? RemoteResult.Success)?.data ?: return
-        _sessionStatsByKeyFlow.update { it + (SessionKey(hostId, sessionId) to stats) }
+        val key = SessionKey(hostId, sessionId)
+        if (!inFlightStatsRefresh.add(key)) return
+        try {
+            val stats = (client.getSessionStats(hostId, sessionId) as? RemoteResult.Success)?.data ?: return
+            _sessionStatsByKeyFlow.update { it + (key to stats) }
+        } finally {
+            inFlightStatsRefresh.remove(key)
+        }
     }
 
     /** Вызов Host над сессией; true — только при `ok: true` (G-11: HTTP 200 с отказом — не успех). */
@@ -366,13 +377,14 @@ class DshRepository(
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     fun getMessages(hostId: String, sessionId: String): Flow<List<ChatMessage>> =
         _messageWindowBySession
-            .map { it[SessionKey(hostId, sessionId)] ?: MESSAGE_WINDOW }
+            .map { it[SessionKey(hostId, sessionId)] ?: INITIAL_MESSAGE_WINDOW }
             .distinctUntilChanged()
             .flatMapLatest { limit ->
                 dao.getMessages(hostId, sessionId, limit).map { entities -> cleanAndMapMessagesImpl(entities) }
             }
+            .flowOn(Dispatchers.Default)
 
-    /** Прочитать всю историю сессии из Room без ограничения окна 1500 записей (для экспорта ShareSession, DSH-047). */
+    /** Прочитать всю историю сессии из Room без ограничения окна записей (для экспорта ShareSession, DSH-047). */
     suspend fun getAllMessagesOnce(hostId: String, sessionId: String): List<ChatMessage> =
         withContext(Dispatchers.IO) {
             cleanAndMapMessagesImpl(dao.getAllSessionMessagesOnce(hostId, sessionId))
@@ -388,7 +400,7 @@ class DshRepository(
                     .firstOrNull { it.isNotEmpty() && !it.startsWith("```") }
                 line?.let { row.sessionId to it.take(120) }
             }.toMap()
-        }
+        }.flowOn(Dispatchers.Default)
 
     /**
      * Отправить сообщение и дождаться ответа Host. В историю оно попадёт, когда Host проиграет
@@ -419,35 +431,15 @@ class DshRepository(
     }
 
     /**
-     * Догрузить более раннюю историю (при прокрутке к началу); ждёт фиксации пакета в Room до возврата
-     * и расширяет окно отображения сессии сверх 1500 записей (DSH-043, DSH-047, DSH-048).
+     * Догрузить более раннюю историю: сначала расширяет локальное окно Room шагами `+200` (`OPT-26`),
+     * а при исчерпании локального кэша запрашивает следующую страницу у Host (DSH-043, DSH-047, DSH-048).
      */
-    suspend fun loadOlderMessages(hostId: String, sessionId: String): Boolean {
-        val key = SessionKey(hostId, sessionId)
-        val res = client.loadOlderHistoryPage(hostId, sessionId) { batch ->
-            persistHistoryBatchImpl(hostId, batch)
-        }
-        val currentLimit = _messageWindowBySession.value[key] ?: MESSAGE_WINDOW
-        if (currentLimit < MAX_EXPANDED_MESSAGE_WINDOW) {
-            _messageWindowBySession.update { it + (key to (currentLimit + MESSAGE_WINDOW).coerceAtMost(MAX_EXPANDED_MESSAGE_WINDOW)) }
-        }
-        return (res as? RemoteResult.Success)?.data ?: false
-    }
+    suspend fun loadOlderMessages(hostId: String, sessionId: String): Boolean =
+        loadOlderMessagesResult(hostId, sessionId).getOrDefault(false)
 
     /** Полный результат догрузки истории (отличает сетевой сбой от конца истории, DSH-048). */
-    suspend fun loadOlderMessagesResult(hostId: String, sessionId: String): Result<Boolean> {
-        val key = SessionKey(hostId, sessionId)
-        val res = client.loadOlderHistoryPage(hostId, sessionId) { batch ->
-            persistHistoryBatchImpl(hostId, batch)
-        }
-        if (res is RemoteResult.Success) {
-            val currentLimit = _messageWindowBySession.value[key] ?: MESSAGE_WINDOW
-            if (currentLimit < MAX_EXPANDED_MESSAGE_WINDOW) {
-                _messageWindowBySession.update { it + (key to (currentLimit + MESSAGE_WINDOW).coerceAtMost(MAX_EXPANDED_MESSAGE_WINDOW)) }
-            }
-        }
-        return res.toResult()
-    }
+    suspend fun loadOlderMessagesResult(hostId: String, sessionId: String): Result<Boolean> =
+        loadOlderMessagesResultImpl(hostId, sessionId)
 
     // ── Открытая сессия и посессионное состояние стримов/проекций ──────────────
 
@@ -681,7 +673,7 @@ class DshRepository(
     ): kotlinx.coroutines.flow.Flow<com.dsh.core.protocol.SessionBtwChunk> =
         client.streamBtw(hostId, sessionId, prompt, maxTokens)
 
-    private companion object {
+    internal companion object {
         const val MAX_SESSION_TRANSIENT_STATES = 32
         const val MAX_STREAM_BUFFER_CHARS = 256 * 1024
         const val MAX_EXPANDED_MESSAGE_WINDOW = 30_000

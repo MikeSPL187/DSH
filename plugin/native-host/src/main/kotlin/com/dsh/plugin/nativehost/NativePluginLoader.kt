@@ -38,6 +38,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.security.MessageDigest
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
@@ -78,9 +79,16 @@ class NativePluginLoader(private val context: Context) {
         val bound: BoundNativePlugin,
     )
 
+    private data class InFlightBind(
+        val packageName: String,
+        val fingerprint: String,
+        val future: CompletableFuture<BoundNativePlugin?>,
+    )
+
     private val appContext = context.applicationContext
     private val bindingLock = Any()
     private val bindings = ConcurrentHashMap<String, ActiveBinding>()
+    private val inFlightBinds = ConcurrentHashMap<String, InFlightBind>()
     private val generationCounter = AtomicLong(0L)
     private val pluginGenerations = HashMap<String, Long>()
 
@@ -111,25 +119,68 @@ class NativePluginLoader(private val context: Context) {
         // TOCTOU: повторная проверка подписи и permission сервиса прямо перед bindService.
         if (!verifyPackageBeforeBind(plugin, expectedBindPermission)) return null
 
+        val normalizedFp = plugin.signatureFingerprint.lowercase()
         val bindGeneration: Long
         val displacedBeforeBind: ActiveBinding?
+        val ownFuture = CompletableFuture<BoundNativePlugin?>()
+        var existingInFlight: CompletableFuture<BoundNativePlugin?>? = null
         synchronized(bindingLock) {
             val existing = bindings[plugin.pluginId]
             if (existing != null &&
                 existing.packageName == plugin.packageName &&
                 MessageDigest.isEqual(
                     existing.fingerprint.lowercase().toByteArray(),
-                    plugin.signatureFingerprint.lowercase().toByteArray(),
+                    normalizedFp.toByteArray(),
                 ) &&
                 existing.client.isAlive
             ) {
                 return existing.bound
             }
-            bindGeneration = generationCounter.incrementAndGet()
-            pluginGenerations[plugin.pluginId] = bindGeneration
-            displacedBeforeBind = detachLocked(plugin.pluginId)
+            val currentFlight = inFlightBinds[plugin.pluginId]
+            if (currentFlight != null &&
+                currentFlight.packageName == plugin.packageName &&
+                MessageDigest.isEqual(
+                    currentFlight.fingerprint.toByteArray(),
+                    normalizedFp.toByteArray(),
+                )
+            ) {
+                existingInFlight = currentFlight.future
+                bindGeneration = -1L
+                displacedBeforeBind = null
+            } else {
+                bindGeneration = generationCounter.incrementAndGet()
+                pluginGenerations[plugin.pluginId] = bindGeneration
+                inFlightBinds[plugin.pluginId] = InFlightBind(plugin.packageName, normalizedFp, ownFuture)
+                displacedBeforeBind = detachLocked(plugin.pluginId)
+            }
         }
-        disposeDetachedBinding(displacedBeforeBind)
+        if (existingInFlight != null) {
+            return runCatching {
+                existingInFlight!!.get(BIND_TIMEOUT_MS + IPC_TIMEOUT_MS + 1_000L, TimeUnit.MILLISECONDS)
+            }.getOrNull()
+        }
+        var resultToPublish: BoundNativePlugin? = null
+        try {
+            disposeDetachedBinding(displacedBeforeBind)
+            resultToPublish = bindInternal(plugin, normalizedFp, bindGeneration, hostApiFactory)
+            return resultToPublish
+        } finally {
+            synchronized(bindingLock) {
+                val cur = inFlightBinds[plugin.pluginId]
+                if (cur != null && cur.future === ownFuture) {
+                    inFlightBinds.remove(plugin.pluginId)
+                }
+            }
+            ownFuture.complete(resultToPublish)
+        }
+    }
+
+    private fun bindInternal(
+        plugin: InstalledNativePlugin,
+        normalizedFp: String,
+        bindGeneration: Long,
+        hostApiFactory: (descriptor: PluginIpcDescriptor, capabilities: Set<String>, urlHosts: Set<String>) -> PluginHostApi,
+    ): BoundNativePlugin? {
 
         val latch = CountDownLatch(1)
         val binderRef = AtomicReference<IBinder?>(null)
@@ -230,7 +281,7 @@ class NativePluginLoader(private val context: Context) {
                     plugin.pluginId,
                     ActiveBinding(
                         packageName = plugin.packageName,
-                        fingerprint = plugin.signatureFingerprint.lowercase(),
+                        fingerprint = normalizedFp,
                         connection = connection,
                         client = client,
                         scopedHost = scopedHost,

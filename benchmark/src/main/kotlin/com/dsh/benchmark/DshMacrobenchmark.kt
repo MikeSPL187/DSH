@@ -38,6 +38,76 @@ class DshRenderingBenchmark {
     @Test fun longChat() = scroll("chat")
     @Test fun streamingChat() = scroll("stream")
 
+    @Test fun openDirectory10000() = benchmark.measureRepeated(
+        packageName = TARGET,
+        metrics = listOf(FrameTimingMetric()),
+        iterations = 5,
+        compilationMode = CompilationMode.None(),
+        setupBlock = {
+            killProcess()
+            startActivityAndWait(
+                Intent().setClassName(TARGET, "com.dsh.PerformanceFixtureActivity")
+                    .putExtra("scenario", "files")
+                    .putExtra("count", 10_000)
+                    .putExtra("deferMount", true),
+            )
+            assertTrue(
+                "Deferred benchmark fixture did not become ready",
+                device.wait(Until.hasObject(By.text("Open benchmark directory")), 60_000),
+            )
+        },
+    ) {
+        val openButton = device.findObject(By.text("Open benchmark directory"))
+        assertTrue("Open benchmark directory action missing", openButton != null)
+        openButton!!.click()
+        assertTrue(
+            "Directory entries failed to render after open",
+            device.wait(Until.hasObject(By.text("folder-00000")), 30_000),
+        )
+        assertTrue(
+            "Directory header missing expected count=10000",
+            device.wait(Until.hasObject(By.text("Benchmark (10000)")), 5_000),
+        )
+    }
+
+    @Test fun streamingChatBuffered() = benchmark.measureRepeated(
+        packageName = TARGET,
+        metrics = listOf(FrameTimingMetric()),
+        iterations = 5,
+        compilationMode = CompilationMode.None(),
+        setupBlock = {
+            killProcess()
+            startActivityAndWait(
+                Intent().setClassName(TARGET, "com.dsh.PerformanceFixtureActivity")
+                    .putExtra("scenario", "stream_buffered")
+                    .putExtra("deferStart", true),
+            )
+            assertTrue(
+                "Buffered stream workload failed to mount",
+                device.wait(Until.hasObject(By.textContains("answer-399")), 30_000),
+            )
+            assertTrue(
+                "Buffered stream start trigger missing",
+                device.wait(Until.hasObject(By.text("Start stream")), 5_000),
+            )
+        },
+    ) {
+        val startButton = device.findObject(By.text("Start stream"))
+        assertTrue("Start stream trigger missing", startButton != null)
+        startButton!!.click()
+        val x = device.displayWidth / 2
+        val top = device.displayHeight * 30 / 100
+        val bottom = device.displayHeight * 75 / 100
+        repeat(6) {
+            device.swipe(x, top, x, bottom, 30)
+            device.swipe(x, bottom, x, top, 30)
+        }
+        assertTrue(
+            "Buffered stream did not finish publishing final token",
+            device.wait(Until.hasObject(By.textContains("streaming-1999")), 15_000),
+        )
+    }
+
     private fun scroll(scenario: String, count: Int = 1000) = benchmark.measureRepeated(
         packageName = TARGET, metrics = listOf(FrameTimingMetric()), iterations = 5,
         compilationMode = CompilationMode.None(),

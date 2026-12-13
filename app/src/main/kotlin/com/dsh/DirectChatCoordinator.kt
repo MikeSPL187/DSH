@@ -2,7 +2,9 @@ package com.dsh
 
 import android.content.Context
 import com.dsh.core.data.DshRepository
+import com.dsh.core.data.StreamingTextBuffer
 import com.dsh.core.data.getAllSessionMessagesOnce
+import com.dsh.core.data.getDirectHistorySnapshotOnce
 import com.dsh.core.data.getResolvedBranchMessages
 import com.dsh.core.data.observeActiveBranchByParent
 import com.dsh.core.data.saveDirectMessages
@@ -42,6 +44,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -79,11 +82,13 @@ class DirectChatCoordinator(
     internal val imageTargetResolver: (String?) -> Triple<ImageGenProviderKind, String, List<String>>? =
         DirectProfileResolver::resolveImageGenTarget,
 ) {
+    private val textBuffer = StreamingTextBuffer(scope)
+    private val reasoningBuffer = StreamingTextBuffer(scope)
     val webSearchEnabledFlow = MutableStateFlow(false)
     val deepResearchEnabledFlow = MutableStateFlow(false)
     val deepResearchProgressFlow = MutableStateFlow<DeepResearchProgress?>(null)
-    val streamingTextFlow = MutableStateFlow("")
-    val streamingReasoningFlow = MutableStateFlow("")
+    val streamingTextFlow: StateFlow<String> = textBuffer.snapshots
+    val streamingReasoningFlow: StateFlow<String> = reasoningBuffer.snapshots
     val isStreamingFlow = MutableStateFlow(false)
     val pendingImageGenFlow = MutableStateFlow(false)
     val needsLinuxDataInterpreterFlow = MutableStateFlow(false)
@@ -163,12 +168,8 @@ class DirectChatCoordinator(
         val useWebSearch = webSearchEnabledFlow.value && !isDeepResearch
         val resolvedProfile = profileResolver(preferredProviderId, preferredModelId)
 
-        val historyMessages = loadActiveBranchHistory(isIncognito)
-        val existingAll = if (!isIncognito && !ui.selectedSessionId.isNullOrBlank()) {
-            loadAllMessages(false, ui.selectedSessionId!!)
-        } else {
-            historyMessages
-        }
+        val (existingAll, resolvedTree) = loadHistoryAndAllOnce(isIncognito)
+        val historyMessages = resolvedTree.map { it.message }
         val parentBeforeSend = historyMessages.lastOrNull()?.messageId
 
         val (encodedImages, hadTooLargeImage) = encodeAttachmentsForDirect(attachments, workspaceDir, isIncognito)
@@ -312,7 +313,7 @@ class DirectChatCoordinator(
         var failure: DirectStreamEvent.Failed? = null
 
         suspend fun collectWithKey(apiKey: String) {
-            publishStreaming(isIncognito, "", "")
+            beginStreaming(isIncognito)
             chatClient.streamChat(
                 profile = profile,
                 apiKey = apiKey,
@@ -322,16 +323,17 @@ class DirectChatCoordinator(
                 when (ev) {
                     is DirectStreamEvent.ThinkingDelta -> {
                         accThinking.append(ev.text)
-                        publishStreaming(isIncognito, accText.toString(), accThinking.toString())
+                        appendStreamingReasoning(isIncognito, ev.text)
                     }
                     is DirectStreamEvent.TextDelta -> {
                         accText.append(ev.text)
-                        publishStreaming(isIncognito, accText.toString(), accThinking.toString())
+                        appendStreamingText(isIncognito, ev.text)
                     }
-                    is DirectStreamEvent.Completed -> Unit
+                    is DirectStreamEvent.Completed -> flushStreaming(isIncognito)
                     is DirectStreamEvent.Failed -> failure = ev
                 }
             }
+            flushStreaming(isIncognito)
         }
 
         val ran = runSuspendCatching {
@@ -401,15 +403,19 @@ class DirectChatCoordinator(
         return kind to customUrl
     }
 
-    internal suspend fun loadActiveBranchHistory(isIncognito: Boolean): List<ChatMessage> {
+    internal suspend fun loadHistoryAndAllOnce(
+        isIncognito: Boolean,
+    ): Pair<List<ChatMessage>, List<com.dsh.core.model.BranchResolvedMessage>> {
         if (isIncognito) {
             val st = IncognitoStore.state.value
-            return BranchTreeResolver.resolve(st.messages, st.activeBranchByParent).map { it.message }
+            return st.messages to BranchTreeResolver.resolve(st.messages, st.activeBranchByParent)
         }
-        val sid = ui.selectedSessionId ?: return emptyList()
-        val active = repository.observeActiveBranchByParent(DIRECT_HOST_ID, sid).first()
-        return repository.getResolvedBranchMessages(DIRECT_HOST_ID, sid, active).map { it.message }
+        val sid = ui.selectedSessionId ?: return emptyList<ChatMessage>() to emptyList()
+        return repository.getDirectHistorySnapshotOnce(DIRECT_HOST_ID, sid)
     }
+
+    internal suspend fun loadActiveBranchHistory(isIncognito: Boolean): List<ChatMessage> =
+        loadHistoryAndAllOnce(isIncognito).second.map { it.message }
 
     internal suspend fun loadAllMessages(isIncognito: Boolean, sessionId: String): List<ChatMessage> =
         if (isIncognito) IncognitoStore.state.value.messages
@@ -507,13 +513,52 @@ class DirectChatCoordinator(
         return msg
     }
 
+    internal fun beginStreaming(isIncognito: Boolean) {
+        if (isIncognito) {
+            IncognitoStore.beginStreaming()
+        } else {
+            textBuffer.clear()
+            reasoningBuffer.clear()
+            isStreamingFlow.value = true
+        }
+    }
+
+    internal fun appendStreamingText(isIncognito: Boolean, delta: String) {
+        if (delta.isEmpty()) return
+        if (isIncognito) {
+            IncognitoStore.appendStreamingText(delta)
+        } else {
+            isStreamingFlow.value = true
+            textBuffer.append(delta, baseline = false)
+        }
+    }
+
+    internal fun appendStreamingReasoning(isIncognito: Boolean, delta: String) {
+        if (delta.isEmpty()) return
+        if (isIncognito) {
+            IncognitoStore.appendStreamingReasoning(delta)
+        } else {
+            isStreamingFlow.value = true
+            reasoningBuffer.append(delta, baseline = false)
+        }
+    }
+
+    internal fun flushStreaming(isIncognito: Boolean) {
+        if (isIncognito) {
+            IncognitoStore.flushStreaming()
+        } else {
+            textBuffer.flushNow()
+            reasoningBuffer.flushNow()
+        }
+    }
+
     internal fun publishStreaming(isIncognito: Boolean, text: String, reasoning: String) {
         if (isIncognito) {
             IncognitoStore.setStreaming(streaming = true, text = text, reasoning = reasoning)
         } else {
             isStreamingFlow.value = true
-            streamingTextFlow.value = text
-            streamingReasoningFlow.value = reasoning
+            textBuffer.restore(text)
+            reasoningBuffer.restore(reasoning)
         }
     }
 
@@ -522,8 +567,8 @@ class DirectChatCoordinator(
             IncognitoStore.setStreaming(streaming = false, text = "", reasoning = "")
         }
         isStreamingFlow.value = false
-        streamingTextFlow.value = ""
-        streamingReasoningFlow.value = ""
+        textBuffer.clear()
+        reasoningBuffer.clear()
     }
 
     internal fun nextSequenceFor(isIncognito: Boolean, allMessages: List<ChatMessage>): Long =

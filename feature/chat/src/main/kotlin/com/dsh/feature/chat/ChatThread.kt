@@ -390,6 +390,7 @@ fun AiAnswer(
     modifier: Modifier = Modifier,
     citations: List<com.dsh.core.model.CitationSource> = emptyList(),
     onCitationClick: ((com.dsh.core.model.CitationSource) -> Unit)? = null,
+    isStreaming: Boolean = false,
 ) {
     Column(modifier.fillMaxWidth().padding(top = 4.dp)) {
         MarkdownMessageText(
@@ -397,6 +398,7 @@ fun AiAnswer(
             color = Dsh.colors.t1,
             citations = citations,
             onCitationClick = onCitationClick,
+            isStreaming = isStreaming,
         )
     }
 }

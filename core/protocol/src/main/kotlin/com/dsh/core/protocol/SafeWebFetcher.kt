@@ -33,15 +33,20 @@ class SafeWebFetcher internal constructor(
 ) {
     constructor(baseClient: OkHttpClient = OkHttpClient()) : this(baseClient, false)
 
+    private val safeClient: OkHttpClient by lazy {
+        baseClient.newBuilder()
+            .cookieJar(okhttp3.CookieJar.NO_COOKIES)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .dns(SafePublicDns(allowLoopback = allowLoopbackForTest, delegate = baseClient.dns))
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .build()
+    }
+
     suspend fun fetch(url: String): Result<FetchedWebPage> = withContext(Dispatchers.IO) {
         runSuspendCatching {
-            val client = baseClient.newBuilder()
-                .followRedirects(false)
-                .followSslRedirects(false)
-                .dns(SafePublicDns(allowLoopback = allowLoopbackForTest, delegate = baseClient.dns))
-                .connectTimeout(10, TimeUnit.SECONDS)
-                .readTimeout(15, TimeUnit.SECONDS)
-                .build()
+            val client = safeClient
 
             var currentUrl = PublicNetGuard.validateRemoteHttpUrl(url, allowLoopback = allowLoopbackForTest)
                 ?: throw IOException("Blocked or invalid URL")

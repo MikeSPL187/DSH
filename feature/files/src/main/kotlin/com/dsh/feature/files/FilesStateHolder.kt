@@ -15,6 +15,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
+/** Состояние загрузки текущей открытой директории (единый источник для заголовка и списка). */
+internal sealed interface DirLoadState {
+    data object Loading : DirLoadState
+    data class Loaded(val entries: List<DirectoryEntry>) : DirLoadState
+    data object Error : DirLoadState
+}
+
 /** Что открыто в стеке экрана «Файлы». */
 internal sealed interface Entry {
     data class Dir(val path: String) : Entry

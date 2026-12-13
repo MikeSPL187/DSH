@@ -146,8 +146,9 @@ class BridgeServer(
         activeClients.add(socket)
         try {
             socket.use { s ->
+                runCatching { s.tcpNoDelay = true }
                 s.soTimeout = limits.firstLineTimeoutMs
-                val input = s.getInputStream().buffered()
+                val lineReader = BufferedSocketLineReader(s, s.getInputStream())
                 val writer = s.getOutputStream().bufferedWriter(Charsets.UTF_8)
                 fun send(response: BridgeResponse) {
                     writer.write(json.encodeToString(BridgeResponse.serializer(), response))
@@ -156,9 +157,9 @@ class BridgeServer(
                 }
                 var authenticated = false
                 while (isRunning) {
-                    // Монотонный дедлайн на чтение всей строки (защита от slow-loris по 1 байту).
+                    // Монотонный дедлайн на чтение всей строки (защита от slow-loris без setsockopt на каждый байт, OPT-33).
                     val lineTimeout = if (authenticated) limits.idleTimeoutMs else limits.firstLineTimeoutMs
-                    val line = readBoundedLine(s, input, limits.maxLineBytes, lineTimeout) ?: return
+                    val line = lineReader.readLine(limits.maxLineBytes, lineTimeout) ?: return
                     if (line.isBlank()) {
                         if (!authenticated) return
                         continue
@@ -187,23 +188,50 @@ class BridgeServer(
         }
     }
 
-    /** Прочитать строку (до `\n`, без `\r`) с монотонным дедлайном; длиннее [maxBytes] — исключение, EOF без данных — null. */
-    private fun readBoundedLine(socket: Socket, input: InputStream, maxBytes: Int, timeoutMs: Int): String? {
-        val deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs.coerceAtLeast(1).toLong())
-        val buffer = java.io.ByteArrayOutputStream()
-        while (true) {
-            val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime())
-            if (remainingMs <= 0L) throw java.net.SocketTimeoutException("bridge line deadline exceeded")
-            socket.soTimeout = remainingMs.coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
-            val next = input.read()
-            if (next == -1) {
-                return if (buffer.size() == 0) null else buffer.toString(Charsets.UTF_8.name())
+    /** Буферизованный построчный ридер сокета (блоки 4 КиБ, `soTimeout` только перед блокирующим `read`, OPT-33). */
+    private class BufferedSocketLineReader(
+        private val socket: Socket,
+        private val input: InputStream,
+    ) {
+        private val buf = ByteArray(4 * 1024)
+        private var pos = 0
+        private var limit = 0
+
+        fun readLine(maxBytes: Int, timeoutMs: Int): String? {
+            val deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs.coerceAtLeast(1).toLong())
+            val out = java.io.ByteArrayOutputStream()
+            while (true) {
+                if (pos < limit) {
+                    val start = pos
+                    var nlIndex = -1
+                    for (i in start until limit) {
+                        if (buf[i] == '\n'.code.toByte()) {
+                            nlIndex = i
+                            break
+                        }
+                    }
+                    if (nlIndex >= 0) {
+                        val chunkLen = nlIndex - start
+                        if (out.size() + chunkLen > maxBytes) throw IOException("bridge request line too long")
+                        out.write(buf, start, chunkLen)
+                        pos = nlIndex + 1
+                        return out.toString(Charsets.UTF_8.name()).removeSuffix("\r")
+                    }
+                    val chunkLen = limit - start
+                    if (out.size() + chunkLen > maxBytes) throw IOException("bridge request line too long")
+                    out.write(buf, start, chunkLen)
+                    pos = limit
+                }
+                val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime())
+                if (remainingMs <= 0L) throw java.net.SocketTimeoutException("bridge line deadline exceeded")
+                socket.soTimeout = remainingMs.coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
+                val n = input.read(buf, 0, buf.size)
+                if (n == -1) {
+                    return if (out.size() == 0) null else out.toString(Charsets.UTF_8.name())
+                }
+                pos = 0
+                limit = n
             }
-            if (next == '\n'.code) {
-                return buffer.toString(Charsets.UTF_8.name()).removeSuffix("\r")
-            }
-            buffer.write(next)
-            if (buffer.size() > maxBytes) throw IOException("bridge request line too long")
         }
     }
 

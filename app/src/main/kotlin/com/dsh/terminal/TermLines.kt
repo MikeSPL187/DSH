@@ -3,11 +3,59 @@ package com.dsh.terminal
 /** Цвет отрезка вывода — классы `.blk-o .d/.g/.r/.y/.b` прототипа. */
 enum class Tone { Plain, Dim, Ok, Err, Warn, Pr }
 
+/** Компактный растущий массив тонов символов строки на базе `ByteArray` (`OPT-12`, 1 байт/символ вместо `ArrayList<Tone>`). */
+internal class ToneRow {
+    private var bytes = ByteArray(16)
+    var size: Int = 0
+        private set
+
+    operator fun get(index: Int): Tone = TONE_VALUES[bytes[index].toInt() and 0xFF]
+
+    operator fun set(index: Int, tone: Tone) {
+        bytes[index] = tone.ordinal.toByte()
+    }
+
+    fun add(tone: Tone) {
+        if (size == bytes.size) {
+            bytes = bytes.copyOf(bytes.size * 2)
+        }
+        bytes[size++] = tone.ordinal.toByte()
+    }
+
+    fun clear() {
+        size = 0
+    }
+
+    fun truncate(newSize: Int) {
+        if (newSize < size) size = newSize.coerceAtLeast(0)
+    }
+
+    fun toToneList(): List<Tone> {
+        val count = size
+        if (count == 0) return emptyList()
+        val copy = bytes.copyOf(count)
+        return object : AbstractList<Tone>() {
+            override val size: Int get() = count
+            override fun get(index: Int): Tone = TONE_VALUES[copy[index].toInt() and 0xFF]
+        }
+    }
+
+    companion object {
+        private val TONE_VALUES = Tone.entries.toTypedArray()
+    }
+}
+
+/** Снимок одной строки терминала с её стабильным идентификатором и ревизией для кэша [AnnotatedString]. */
+internal data class TermLineSnapshot(
+    val id: Long,
+    val revision: Int,
+    val text: String,
+    val tones: List<Tone>,
+)
+
 /**
  * Вывод одной команды: строки с цветом каждого символа.
- * Понимает то, что пишут обычные утилиты: перевод строки, возврат каретки
- * (полосы прогресса apt и gradle), стирание строки, сдвиги курсора, цвета SGR.
- * Полноэкранные программы (vim, top) показываются как есть, без раскладки экрана.
+ * Использует `ArrayDeque` (`O(1)` удаление старых строк) и компактный `ByteArray` тонов (`OPT-12`).
  */
 class TermLines(private val maxLines: Int = 3000) {
     companion object {
@@ -18,15 +66,21 @@ class TermLines(private val maxLines: Int = 3000) {
         const val MAX_COLS = 1024
     }
 
-    private val text = ArrayList<StringBuilder>().apply { add(StringBuilder()) }
-    private val tones = ArrayList<ArrayList<Tone>>().apply { add(ArrayList()) }
+    private var nextLineId = 1L
+    private val text = ArrayDeque<StringBuilder>().apply { addLast(StringBuilder()) }
+    private val tones = ArrayDeque<ToneRow>().apply { addLast(ToneRow()) }
+    private val ids = ArrayDeque<Long>().apply { addLast(nextLineId++) }
+    private val revisions = ArrayDeque<Int>().apply { addLast(0) }
     private var row = 0
     private var col = 0
     var tone = Tone.Plain
     private var dim = false
 
     val lines: List<Pair<String, List<Tone>>>
-        get() = text.indices.map { text[it].toString() to tones[it] }
+        get() = text.indices.map { text[it].toString() to tones[it].toToneList() }
+
+    internal fun lineSnapshots(): List<TermLineSnapshot> =
+        text.indices.map { i -> TermLineSnapshot(ids[i], revisions[i], text[i].toString(), tones[i].toToneList()) }
 
     fun isBlank(): Boolean = text.all { it.isBlank() }
 
@@ -37,7 +91,12 @@ class TermLines(private val maxLines: Int = 3000) {
 
     /** Последние [n] строк — без пересборки всего вывода на каждый кусок (H-3). */
     fun tail(n: Int): List<Pair<String, List<Tone>>> =
-        (maxOf(0, text.size - n) until text.size).map { text[it].toString() to tones[it] }
+        (maxOf(0, text.size - n) until text.size).map { text[it].toString() to tones[it].toToneList() }
+
+    internal fun tailSnapshots(n: Int): List<TermLineSnapshot> =
+        (maxOf(0, text.size - n) until text.size).map { i ->
+            TermLineSnapshot(ids[i], revisions[i], text[i].toString(), tones[i].toToneList())
+        }
 
     /** Последняя непустая строка: проход с конца, а не копия всех строк. */
     fun lastNonBlank(): String? = text.lastOrNull { it.isNotBlank() }?.toString()
@@ -48,10 +107,23 @@ class TermLines(private val maxLines: Int = 3000) {
     fun plain(): String = text.joinToString("\n") { it.toString().trimEnd() }.trimEnd('\n', ' ')
 
     fun clear() {
-        text.clear(); tones.clear(); text.add(StringBuilder()); tones.add(ArrayList()); row = 0; col = 0
+        text.clear()
+        tones.clear()
+        ids.clear()
+        revisions.clear()
+        text.addLast(StringBuilder())
+        tones.addLast(ToneRow())
+        ids.addLast(nextLineId++)
+        revisions.addLast(0)
+        row = 0
+        col = 0
     }
 
-    private fun clearBrokenSurrogateAt(line: StringBuilder, tl: ArrayList<Tone>, pos: Int) {
+    private fun touchRow(r: Int) {
+        revisions[r] = revisions[r] + 1
+    }
+
+    private fun clearBrokenSurrogateAt(line: StringBuilder, tl: ToneRow, pos: Int) {
         if (pos < 0 || pos >= line.length) return
         val ch = line[pos]
         if (Character.isHighSurrogate(ch) && pos + 1 < line.length && Character.isLowSurrogate(line[pos + 1])) {
@@ -85,6 +157,7 @@ class TermLines(private val maxLines: Int = 3000) {
             line.append(ch)
             tl.add(t)
         }
+        touchRow(row)
         col++
     }
 
@@ -112,6 +185,7 @@ class TermLines(private val maxLines: Int = 3000) {
             line.append(low)
             tl.add(t)
         }
+        touchRow(row)
         col += 2
     }
 
@@ -119,9 +193,20 @@ class TermLines(private val maxLines: Int = 3000) {
 
     fun lf() {
         row++
-        if (row == text.size) { text.add(StringBuilder()); tones.add(ArrayList()) }
+        if (row == text.size) {
+            text.addLast(StringBuilder())
+            tones.addLast(ToneRow())
+            ids.addLast(nextLineId++)
+            revisions.addLast(0)
+        }
         col = 0
-        while (text.size > maxLines) { text.removeAt(0); tones.removeAt(0); row-- }
+        while (text.size > maxLines) {
+            text.removeFirst()
+            tones.removeFirst()
+            ids.removeFirst()
+            revisions.removeFirst()
+            row--
+        }
     }
 
     fun backspace() {
@@ -142,7 +227,7 @@ class TermLines(private val maxLines: Int = 3000) {
         when (mode) {
             0 -> {
                 val cut = alignColOutOfSurrogate(line, col)
-                if (cut < line.length) { line.setLength(cut); while (tl.size > cut) tl.removeAt(tl.lastIndex) }
+                if (cut < line.length) { line.setLength(cut); tl.truncate(cut); touchRow(row) }
             }
             1 -> {
                 var end = minOf(col + 1, line.length)
@@ -150,8 +235,9 @@ class TermLines(private val maxLines: Int = 3000) {
                     end++
                 }
                 for (i in 0 until end) { line.setCharAt(i, ' '); tl[i] = Tone.Plain }
+                if (end > 0) touchRow(row)
             }
-            else -> { line.setLength(0); tl.clear() }
+            else -> { line.setLength(0); tl.clear(); touchRow(row) }
         }
     }
 
@@ -161,12 +247,18 @@ class TermLines(private val maxLines: Int = 3000) {
             mode >= 2 -> clear()
             mode == 0 -> {
                 eraseLine(0)
-                while (text.size > row + 1) { text.removeAt(text.lastIndex); tones.removeAt(tones.lastIndex) }
+                while (text.size > row + 1) {
+                    text.removeLast()
+                    tones.removeLast()
+                    ids.removeLast()
+                    revisions.removeLast()
+                }
             }
             mode == 1 -> {
                 for (r in 0 until row) {
                     text[r].setLength(0)
                     tones[r].clear()
+                    touchRow(r)
                 }
                 eraseLine(1)
             }

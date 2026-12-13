@@ -225,9 +225,23 @@ class DshMigrationTest {
             assertEquals(1, dao.searchMessagesFts("\"OrphanCleanupTarget\"*").size)
             dao.deleteOrphanMessages()
             assertEquals(0, dao.searchMessagesFts("\"OrphanCleanupTarget\"*").size)
+            // v6 -> v7: покрывающий суффикс messageId в составных индексах messages.
+            val msgIdxCols = indexColumns(db, "index_messages_hostId_sessionId_createdAt_seq")
+            assertEquals(listOf("hostId", "sessionId", "createdAt", "seq", "messageId"), msgIdxCols)
+            val roleIdxCols = indexColumns(db, "index_messages_hostId_role_sessionId_createdAt_seq")
+            assertEquals(listOf("hostId", "role", "sessionId", "createdAt", "seq", "messageId"), roleIdxCols)
         } finally {
             db.close()
             context.deleteDatabase(name)
         }
     }
+
+    private fun indexColumns(db: DshDatabase, indexName: String): List<String> =
+        db.openHelper.readableDatabase.query("PRAGMA index_info(`$indexName`)").use { c ->
+            buildList {
+                while (c.moveToNext()) {
+                    add(c.getString(2))
+                }
+            }
+        }
 }

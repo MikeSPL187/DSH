@@ -20,8 +20,16 @@ internal object PromptImageEncoder {
     /** Небольшие изображения отправляются как есть (сохраняются прозрачность и анимация). */
     const val PASS_THROUGH_BYTES = 1L * 1024 * 1024
     const val MAX_SOURCE_BYTES = 40L * 1024 * 1024
+    /** Суммарный бюджет inline-изображений в одном запросе (20 MiB, `OPT-31`). */
+    const val MAX_REQUEST_INLINE_IMAGE_BYTES = 20L * 1024 * 1024
     /** Порог для потокового даунскейлинга крупных исходных изображений через inSampleSize, согласован с AttachmentImporter (DSH-141). */
     const val MAX_DECODE_SOURCE_BYTES = AttachmentImporter.MAX_FILE_BYTES
+
+    private class ExposedByteArrayOutputStream(initialCapacity: Int = 64 * 1024) : ByteArrayOutputStream(initialCapacity) {
+        fun rawBuffer(): ByteArray = buf
+    }
+
+    fun estimatedPayloadBytes(part: PromptImagePart): Long = (part.base64.length.toLong() * 3L) / 4L
 
     sealed interface EncodeResult {
         data class Ok(val part: PromptImagePart) : EncodeResult
@@ -56,14 +64,14 @@ internal object PromptImageEncoder {
             )
         }.getOrNull() ?: return if (length > MAX_SOURCE_BYTES) EncodeResult.TooLarge else EncodeResult.Unsupported
         val scaled = rotateByExif(file, scaleDown(bitmap))
-        val out = ByteArrayOutputStream()
+        val out = ExposedByteArrayOutputStream()
         scaled.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
         scaled.recycle()
         if (!bitmap.isRecycled) bitmap.recycle()
         return EncodeResult.Ok(
             PromptImagePart(
                 mediaType = "image/jpeg",
-                base64 = base64(out.toByteArray()),
+                base64 = base64Range(out.rawBuffer(), out.size()),
                 name = name.substringBeforeLast('.') + ".jpg",
             ),
         )
@@ -93,13 +101,13 @@ internal object PromptImageEncoder {
             BitmapFactory.Options().apply { inSampleSize = sample },
         ) ?: return null
         val scaled = rotateByExifBytes(bytes, scaleDown(bitmap))
-        val out = ByteArrayOutputStream()
+        val out = ExposedByteArrayOutputStream()
         scaled.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
         scaled.recycle()
         if (!bitmap.isRecycled) bitmap.recycle()
         return PromptImagePart(
             mediaType = "image/jpeg",
-            base64 = base64(out.toByteArray()),
+            base64 = base64Range(out.rawBuffer(), out.size()),
             name = name.substringBeforeLast('.') + ".jpg",
         )
     }
@@ -180,12 +188,14 @@ internal object PromptImageEncoder {
         val longest = maxOf(bitmap.width, bitmap.height)
         if (longest <= MAX_SIDE) return bitmap
         val ratio = MAX_SIDE.toFloat() / longest
-        return Bitmap.createScaledBitmap(
+        val scaled = Bitmap.createScaledBitmap(
             bitmap,
             (bitmap.width * ratio).toInt().coerceAtLeast(1),
             (bitmap.height * ratio).toInt().coerceAtLeast(1),
             true,
         )
+        if (scaled !== bitmap) bitmap.recycle()
+        return scaled
     }
 
     /**
@@ -208,6 +218,9 @@ internal object PromptImageEncoder {
 
     private fun base64(bytes: ByteArray): String =
         android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+
+    private fun base64Range(bytes: ByteArray, length: Int): String =
+        android.util.Base64.encodeToString(bytes, 0, length, android.util.Base64.NO_WRAP)
 
     private const val JPEG_QUALITY = 85
 }

@@ -9,17 +9,81 @@ import java.io.File
 internal object WorkspaceGitParsers {
     const val MAX_LINES = 2_000
     const val MAX_UNTRACKED_DIFF_BYTES = 2_000_000L
+    const val MAX_SINGLE_LINE_CHARS = 4_096
+    private const val BINARY_SNIFF_BYTES = 8 * 1024
 
-    /** Потоковое чтение нового неотслеживаемого файла с лимитом байтов и строк ДО `split` (DSH-029). */
-    fun readUntrackedFileDiff(file: File, maxLines: Int = MAX_LINES, maxBytes: Long = MAX_UNTRACKED_DIFF_BYTES): List<WorkspaceGit.DiffLine> {
+    /** Итог разбора `git status --porcelain=v2 --branch -z -uall` за один запуск `git` (`OPT-11`). */
+    data class PorcelainV2Status(
+        val branch: String,
+        val hasHead: Boolean,
+        val entries: List<WorkspaceGit.PorcelainEntry>,
+        val stagedPaths: Set<String>,
+        val hasTrackedChanges: Boolean,
+    )
+
+    /** Проверить первые 8 KiB файла на NUL-байт (бинарный файл). */
+    fun isBinaryFile(file: File): Boolean = runCatching {
+        if (!file.isFile) return@runCatching false
+        file.inputStream().use { input ->
+            val buf = ByteArray(BINARY_SNIFF_BYTES)
+            val n = input.read(buf)
+            if (n <= 0) return@use false
+            for (i in 0 until n) {
+                if (buf[i] == 0.toByte()) return@use true
+            }
+            false
+        }
+    }.getOrDefault(false)
+
+    /** Быстрый подсчёт числа строк текстового файла без декодирования мегабайт строк (бинарные -> 0). */
+    fun countTextLines(file: File, maxBytes: Long = MAX_UNTRACKED_DIFF_BYTES): Int = runCatching {
+        if (!file.isFile) return@runCatching 0
+        val len = file.length()
+        if (len <= 0L || len > maxBytes) return@runCatching 0
+        file.inputStream().use { input ->
+            val buf = ByteArray(8192)
+            var checked = 0
+            var lines = 0
+            var lastByte: Byte = 0
+            var hasAny = false
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                hasAny = true
+                for (i in 0 until n) {
+                    val b = buf[i]
+                    if (checked < BINARY_SNIFF_BYTES) {
+                        checked++
+                        if (b == 0.toByte()) return@use 0
+                    }
+                    if (b == '\n'.code.toByte()) lines++
+                    lastByte = b
+                }
+            }
+            if (!hasAny) 0 else if (lastByte == '\n'.code.toByte()) lines else lines + 1
+        }
+    }.getOrDefault(0)
+
+    /**
+     * Потоковое чтение нового неотслеживаемого файла с лимитом байтов, строк и длины одной строки
+     * (`MAX_SINGLE_LINE_CHARS`) + быстрой проверкой на бинарный файл по первым 8 KiB (DSH-029, AG-OPT-11).
+     */
+    fun readUntrackedFileDiff(
+        file: File,
+        maxLines: Int = MAX_LINES,
+        maxBytes: Long = MAX_UNTRACKED_DIFF_BYTES,
+        maxLineChars: Int = MAX_SINGLE_LINE_CHARS,
+    ): List<WorkspaceGit.DiffLine> {
         if (!file.isFile) return emptyList()
         val length = file.length()
         if (length == 0L) return listOf(WorkspaceGit.DiffLine.Hunk("@@ -0,0 +0,0 @@"))
+        if (isBinaryFile(file)) return listOf(WorkspaceGit.DiffLine.Hunk("Binary file"))
         val logical = ArrayList<String>()
         var bytesRead = 0L
         var lastChar = '\u0000'
         var hasContent = false
         var truncated = false
+        var lineClipped = false
         val sb = StringBuilder()
         val readOk = runCatching {
             file.inputStream().bufferedReader(Charsets.UTF_8).use { reader ->
@@ -37,14 +101,18 @@ internal object WorkspaceGitParsers {
                         hasContent = true
                         lastChar = ch
                         if (ch == '\n') {
+                            if (lineClipped) sb.append('…')
                             logical += sb.toString()
                             sb.setLength(0)
+                            lineClipped = false
                             if (logical.size >= maxLines) {
                                 truncated = true
                                 break
                             }
-                        } else {
+                        } else if (sb.length < maxLineChars) {
                             sb.append(ch)
+                        } else {
+                            lineClipped = true
                         }
                     }
                     if (truncated) break
@@ -52,7 +120,8 @@ internal object WorkspaceGitParsers {
             }
         }.isSuccess
         if (!readOk || !hasContent) return emptyList()
-        if (sb.isNotEmpty() && logical.size < maxLines) {
+        if ((sb.isNotEmpty() || lineClipped) && logical.size < maxLines) {
+            if (lineClipped) sb.append('…')
             logical += sb.toString()
         }
         val rows = ArrayList<WorkspaceGit.DiffLine>(logical.size + 2)
@@ -60,6 +129,112 @@ internal object WorkspaceGitParsers {
         logical.forEachIndexed { idx, line -> rows += WorkspaceGit.DiffLine.Line('+', idx + 1, line) }
         if (!truncated && lastChar != '\n') rows += WorkspaceGit.DiffLine.NoNewline('+')
         return rows
+    }
+
+    /**
+     * Полный разбор `git status --porcelain=v2 --branch -z -uall` в единую структуру
+     * с сохранением ветки, флага `hasHead`, `R`/`C` `oldPath`, `staged` и `intent-to-add` (`OPT-11`).
+     */
+    fun parsePorcelainV2Status(raw: String): PorcelainV2Status {
+        val parts = raw.split('\u0000')
+        var branchOid = ""
+        var branchHead = ""
+        val entries = ArrayList<WorkspaceGit.PorcelainEntry>()
+        val stagedPaths = LinkedHashSet<String>()
+        var hasTrackedChanges = false
+        var i = 0
+        while (i < parts.size) {
+            val rec = parts[i]
+            if (rec.isEmpty()) {
+                i++
+                continue
+            }
+            when (rec[0]) {
+                '#' -> {
+                    when {
+                        rec.startsWith("# branch.oid ") -> branchOid = rec.removePrefix("# branch.oid ").trim()
+                        rec.startsWith("# branch.head ") -> branchHead = rec.removePrefix("# branch.head ").trim()
+                    }
+                    i++
+                }
+                '1' -> {
+                    // 1 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <path>
+                    val cols = rec.split(' ', limit = 9)
+                    if (cols.size == 9 && cols[1].length >= 2) {
+                        val x = if (cols[1][0] == '.') ' ' else cols[1][0]
+                        val y = if (cols[1][1] == '.') ' ' else cols[1][1]
+                        val path = cols[8]
+                        val kind = kindOf(x, y)
+                        entries += WorkspaceGit.PorcelainEntry(path = path, oldPath = null, x = x, y = y, kind = kind)
+                        if (x != ' ' && x != '?' && x != '!') stagedPaths += path
+                        hasTrackedChanges = true
+                    }
+                    i++
+                }
+                '2' -> {
+                    // 2 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <X><score> <path>\0<origPath>
+                    val cols = rec.split(' ', limit = 10)
+                    val origPath = if (i + 1 < parts.size) parts[i + 1] else null
+                    if (cols.size == 10 && cols[1].length >= 2) {
+                        val x = if (cols[1][0] == '.') ' ' else cols[1][0]
+                        val y = if (cols[1][1] == '.') ' ' else cols[1][1]
+                        val path = cols[9]
+                        val kind = kindOf(x, y)
+                        entries += WorkspaceGit.PorcelainEntry(path = path, oldPath = origPath, x = x, y = y, kind = kind)
+                        if (x != ' ' && x != '?' && x != '!') stagedPaths += path
+                        hasTrackedChanges = true
+                    }
+                    i += 2
+                }
+                'u' -> {
+                    // u <XY> <sub> <m1> <m2> <m3> <mW> <h1> <h2> <h3> <path>
+                    val cols = rec.split(' ', limit = 11)
+                    if (cols.size == 11 && cols[1].length >= 2) {
+                        val x = if (cols[1][0] == '.') ' ' else cols[1][0]
+                        val y = if (cols[1][1] == '.') ' ' else cols[1][1]
+                        val path = cols[10]
+                        entries += WorkspaceGit.PorcelainEntry(path = path, oldPath = null, x = x, y = y, kind = kindOf(x, y))
+                        if (x != ' ' && x != '?' && x != '!') stagedPaths += path
+                        hasTrackedChanges = true
+                    }
+                    i++
+                }
+                '?' -> {
+                    if (rec.length > 2 && rec[1] == ' ') {
+                        val path = rec.substring(2)
+                        entries += WorkspaceGit.PorcelainEntry(
+                            path = path,
+                            oldPath = null,
+                            x = '?',
+                            y = '?',
+                            kind = WorkspaceGit.Kind.ADDED,
+                        )
+                    }
+                    i++
+                }
+                else -> i++
+            }
+        }
+        val hasHead = branchOid.isNotEmpty() && branchOid != "(initial)"
+        val branch = when {
+            branchHead.isNotEmpty() && branchHead != "(detached)" -> branchHead
+            hasHead -> branchOid.take(7)
+            else -> ""
+        }
+        return PorcelainV2Status(
+            branch = branch,
+            hasHead = hasHead,
+            entries = entries,
+            stagedPaths = stagedPaths,
+            hasTrackedChanges = hasTrackedChanges,
+        )
+    }
+
+    private fun kindOf(x: Char, y: Char): WorkspaceGit.Kind = when {
+        x == 'R' -> WorkspaceGit.Kind.RENAMED
+        x == '?' || x == 'A' || y == 'A' || x == 'C' -> WorkspaceGit.Kind.ADDED
+        x == 'D' || y == 'D' -> WorkspaceGit.Kind.DELETED
+        else -> WorkspaceGit.Kind.MODIFIED
     }
 
     /** Разбор `log -z --format=%H%x1f%h%x1f%an%x1f%at%x1f%B`. */

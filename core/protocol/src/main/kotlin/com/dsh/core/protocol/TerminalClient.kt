@@ -6,10 +6,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.Request
@@ -76,10 +78,10 @@ internal class TerminalClient(private val conn: HostConnection) : TerminalApi {
         }
         if (createError != null) return@withContext createError
 
-        // Коалесирующая очередь: последовательные `output`-чанки сливаются с сохранением хвоста (включая OSC 133;D),
-        // а управляющие кадры (`snapshot`/`state`/`error`/`closed`) не отбрасываются никогда (DSH-068, DSH-071).
+        // Коалесирующая очередь типизированных кадров: последовательные `output`-чанки сливаются с сохранением хвоста,
+        // без двойной JSON-сериализации/десериализации (`OPT-13`, DSH-068, DSH-071).
         val queueLock = Any()
-        val pendingFrames = ArrayDeque<Any>() // String (raw control frame) | StringBuilder (coalesced output data)
+        val pendingFrames = ArrayDeque<Any>() // TerminalFrame | StringBuilder (coalesced output data)
         val wakeSignal = Channel<Unit>(capacity = Channel.CONFLATED)
         val maxCoalescedOutputChars = 512 * 1024
         val sequence = AtomicInteger(1)
@@ -88,8 +90,8 @@ internal class TerminalClient(private val conn: HostConnection) : TerminalApi {
         val opened = CompletableDeferred<Unit>()
         lateinit var streamHandle: MuxStreamHandle
 
-        fun enqueueControl(raw: String) {
-            synchronized(queueLock) { pendingFrames.addLast(raw) }
+        fun enqueueControl(frame: TerminalFrame) {
+            synchronized(queueLock) { pendingFrames.addLast(frame) }
             wakeSignal.trySend(Unit)
         }
 
@@ -111,14 +113,9 @@ internal class TerminalClient(private val conn: HostConnection) : TerminalApi {
             val shouldClose = synchronized(queueLock) {
                 if (!streamClosed.compareAndSet(false, true)) return@synchronized false
                 if (errorMessage != null) {
-                    pendingFrames.addLast(
-                        buildJsonObject {
-                            put("type", "error")
-                            put("message", errorMessage)
-                        }.toString(),
-                    )
+                    pendingFrames.addLast(TerminalFrame.Error(errorMessage))
                 }
-                pendingFrames.addLast("{\"type\":\"closed\"}")
+                pendingFrames.addLast(TerminalFrame.Closed)
                 true
             }
             if (shouldClose) {
@@ -141,11 +138,36 @@ internal class TerminalClient(private val conn: HostConnection) : TerminalApi {
                     opened.complete(Unit)
                 },
                 onItem = { value ->
-                    val obj = value as? JsonObject
-                    if (obj?.optString("type") == "output") {
-                        enqueueOutput(obj.optString("data").orEmpty())
-                    } else if (value != null) {
-                        enqueueControl(value.toString())
+                    val obj = value as? JsonObject ?: return@MuxStreamCallbacks
+                    when (obj.optString("type")) {
+                        "output" -> enqueueOutput(obj.optString("data").orEmpty())
+                        "snapshot" -> {
+                            val info = obj["info"] as? JsonObject
+                            val writable = (obj["writable"] as? JsonPrimitive)?.booleanOrNull
+                                ?: (obj["writable"]?.toString() == "true")
+                            val exited = info?.optString("state") == "exited"
+                            val echo = (obj["echo"] as? JsonPrimitive)?.booleanOrNull
+                                ?: (info?.get("echo") as? JsonPrimitive)?.booleanOrNull
+                            enqueueControl(
+                                TerminalFrame.Snapshot(
+                                    screen = obj.optString("screen").orEmpty(),
+                                    writable = writable,
+                                    exited = exited,
+                                    echo = echo,
+                                ),
+                            )
+                        }
+                        "state" -> {
+                            val info = obj["info"] as? JsonObject
+                            val writable = (obj["writable"] as? JsonPrimitive)?.booleanOrNull
+                                ?: (obj["writable"]?.toString() == "true")
+                            val exited = info?.optString("state") == "exited"
+                            val echo = (obj["echo"] as? JsonPrimitive)?.booleanOrNull
+                                ?: (info?.get("echo") as? JsonPrimitive)?.booleanOrNull
+                            enqueueControl(TerminalFrame.State(writable = writable, exited = exited, echo = echo))
+                        }
+                        "closed" -> enqueueControl(TerminalFrame.Closed)
+                        "error" -> enqueueControl(TerminalFrame.Error(obj.optString("message").orEmpty()))
                     }
                 },
                 onError = { _, message ->
@@ -169,16 +191,13 @@ internal class TerminalClient(private val conn: HostConnection) : TerminalApi {
             ),
         )
 
-        val framesFlow: Flow<String> = flow {
+        val typedFramesFlow: Flow<TerminalFrame> = flow {
             while (true) {
-                val next: String? = synchronized(queueLock) {
+                val next: TerminalFrame? = synchronized(queueLock) {
                     val item = pendingFrames.removeFirstOrNull()
                     when (item) {
-                        is String -> item
-                        is StringBuilder -> buildJsonObject {
-                            put("type", "output")
-                            put("data", item.toString())
-                        }.toString()
+                        is TerminalFrame -> item
+                        is StringBuilder -> TerminalFrame.Output(item.toString())
                         else -> null
                     }
                 }
@@ -195,8 +214,36 @@ internal class TerminalClient(private val conn: HostConnection) : TerminalApi {
             }
         }
 
+        val framesFlow: Flow<String> = typedFramesFlow.map { frame ->
+            when (frame) {
+                is TerminalFrame.Output -> buildJsonObject {
+                    put("type", "output")
+                    put("data", frame.data)
+                }.toString()
+                is TerminalFrame.Snapshot -> buildJsonObject {
+                    put("type", "snapshot")
+                    put("screen", frame.screen)
+                    put("writable", frame.writable)
+                    frame.echo?.let { put("echo", it) }
+                    if (frame.exited) put("info", buildJsonObject { put("state", "exited") })
+                }.toString()
+                is TerminalFrame.State -> buildJsonObject {
+                    put("type", "state")
+                    put("writable", frame.writable)
+                    frame.echo?.let { put("echo", it) }
+                    if (frame.exited) put("info", buildJsonObject { put("state", "exited") })
+                }.toString()
+                is TerminalFrame.Error -> buildJsonObject {
+                    put("type", "error")
+                    put("message", frame.message)
+                }.toString()
+                TerminalFrame.Closed -> "{\"type\":\"closed\"}"
+            }
+        }
+
         val handle = object : TerminalConnection {
             override val frames: Flow<String> = framesFlow
+            override val typedFrames: Flow<TerminalFrame> = typedFramesFlow
 
             override fun write(data: String): Boolean {
                 if (closed.get() || streamClosed.get()) return false

@@ -28,6 +28,8 @@ class ProotCommandBuilderTest {
         assertTrue(launchCmd.contains("--kill-on-exit"))
         assertTrue(launchCmd.contains("/root/.dsh/patches/android-os-shim.cjs"))
         assertTrue(launchCmd.contains("/root/.dsh/patches/fs-link-fallback.cjs"))
+        assertTrue(launchCmd.contains("--max-old-space-size=512"))
+        assertTrue(launchCmd.contains("--max-semi-space-size=16"))
 
         val execCmd = ProotCommandBuilder.buildExec(
             layout = layout,
@@ -36,6 +38,7 @@ class ProotCommandBuilderTest {
         ).command
         assertTrue(execCmd.contains("DSH_PERMISSION_MODE=workspace-write"))
         assertTrue(execCmd.contains("DSH_ANDROID_CONSENT_ENFORCED=1"))
+        assertTrue(execCmd.contains("NODE_COMPILE_CACHE=/root/.dsh/node-compile-cache"))
         assertFalse(execCmd.any { it.contains("danger-full-access") })
         assertTrue(execCmd.contains("-L"))
         assertTrue(execCmd.contains("--kill-on-exit"))
@@ -74,6 +77,11 @@ class ProotCommandBuilderTest {
             assertTrue(content.contains("os.networkInterfaces"))
             assertTrue(content.contains("os.cpus"))
             assertTrue(content.contains("syncBuiltinESMExports"))
+            val trace = tmpLayout.startupTracePatch.readText()
+            assertFalse(trace.contains("setInterval"))
+            assertTrue(trace.contains("setTimeout(flush, 3000).unref()"))
+            assertTrue(trace.contains("setTimeout(flush, 15000).unref()"))
+            assertTrue(trace.contains("process.once('SIGTERM', flush)"))
         } finally {
             base.deleteRecursively()
         }

@@ -22,6 +22,7 @@ import { bundleDictionaries } from '../slots/bundle-locale.ts'
 import { HIDDEN_BUNDLES } from './bundle-policy.ts'
 import { DEFAULT_RENDER_BUDGET, type RenderBudget } from '../slots/render-tree.ts'
 import { createHash } from 'node:crypto'
+import type { BigIntStats } from 'node:fs'
 import { lstat, readdir, readFile, realpath } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { placementOf } from '../slot-placements.ts'
@@ -44,6 +45,12 @@ const DEFAULT_SOURCE_CACHE_ENTRIES = 64
 
 /** Default LRU capacity for locale-projected registration lists. */
 const DEFAULT_PROJECTION_CACHE_ENTRIES = 128
+
+/** Bounded LRU capacity for stat-validated SHA-256 file digests (OPT-37 / AG-OPT-14). */
+const FILE_DIGEST_CACHE_ENTRIES = 256
+
+/** POSIX racy-window (2s): files modified/changed within this window are always re-hashed (DSH-202). */
+const DIGEST_RACY_WINDOW_NS = 2_000_000_000n
 
 /** Strict BCP-47 tag pattern safe to use as a filename stem. */
 const SAFE_LOCALE_TAG = /^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$/
@@ -97,6 +104,30 @@ export class LruCache<K, V> {
   keys(): IterableIterator<K> {
     return this.entries.keys()
   }
+}
+
+/** Module-level bounded LRU cache of file SHA-256 digests keyed by (path, dev, ino, size, mtimeNs, ctimeNs). */
+const fileDigestCache = new LruCache<string, string>(FILE_DIGEST_CACHE_ENTRIES)
+
+/**
+ * Compute or reuse the 16-hex-char SHA-256 digest of a regular file.
+ * Reuses cached digest ONLY when both `mtimeNs` and `ctimeNs` are older than the 2s POSIX racy window,
+ * preserving DSH-202 invalidation for same-size/same-mtime edits (ctime always advances on write/utimes).
+ */
+async function digestRegularFile(canonicalPath: string, info: BigIntStats): Promise<string> {
+  const nowNs = BigInt(Date.now()) * 1_000_000n
+  const outsideRacy = (nowNs - info.mtimeNs) > DIGEST_RACY_WINDOW_NS && (nowNs - info.ctimeNs) > DIGEST_RACY_WINDOW_NS
+  const statKey = `${canonicalPath}|${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`
+  if (outsideRacy) {
+    const cached = fileDigestCache.get(statKey)
+    if (cached !== undefined) return cached
+  }
+  const raw = await readFile(canonicalPath)
+  const digest = createHash('sha256').update(raw).digest('hex').slice(0, 16)
+  if (outsideRacy) {
+    fileDigestCache.set(statKey, digest)
+  }
+  return digest
 }
 
 /** `client-slots` configuration. */
@@ -205,18 +236,17 @@ export function createClientSlotsProvider(options: ClientSlotsOptions): Provider
       const bundlePath = face.clientPath(entry.id)
       if (bundlePath === undefined) continue
       try {
-        const info = await lstat(bundlePath)
+        const info = await lstat(bundlePath, { bigint: true })
         if (info.isSymbolicLink() || !info.isFile()) {
           warnings.warn(`${entry.id}: skipped client bundle because path is not a regular file`)
           continue
         }
-        if (info.size > MAX_STATIC_BUNDLE_BYTES) {
+        if (info.size > BigInt(MAX_STATIC_BUNDLE_BYTES)) {
           warnings.warn(`${entry.id}: skipped client bundle (${info.size} bytes exceeds ${MAX_STATIC_BUNDLE_BYTES}-byte ceiling)`)
           continue
         }
         const canonicalBundle = await realpath(bundlePath)
-        const raw = await readFile(canonicalBundle)
-        const digest = createHash('sha256').update(raw).digest('hex').slice(0, 16)
+        const digest = await digestRegularFile(canonicalBundle, info)
         // A composed bundle lives at <package>/lib/client.js; its package dir is one level above `lib`.
         const packageDir = resolve(dirname(canonicalBundle), '..')
         rows.push({
@@ -476,16 +506,15 @@ async function resolveSafeRegularFile(
   outerRoot?: string,
 ): Promise<{ path: string; rev: string } | undefined> {
   try {
-    const info = await lstat(filePath)
-    if (info.isSymbolicLink() || !info.isFile() || info.size > maxBytes) {
+    const info = await lstat(filePath, { bigint: true })
+    if (info.isSymbolicLink() || !info.isFile() || info.size > BigInt(maxBytes)) {
       return undefined
     }
     const canonical = await realpath(filePath)
     if (!isPathInside(containerDir, canonical)) return undefined
     if (outerRoot !== undefined && !isPathInside(outerRoot, canonical)) return undefined
-    // Включаем контентный SHA-256 дайджест в ревизию для инвалидации равноразмерных обновлений (DSH-202).
-    const raw = await readFile(canonical)
-    const digest = createHash('sha256').update(raw).digest('hex').slice(0, 16)
+    // Включаем контентный SHA-256 дайджест в ревизию (с stat-кэшем вне 2с racy-окна, DSH-202 / OPT-37).
+    const digest = await digestRegularFile(canonical, info)
     return { path: canonical, rev: `${info.mtimeMs}:${info.size}:${digest}` }
   } catch {
     return undefined

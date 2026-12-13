@@ -1,5 +1,6 @@
 package com.dsh.feature.files
 
+import com.dsh.core.model.WorkspacePathGuard
 import java.io.File
 
 // ── Поиск по тексту во всём проекте ──
@@ -193,6 +194,17 @@ internal data class DirectoryEntry(
     val modified: Long,
 )
 
-internal fun directoryEntries(root: File, dir: File): List<DirectoryEntry> = listDir(dir, root).map { file ->
-    DirectoryEntry(file, relPath(root, file), file.isDirectory, file.length(), file.lastModified())
+internal fun directoryEntries(root: File, dir: File): List<DirectoryEntry> {
+    val children = WorkspacePathGuard.listSafeChildren(root, dir)
+        .filterTo(ArrayList()) { it.file.name != ".git" }
+    children.sortWith(SAFE_CHILD_COMPARATOR)
+    val rootAbs = root.absolutePath
+    return children.map { stat ->
+        val rel = stat.file.absolutePath.removePrefix(rootAbs).trimStart('/', '\\').replace('\\', '/')
+        DirectoryEntry(stat.file, rel, stat.isDirectory, stat.size, stat.lastModifiedMillis)
+    }
 }
+
+/** Лёгкий подсчёт видимых дочерних элементов папки без сортировки и `lowercase()`; `null` при ошибке доступа. */
+internal fun countVisibleChildren(dir: File, root: File): Int? =
+    WorkspacePathGuard.countSafeChildren(root, dir, excludeDotGit = true)

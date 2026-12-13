@@ -122,29 +122,72 @@ internal fun KeyCap(label: String, on: Boolean = false, enabled: Boolean = true,
     ) { Text(label, style = mono(13.sp, FontWeight.Normal), color = if (on) c.onAccent else c.t1) }
 }
 
-/** Вывод с цветами `.d/.g/.r/.y/.b`; пустые строки в конце убираются. */
+/** Вывод с цветами `.d/.g/.r/.y/.b` и переиспользованием [AnnotatedString] неизменённых строк хвоста (`OPT-13`). */
 internal fun styled(b: TermBlock, plain: Color, dim: Color, ok: Color, err: Color, warn: Color, pr: Color): AnnotatedString {
     // H-3: у идущей команды — хвост вывода (на `npm install` блок перестраивался целиком на каждый кусок).
     val hidden = if (b.state == BlockState.Live) maxOf(0, b.out.lineCount - TermModel.LIVE_TAIL_LINES) else 0
-    val source = if (hidden > 0) b.out.tail(TermModel.LIVE_TAIL_LINES) else b.out.lines
-    val lines = source.map { (t, tones) ->
-        val line = t.trimEnd()
-        // Сообщение самой оболочки об ошибке («bash: adb: команда не найдена») — красным, как `.r`.
-        if (b.state == BlockState.Err && SHELL_ERR.containsMatchIn(line) && tones.all { it == Tone.Plain }) line to List(line.length) { Tone.Err } else line to tones
-    }.dropLastWhile { it.first.isEmpty() }
+    val source = if (hidden > 0) b.out.tailSnapshots(TermModel.LIVE_TAIL_LINES) else b.out.lineSnapshots()
+    val themeKey = plain.value.toLong() xor (dim.value.toLong() shl 1) xor (if (b.state == BlockState.Err) 1L else 0L)
+    if (b.cachedStyleThemeKey != themeKey) {
+        b.cachedStyleThemeKey = themeKey
+        b.styledLineCache.clear()
+    }
+    var lastNonEmpty = source.lastIndex
+    while (lastNonEmpty >= 0 && source[lastNonEmpty].text.trimEnd().isEmpty()) {
+        lastNonEmpty--
+    }
+    if (lastNonEmpty < 0) {
+        return if (hidden > 0) buildAnnotatedString { pushStyleAndAppend(SpanStyle(color = dim), "⋯") } else AnnotatedString("")
+    }
+    val visibleCount = lastNonEmpty + 1
+    if (b.styledLineCache.size > TermModel.LIVE_TAIL_LINES * 2) {
+        val keepIds = HashSet<Long>(visibleCount * 2)
+        for (i in 0 until visibleCount) keepIds.add(source[i].id)
+        b.styledLineCache.keys.retainAll(keepIds)
+    }
     return buildAnnotatedString {
         if (hidden > 0) pushStyleAndAppend(SpanStyle(color = dim), "⋯\n")
-        lines.forEachIndexed { li, (t, tones) ->
+        for (li in 0 until visibleCount) {
             if (li > 0) append('\n')
-            var i = 0
-            while (i < t.length) {
-                val tone = tones.getOrElse(i) { Tone.Plain }
-                var j = i + 1
-                while (j < t.length && tones.getOrElse(j) { Tone.Plain } == tone) j++
-                val color = when (tone) { Tone.Plain -> plain; Tone.Dim -> dim; Tone.Ok -> ok; Tone.Err -> err; Tone.Warn -> warn; Tone.Pr -> pr }
-                if (tone == Tone.Plain) append(t.substring(i, j)) else pushStyleAndAppend(SpanStyle(color = color), t.substring(i, j))
-                i = j
+            val snap = source[li]
+            val cached = b.styledLineCache[snap.id]
+            val renderedLine = if (cached != null && cached.first == snap.revision) {
+                cached.second
+            } else {
+                renderTermLine(snap.text, snap.tones, b.state == BlockState.Err, plain, dim, ok, err, warn, pr).also {
+                    b.styledLineCache[snap.id] = snap.revision to it
+                }
             }
+            append(renderedLine)
+        }
+    }
+}
+
+private fun renderTermLine(
+    rawText: String,
+    tones: List<Tone>,
+    isErrBlock: Boolean,
+    plain: Color,
+    dim: Color,
+    ok: Color,
+    err: Color,
+    warn: Color,
+    pr: Color,
+): AnnotatedString {
+    val line = rawText.trimEnd()
+    if (line.isEmpty()) return AnnotatedString("")
+    if (isErrBlock && SHELL_ERR.containsMatchIn(line) && tones.all { it == Tone.Plain }) {
+        return buildAnnotatedString { pushStyleAndAppend(SpanStyle(color = err), line) }
+    }
+    return buildAnnotatedString {
+        var i = 0
+        while (i < line.length) {
+            val tone = tones.getOrElse(i) { Tone.Plain }
+            var j = i + 1
+            while (j < line.length && tones.getOrElse(j) { Tone.Plain } == tone) j++
+            val color = when (tone) { Tone.Plain -> plain; Tone.Dim -> dim; Tone.Ok -> ok; Tone.Err -> err; Tone.Warn -> warn; Tone.Pr -> pr }
+            if (tone == Tone.Plain) append(line.substring(i, j)) else pushStyleAndAppend(SpanStyle(color = color), line.substring(i, j))
+            i = j
         }
     }
 }

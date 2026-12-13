@@ -332,10 +332,25 @@ internal fun MainAppHostPreGateEffects(
         if (sessionRunningNow) {
             while (true) {
                 if (UserActivity.isForeground) dshRepository.refreshSessionStats(ui.activeHostId, sid)
-                delay(1200)
+                delay(5_000L)
             }
         } else {
             dshRepository.refreshSessionStats(ui.activeHostId, sid)
+        }
+    }
+    LaunchedEffect(dshRepository, ui.activeHostId, ui.selectedSessionId) {
+        val sid = ui.selectedSessionId ?: return@LaunchedEffect
+        val hostId = ui.activeHostId
+        dshRepository.sessionEvents.collect { (evHost, ev) ->
+            if (evHost != hostId) return@collect
+            val matches = when (ev) {
+                is com.dsh.core.protocol.RemoteEvent.UsageReported -> ev.sessionId == sid
+                is com.dsh.core.protocol.RemoteEvent.TurnCompleted -> ev.sessionId == sid && !ev.fromSnapshot
+                else -> false
+            }
+            if (matches) {
+                dshRepository.refreshSessionStats(hostId, sid)
+            }
         }
     }
     LaunchedEffect(appPluginInstaller) {

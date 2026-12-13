@@ -154,11 +154,13 @@ data class RuntimeLayout(
         val traceSource = """
             |'use strict'
             |const Module = require('node:module')
-            |// При force-stop процесса хуки exit не вызываются, кэш компиляции нужно регулярно сбрасывать самим,
-            |// иначе папка NODE_COMPILE_CACHE всегда пуста. Здесь тихо, без журнала времени.
+            |// При force-stop процесса хуки exit не вызываются, поэтому сбрасываем V8 compile-cache
+            |// однократно после прогрева старта (3s и 15s) и по SIGTERM, без вечного 5s setInterval (AG-OPT-10).
             |const flush = () => { try { Module.flushCompileCache?.() } catch {} }
-            |const flushTimer = setInterval(flush, 5000)
-            |flushTimer.unref()
+            |setTimeout(flush, 3000).unref()
+            |setTimeout(flush, 15000).unref()
+            |process.once('SIGTERM', flush)
+            |process.once('beforeExit', flush)
             |""".trimMargin()
         if (!startupTracePatch.isFile || startupTracePatch.readText() != traceSource) {
             startupTracePatch.writeText(traceSource)

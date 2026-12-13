@@ -1,0 +1,54 @@
+# DSH Mobile Baseline Profile (OPT-38 / AG-OPT-18)
+# Critical cold-start, chat streaming, Markdown rendering, Room DB, and file manager classes.
+
+# Cold start & Application / Activity shell
+Lcom/dsh/DshApplication;
+HSPLcom/dsh/DshApplication;->**(**)**
+Lcom/dsh/MainActivity;
+HSPLcom/dsh/MainActivity;->**(**)**
+Lcom/dsh/MainAppHostKt;
+HSPLcom/dsh/MainAppHostKt;->**(**)**
+Lcom/dsh/MainAppHostEffectsKt;
+HSPLcom/dsh/MainAppHostEffectsKt;->**(**)**
+Lcom/dsh/AppUiState;
+HSPLcom/dsh/AppUiState;->**(**)**
+
+# Chat route, streaming buffer, message list & Markdown renderer
+Lcom/dsh/ChatRouteKt;
+HSPLcom/dsh/ChatRouteKt;->**(**)**
+Lcom/dsh/ChatRouteWave6Kt;
+HSPLcom/dsh/ChatRouteWave6Kt;->**(**)**
+Lcom/dsh/DirectChatCoordinator;
+HSPLcom/dsh/DirectChatCoordinator;->**(**)**
+Lcom/dsh/feature/chat/ChatMessageListKt;
+HSPLcom/dsh/feature/chat/ChatMessageListKt;->**(**)**
+Lcom/dsh/feature/chat/ChatThreadKt;
+HSPLcom/dsh/feature/chat/ChatThreadKt;->**(**)**
+Lcom/dsh/feature/chat/MarkdownTextKt;
+HSPLcom/dsh/feature/chat/MarkdownTextKt;->**(**)**
+Lcom/dsh/feature/chat/MarkdownParseCache;
+HSPLcom/dsh/feature/chat/MarkdownParseCache;->**(**)**
+Lcom/dsh/feature/chat/MarkdownBlockRenderersKt;
+HSPLcom/dsh/feature/chat/MarkdownBlockRenderersKt;->**(**)**
+Lcom/dsh/core/data/StreamingTextBuffer;
+HSPLcom/dsh/core/data/StreamingTextBuffer;->**(**)**
+
+# Room database, repository, protocol & stream mux
+Lcom/dsh/core/data/DshDatabase;
+HSPLcom/dsh/core/data/DshDatabase;->**(**)**
+Lcom/dsh/core/data/DshRepository;
+HSPLcom/dsh/core/data/DshRepository;->**(**)**
+Lcom/dsh/core/model/MessageBlocksCodec;
+HSPLcom/dsh/core/model/MessageBlocksCodec;->**(**)**
+Lcom/dsh/core/protocol/RemoteStreamMux;
+HSPLcom/dsh/core/protocol/RemoteStreamMux;->**(**)**
+
+# File manager & path guard
+Lcom/dsh/core/model/WorkspacePathGuard;
+HSPLcom/dsh/core/model/WorkspacePathGuard;->**(**)**
+Lcom/dsh/feature/files/FilesScreenKt;
+HSPLcom/dsh/feature/files/FilesScreenKt;->**(**)**
+Lcom/dsh/feature/files/FilesTreePaneKt;
+HSPLcom/dsh/feature/files/FilesTreePaneKt;->**(**)**
+Lcom/dsh/feature/files/FilesModelKt;
+HSPLcom/dsh/feature/files/FilesModelKt;->**(**)**

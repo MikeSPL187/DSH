@@ -13,6 +13,7 @@ import java.io.EOFException
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.io.OutputStream
 import java.net.URI
 
 /** Фрейминг JSON-RPC (`Content-Length`), парсинг LSP-структур и проверка URI файлов. */
@@ -23,9 +24,21 @@ internal object StdioLspFraming {
     private const val MAX_SYMBOLS = 500
     private val json = Json { ignoreUnknownKeys = true }
 
-    fun encodeFrame(payloadJson: String): ByteArray {
+    fun encodeBody(payloadJson: String): ByteArray {
         val body = payloadJson.toByteArray(Charsets.UTF_8)
         require(body.size <= MAX_MESSAGE_BYTES) { "LSP payload exceeds $MAX_MESSAGE_BYTES bytes" }
+        return body
+    }
+
+    /** Пишет заголовок и тело напрямую в поток без склейки `header + body` (AG-OPT-13). */
+    fun writeFrameBody(output: OutputStream, body: ByteArray) {
+        val header = "Content-Length: ${body.size}\r\n\r\n".toByteArray(Charsets.US_ASCII)
+        output.write(header)
+        output.write(body)
+    }
+
+    fun encodeFrame(payloadJson: String): ByteArray {
+        val body = encodeBody(payloadJson)
         val header = "Content-Length: ${body.size}\r\n\r\n".toByteArray(Charsets.US_ASCII)
         return header + body
     }

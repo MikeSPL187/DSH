@@ -17,11 +17,12 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -64,8 +65,14 @@ internal enum class TableSortDir { NONE, ASC, DESC }
 
 private const val MAX_VISIBLE_TABLE_ROWS = 200
 
+private data class SortKeyRow(
+    val row: List<String>,
+    val text: String,
+    val number: Double?,
+)
+
 /**
- * Чистая функция фильтрации и сортировки строк таблицы (с поддержкой числового сравнения).
+ * Чистая функция фильтрации и сортировки строк таблицы (с предвычислением ключей `O(R)` до `sortedWith`, `OPT-21`).
  */
 internal fun filterAndSortTableRows(
     rows: List<List<String>>,
@@ -80,15 +87,22 @@ internal fun filterAndSortTableRows(
         rows.filter { row -> row.any { cell -> cell.contains(needle, ignoreCase = true) } }
     }
     if (sortColumn == null || sortDir == TableSortDir.NONE) return filtered
-    val comparator = Comparator<List<String>> { a, b ->
-        val av = a.getOrNull(sortColumn).orEmpty().trim()
-        val bv = b.getOrNull(sortColumn).orEmpty().trim()
-        val an = av.replace(",", ".").toDoubleOrNull()
-        val bn = bv.replace(",", ".").toDoubleOrNull()
-        val cmp = if (an != null && bn != null) an.compareTo(bn) else av.compareTo(bv, ignoreCase = true)
-        if (sortDir == TableSortDir.ASC) cmp else -cmp
+    val keyed = ArrayList<SortKeyRow>(filtered.size)
+    for (row in filtered) {
+        val trimmed = row.getOrNull(sortColumn).orEmpty().trim()
+        val num = if (trimmed.isNotEmpty()) trimmed.replace(',', '.').toDoubleOrNull() else null
+        keyed += SortKeyRow(row = row, text = trimmed, number = num)
     }
-    return filtered.sortedWith(comparator)
+    val asc = sortDir == TableSortDir.ASC
+    keyed.sortWith { a, b ->
+        val cmp = if (a.number != null && b.number != null) {
+            a.number.compareTo(b.number)
+        } else {
+            a.text.compareTo(b.text, ignoreCase = true)
+        }
+        if (asc) cmp else -cmp
+    }
+    return keyed.map { it.row }
 }
 
 /**
@@ -220,57 +234,71 @@ fun DataTableView(
                     }
                 }
             }
-            Box(
+            val hScroll = rememberScrollState()
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 360.dp)
                     .clip(RoundedCornerShape(14.dp))
-                    .border(1.dp, c.line, RoundedCornerShape(14.dp))
-                    .horizontalScroll(rememberScrollState())
-                    .verticalScroll(rememberScrollState()),
+                    .border(1.dp, c.line, RoundedCornerShape(14.dp)),
             ) {
-                Column {
-                    Row(Modifier.background(c.s2)) {
-                        payload.columns.forEachIndexed { colIdx, colName ->
-                            val marker = when {
-                                sortCol != colIdx -> ""
-                                sortDir == TableSortDir.ASC -> " ↑"
-                                sortDir == TableSortDir.DESC -> " ↓"
-                                else -> ""
-                            }
-                            Row(
-                                modifier = Modifier
-                                    .width(124.dp)
-                                    .heightIn(min = 40.dp)
-                                    .clickable(role = Role.Button) {
-                                        if (sortCol != colIdx) {
-                                            sortCol = colIdx
-                                            sortDir = TableSortDir.ASC
-                                        } else {
-                                            sortDir = when (sortDir) {
-                                                TableSortDir.NONE -> TableSortDir.ASC
-                                                TableSortDir.ASC -> TableSortDir.DESC
-                                                TableSortDir.DESC -> TableSortDir.NONE
-                                            }
-                                            if (sortDir == TableSortDir.NONE) sortCol = null
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(c.s2)
+                        .horizontalScroll(hScroll),
+                ) {
+                    payload.columns.forEachIndexed { colIdx, colName ->
+                        val marker = when {
+                            sortCol != colIdx -> ""
+                            sortDir == TableSortDir.ASC -> " ↑"
+                            sortDir == TableSortDir.DESC -> " ↓"
+                            else -> ""
+                        }
+                        Row(
+                            modifier = Modifier
+                                .width(124.dp)
+                                .heightIn(min = 40.dp)
+                                .clickable(role = Role.Button) {
+                                    if (sortCol != colIdx) {
+                                        sortCol = colIdx
+                                        sortDir = TableSortDir.ASC
+                                    } else {
+                                        sortDir = when (sortDir) {
+                                            TableSortDir.NONE -> TableSortDir.ASC
+                                            TableSortDir.ASC -> TableSortDir.DESC
+                                            TableSortDir.DESC -> TableSortDir.NONE
                                         }
+                                        if (sortDir == TableSortDir.NONE) sortCol = null
                                     }
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = colName + marker,
-                                    style = ckBody(13.sp, 17.sp, FontWeight.SemiBold),
-                                    color = if (sortCol == colIdx) c.accent else c.t2,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
+                                }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = colName + marker,
+                                style = ckBody(13.sp, 17.sp, FontWeight.SemiBold),
+                                color = if (sortCol == colIdx) c.accent else c.t2,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
-                    visibleRows.forEachIndexed { rowIdx, row ->
+                }
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 316.dp),
+                ) {
+                    itemsIndexed(
+                        items = visibleRows,
+                        key = { idx, _ -> idx },
+                        contentType = { _, _ -> "table-row" },
+                    ) { rowIdx, row ->
                         Row(
-                            Modifier.background(if (rowIdx % 2 == 1) c.s2.copy(alpha = 0.45f) else c.s1),
+                            Modifier
+                                .fillMaxWidth()
+                                .background(if (rowIdx % 2 == 1) c.s2.copy(alpha = 0.45f) else c.s1)
+                                .horizontalScroll(hScroll),
                         ) {
                             payload.columns.indices.forEach { colIdx ->
                                 Text(

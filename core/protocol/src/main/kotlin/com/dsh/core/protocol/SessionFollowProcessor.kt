@@ -133,7 +133,10 @@ internal fun SessionsClient.startSessionFollowImpl(sessionId: String, hostId: St
             onItem = { valueEl ->
                 val value = valueEl as? JsonObject ?: return@MuxStreamCallbacks
                 val itemType = value.optString("type") ?: "item"
-                recordRawFrameImpl(hostId, sessionId, itemType, value.toString())
+                // Не сериализуем каждый токен `assistant-stream` в строку диагностического буфера (AG-OPT-05).
+                if (itemType != "assistant-stream") {
+                    recordRawFrameImpl(hostId, sessionId, itemType, value.toString())
+                }
                 handleFollowValueImpl(sessionId, hostId, value)
             },
             onError = { _, _ -> onTerminal() },
