@@ -155,7 +155,7 @@ data class RuntimeLayout(
             |'use strict'
             |const Module = require('node:module')
             |// При force-stop процесса хуки exit не вызываются, поэтому сбрасываем V8 compile-cache
-            |// однократно после прогрева старта (3s и 15s) и по SIGTERM, без вечного 5s setInterval (AG-OPT-10).
+            |// однократно после прогрева старта (3s и 15s) и по SIGTERM, без вечного 5s периодического таймера (AG-OPT-10).
             |const flush = () => { try { Module.flushCompileCache?.() } catch {} }
             |setTimeout(flush, 3000).unref()
             |setTimeout(flush, 15000).unref()

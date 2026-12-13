@@ -46,7 +46,13 @@ class GitHubPullsTest {
     fun `open pull is looked up by owner and branch`() = runBlocking {
         server.enqueue(MockResponse().setBody("[]"))
         assertNull(pulls.findOpen("tok", "o", "r", "dsh/a b").getOrThrow())
-        assertEquals("/repos/o/r/pulls?state=open&per_page=1&head=o%3Adsh%2Fa+b", server.takeRequest().path)
+        val findReq = server.takeRequest()
+        val findUrl = findReq.requestUrl!!
+        assertEquals("/repos/o/r/pulls", findUrl.encodedPath)
+        assertEquals("open", findUrl.queryParameter("state"))
+        assertEquals("1", findUrl.queryParameter("per_page"))
+        assertEquals("o:dsh/a b", findUrl.queryParameter("head"))
+        assertFalse(findReq.path!!.contains(' '))
         server.enqueue(MockResponse().setBody("""[{"number":3,"html_url":"https://github.com/o/r/pull/3","title":"T"}]"""))
         assertEquals(3, pulls.findOpen("tok", "o", "r", "x").getOrThrow()!!.number)
         server.enqueue(MockResponse().setBody("""{"default_branch":"develop"}"""))

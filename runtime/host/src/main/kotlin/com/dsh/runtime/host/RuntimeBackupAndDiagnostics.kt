@@ -292,7 +292,10 @@ class RuntimeBackupAndDiagnostics(
                 replaced = files.filter { Files.exists(File(layout.dshHomeDir, it).toPath(), LinkOption.NOFOLLOW_LINKS) },
                 trusted = trusted,
             )
-        }.onFailure { SafeFiles.deleteTree(staging) }
+        }.onFailure {
+            SafeFiles.deleteTree(staging)
+            cleanupEmptyStagingParent(staging)
+        }
     }
 
     /**
