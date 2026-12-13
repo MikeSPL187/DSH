@@ -1,7 +1,7 @@
 {
   "packageName": "dsh-mobile-bridge-plugin",
-  "version": "2.0.8",
+  "version": "2.0.9",
   "repository": "https://github.com/MikeSPL187/DSH",
-  "contentSha256": "7f2d42aa00bc70109e18784e56206fe7d47919eae546ac4a544a0847daf64a58",
+  "contentSha256": "f1938eba5d421621a71b2200f9ffac41d3f10eb9942004934ce8300df088f50a",
   "_comment": "Плагин ставится и обновляется только до этой версии и только с этим SHA-256 содержимого (scripts/bridge-plugin-digest.py third_party/bridge-plugin). Новая версия — только с новым APK."
 }
