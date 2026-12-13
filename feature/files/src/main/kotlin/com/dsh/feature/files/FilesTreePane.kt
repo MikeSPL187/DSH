@@ -32,10 +32,8 @@ import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -180,6 +178,8 @@ internal fun topRecentFiles(root: File, files: List<File>, limit: Int = 4): List
     return top
 }
 
+private class LoadedDirHolder(var value: DirLoadState.Loaded? = null)
+
 /** Папка: в корне — недавние и «Все файлы», внутри — крошки пути. */
 @Composable
 internal fun DirView(
@@ -194,13 +194,13 @@ internal fun DirView(
     preloadedState: DirLoadState? = null,
 ) {
     val c = Dsh.colors
-    // Удерживаем последний загруженный снимок для (root, path, version), чтобы уходящий во время AnimatedContent
-    // DirView не мигал в Loading и не запускал повторный IO-обход при обнулении preloadedState.
-    var lastLoaded by remember(root.absolutePath, path, version) { mutableStateOf<DirLoadState.Loaded?>(null) }
-    if (preloadedState is DirLoadState.Loaded && lastLoaded !== preloadedState) {
-        lastLoaded = preloadedState
+    // Удерживаем последний загруженный снимок для (root, path) без мутации MutableState в композиции,
+    // чтобы уходящий во время AnimatedContent или обновляемый DirView не мигал в Loading.
+    val lastLoaded = remember(root.absolutePath, path) { LoadedDirHolder() }
+    if (preloadedState is DirLoadState.Loaded) {
+        lastLoaded.value = preloadedState
     }
-    val hasExternalState = preloadedState != null || lastLoaded != null
+    val hasExternalState = preloadedState != null || lastLoaded.value != null
     val fallbackState by produceState<DirLoadState>(DirLoadState.Loading, root, path, version, hasExternalState) {
         if (hasExternalState) return@produceState
         value = DirLoadState.Loading
@@ -213,7 +213,13 @@ internal fun DirView(
             }
         }
     }
-    val dirState = preloadedState ?: lastLoaded ?: fallbackState
+    val dirState = when {
+        preloadedState is DirLoadState.Loaded -> preloadedState
+        preloadedState is DirLoadState.Error -> preloadedState
+        lastLoaded.value != null -> lastLoaded.value!!
+        preloadedState != null -> preloadedState
+        else -> fallbackState
+    }
     val entries = (dirState as? DirLoadState.Loaded)?.entries.orEmpty()
     val dirChangeCounts = remember(changed) { buildDirChangeCounts(changed) }
     val recent by produceState(emptyList<RecentEntry>(), root, version, path) {
@@ -222,6 +228,10 @@ internal fun DirView(
                 topRecentFiles(root, walkFiles(root), limit = 4)
             }
         } else emptyList()
+    }
+    if (dirState is DirLoadState.Loading) {
+        Box(Modifier.fillMaxSize().background(c.bg))
+        return
     }
     LazyColumn(Modifier.fillMaxSize().background(c.bg), contentPadding = ViewPadding) {
         if (path.isNotEmpty()) {
