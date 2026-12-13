@@ -184,7 +184,8 @@ object UsageLedger {
         if (cachedPrefs === prefs && hit != null && diskRaw == lastKnownDiskRaw) {
             return hit
         }
-        if (pendingFlushPrefs === prefs && diskRaw != lastKnownDiskRaw) {
+        val hadPendingForPrefs = pendingFlushPrefs === prefs
+        if (hadPendingForPrefs && diskRaw != lastKnownDiskRaw) {
             flushJob?.cancel()
             flushJob = null
             pendingFlushPrefs = null
@@ -199,9 +200,15 @@ object UsageLedger {
         }
         cachedPrefs = prefs
         lastKnownDiskRaw = diskRaw
-        cachedEntries = inspect.entries
         cachedCorruptTopLevel = inspect.topLevelCorrupt
         cachedUnparsedItems = inspect.unparsedItems
+        if (hadPendingForPrefs && diskRaw != null && !inspect.topLevelCorrupt && hit != null) {
+            val merged = compact(inspect.entries + hit, now = System.currentTimeMillis())
+            cachedEntries = merged
+            scheduleFlush(prefs)
+            return merged
+        }
+        cachedEntries = inspect.entries
         return inspect.entries
     }
 

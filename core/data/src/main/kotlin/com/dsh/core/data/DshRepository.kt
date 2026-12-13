@@ -616,12 +616,13 @@ class DshRepository(
     suspend fun updateQueue(hostId: String, sessionId: String, itemId: String, action: String, text: String? = null): Boolean =
         updateQueueImpl(hostId, sessionId, itemId, action, text)
 
-    /** Построчное сравнение файла [index] из последних изменений (`changes.diff`). */
     /** Текущий `seq` изменений файлов для сессии ([hostId], [sessionId]) (DSH-065). */
     fun currentChangesSeq(hostId: String, sessionId: String): Long = synchronized(viewedSessionLock) {
-        transientBySession[SessionKey(hostId, sessionId)]?.changesSeq ?: changesSeq
+        transientBySession[SessionKey(hostId, sessionId)]?.changesSeq
+            ?: if (matchesViewedLocked(hostId, sessionId)) changesSeq else 0L
     }
 
+    /** Построчное сравнение файла [index] из последних изменений (`changes.diff`). */
     suspend fun loadChangeDiff(hostId: String, sessionId: String, index: Int): ChangesDiffInfo? =
         loadChangeDiffImpl(hostId, sessionId, index)
 

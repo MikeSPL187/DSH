@@ -97,6 +97,6 @@ internal fun nextDayBoundaryOnLifecycleEvent(
 }
 
 internal fun currentDayStamp(
-    date: LocalDate = LocalDate.now(ZoneId.systemDefault()),
+    date: LocalDate? = null,
     zone: ZoneId = ZoneId.systemDefault(),
-): String = "$date|${zone.id}"
+): String = "${date ?: LocalDate.now(zone)}|${zone.id}"

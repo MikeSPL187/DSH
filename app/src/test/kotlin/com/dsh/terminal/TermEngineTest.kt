@@ -236,6 +236,11 @@ class TermEngineTest {
         assertTrue(model.blocks.isEmpty())
         assertNull(model.live)
 
+        // Управляющий ANSI-кадр (например, bracketed paste или title) до промта не создаёт ложный Live-блок.
+        model.feed("\u001b[?2004h\u001b]0;bash\u0007")
+        assertTrue(model.blocks.isEmpty())
+        assertNull(model.live)
+
         // Если после пустого snapshot пришёл стартовый промт и вызван setupLine(), awaitingAttachOutput сбрасывается.
         model.setupLine()
         model.feed("setup echo\r\n")

@@ -228,7 +228,9 @@ class TermModel(
     }
 
     fun feed(data: String) {
-        if (data.isNotEmpty() && !discarding && !echoPending && live == null && awaitingAttachOutput) {
+        if (data.isNotEmpty() && !discarding && !echoPending && live == null && awaitingAttachOutput &&
+            TerminalHub.stripAnsi(data).isNotBlank()
+        ) {
             awaitingAttachOutput = false
             val b = TermBlock(nextId++, cmd = "", startedAt = clock())
             b.state = BlockState.Live
