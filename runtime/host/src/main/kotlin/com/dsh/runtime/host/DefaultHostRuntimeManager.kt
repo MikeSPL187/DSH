@@ -587,6 +587,7 @@ class DefaultHostRuntimeManager(
 
         // Реактивное ожидание порта через select без 200 мс polling-цикла (OPT-36):
         // мгновенная реакция на готовность порта, падение процесса (ERROR/STOPPED) или запрос остановки.
+        val stopSignalled = java.util.concurrent.atomic.AtomicBoolean(false)
         val endpoint: ProcessOutputParser.ParsedEndpoint? = withTimeoutOrNull(ENDPOINT_TIMEOUT_MS) {
             coroutineScope {
                 val statusWatcher = async {
@@ -595,6 +596,7 @@ class DefaultHostRuntimeManager(
                 }
                 val stopWatcher = async {
                     lifecycle.stopRequestedFlow.first { it }
+                    stopSignalled.set(true)
                     null
                 }
                 try {
@@ -610,7 +612,7 @@ class DefaultHostRuntimeManager(
             }
         }
 
-        if (lifecycle.stopRequested) {
+        if (lifecycle.stopRequested || stopSignalled.get()) {
             runner.terminate()
             cleanupStartFailure(bridge)
             return@withContext Result.success(runner.statusFlow.value)
