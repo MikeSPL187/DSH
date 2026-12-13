@@ -1,6 +1,5 @@
 package com.dsh.ui
 
-import android.app.Application
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsEnabled
@@ -44,7 +43,7 @@ import kotlin.coroutines.ContinuationInterceptor
 /** Экранные сценарии отчёта QA DSH 1.1.0: черновик чата (DSH-10) и действия с подпапкой (DSH-11). */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = [34], application = Application::class, qualifiers = "ru-w360dp-h740dp-xxhdpi")
+@Config(sdk = [34], qualifiers = "ru-w360dp-h740dp-xxhdpi")
 class QaRegressionUiTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
@@ -55,7 +54,7 @@ class QaRegressionUiTest {
 
     /**
      * Сбрасывает зависшие флаги и устаревшие ссылки Choreographer/Handler в [androidx.compose.ui.platform.AndroidUiDispatcher]
-     * между тестами Robolectric в общем SDK-sandbox (robolectric#7055, robolectric#9043).
+     * (и его `frameClock`) между тестами Robolectric в общем SDK-sandbox (robolectric#7055, robolectric#9043).
      */
     private fun pumpAndroidUiDispatcher(rebindHandles: Boolean = false) {
         org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
@@ -64,11 +63,11 @@ class QaRegressionUiTest {
         }.getOrNull()
         if (dispatcher != null && dispatcher.javaClass.name == "androidx.compose.ui.platform.AndroidUiDispatcher") {
             val clazz = dispatcher.javaClass
+            val currentChoreographer = android.view.Choreographer.getInstance()
             if (rebindHandles) {
                 runCatching {
                     val field = clazz.getDeclaredField("choreographer").apply { isAccessible = true }
-                    val current = android.view.Choreographer.getInstance()
-                    if (field.get(dispatcher) !== current) field.set(dispatcher, current)
+                    if (field.get(dispatcher) !== currentChoreographer) field.set(dispatcher, currentChoreographer)
                 }
                 runCatching {
                     val field = clazz.getDeclaredField("handler").apply { isAccessible = true }
@@ -76,19 +75,33 @@ class QaRegressionUiTest {
                     val existing = field.get(dispatcher) as? android.os.Handler
                     if (existing?.looper !== looper) field.set(dispatcher, android.os.Handler.createAsync(looper))
                 }
+                runCatching {
+                    val clockField = clazz.getDeclaredField("frameClock").apply { isAccessible = true }
+                    val clock = clockField.get(dispatcher)
+                    if (clock != null) {
+                        val clockChoreo = clock.javaClass.getDeclaredField("choreographer").apply { isAccessible = true }
+                        if (clockChoreo.get(clock) !== currentChoreographer) clockChoreo.set(clock, currentChoreographer)
+                    }
+                }
             }
             runCatching {
                 val lock = clazz.getDeclaredField("lock").apply { isAccessible = true }.get(dispatcher) ?: dispatcher
                 val tramp = clazz.getDeclaredField("scheduledTrampolineDispatch").apply { isAccessible = true }
                 val frame = clazz.getDeclaredField("scheduledFrameDispatch").apply { isAccessible = true }
                 val queueField = clazz.getDeclaredField("toRunTrampolined").apply { isAccessible = true }
-                val shouldRun = synchronized(lock) {
+                val frameQueueField = clazz.getDeclaredField("toRunOnFrame").apply { isAccessible = true }
+                val (shouldRunTrampoline, shouldRunFrame) = synchronized(lock) {
                     val queue = queueField.get(dispatcher) as? Collection<*>
-                    tramp.getBoolean(dispatcher) || frame.getBoolean(dispatcher) || !queue.isNullOrEmpty()
+                    val frameQueue = frameQueueField.get(dispatcher) as? Collection<*>
+                    (tramp.getBoolean(dispatcher) || !queue.isNullOrEmpty()) to
+                        (frame.getBoolean(dispatcher) || !frameQueue.isNullOrEmpty())
                 }
-                if (shouldRun) {
-                    val cb = clazz.getDeclaredField("dispatchCallback").apply { isAccessible = true }.get(dispatcher)
+                val cb = clazz.getDeclaredField("dispatchCallback").apply { isAccessible = true }.get(dispatcher)
+                if (shouldRunTrampoline) {
                     (cb as? Runnable)?.run()
+                }
+                if (shouldRunFrame) {
+                    (cb as? android.view.Choreographer.FrameCallback)?.doFrame(System.nanoTime())
                 }
             }
         }
@@ -110,6 +123,9 @@ class QaRegressionUiTest {
         pumpAndroidUiDispatcher()
         try {
             compose.waitUntil(timeoutMillis) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+                    .idleFor(java.time.Duration.ofMillis(16))
+                runCatching { compose.mainClock.advanceTimeByFrame() }
                 pumpAndroidUiDispatcher()
                 condition()
             }
