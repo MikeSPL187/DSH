@@ -23,13 +23,20 @@ class StreamingTextBuffer(
     private var generation = 0L
 
     fun append(delta: String, baseline: Boolean) = synchronized(lock) {
+        val wasEmpty = mutable.value.isEmpty()
         if (baseline) text.setLength(0)
         text.append(delta)
         trimToMaxLocked()
+        if (wasEmpty && text.isNotEmpty() && pending == null) {
+            // Первый непустой чанк публикуется мгновенно (0 мс) для минимального TTFT (OPT-18).
+            mutable.value = text.toString()
+            return@synchronized
+        }
         if (pending == null) {
             val current = generation
+            val delayMs = effectiveCoalesceMs(text.length)
             pending = scope.launch(Dispatchers.Default, start = CoroutineStart.LAZY) {
-                delay(coalesceMs)
+                delay(delayMs)
                 synchronized(lock) {
                     if (generation == current) {
                         val snapshot = text.toString()
@@ -39,6 +46,15 @@ class StreamingTextBuffer(
                 }
             }
             pending?.start()
+        }
+    }
+
+    private fun effectiveCoalesceMs(length: Int): Long {
+        if (coalesceMs != DEFAULT_COALESCE_MS) return coalesceMs
+        return when {
+            length <= ADAPTIVE_TIER_1_CHARS -> DEFAULT_COALESCE_MS
+            length <= ADAPTIVE_TIER_2_CHARS -> ADAPTIVE_TIER_2_COALESCE_MS
+            else -> ADAPTIVE_TIER_3_COALESCE_MS
         }
     }
 
@@ -84,6 +100,10 @@ class StreamingTextBuffer(
 
     companion object {
         const val DEFAULT_COALESCE_MS = 16L
+        const val ADAPTIVE_TIER_1_CHARS = 8 * 1024
+        const val ADAPTIVE_TIER_2_CHARS = 48 * 1024
+        const val ADAPTIVE_TIER_2_COALESCE_MS = 32L
+        const val ADAPTIVE_TIER_3_COALESCE_MS = 48L
         const val MAX_STREAM_CHARS = 256 * 1024
     }
 }

@@ -92,30 +92,44 @@ internal class VoiceRecorder {
         running.set(true)
         worker = Thread({
             val buffer = ByteArray(minBuffer)
+            var consecutiveZeroReads = 0
+            fun failRecorder() {
+                val shouldNotify = running.getAndSet(false)
+                // Освобождаем AudioRecord только если владение не забрал stop()/cancel() (DSH-120, P1-3).
+                val owned = synchronized(lock) {
+                    if (record === recorder) {
+                        record = null
+                        worker = null
+                        pcm = null
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (owned) {
+                    runCatching { recorder.stop() }
+                    runCatching { recorder.release() }
+                }
+                if (shouldNotify) {
+                    onError?.invoke()
+                }
+            }
             while (running.get()) {
                 val read = runCatching { recorder.read(buffer, 0, buffer.size) }.getOrDefault(-1)
                 if (read < 0) {
-                    val shouldNotify = running.getAndSet(false)
-                    // Освобождаем AudioRecord только если владение не забрал stop()/cancel() (DSH-120, P1-3).
-                    val owned = synchronized(lock) {
-                        if (record === recorder) {
-                            record = null
-                            worker = null
-                            pcm = null
-                            true
-                        } else {
-                            false
-                        }
-                    }
-                    if (owned) {
-                        runCatching { recorder.stop() }
-                        runCatching { recorder.release() }
-                    }
-                    if (shouldNotify) {
-                        onError?.invoke()
-                    }
+                    failRecorder()
                     break
                 }
+                if (read == 0) {
+                    consecutiveZeroReads++
+                    if (consecutiveZeroReads >= MAX_CONSECUTIVE_ZERO_READS) {
+                        failRecorder()
+                        break
+                    }
+                    runCatching { Thread.sleep(ZERO_READ_BACKOFF_MS) }
+                    continue
+                }
+                consecutiveZeroReads = 0
                 if (read > 0) {
                     val evenBytes = read and 1.inv()
                     if (evenBytes > 0) {
@@ -242,5 +256,10 @@ internal class VoiceRecorder {
         "data".forEachIndexed { index, char -> header[36 + index] = char.code.toByte() }
         u32(40, total)
         return header + data
+    }
+
+    private companion object {
+        const val ZERO_READ_BACKOFF_MS = 5L
+        const val MAX_CONSECUTIVE_ZERO_READS = 200
     }
 }

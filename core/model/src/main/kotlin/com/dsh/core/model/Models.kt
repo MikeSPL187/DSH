@@ -194,14 +194,28 @@ data class ChatMessage(
     val parentMessageId: String? = null,
     val branchIndex: Int = 0,
     val quoteJson: String? = null,
-)
+) {
+    @kotlinx.serialization.Transient
+    @Volatile
+    internal var resolvedBlocksCache: List<MessageBlock>? = null
 
-/** Типизированные блоки сообщения (с автоматическим разбором старого формата [ChatMessage.content]). */
-fun ChatMessage.resolvedBlocks(): List<MessageBlock> =
-    blocks.ifEmpty { MessageBlocksCodec.decode(content, role) }
+    @kotlinx.serialization.Transient
+    @Volatile
+    internal var visibleTextCache: String? = null
+}
 
-/** Видимый пользователю текст сообщения (строго без блоков рассуждений и инструментов). */
-fun ChatMessage.visibleText(): String = MessageBlocksCodec.visibleText(resolvedBlocks())
+/** Типизированные блоки сообщения с мемоизацией на экземпляр (OPT-16). */
+fun ChatMessage.resolvedBlocks(): List<MessageBlock> {
+    if (blocks.isNotEmpty()) return blocks
+    resolvedBlocksCache?.let { return it }
+    return MessageBlocksCodec.decode(content, role).also { resolvedBlocksCache = it }
+}
+
+/** Видимый пользователю текст сообщения с мемоизацией на экземпляр (OPT-16). */
+fun ChatMessage.visibleText(): String {
+    visibleTextCache?.let { return it }
+    return MessageBlocksCodec.visibleText(resolvedBlocks()).also { visibleTextCache = it }
+}
 
 /** Текст рассуждений сообщения (`MessageBlock.Thinking`). */
 fun ChatMessage.thinkingText(): String = MessageBlocksCodec.thinkingText(resolvedBlocks())

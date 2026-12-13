@@ -27,11 +27,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -39,6 +44,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
@@ -50,6 +59,8 @@ import com.dsh.core.designsystem.LocalCodeFontSize
 import com.dsh.core.designsystem.codeLangExt
 import com.dsh.core.designsystem.highlightCode
 import com.dsh.core.model.CitationSource
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /** Языки блоков кода, которые можно подставить в терминал. */
 private val SHELL_LANGS = setOf("bash", "sh", "shell", "zsh", "console")
@@ -164,22 +175,107 @@ internal fun MathBlock(tex: String) {
     }
 }
 
+private data class ScannedCode(
+    val lines: List<String>,
+    val totalLines: Int,
+    val isDiff: Boolean,
+    val lineNumbersText: String,
+    val plainBodyText: String,
+)
+
+/** Однопроходное сканирование первых [MAX_CODE_LINES] строк и общего счётчика без `code.lines()` (`OPT-20`). */
+private fun scanCodeLines(code: String): ScannedCode {
+    val lines = ArrayList<String>(minOf(MAX_CODE_LINES, 64))
+    var totalLines = 0
+    var diffMarked = 0
+    var hasHunkOrPlus = false
+    var pos = 0
+    val len = code.length
+    while (true) {
+        val nl = code.indexOf('\n', pos)
+        val end = if (nl < 0) len else nl
+        val lineEnd = if (end > pos && code[end - 1] == '\r') end - 1 else end
+        totalLines++
+        if (lines.size < MAX_CODE_LINES) {
+            val rawLen = lineEnd - pos
+            val clipped = if (rawLen > MAX_CODE_LINE) {
+                code.substring(pos, pos + MAX_CODE_LINE) + "…"
+            } else {
+                code.substring(pos, lineEnd)
+            }
+            lines += clipped
+            if (clipped.startsWith("+") || clipped.startsWith("-")) diffMarked++
+            if (clipped.startsWith("@@") || clipped.startsWith("+")) hasHunkOrPlus = true
+        }
+        if (nl < 0) break
+        pos = nl + 1
+    }
+    val isDiff = lines.isNotEmpty() && diffMarked >= lines.size / 2 && hasHunkOrPlus
+    val nums = StringBuilder(lines.size * 4)
+    val body = StringBuilder(minOf(code.length, 64 * 1024))
+    for (i in lines.indices) {
+        if (i > 0) {
+            nums.append('\n')
+            body.append('\n')
+        }
+        nums.append(i + 1)
+        body.append(lines[i])
+    }
+    return ScannedCode(
+        lines = lines,
+        totalLines = totalLines,
+        isDiff = isDiff,
+        lineNumbersText = nums.toString(),
+        plainBodyText = body.toString(),
+    )
+}
+
 /**
- * Блок кода `.code`: фон терминала, номера строк, моноширинный с межстрочным 1,7;
- * строки «+»/«−» диффа подсвечены; копирование — кнопкой в углу.
+ * Блок кода `.code`: 2-узловой рендер (колонка номеров + единый [AnnotatedString]),
+ * однократный вызов [highlightCode] (на `Dispatchers.Default` при >2 KiB) и фоновая отрисовка `+`/`-` диффа (`OPT-20`, `AG-OPT-02`).
  */
 @Composable
 internal fun CodeBlock(code: String, lang: String = "") {
     val c = Dsh.colors
     val ctx = LocalContext.current
     val size = LocalCodeFontSize.current - 0.5f
-    val allLines = remember(code) { code.lines() }
-    val lines = remember(allLines) { allLines.take(MAX_CODE_LINES).map { if (it.length > MAX_CODE_LINE) it.take(MAX_CODE_LINE) + "…" else it } }
-    val diff = remember(code) { lines.count { it.startsWith("+") || it.startsWith("-") } >= lines.size / 2 && lines.any { it.startsWith("@@") || it.startsWith("+") } }
-    val painted = remember(lines, lang, diff, c) {
-        if (lang.isEmpty() || diff || code.length > 50_000) null
-        else lines.map { highlightCode(listOf(it), codeLangExt(lang), c) }
+    val monoStyle = remember(size) { ckMono(size.sp, (size * 1.7f).sp) }
+    val scanned = remember(code) { scanCodeLines(code) }
+    val diff = scanned.isDiff
+    val diffAnnotated = remember(scanned, diff, c) {
+        if (!diff) null
+        else buildAnnotatedString {
+            scanned.lines.forEachIndexed { idx, line ->
+                if (idx > 0) append('\n')
+                val start = length
+                append(line)
+                val fg = when {
+                    line.startsWith("+") -> c.ok
+                    line.startsWith("-") -> c.danger
+                    line.startsWith("@@") -> c.t3
+                    else -> c.termText
+                }
+                if (fg != c.termText) {
+                    addStyle(SpanStyle(color = fg), start, length)
+                }
+            }
+        }
     }
+    val syncPainted = remember(scanned, lang, diff, c) {
+        if (diff || lang.isEmpty() || code.length > 2048) null
+        else highlightCode(scanned.lines, codeLangExt(lang), c)
+    }
+    val asyncPainted by produceState<AnnotatedString?>(syncPainted, scanned, lang, diff, c) {
+        if (diff || lang.isEmpty() || code.length <= 2048 || code.length > 50_000) {
+            value = syncPainted
+            return@produceState
+        }
+        value = withContext(Dispatchers.Default) {
+            highlightCode(scanned.lines, codeLangExt(lang), c)
+        }
+    }
+    val bodyAnnotated = diffAnnotated ?: asyncPainted
+    var codeLayout by remember(scanned) { mutableStateOf<TextLayoutResult?>(null) }
     val shape = RoundedCornerShape(16.dp)
     val runInTerminal = LocalRunInTerminal.current
     val openInCanvas = LocalOpenInCanvas.current
@@ -221,24 +317,56 @@ internal fun CodeBlock(code: String, lang: String = "") {
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(c.line))
         Column(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 8.dp)) {
-            lines.forEachIndexed { i, line ->
-                val (bg, fg) = when {
-                    diff && line.startsWith("+") -> c.okSoft to c.ok
-                    diff && line.startsWith("-") -> c.dangerSoft to c.danger
-                    diff && line.startsWith("@@") -> Color.Transparent to c.t3
-                    else -> Color.Transparent to c.termText
-                }
-                Row(Modifier.background(bg).padding(end = 14.dp)) {
+            Row(
+                Modifier
+                    .drawBehind {
+                        if (!diff) return@drawBehind
+                        val layout = codeLayout ?: return@drawBehind
+                        val lineCount = minOf(scanned.lines.size, layout.lineCount)
+                        for (i in 0 until lineCount) {
+                            val line = scanned.lines[i]
+                            val bg = when {
+                                line.startsWith("+") -> c.okSoft
+                                line.startsWith("-") -> c.dangerSoft
+                                else -> Color.Transparent
+                            }
+                            if (bg != Color.Transparent) {
+                                val top = layout.getLineTop(i)
+                                val bottom = layout.getLineBottom(i)
+                                drawRect(bg, topLeft = Offset(0f, top), size = Size(this.size.width, bottom - top))
+                            }
+                        }
+                    }
+                    .padding(end = 14.dp),
+            ) {
+                Text(
+                    text = scanned.lineNumbersText,
+                    style = monoStyle,
+                    color = c.t3.copy(alpha = 0.8f),
+                    textAlign = TextAlign.End,
+                    softWrap = false,
+                    modifier = Modifier.width(38.dp).padding(end = 12.dp),
+                )
+                if (bodyAnnotated != null) {
                     Text(
-                        (i + 1).toString(), style = ckMono(size.sp, (size * 1.7f).sp), color = c.t3.copy(alpha = 0.8f),
-                        textAlign = TextAlign.End, modifier = Modifier.width(38.dp).padding(end = 12.dp),
+                        text = bodyAnnotated,
+                        style = monoStyle,
+                        color = c.termText,
+                        softWrap = false,
+                        onTextLayout = { codeLayout = it },
                     )
-                    if (painted != null && fg == c.termText) Text(painted[i], style = ckMono(size.sp, (size * 1.7f).sp), color = fg, softWrap = false)
-                    else Text(line, style = ckMono(size.sp, (size * 1.7f).sp), color = fg, softWrap = false)
+                } else {
+                    Text(
+                        text = scanned.plainBodyText,
+                        style = monoStyle,
+                        color = c.termText,
+                        softWrap = false,
+                        onTextLayout = { codeLayout = it },
+                    )
                 }
             }
-            if (allLines.size > lines.size) Text(
-                stringResource(R.string.markdown_code_more, lines.size, allLines.size),
+            if (scanned.totalLines > scanned.lines.size) Text(
+                stringResource(R.string.markdown_code_more, scanned.lines.size, scanned.totalLines),
                 style = ckBody(12.5.sp, 16.sp), color = c.t3,
                 modifier = Modifier.padding(start = 50.dp, top = 6.dp, end = 14.dp),
             )

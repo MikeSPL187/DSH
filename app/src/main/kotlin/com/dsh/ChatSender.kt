@@ -303,10 +303,17 @@ class ChatSender(
         }
         val encodedImages = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             val wsRoot = outgoing.workspace.takeIf { it.isNotBlank() }?.let(::File) ?: workspaceRoot()
+            var totalInlineBytes = 0L
             outgoing.images.map { image ->
                 val resolved = resolveAttachmentFile(image.path, wsRoot, outgoing.workspaceName, image.localPath)
                 when (val encoded = PromptImageEncoder.encodeResult(resolved, image.mediaType, image.name)) {
-                    is PromptImageEncoder.EncodeResult.Ok -> encoded.part
+                    is PromptImageEncoder.EncodeResult.Ok -> {
+                        totalInlineBytes += PromptImageEncoder.estimatedPayloadBytes(encoded.part)
+                        if (totalInlineBytes > PromptImageEncoder.MAX_REQUEST_INLINE_IMAGE_BYTES) {
+                            error(context.getString(R.string.send_image_too_large))
+                        }
+                        encoded.part
+                    }
                     is PromptImageEncoder.EncodeResult.Missing -> error(context.getString(R.string.send_attachment_missing))
                     is PromptImageEncoder.EncodeResult.TooLarge -> error(context.getString(R.string.send_image_too_large))
                     is PromptImageEncoder.EncodeResult.Unsupported -> error(context.getString(R.string.send_image_invalid))

@@ -45,15 +45,14 @@ internal fun bodyTextStyle(): TextStyle {
     return ckBody(size.sp, (size * 1.6f).sp)
 }
 
-/** Потокобезопасный LRU-кэш разбора блоков Markdown (работает и в чистых JVM-тестах без Robolectric). */
+/** Потокобезопасный LRU-кэш разбора блоков Markdown с лимитом записей и общим бюджетом 2 MiB символов (`OPT-19`). */
 internal object MarkdownParseCache {
     private const val MAX_ENTRIES = 128
     private const val MAX_CACHED_TEXT_CHARS = 65_536
+    internal const val MAX_TOTAL_CHARS = 2 * 1024 * 1024
     private val lock = Any()
-    private val map = object : LinkedHashMap<String, List<MarkdownBlock>>(MAX_ENTRIES + 1, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<MarkdownBlock>>?): Boolean =
-            size > MAX_ENTRIES
-    }
+    private var totalChars = 0
+    private val map = LinkedHashMap<String, List<MarkdownBlock>>(MAX_ENTRIES + 1, 0.75f, true)
 
     fun get(text: String): List<MarkdownBlock>? {
         if (text.length > MAX_CACHED_TEXT_CHARS) return null
@@ -62,10 +61,85 @@ internal object MarkdownParseCache {
 
     fun put(text: String, blocks: List<MarkdownBlock>) {
         if (text.length > MAX_CACHED_TEXT_CHARS) return
-        synchronized(lock) { map[text] = blocks }
+        synchronized(lock) {
+            val prev = map.put(text, blocks)
+            if (prev == null) {
+                totalChars += text.length
+            }
+            val it = map.entries.iterator()
+            while (it.hasNext() && (map.size > MAX_ENTRIES || totalChars > MAX_TOTAL_CHARS)) {
+                val eldest = it.next()
+                it.remove()
+                totalChars = (totalChars - eldest.key.length).coerceAtLeast(0)
+            }
+        }
     }
 
-    fun clear() = synchronized(lock) { map.clear() }
+    fun clear() = synchronized(lock) {
+        map.clear()
+        totalChars = 0
+    }
+}
+
+private class StreamingMarkdownPrefixState {
+    var stablePrefix: String = ""
+    var stableBlocks: List<MarkdownBlock> = emptyList()
+}
+
+/**
+ * Найти безопасную границу стабильного префикса (индекс сразу после `\n\n`) вне незакрытых
+ * code fences (```` ``` ```` / `~~~`), блоков формул `$$` и GFM-таблиц (`OPT-19`, `AG-OPT-02`).
+ */
+internal fun findStableMarkdownSplit(text: String): Int {
+    if (text.length < 4) return 0
+    var inFenceChar = '\u0000'
+    var inFenceLen = 0
+    var inMath = false
+    var inTable = false
+    var lastSafeSplit = 0
+    var pos = 0
+    val n = text.length
+    while (pos < n) {
+        val lineEnd = text.indexOf('\n', pos).let { if (it < 0) n else it }
+        val rawLine = text.substring(pos, lineEnd).trimEnd('\r')
+        val trimmed = rawLine.trim()
+        if (inFenceChar != '\u0000') {
+            if (trimmed.length >= inFenceLen && trimmed.all { it == inFenceChar }) {
+                inFenceChar = '\u0000'
+                inFenceLen = 0
+            }
+        } else if (inMath) {
+            if (trimmed == "$$") inMath = false
+        } else {
+            val fence = fenceOpenRegex.find(rawLine)
+            when {
+                fence != null -> {
+                    inTable = false
+                    val marker = fence.groupValues[1]
+                    inFenceChar = marker[0]
+                    inFenceLen = marker.length
+                }
+                trimmed == "$$" -> {
+                    inTable = false
+                    inMath = true
+                }
+                trimmed.isEmpty() -> {
+                    inTable = false
+                    if (lineEnd < n) {
+                        lastSafeSplit = lineEnd + 1
+                    }
+                }
+                trimmed.contains('|') -> {
+                    inTable = true
+                }
+                else -> {
+                    inTable = false
+                }
+            }
+        }
+        pos = if (lineEnd < n) lineEnd + 1 else n
+    }
+    return lastSafeSplit
 }
 
 /** Языки блоков кода, которые можно открыть в изолированном `:browser` Live Canvas. */
@@ -119,16 +193,26 @@ fun MarkdownMessageText(
     color: Color = Dsh.colors.t1,
     citations: List<CitationSource> = emptyList(),
     onCitationClick: ((CitationSource) -> Unit)? = null,
+    isStreaming: Boolean = false,
 ) {
     val c = Dsh.colors
-    val initialBlocks = remember(text) {
-        MarkdownParseCache.get(text) ?: if (text.length <= 2048) {
-            parseMarkdownBlocks(text).also { MarkdownParseCache.put(text, it) }
+    val streamPrefixState = remember(isStreaming) { if (isStreaming) StreamingMarkdownPrefixState() else null }
+    val initialBlocks = remember(text, isStreaming) {
+        if (isStreaming && streamPrefixState != null) {
+            if (text.length <= 2048 || (streamPrefixState.stablePrefix.isNotEmpty() && text.startsWith(streamPrefixState.stablePrefix) && text.length - streamPrefixState.stablePrefix.length <= 2048)) {
+                parseStreamingIncremental(text, streamPrefixState)
+            } else {
+                null
+            }
         } else {
-            null
+            MarkdownParseCache.get(text) ?: if (text.length <= 2048) {
+                parseMarkdownBlocks(text).also { MarkdownParseCache.put(text, it) }
+            } else {
+                null
+            }
         }
     }
-    val blocks by produceState(initialValue = initialBlocks ?: emptyList(), text) {
+    val blocks by produceState(initialValue = initialBlocks ?: emptyList(), text, isStreaming) {
         if (initialBlocks != null) {
             value = initialBlocks
             return@produceState
@@ -136,7 +220,11 @@ fun MarkdownMessageText(
         value = withContext(Dispatchers.Default) {
             Trace.beginSection("DSH.Markdown.parse")
             try {
-                parseMarkdownBlocks(text).also { MarkdownParseCache.put(text, it) }
+                if (isStreaming && streamPrefixState != null) {
+                    parseStreamingIncremental(text, streamPrefixState)
+                } else {
+                    parseMarkdownBlocks(text).also { MarkdownParseCache.put(text, it) }
+                }
             } finally {
                 Trace.endSection()
             }
@@ -189,6 +277,35 @@ fun MarkdownMessageText(
             }
         }
     }
+}
+
+private fun parseStreamingIncremental(text: String, state: StreamingMarkdownPrefixState): List<MarkdownBlock> {
+    if (text.isEmpty()) {
+        state.stablePrefix = ""
+        state.stableBlocks = emptyList()
+        return emptyList()
+    }
+    val split = findStableMarkdownSplit(text)
+    if (split > 0) {
+        if (state.stablePrefix.isNotEmpty() && text.startsWith(state.stablePrefix) && split >= state.stablePrefix.length) {
+            if (split > state.stablePrefix.length) {
+                val deltaStable = text.substring(state.stablePrefix.length, split)
+                state.stableBlocks = state.stableBlocks + parseMarkdownBlocks(deltaStable)
+                state.stablePrefix = text.substring(0, split)
+            }
+        } else {
+            val newStable = text.substring(0, split)
+            state.stableBlocks = parseMarkdownBlocks(newStable)
+            state.stablePrefix = newStable
+        }
+        val tail = text.substring(state.stablePrefix.length)
+        return if (tail.isBlank()) state.stableBlocks else state.stableBlocks + parseMarkdownBlocks(tail)
+    }
+    if (state.stablePrefix.isNotEmpty() && !text.startsWith(state.stablePrefix)) {
+        state.stablePrefix = ""
+        state.stableBlocks = emptyList()
+    }
+    return parseMarkdownBlocks(text)
 }
 
 private val headingRegex = Regex("^(#{1,6})\\s+(.*)$")

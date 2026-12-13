@@ -40,6 +40,9 @@ class TermBlock(val id: Long, val cmd: String, val startedAt: Long) {
     /** Во время выполнения блока вводились скрытые данные (пароль / `echo=false`): не передавать в `@terminal`. */
     var hadMaskedInput: Boolean = false
         internal set
+    /** Кэш раскрашенных [androidx.compose.ui.text.AnnotatedString] по `lineId -> (revision, styled)` для неизменённых строк (`OPT-13`). */
+    internal var cachedStyleThemeKey: Long = 0L
+    internal val styledLineCache = HashMap<Long, Pair<Int, androidx.compose.ui.text.AnnotatedString>>()
 }
 
 /**
@@ -82,6 +85,7 @@ class TermModel(
     private val echoLineBuffer = StringBuilder()
     private var pending = ""
     private var nextId = 1L
+    private var pendingVersionBlock: TermBlock? = null
 
     val live: TermBlock? get() = blocks.lastOrNull()?.takeIf { it.state == BlockState.Live }
 
@@ -227,7 +231,14 @@ class TermModel(
         else -> blocks.lastOrNull()
     }
 
-    fun feed(data: String) {
+    /** Опубликовать отложенный инкремент [TermBlock.version] (16 мс коалесинг, `OPT-13`). */
+    fun flushPendingVersion() {
+        val b = pendingVersionBlock ?: return
+        pendingVersionBlock = null
+        b.version++
+    }
+
+    fun feed(data: String, deferPublish: Boolean = false) {
         if (data.isNotEmpty() && !discarding && !echoPending && live == null && awaitingAttachOutput &&
             TerminalHub.stripAnsi(data).isNotBlank()
         ) {
@@ -337,7 +348,12 @@ class TermModel(
             i++
         }
         touched?.let { b ->
-            b.version++
+            if (deferPublish) {
+                pendingVersionBlock = b
+            } else {
+                if (pendingVersionBlock === b) pendingVersionBlock = null
+                b.version++
+            }
             b.progress = if (b.state == BlockState.Live) lastPercent(b.out) else null
             if (b.state == BlockState.Live && textOutputChanged) {
                 passwordPrompt = PASSWORD_PROMPT_REGEX.containsMatchIn(b.out.currentLine())

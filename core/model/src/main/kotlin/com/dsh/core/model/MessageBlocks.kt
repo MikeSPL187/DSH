@@ -83,6 +83,38 @@ object MessageBlocksCodec {
         classDiscriminator = "type"
     }
 
+    /** Подсчитать точный размер строки в UTF-8 байтах без выделения `ByteArray` (`OPT-17`). */
+    fun utf8ByteLength(text: CharSequence): Int {
+        var bytes = 0
+        var i = 0
+        val len = text.length
+        while (i < len) {
+            val ch = text[i]
+            when {
+                ch.code < 0x80 -> {
+                    bytes += 1
+                    i++
+                }
+                ch.code < 0x800 -> {
+                    bytes += 2
+                    i++
+                }
+                Character.isHighSurrogate(ch) && i + 1 < len && Character.isLowSurrogate(text[i + 1]) -> {
+                    bytes += 4
+                    i += 2
+                }
+                else -> {
+                    bytes += 3
+                    i++
+                }
+            }
+        }
+        return bytes
+    }
+
+    private fun fitsUtf8Budget(encoded: String, safeMax: Int): Boolean =
+        encoded.length * 3 <= safeMax || utf8ByteLength(encoded) <= safeMax
+
     /**
      * Закодировать блоки в валидный JSON [MessageContentEnvelope] размером строго `<= maxBytes` UTF-8.
      * Обрезка выполняется на уровне полей, метаданных и числа блоков ДО сериализации, чтобы JSON всегда оставался валидным.
@@ -101,7 +133,7 @@ object MessageBlocksCodec {
             }
         }
         var encoded = codecJson.encodeToString(MessageContentEnvelope(v = 1, blocks = current))
-        if (encoded.toByteArray(Charsets.UTF_8).size <= safeMax) return encoded
+        if (fitsUtf8Budget(encoded, safeMax)) return encoded
 
         // Пошагово ужимаем текстовые поля, метаданные и при необходимости число блоков.
         var budget = (safeMax * 3) / 4
@@ -111,7 +143,7 @@ object MessageBlocksCodec {
             }
             current = shrinkBlocks(current, budget, suffix)
             encoded = codecJson.encodeToString(MessageContentEnvelope(v = 1, blocks = current))
-            if (encoded.toByteArray(Charsets.UTF_8).size <= safeMax) return encoded
+            if (fitsUtf8Budget(encoded, safeMax)) return encoded
             budget = (budget / 2).coerceAtLeast(64)
         }
         // Гарантированный fallback: обрезаем ВСЕ поля (включая callId/name/status/path/description/mediaType) и число блоков.
@@ -119,7 +151,7 @@ object MessageBlocksCodec {
         for ((takeCount, charLimit) in fallbackSteps) {
             val minimal = current.take(takeCount).map { block -> hardClampBlock(block, charLimit) }
             encoded = codecJson.encodeToString(MessageContentEnvelope(v = 1, blocks = minimal))
-            if (encoded.toByteArray(Charsets.UTF_8).size <= safeMax) return encoded
+            if (fitsUtf8Budget(encoded, safeMax)) return encoded
         }
         return codecJson.encodeToString(MessageContentEnvelope(v = 1, blocks = emptyList()))
     }
@@ -265,7 +297,7 @@ object MessageBlocksCodec {
                 val element = codecJson.parseBoundedJson(raw)
                 val obj = element as? JsonObject ?: return@runCatching null
                 val version = obj["v"] as? JsonPrimitive ?: return@runCatching null
-                if (obj.keys != setOf("v", "blocks") || version.isString || version.content != "1" || obj["blocks"] !is JsonArray) {
+                if (obj.size != 2 || !obj.containsKey("v") || !obj.containsKey("blocks") || version.isString || version.content != "1" || obj["blocks"] !is JsonArray) {
                     return@runCatching null
                 }
                 codecJson.decodeFromJsonElement<MessageContentEnvelope>(obj)

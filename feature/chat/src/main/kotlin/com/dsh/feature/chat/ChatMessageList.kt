@@ -144,6 +144,16 @@ internal fun ChatMessageList(
                     is ChatRow.Work -> "work_${row.key}"
                 }
             },
+            contentType = { row ->
+                when (row) {
+                    is ChatRow.Work -> "work"
+                    is ChatRow.Single -> when (row.message.role) {
+                        MessageRole.USER -> "user"
+                        MessageRole.ASSISTANT -> "assistant"
+                        else -> "system"
+                    }
+                }
+            },
         ) { row ->
             when (row) {
                 is ChatRow.Work -> WorkBlock(
@@ -364,12 +374,12 @@ internal fun ChatMessageList(
             }
         }
 
-        item(key = "streaming_assistant") {
+        item(key = "streaming_assistant", contentType = "streaming_assistant") {
             StreamingAssistantLeaf(streamingTextFlow, streamingText)
         }
         val drProgress = wave6State.deepResearchProgress
         if (drProgress != null && drProgress.phase != DeepResearchPhase.IDLE) {
-            item(key = "deep_research") {
+            item(key = "deep_research", contentType = "deep_research") {
                 DeepResearchCard(
                     progress = drProgress,
                     onCancel = wave6Actions.onCancelDeepResearch,
@@ -378,7 +388,7 @@ internal fun ChatMessageList(
         }
         val arena = wave6State.arenaState
         if (arena != null) {
-            item(key = "arena_comparison") {
+            item(key = "arena_comparison", contentType = "arena_comparison") {
                 ArenaComparisonView(
                     state = arena,
                     onSelectWinner = wave6Actions.onSelectArenaWinner,
@@ -387,13 +397,13 @@ internal fun ChatMessageList(
             }
         }
         if (pendingApproval != null && runningWorkKey == null) {
-            item(key = "approval_${pendingApproval.eventId}") {
+            item(key = "approval_${pendingApproval.eventId}", contentType = "approval") {
                 if (destructive) DangerAskCard(pendingApproval, dangerInfo, onOpenDanger)
                 else ApproveCard(pendingApproval) { allowed -> onDecide(pendingApproval, allowed) }
             }
         }
         if (wave6State.isCodingMode) {
-            item(key = "native_slot_chat_stream") {
+            item(key = "native_slot_chat_stream", contentType = "native_slot") {
                 NativeSlot(
                     slot = NativeSlot.CHAT_STREAM,
                     spec = JsonObject(emptyMap()),
@@ -401,13 +411,13 @@ internal fun ChatMessageList(
                 )
             }
             if (changes != null && changes.files.isNotEmpty() && finalAnswerId == null) {
-                item(key = "changed_files") {
+                item(key = "changed_files", contentType = "changed_files") {
                     ChangedFilesCard(summary = changes, onOpenDiff = onOpenChangeDiff, onOpenDiffReview = wave6Actions.onOpenDiffReview)
                 }
             }
         }
         if (workflowRuns.isNotEmpty()) {
-            item(key = "workflow_runs") {
+            item(key = "workflow_runs", contentType = "workflow_runs") {
                 Column(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -417,10 +427,10 @@ internal fun ChatMessageList(
             }
         }
         if (wave6State.isCodingMode && pendingPlan != null) {
-            item(key = "plan_review") { PlanReviewCard(pendingPlan, onOpenPlan) }
+            item(key = "plan_review", contentType = "plan_review") { PlanReviewCard(pendingPlan, onOpenPlan) }
         }
         if (wave6State.isCodingMode && deliverables.isNotEmpty()) {
-            item(key = "presented_files") {
+            item(key = "presented_files", contentType = "presented_files") {
                 PresentedFilesRow(files = deliverables, onOpen = onOpenDeliverable)
             }
         }
@@ -437,6 +447,6 @@ internal fun StreamingAssistantLeaf(
     val raw = if (flow != null) flow.collectAsState().value else fallback
     val stripped = remember(raw) { AgentMemory.strip(raw) }
     if (stripped.isNotBlank()) {
-        AiAnswer(stripped)
+        AiAnswer(stripped, isStreaming = true)
     }
 }

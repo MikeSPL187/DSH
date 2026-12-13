@@ -10,6 +10,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import com.dsh.core.data.AgentMemory
 import com.dsh.core.data.MemoryState
 import com.dsh.core.data.MemoryProposal
@@ -24,6 +25,7 @@ import com.dsh.core.protocol.ChangesDiffInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.withContext
 
 internal fun extractMemoryProposals(messages: List<ChatMessage>): Map<String, List<MemoryProposal>> =
@@ -125,10 +127,14 @@ internal fun ChatThreadAutoScrollEffects(
     LaunchedEffect(stickyToBottom, streamingTextFlow) {
         val flow = streamingTextFlow ?: return@LaunchedEffect
         if (!stickyToBottom) return@LaunchedEffect
-        flow.collect { chunk ->
+        // Коалесинг автоскролла не чаще 1 раза за кадр (withFrameNanos + collectLatest, OPT-14).
+        flow.collectLatest { chunk ->
             if (stickyToBottom && chunk.isNotEmpty()) {
+                withFrameNanos { }
                 val total = listState.layoutInfo.totalItemsCount
-                if (total > 0) listState.requestScrollToItem(total - 1, Int.MAX_VALUE / 2)
+                if (stickyToBottom && total > 0) {
+                    listState.requestScrollToItem(total - 1, Int.MAX_VALUE / 2)
+                }
             }
         }
     }

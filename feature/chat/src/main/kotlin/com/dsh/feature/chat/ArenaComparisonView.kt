@@ -204,7 +204,7 @@ private fun ArenaSlotCard(
                 color = c.t3,
             )
         } else {
-            MarkdownMessageText(text = slot.text, color = c.t1)
+            MarkdownMessageText(text = slot.text, color = c.t1, isStreaming = slot.streaming)
         }
         if (slot.error != null && slot.text.isNotBlank()) {
             Text(slot.error.orEmpty(), style = ckBody(12.5.sp, 17.sp), color = c.danger)

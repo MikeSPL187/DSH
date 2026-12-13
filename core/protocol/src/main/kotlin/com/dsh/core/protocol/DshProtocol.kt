@@ -179,10 +179,21 @@ data class PromptImagePart(
     val name: String? = null,
 )
 
+/** Типизированный кадр терминала без повторной JSON-сериализации/десериализации (`OPT-13`, `AG-OPT-05`). */
+sealed interface TerminalFrame {
+    data class Output(val data: String) : TerminalFrame
+    data class Snapshot(val screen: String, val writable: Boolean, val exited: Boolean, val echo: Boolean?) : TerminalFrame
+    data class State(val writable: Boolean, val exited: Boolean, val echo: Boolean?) : TerminalFrame
+    data class Error(val message: String) : TerminalFrame
+    data object Closed : TerminalFrame
+}
+
 /** Открытое подключение к терминалу (двусторонний поток `terminal/attach`). */
 interface TerminalConnection {
-    /** Кадры терминала (сырой JSON snapshot / output / state / ack). */
+    /** Кадры терминала (сырой JSON snapshot / output / state / ack) — для обратной совместимости. */
     val frames: Flow<String>
+    /** Типизированные кадры терминала без двойного JSON (если поддерживается транспортом). */
+    val typedFrames: Flow<TerminalFrame>? get() = null
     /** Отправить ввод (sequence растёт сам); возвращает `true`, если кадр принят транспортом (DSH-069). */
     fun write(data: String): Boolean
     /** Изменить размер. */
