@@ -228,6 +228,50 @@ class TermEngineTest {
         plain.echoEnabled = true
         assertFalse(plain.maskInput)
     }
+
+    @Test
+    fun emptyBusySnapshotDefersLiveBlockUntilOutputAndSetupLineCancelsIt() {
+        // DSH-195: пустой snapshot новой вкладки не создаёт ложный Live-блок.
+        model.applySnapshot("", idle = false, exited = false)
+        assertTrue(model.blocks.isEmpty())
+        assertNull(model.live)
+
+        // Если после пустого snapshot пришёл стартовый промт и вызван setupLine(), awaitingAttachOutput сбрасывается.
+        model.setupLine()
+        model.feed("setup echo\r\n")
+        assertTrue(model.blocks.isEmpty())
+        assertNull(model.live)
+        model.feed(done(0, "/workspace", "/root"))
+        assertTrue(model.integrated)
+        assertTrue(model.blocks.isEmpty())
+    }
+
+    @Test
+    fun busySnapshotLazyAndEagerLiveBlocksFinishToPlainOnPromptReturn() {
+        // 1. Пустой snapshot + реальный вывод команды -> лениво создаёт Live, затем finishAttachedLiveBlock -> Plain.
+        val lazyModel = TermModel("lazy", { now }, oscNonce = testNonce)
+        lazyModel.applySnapshot("", idle = false, exited = false)
+        assertNull(lazyModel.live)
+        lazyModel.feed("building step 1\r\n")
+        assertEquals(1, lazyModel.blocks.size)
+        assertEquals(BlockState.Live, lazyModel.blocks.single().state)
+        assertTrue(lazyModel.blocks.single().out.plain().contains("building step 1"))
+        lazyModel.finishAttachedLiveBlock()
+        assertNull(lazyModel.live)
+        assertEquals(BlockState.Plain, lazyModel.blocks.single().state)
+
+        // 2. Непустой busy-snapshot -> сразу Live с текстом экрана, затем finishAttachedLiveBlock -> Plain.
+        val busyModel = TermModel("busy", { now }, oscNonce = testNonce)
+        busyModel.applySnapshot("compiling...\r\n", idle = false, exited = false)
+        assertEquals(1, busyModel.blocks.size)
+        assertEquals(BlockState.Live, busyModel.blocks.single().state)
+        assertEquals("compiling...", busyModel.blocks.single().out.plain())
+        busyModel.feed("done\r\nroot@vm:/workspace# ")
+        busyModel.finishAttachedLiveBlock()
+        assertNull(busyModel.live)
+        assertEquals(BlockState.Plain, busyModel.blocks.single().state)
+        assertTrue(busyModel.blocks.single().out.plain().contains("done"))
+    }
 }
 
 /** H-3: память и пересборка вывода терминала ограничены. */

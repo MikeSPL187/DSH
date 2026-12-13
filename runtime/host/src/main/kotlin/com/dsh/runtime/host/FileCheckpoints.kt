@@ -379,18 +379,37 @@ class FileCheckpoints(private val project: File, storeRoot: File) {
     private fun isIgnoredByTargetRules(rel: String, rules: Map<String, org.eclipse.jgit.ignore.IgnoreNode>): Boolean {
         if (rules.isEmpty()) return false
         val segments = rel.split('/')
-        // Проверяем от самой вложенной родительской папки до корня проекта (приоритет gitignore).
-        for (depth in (segments.size - 1) downTo 0) {
-            val dirKey = if (depth == 0) "" else segments.subList(0, depth).joinToString("/")
-            val node = rules[dirKey] ?: continue
-            val subPath = segments.subList(depth, segments.size).joinToString("/")
-            when (node.isIgnored(subPath, false)) {
-                org.eclipse.jgit.ignore.IgnoreNode.MatchResult.IGNORED -> return true
-                org.eclipse.jgit.ignore.IgnoreNode.MatchResult.NOT_IGNORED -> return false
-                else -> Unit
+        // Спецификация gitignore(5): сначала проверяем родительские каталоги сверху вниз с isDirectory = true (DSH-014).
+        for (prefixLen in 1 until segments.size) {
+            if (matchTargetIgnoreRules(segments, prefixLen, isDirectory = true, rules) ==
+                org.eclipse.jgit.ignore.IgnoreNode.MatchResult.IGNORED
+            ) {
+                return true
             }
         }
-        return false
+        return matchTargetIgnoreRules(segments, segments.size, isDirectory = false, rules) ==
+            org.eclipse.jgit.ignore.IgnoreNode.MatchResult.IGNORED
+    }
+
+    private fun matchTargetIgnoreRules(
+        segments: List<String>,
+        length: Int,
+        isDirectory: Boolean,
+        rules: Map<String, org.eclipse.jgit.ignore.IgnoreNode>,
+    ): org.eclipse.jgit.ignore.IgnoreNode.MatchResult {
+        // Проверяем от самой вложенной родительской папки до корня проекта (приоритет gitignore).
+        for (depth in (length - 1) downTo 0) {
+            val dirKey = if (depth == 0) "" else segments.subList(0, depth).joinToString("/")
+            val node = rules[dirKey] ?: continue
+            val subPath = segments.subList(depth, length).joinToString("/")
+            val result = node.isIgnored(subPath, isDirectory)
+            if (result == org.eclipse.jgit.ignore.IgnoreNode.MatchResult.IGNORED ||
+                result == org.eclipse.jgit.ignore.IgnoreNode.MatchResult.NOT_IGNORED
+            ) {
+                return result
+            }
+        }
+        return org.eclipse.jgit.ignore.IgnoreNode.MatchResult.CHECK_PARENT
     }
 
     private fun samePreview(a: Preview, b: Preview): Boolean =

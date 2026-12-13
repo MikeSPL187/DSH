@@ -64,7 +64,7 @@ class AutomationWave65Test {
         val deletedAmbiguous = com.dsh.feature.settings.logic.SubagentsStore.delete(
             dshHome = dshHome,
             projectDir = null,
-            rawId = "two",
+            id = "two",
             scope = com.dsh.feature.settings.logic.ConfigScope.GLOBAL,
         )
         org.junit.Assert.assertFalse("Ambiguous delete without fileName must return false", deletedAmbiguous)
@@ -75,7 +75,7 @@ class AutomationWave65Test {
         val deletedWrongId = com.dsh.feature.settings.logic.SubagentsStore.delete(
             dshHome = dshHome,
             projectDir = null,
-            rawId = "one",
+            id = "one",
             scope = com.dsh.feature.settings.logic.ConfigScope.GLOBAL,
         )
         org.junit.Assert.assertFalse("Filename fallback must not delete file with different frontmatter id", deletedWrongId)
@@ -84,7 +84,7 @@ class AutomationWave65Test {
 
     @Test
     fun `TurnCompleted fromSnapshot flag distinguishes historical replay from live completion (DSH-186)`() {
-        val state = com.dsh.core.model.RunState(com.dsh.core.model.RunStatus.SUCCEEDED, seq = 10L)
+        val state = com.dsh.core.model.RunState(com.dsh.core.model.RunStatus.SUCCEEDED, seq = 10L, at = 1_000L)
         val live = com.dsh.core.protocol.RemoteEvent.TurnCompleted("s1", state)
         val replay = com.dsh.core.protocol.RemoteEvent.TurnCompleted("s1", state, fromSnapshot = true)
         org.junit.Assert.assertFalse(live.fromSnapshot)

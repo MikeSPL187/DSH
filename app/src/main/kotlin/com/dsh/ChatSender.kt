@@ -256,7 +256,9 @@ class ChatSender(
             }
             createdSession = true
             val created = sid
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { journal.bindConversation(outgoing.hostId, outgoing.conversationId, created) }
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching { journal.bindConversation(outgoing.hostId, outgoing.conversationId, created) }
+            }
         }
         val targetSession = sid
         // The previous queued request may have created the session but failed model setup.
@@ -265,7 +267,9 @@ class ChatSender(
             it.hostId == outgoing.hostId && it.sessionId == targetSession && it.requiresModelSelection
         }
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            journal.update(localId) { it.copy(sessionId = targetSession, requiresModelSelection = needsModelSelection) }
+            runCatching {
+                journal.update(localId) { it.copy(sessionId = targetSession, requiresModelSelection = needsModelSelection) }
+            }
         }
         // Выбор модели в modelSelection пишется только для новой сессии;
         // у существующей не перезаписывается (раньше провайдер каждый раз брался
@@ -276,7 +280,7 @@ class ChatSender(
             val selected = repository.selectModel(outgoing.hostId, sid, outgoing.model.modelId, outgoing.model.providerId, outgoing.model.reasoningEffort)
             if (selected.isFailure) return context.getString(R.string.model_switch_failed, selected.exceptionOrNull()?.message.orEmpty())
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                journal.modelSelected(outgoing.hostId, targetSession)
+                runCatching { journal.modelSelected(outgoing.hostId, targetSession) }
             }
         }
         // Права новой сессии применяются всегда явно: без подтверждённого пресета prompt не уходит.
@@ -289,7 +293,7 @@ class ChatSender(
                 ?: com.dsh.feature.settings.HostPermissionPreset.current?.takeIf { it.isNotBlank() }
                 ?: DEFAULT_PERMISSION_PRESET
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                journal.update(localId) { it.copy(permission = resolved) }
+                runCatching { journal.update(localId) { it.copy(permission = resolved) } }
             }
             resolved
         } else null

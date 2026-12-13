@@ -139,7 +139,12 @@ object TerminalHub {
 
             try {
                 var streamClosed = false
-                conn!!.frames.collect { raw ->
+                val activeConn = conn!!
+                fun sendSetup() {
+                    activeConn.write(session.model.setupLine())
+                    scheduleSetupTimeout(appScope, session, serial)
+                }
+                activeConn.frames.collect { raw ->
                     if (streamClosed) return@collect
                     val frame = runCatching { Json.parseHostJson(raw) as? JsonObject }.getOrNull() ?: return@collect
                     val type = frame.optString("type") ?: return@collect
@@ -158,22 +163,23 @@ object TerminalHub {
                                 session.model.echoEnabled = enabled
                                 if (!enabled) session.model.live?.hadMaskedInput = true
                             }
-                            session.state.update {
-                                it.copy(writable = writable, closed = exited, failed = false)
-                            }
-                            // Загружаем начальный снимок экрана, учитывая exited и пустой экран занятого терминала (DSH-195).
+                            session.state.update { it.copy(writable = writable, closed = exited, failed = false) }
+                            // Загружаем начальный снимок экрана, учитывая exited и пустой экран новой/занятой вкладки (DSH-195).
                             session.model.applySnapshot(screen, idle = idle, exited = exited)
-                            if (!session.model.setupSent && idle && !exited) {
-                                conn.write(session.model.setupLine())
-                                scheduleSetupTimeout(appScope, session, serial)
-                            }
+                            if (!session.model.setupSent && idle && !exited) sendSetup()
                         }
                         "output" -> {
                             val data = frame.optString("data").orEmpty()
-                            session.model.feed(data)
-                            if (!session.model.setupSent && session.model.blocks.isEmpty() && looksLikeShellPrompt(data)) {
-                                conn.write(session.model.setupLine())
-                                scheduleSetupTimeout(appScope, session, serial)
+                            val initialPrompt = !session.model.setupSent && session.model.blocks.isEmpty() &&
+                                looksLikeShellPrompt(data) && TerminalHub.stripAnsi(data).lines().count { it.isNotBlank() } <= 1
+                            if (initialPrompt) {
+                                sendSetup()
+                            } else {
+                                session.model.feed(data)
+                                if (!session.model.setupSent && looksLikeShellPrompt(data)) {
+                                    session.model.finishAttachedLiveBlock()
+                                    sendSetup()
+                                }
                             }
                             if (session.model.integrated) {
                                 synchronized(lock) {
@@ -192,9 +198,7 @@ object TerminalHub {
                                 session.model.echoEnabled = enabled
                                 if (!enabled) session.model.live?.hadMaskedInput = true
                             }
-                            session.state.update {
-                                it.copy(writable = writable, closed = if (exited) true else it.closed)
-                            }
+                            session.state.update { it.copy(writable = writable, closed = if (exited) true else it.closed) }
                             if (exited) session.model.closed()
                         }
                         "closed" -> {
@@ -204,25 +208,17 @@ object TerminalHub {
                             // Прерываем collect, чтобы освободить collectJob (DSH-068).
                             throw TerminalStreamClosedSignal
                         }
-                        "error" -> {
-                            session.state.update { it.copy(failed = true) }
-                        }
+                        "error" -> session.state.update { it.copy(failed = true) }
                     }
                 }
-                val stillCurrent = synchronized(lock) {
-                    sessions[session.key] === session && session.attachSerial == serial
-                }
-                if (stillCurrent) {
-                    session.state.update { it.copy(connected = false) }
-                }
+                val stillCurrent = synchronized(lock) { sessions[session.key] === session && session.attachSerial == serial }
+                if (stillCurrent) session.state.update { it.copy(connected = false) }
             } catch (_: TerminalStreamClosedSignal) {
                 // Штатный выход из collect по кадру closed (DSH-068).
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {
-                val stillCurrent = synchronized(lock) {
-                    sessions[session.key] === session && session.attachSerial == serial
-                }
+                val stillCurrent = synchronized(lock) { sessions[session.key] === session && session.attachSerial == serial }
                 if (stillCurrent) {
                     session.state.update { it.copy(connected = false, failed = !it.closed) }
                     session.model.closed()
@@ -230,9 +226,7 @@ object TerminalHub {
             } finally {
                 runCatching { conn?.close() }
                 synchronized(lock) {
-                    if (session.conn === conn) {
-                        session.conn = null
-                    }
+                    if (session.conn === conn) session.conn = null
                     if (session.attachSerial == serial) {
                         session.timeoutJob?.cancel()
                         session.timeoutJob = null

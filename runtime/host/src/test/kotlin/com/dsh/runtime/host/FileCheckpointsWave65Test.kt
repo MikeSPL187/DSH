@@ -146,4 +146,31 @@ class FileCheckpointsWave65Test {
         // Повторный промпт req-2 без собственного снимка не должен ошибочно забирать снимок req-1 (DSH-098)
         assertNull(cp.pointFor("sess", "same prompt", sentAt = 1_700_000_001_000L, requestId = "req-2"))
     }
+
+    @Test
+    fun restoreAndUndoPreservesFilesInsideGitignoredDirectory() {
+        val proj = tmp.newFolder("p7")
+        val store = tmp.newFolder("s7")
+        File(proj, "main.kt").writeText("v1")
+        val cp = FileCheckpoints(proj, store)
+        val p1 = cp.snapshot("sess", "m1")!!
+
+        // DSH-014: файлы внутри игнорируемого каталога `secrets/` (даже <= 5 MiB) переживают restore -> undo.
+        File(proj, ".gitignore").writeText("secrets/\n")
+        val token = File(proj, "secrets/token.txt").apply { parentFile!!.mkdirs(); writeText("TOP_SECRET") }
+        val nested = File(proj, "secrets/sub/key.pem").apply { parentFile!!.mkdirs(); writeText("PRIVATE_KEY") }
+        File(proj, "main.kt").writeText("v2")
+
+        val (_, undoPoint) = cp.restore(p1, "sess").getOrThrow()
+        assertEquals("v1", File(proj, "main.kt").readText())
+        assertTrue("file inside ignored directory must survive restore", token.isFile)
+        assertTrue("nested file inside ignored directory must survive restore", nested.isFile)
+
+        assertTrue(cp.restore(undoPoint, "sess").isSuccess)
+        assertEquals("v2", File(proj, "main.kt").readText())
+        assertTrue("file inside ignored directory must survive undo", token.isFile)
+        assertEquals("TOP_SECRET", token.readText())
+        assertTrue("nested file inside ignored directory must survive undo", nested.isFile)
+        assertEquals("PRIVATE_KEY", nested.readText())
+    }
 }
