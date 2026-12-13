@@ -135,9 +135,15 @@ object ApiKeyVault : SecretTokenStore {
         return block(key)
     }
 
-    override fun delete(ref: String) = synchronized(vaultLock) {
-        prefs()?.edit()?.remove("$ref.last4")?.remove("$ref.added")?.remove("$ref.enc")?.apply()
+    override fun delete(ref: String) {
+        synchronized(vaultLock) {
+            prefs()?.edit()?.remove("$ref.last4")?.remove("$ref.added")?.remove("$ref.enc")?.apply()
+        }
     }
 
-    fun clearAll() = synchronized(vaultLock) { prefs()?.edit()?.clear()?.apply() }
+    fun clearAll() {
+        synchronized(vaultLock) {
+            prefs()?.edit()?.clear()?.apply()
+        }
+    }
 }
