@@ -71,8 +71,9 @@ fun DshPushDrawer(state: DshDrawerState, drawer: @Composable () -> Unit, content
         val currentState by rememberUpdatedState(state)
         val p = prog.value
         val openOrVisible = state.isOpen || p > 0f
+        val drawerMaxWidth = maxWidth
         Box(
-            Modifier.width(maxWidth * 0.86f).fillMaxHeight()
+            Modifier.width(drawerMaxWidth * 0.86f).fillMaxHeight()
                 .graphicsLayer { translationX = -0.3f * size.width * (1f - p); alpha = p },
         ) { if (p > 0.001f) drawer() }
         Box(
@@ -88,7 +89,7 @@ fun DshPushDrawer(state: DshDrawerState, drawer: @Composable () -> Unit, content
         ) {
             content()
             Box(
-                Modifier.align(Alignment.CenterStart).fillMaxHeight().width(if (openOrVisible) maxWidth else 24.dp)
+                Modifier.align(Alignment.CenterStart).fillMaxHeight().width(if (openOrVisible) drawerMaxWidth else 24.dp)
                     .pointerInput(Unit) {
                         val touchSlop = viewConfiguration.touchSlop
                         awaitEachGesture {

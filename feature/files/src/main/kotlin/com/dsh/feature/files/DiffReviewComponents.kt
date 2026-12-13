@@ -49,6 +49,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dsh.core.designsystem.DiffHighlight
 import com.dsh.core.designsystem.Dsh
+import com.dsh.core.designsystem.DshButton
+import com.dsh.core.designsystem.DshButtonKind
 import com.dsh.core.designsystem.DshFonts
 import com.dsh.core.designsystem.DshGlyphs
 import com.dsh.core.designsystem.kit.BtnKind
@@ -215,14 +217,11 @@ internal fun HunkRevertConfirmBanner(
                 fontSize = 13.sp,
                 enabled = enabled,
             )
-            KBtn(
+            DshButton(
                 stringResource(R.string.fs_hunk_revert_go),
                 onConfirm,
                 Modifier.weight(1.2f),
-                kind = BtnKind.Danger,
-                height = 40.dp,
-                radius = 10.dp,
-                fontSize = 13.sp,
+                kind = DshButtonKind.Danger,
                 enabled = enabled,
             )
         }

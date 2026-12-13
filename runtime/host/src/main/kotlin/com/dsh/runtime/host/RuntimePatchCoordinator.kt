@@ -221,7 +221,7 @@ internal class RuntimePatchCoordinator(
     private fun rootfsGlobalModulesDir(): File =
         File(layout.rootfsDir, "usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules")
 
-    private fun pluginPackageInstalled(packageName: String): Boolean {
+    internal fun pluginPackageInstalled(packageName: String): Boolean {
         val rootName = packageRootName(packageName)
         if (rootName.isBlank()) return false
         val profileModules = File(layout.rootfsDir, "root/.dsh/profiles/web/node_modules")

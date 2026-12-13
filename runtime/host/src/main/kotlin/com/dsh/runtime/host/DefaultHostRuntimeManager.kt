@@ -430,7 +430,7 @@ class DefaultHostRuntimeManager(
         val installedBundlePatches = patchCoordinator.readInstalledBundlePatches()
         sanitizeWebAppPatchRows(installedBundlePatches)
         applyBridgeBundleRow()
-        val consentPatch = webAppPatchFile()
+        val consentPatch = webAppPatchFile(layout)
         if (consentPatch.isFile) {
             WebAppPatchStore.upsertBlock(
                 consentPatch,
@@ -441,8 +441,8 @@ class DefaultHostRuntimeManager(
         }
         val mcpConfiguration = McpServers(layout).applyToProfile()
         val lspConfiguration = if (
-            pluginPackageInstalled("@deepseek-ai/dsh-lsp") &&
-            pluginPackageInstalled("@deepseek-ai/dsh-lsp-stdio")
+            patchCoordinator.pluginPackageInstalled("@deepseek-ai/dsh-lsp") &&
+            patchCoordinator.pluginPackageInstalled("@deepseek-ai/dsh-lsp-stdio")
         ) {
             LspServers(layout).applyToProfile()
         } else {
