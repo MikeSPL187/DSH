@@ -80,12 +80,17 @@ export function projectJson(input, label = '') {
         for (const [key, entry] of Object.entries(record)) {
             const child = visit(entry, path === '' ? key : `${path}.${key}`, depth + 1);
             if (child !== undefined) {
-                Object.defineProperty(projected, key, {
-                    value: child,
-                    enumerable: true,
-                    configurable: true,
-                    writable: true,
-                });
+                if (key === '__proto__') {
+                    Object.defineProperty(projected, key, {
+                        value: child,
+                        enumerable: true,
+                        configurable: true,
+                        writable: true,
+                    });
+                }
+                else {
+                    projected[key] = child;
+                }
             }
         }
         seen.delete(object);
@@ -120,12 +125,17 @@ export function stringRecord(value) {
     const out = {};
     for (const [key, entry] of Object.entries(value)) {
         if (typeof entry === 'string') {
-            Object.defineProperty(out, key, {
-                value: entry,
-                enumerable: true,
-                configurable: true,
-                writable: true,
-            });
+            if (key === '__proto__') {
+                Object.defineProperty(out, key, {
+                    value: entry,
+                    enumerable: true,
+                    configurable: true,
+                    writable: true,
+                });
+            }
+            else {
+                out[key] = entry;
+            }
         }
     }
     return out;

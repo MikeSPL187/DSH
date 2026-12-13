@@ -7,8 +7,12 @@ import com.dsh.runtime.bridge.BridgeServer
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 
@@ -267,14 +271,31 @@ class DefaultHostRuntimeManager(
 
     private fun applyBundledRuntimePatches() = patchCoordinator.applyBundledRuntimePatches()
 
-    private fun applyInstalledPluginRows() = patchCoordinator.applyInstalledPluginRows()
+    private fun applyInstalledPluginRows(protectedPatches: List<String>? = null) =
+        patchCoordinator.applyInstalledPluginRows(protectedPatches)
 
     internal fun rowMounted(patchText: String, packageName: String): Boolean =
         patchCoordinator.rowMounted(patchText, packageName)
 
-    private fun sanitizeWebAppPatchRows() = patchCoordinator.sanitizeWebAppPatchRows()
+    private fun sanitizeWebAppPatchRows(protectedPatches: List<String>? = null) =
+        patchCoordinator.sanitizeWebAppPatchRows(protectedPatches)
 
     private fun applyBridgeBundleRow() = patchCoordinator.applyBridgeBundleRow()
+
+    private fun resolveNodeMaxOldSpaceMb(): Int {
+        val totalMemBytes = runCatching {
+            val am = context.getSystemService(android.app.ActivityManager::class.java)
+            val mi = android.app.ActivityManager.MemoryInfo()
+            am?.getMemoryInfo(mi)
+            mi.totalMem
+        }.getOrDefault(0L)
+        val gib = 1024L * 1024L * 1024L
+        return when {
+            totalMemBytes > 8L * gib -> 1024
+            totalMemBytes > 4L * gib -> 768
+            else -> 512
+        }
+    }
 
     private companion object {
         /** Тег Logcat. */
@@ -285,9 +306,6 @@ class DefaultHostRuntimeManager(
 
         /** Сколько ждать URL `dsh web:` при запуске; дольше — ошибка запуска, а не вечный STARTING. */
         const val ENDPOINT_TIMEOUT_MS = 90_000L
-
-        /** Интервал опроса состояния, пока ждём порт: при сбое процесса — сразу выход, а не ожидание до таймаута. */
-        const val ENDPOINT_POLL_INTERVAL_MS = 200L
 
         /** Сколько последних строк вывода приложить к тексту ошибки таймаута (как в настройках). */
         const val LOG_TAIL_ON_ERROR = 8
@@ -408,12 +426,9 @@ class DefaultHostRuntimeManager(
         // В образе может не быть двоичного файла платформы для node-addon-require-builtin; тогда подставляем
         // чистый JS (с --expose-internals), иначе Host завершится при загрузке Loader.
         RuntimeAddonShim.ensure(layout)
-        // Сначала убрать висящие строки после удаления или неполной установки, потом добавлять: наоборот — удалились бы только что добавленные.
-        // Одной строки Loader без import хватает, чтобы весь веб-клиент застрял на странице ошибки запуска.
-        sanitizeWebAppPatchRows()
-        // Слой подключения плагинов сверяется при каждом запуске: строка Loader «id есть, пакета нет» после удаления
-        // оставляет весь веб-клиент на странице ошибки запуска (хватает одной сбойной записи), а файл патча
-        // постоянный — без починки так и останется сломанным. Сверка безопасна при повторе и стоит одного чтения.
+        // Читаем патчи бандлов плагинов один раз за запуск и переиспользуем в sanitize + applyInstalledPluginRows (OPT-36).
+        val installedBundlePatches = patchCoordinator.readInstalledBundlePatches()
+        sanitizeWebAppPatchRows(installedBundlePatches)
         applyBridgeBundleRow()
         val consentPatch = webAppPatchFile()
         if (consentPatch.isFile) {
@@ -437,7 +452,7 @@ class DefaultHostRuntimeManager(
         val activeProj = HostRuntimeHolder.activeProjectDirProvider?.let { runCatching { it() }.getOrNull() } ?: File(workspacePath)
         val hooksConfiguration = hooksRuntime.applyOrClear(activeProj)
         HostRuntimeHolder.onBeforeHostStart?.let { runSuspendCatching { it() } }
-        applyInstalledPluginRows()
+        applyInstalledPluginRows(installedBundlePatches)
         // Bridge-плагин — из rootfs или установкой с GitHub; кода в APK больше нет.
         runCatching {
             val installer = BridgePluginInstaller(context, layout)
@@ -449,49 +464,9 @@ class DefaultHostRuntimeManager(
                 IllegalStateException(com.dsh.core.model.Tr.t("${layout.prootBinary.name} is missing: proot for this ABI must be packaged in jniLibs", "Нет ${layout.prootBinary.name}: proot для этого ABI должен быть в jniLibs"))
             )
         }
-        // Цели привязок proot должны существовать; папка настроек DSH создаётся заранее, чтобы первый mkdir не упал.
-        File(layout.rootfsDir, "root/.dsh/profiles/web").mkdirs()
-        // Профилю нужно разбирать bundle @deepseek-ai/* из своей папки — ссылка на общий node_modules rootfs.
+        // Цели привязок proot, каталоги DSH/GenUI/compile-cache и /etc/resolv.conf.
+        envSetup.prepareGuestDirsAndResolvConf(context, workspacePath)
         ensureProfilePresetLink(File(layout.rootfsDir, "root/.dsh/profiles/web"))
-        File(layout.rootfsDir, "root/.dsh/sessions/--workspace--").mkdirs()
-        File(layout.rootfsDir, "root/.dsh/storages").mkdirs()
-        File(layout.rootfsDir, "root/.dsh/storages/session-projection").mkdirs()
-        // GenUI initializes ArtifactRegistry and DesignStore whenever a profile reload
-        // activates it. Create their parent directories on Android first so the loader
-        // never depends on proot's recursive-mkdir behavior for a fresh storage root.
-        File(layout.rootfsDir, "root/.dsh/genui/.designs").mkdirs()
-        // Общий корень хранилища плагинов: подпапки плагины создают сами. Только корень, без привязки к именам плагинов.
-        File(layout.rootfsDir, "root/.dsh/plugins").mkdirs()
-        File(layout.rootfsDir, "root/.dsh/node-compile-cache").mkdirs()
-        File(layout.rootfsDir, "root/.dsh/cpu-prof").mkdirs()
-        File(workspacePath).mkdirs()
-        // proot должен войти в цель привязки: /workspace в rootfs — папка, в которую можно войти.
-        File(layout.rootfsDir, "workspace").apply {
-            mkdirs()
-            setReadable(true, false)
-            setWritable(true, false)
-            setExecutable(true, false)
-        }
-        listOf("spill", "launch", "shell", "staging").forEach {
-            File(layout.rootfsDir, "root/.dsh/tmp/$it").mkdirs()
-        }
-        File(layout.rootfsDir, "root/.dsh/tmp").mkdirs()
-        // Общий DNS: сначала DNS-серверы текущей сети Android — разрешается любой домен;
-        // публичные DNS — запасной вариант, отдельных записей под каждый плагин или домен больше нет.
-        val dnsServers = runCatching {
-            val manager = context.getSystemService(android.net.ConnectivityManager::class.java)
-            manager?.activeNetwork?.let { network ->
-                manager.getLinkProperties(network)?.dnsServers?.mapNotNull { it.hostAddress }
-            }.orEmpty()
-        }.getOrDefault(emptyList())
-        val resolvers = (dnsServers + listOf("8.8.8.8", "1.1.1.1"))
-            .filter { it.isNotBlank() && !it.contains(':') }
-            .distinct()
-            .take(3)
-        File(layout.rootfsDir, "etc/resolv.conf").apply {
-            parentFile?.mkdirs()
-            writeText(resolvers.joinToString("") { "nameserver $it\n" })
-        }
         // Домены разрешаются заранее и пишутся в hosts — в обход EAI_AGAIN у glibc DNS внутри proot.
         //
         // Кроме постоянных доменов установки плагинов и самой платформы, просматриваются https-домены,
@@ -509,10 +484,10 @@ class DefaultHostRuntimeManager(
             "registry.npmjs.org",
             "registry.npmmirror.com",
         )
-        // Адреса MCP-серверов, добавленных в настройках: к ним ходит сам Host.
         val mcpHosts = McpServers(layout).list().filter { it.kind == McpServers.HTTP }.mapNotNull { hostOf(it.url) }
         val allowedHosts = (infraHosts + mcpHosts + AgentNetworkPolicy.userHosts()).distinct().take(160)
-        writeHostsFile(allowedHosts)
+        // Разрешение DNS для /etc/hosts переносится в фоновую задачу сразу после launchProcess (OPT-36):
+        // glibc перечитывает /etc/hosts при каждом lookup, а холодный старт не ждёт DNS-таймаутов.
         AgentNetworkPolicy.replaceDynamic((infraHosts + mcpHosts).toSet())
         // После аварийного выхода может остаться блокировка записи credentials — убрать до запуска.
         File(layout.rootfsDir, "root/.dsh").listFiles()
@@ -554,16 +529,12 @@ class DefaultHostRuntimeManager(
         }
 
         // 3. Передать переменную DSH_ANDROID_BRIDGE_PORT в контейнер proot.
-        // Терминалу и подпроцессам нужно разбирать uid в proot — заранее перезаписать passwd/group.
-        layout.ensureIdentityOverlays()
+        // ensureIdentityOverlays() и ensureNodePatches() уже выполнены в layout.ensureDirectories() выше (OPT-36).
         layout.repairProfilePatch()
-        layout.ensureNodePatches()
-        // Базовая точка git для workspace/changes ставится в фоне после запуска Host: для каждой
-        // рабочей папки нужен отдельный proot+git, на критическом пути это заметно замедлило бы запуск.
-        // Сделанное после первого хода записывающий тоже использует.
         val launchConfig = ProotCommandBuilder.LaunchConfig(
             layout = layout,
             userWorkspacePath = workspacePath,
+            maxOldSpaceMb = resolveNodeMaxOldSpaceMb(),
             customEnv = mapOf(
                 "DSH_ANDROID_BRIDGE_PORT" to bridgePort.toString(),
                 // Агент из MikeSPL187/DSH-agent включает Android-обходы proot только по этому флагу.
@@ -608,25 +579,36 @@ class DefaultHostRuntimeManager(
             return@withContext Result.failure(launchResult.exceptionOrNull()!!)
         }
         backgroundScope.launch {
+            runCatching { writeHostsFile(allowedHosts) }
+        }
+        backgroundScope.launch {
             runSuspendCatching { ensureWorkspaceGitBaseline(workspacePath) }
         }
 
-        // Пока ждём порт, следим за процессом: сбой запуска DSH (плагин не импортируется) обычно
-        // завершает его за секунды, ждать все 90 секунд таймаута незачем; состояние от сторожа уже
-        // содержит код выхода и последний вывод — берём его. STOPPED — пользователь сам остановил запуск
-        // (смахнул задачу или система забрала фоновую службу): это нормальный конец, не «таймаут запуска».
+        // Реактивное ожидание порта через select без 200 мс polling-цикла (OPT-36):
+        // мгновенная реакция на готовность порта, падение процесса (ERROR/STOPPED) или запрос остановки.
         val endpoint: ProcessOutputParser.ParsedEndpoint? = withTimeoutOrNull(ENDPOINT_TIMEOUT_MS) {
-            while (!endpointDeferred.isCompleted) {
-                if (lifecycle.stopRequested) {
-                    runner.terminate()
-                    return@withTimeoutOrNull null
+            coroutineScope {
+                val statusWatcher = async {
+                    runner.statusFlow.first { it.phase == RuntimePhase.ERROR || it.phase == RuntimePhase.STOPPED }
+                    null
                 }
-                when (runner.statusFlow.value.phase) {
-                    RuntimePhase.ERROR, RuntimePhase.STOPPED -> return@withTimeoutOrNull null
-                    else -> kotlinx.coroutines.delay(ENDPOINT_POLL_INTERVAL_MS)
+                val stopWatcher = async {
+                    lifecycle.stopRequestedFlow.first { it }
+                    runner.terminate()
+                    null
+                }
+                try {
+                    select<ProcessOutputParser.ParsedEndpoint?> {
+                        endpointDeferred.onAwait { it }
+                        statusWatcher.onAwait { it }
+                        stopWatcher.onAwait { it }
+                    }
+                } finally {
+                    statusWatcher.cancel()
+                    stopWatcher.cancel()
                 }
             }
-            endpointDeferred.await()
         }
 
         if (endpoint == null) {

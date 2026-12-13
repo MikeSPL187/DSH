@@ -24,7 +24,7 @@ internal class RuntimePatchCoordinator(
     }
 
     /** Добавить строку Loader установленным сторонним плагинам с клиентской половиной (`dsh.client`). */
-    fun applyInstalledPluginRows() {
+    fun applyInstalledPluginRows(preloadedProtectedPatches: List<String>? = null) {
         val webAppPatch = webAppPatchFile()
         if (!webAppPatch.isFile) return
         val profileModules = File(layout.rootfsDir, "root/.dsh/profiles/web/node_modules")
@@ -32,7 +32,7 @@ internal class RuntimePatchCoordinator(
         runCatching {
             WebAppPatchStore.withPatchLock {
                 var current = webAppPatch.readText()
-                val protectedPatches = readInstalledBundlePatches(profileModules)
+                val protectedPatches = preloadedProtectedPatches ?: readInstalledBundlePatches(profileModules)
                 val (pruned, removed) = prunePluginRows(current, protectedPatches)
                 var changed = false
                 if (removed.isNotEmpty()) {
@@ -70,14 +70,14 @@ internal class RuntimePatchCoordinator(
     }
 
     /** Перед запуском починить висящие строки подключения в патче слоя web-app. */
-    fun sanitizeWebAppPatchRows() {
+    fun sanitizeWebAppPatchRows(preloadedProtectedPatches: List<String>? = null) {
         val webAppPatch = webAppPatchFile()
         if (!webAppPatch.isFile) return
         try {
             WebAppPatchStore.withPatchLock {
                 val original = webAppPatch.readText()
                 val profileModules = File(layout.rootfsDir, "root/.dsh/profiles/web/node_modules")
-                val protectedPatches = readInstalledBundlePatches(profileModules)
+                val protectedPatches = preloadedProtectedPatches ?: readInstalledBundlePatches(profileModules)
                 val bridgeInstalled = pluginPackageInstalled(BridgePluginManifest.DEFAULT_PACKAGE)
                 val (sanitized, dropped) = dropDanglingMountRows(
                     text = original,
@@ -130,7 +130,9 @@ internal class RuntimePatchCoordinator(
         return false
     }
 
-    private fun readInstalledBundlePatches(profileModules: File): List<String> {
+    internal fun readInstalledBundlePatches(
+        profileModules: File = File(layout.rootfsDir, "root/.dsh/profiles/web/node_modules"),
+    ): List<String> {
         val texts = mutableListOf<String>()
         fun readPackage(dir: File) {
             val manifest = File(dir, "package.json")
