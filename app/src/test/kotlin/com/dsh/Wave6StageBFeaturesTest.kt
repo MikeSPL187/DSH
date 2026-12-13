@@ -56,7 +56,7 @@ class Wave6StageBFeaturesTest {
     }
 
     @Test
-    fun `DshUserPrefs clamps Split-Screen IDE ratio strictly to 0_30..0_70`() {
+    fun `DshUserPrefs clamps Split-Screen IDE ratio strictly to 0_30 to 0_70`() {
         DshUserPrefs.ideSplitRatio = 0.10f
         assertEquals(0.30f, DshUserPrefs.ideSplitRatio, 0.0001f)
         DshUserPrefs.ideSplitRatio = 0.95f

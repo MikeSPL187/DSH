@@ -29,7 +29,11 @@ class WorkspaceOpsTest {
     fun setUp() {
         base = Files.createTempDirectory("ws").toFile()
         root = File(base, "DSH-Workspace").apply { mkdirs() }
-        ops = WorkspaceOps(root, host) { path -> if (File(path).name in setOf("app", DEFAULT_WORKSPACE_DIR_NAME)) "w1" else null }
+        ops = WorkspaceOps(
+            root = root,
+            host = host,
+            hostIdOf = { path -> if (File(path).name in setOf("app", DEFAULT_WORKSPACE_DIR_NAME)) "w1" else null },
+        )
     }
 
     @After
@@ -127,11 +131,16 @@ class WorkspaceOpsTest {
     @Test
     fun onlyFoldersCreatedByDshAreLogged() = runBlocking {
         val log = mutableListOf<String>()
-        val tracked = WorkspaceOps(root, host, object : CreatedProjectsLog {
-            override fun add(name: String) { log += name }
-            override fun rename(from: String, to: String) { log += "$from>$to" }
-            override fun remove(name: String) { log += "-$name" }
-        }) { null }
+        val tracked = WorkspaceOps(
+            root = root,
+            host = host,
+            created = object : CreatedProjectsLog {
+                override fun add(name: String) { log += name }
+                override fun rename(from: String, to: String) { log += "$from>$to" }
+                override fun remove(name: String) { log += "-$name" }
+            },
+            hostIdOf = { null },
+        )
         File(root, "mine-already").mkdirs()
         tracked.create("mine-already").getOrThrow()
         tracked.create("fresh").getOrThrow()

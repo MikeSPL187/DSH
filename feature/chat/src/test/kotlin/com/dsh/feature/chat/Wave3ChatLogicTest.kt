@@ -103,7 +103,8 @@ class Wave3ChatLogicTest {
         val s = inlineMarkdownOf(
             "Статья [Wiki](https://en.wikipedia.org/wiki/Foo_(bar)) и https://example.com/path_(1). [bad](javascript:alert(1))",
             Color.Blue, Color.Gray, Color.LightGray,
-        ) { opened += it }
+            onLink = { opened += it },
+        )
         val links = s.getLinkAnnotations(0, s.length)
         assertEquals(2, links.size)
         links.forEach { (it.item as androidx.compose.ui.text.LinkAnnotation.Clickable).linkInteractionListener!!.onClick(it.item) }

@@ -618,12 +618,16 @@ class ScreensGalleryTest {
         val ui = com.dsh.AppUiState(com.dsh.core.model.AppSettings(), java.io.File("/nonexistent"), false)
         val runtimeUi = com.dsh.AppRuntimeUiState(false, 0f to "")
         runtimeUi.deleteWorkspaceFolder = com.dsh.feature.sessions.WorkspaceFolder(folder, folder, "/nonexistent/$folder")
-        val ops = com.dsh.WorkspaceOps(java.io.File("/nonexistent"), object : com.dsh.WorkspaceHost {
-            override suspend fun create(path: String) = true
-            override suspend fun rename(workspaceId: String, title: String) = true
-            override suspend fun delete(workspaceId: String) = true
-            override suspend fun renameSession(sessionId: String, title: String) = true
-        }) { null }
+        val ops = com.dsh.WorkspaceOps(
+            root = java.io.File("/nonexistent"),
+            host = object : com.dsh.WorkspaceHost {
+                override suspend fun create(path: String) = true
+                override suspend fun rename(workspaceId: String, title: String) = true
+                override suspend fun delete(workspaceId: String) = true
+                override suspend fun renameSession(sessionId: String, title: String) = true
+            },
+            hostIdOf = { null },
+        )
         compose.mainClock.autoAdvance = false
         compose.setContent {
             DshTheme(darkTheme = dark) {

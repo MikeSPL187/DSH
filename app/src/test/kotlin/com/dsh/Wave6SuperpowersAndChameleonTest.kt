@@ -78,7 +78,7 @@ class Wave6SuperpowersAndChameleonTest {
         receiver.onReceive(ctx, forgedIntent)
 
         val km = ctx.getSystemService(KeyguardManager::class.java)
-        shadowOf(km).setIsKeyguardLocked(true)
+        shadowOf(km).setKeyguardLocked(true)
         val lockedApprove = Intent(NotificationActionReceiver.ACTION_APPROVE).apply {
             putExtra(NotificationActionReceiver.EXTRA_NONCE, validNonce)
             putExtra(NotificationActionReceiver.EXTRA_HOST_ID, "local-host")
