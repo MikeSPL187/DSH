@@ -75,6 +75,7 @@ class TermModel(
     var passwordPrompt by mutableStateOf(false)
         private set
     private var discarding = false
+    private var awaitingAttachOutput = false
     private var setupAt = 0L
     private var echoPending = false
     private val pendingEchoLines = ArrayDeque<String>()
@@ -91,6 +92,7 @@ class TermModel(
     fun setupLine(): String {
         setupSent = true
         discarding = true
+        awaitingAttachOutput = false
         setupAt = clock()
         return setupLineFor(oscNonce)
     }
@@ -109,6 +111,7 @@ class TermModel(
     /** Пользователь отправил команду: новый блок, эхо команды (включая многострочную вставку) пропускается. */
     fun submit(cmd: String): TermBlock {
         live?.let { finish(it, null) }
+        awaitingAttachOutput = false
         passwordPrompt = false
         val normalized = TermPaste.normalizeNewlines(cmd).trimEnd('\n')
         val b = TermBlock(nextId++, normalized, clock())
@@ -141,8 +144,9 @@ class TermModel(
     /**
      * Загрузить содержимое кадра `snapshot` при подключении к терминалу (DSH-195).
      * - При `exited == true` рендерит экран как `Plain` и закрывает активный блок (никогда не `Live`).
-     * - При `!idle && !exited` всегда гарантирует наличие открытого `Live`-блока (даже при пустом `screen`),
-     *   чтобы последующие кадры `output` не терялись.
+     * - При `!idle && !exited` создаёт `Live`-блок сразу только при непустом `screen`;
+     *   при пустом `screen` (новая вкладка до стартового промта или тихая команда) ставит `awaitingAttachOutput`,
+     *   чтобы не показывать ложную крутящуюся карточку `Live` и не блокировать `setupLine()`.
      */
     fun applySnapshot(screen: String, idle: Boolean, exited: Boolean = false) {
         val stripped = screen.trimEnd('\r', '\n')
@@ -158,15 +162,21 @@ class TermModel(
         }
         if (!idle) {
             if (live == null) {
-                val b = TermBlock(nextId++, cmd = "", startedAt = clock())
-                b.state = BlockState.Live
-                blocks.add(b)
-                if (blocks.size == 1 && stripped.isNotBlank()) {
-                    feedSnapshotIntoBlock(stripped)
+                if (stripped.isNotBlank()) {
+                    awaitingAttachOutput = false
+                    val b = TermBlock(nextId++, cmd = "", startedAt = clock())
+                    b.state = BlockState.Live
+                    blocks.add(b)
+                    if (blocks.size == 1) {
+                        feedSnapshotIntoBlock(stripped)
+                    }
+                } else {
+                    awaitingAttachOutput = true
                 }
             }
             return
         }
+        awaitingAttachOutput = false
         if (blocks.isNotEmpty() || stripped.isBlank()) return
         val lines = stripped.split('\n')
         val nonBlankIdx = lines.indexOfLast { it.isNotBlank() }
@@ -206,6 +216,7 @@ class TermModel(
     /** `clear`: блоки исчезают, а сама команда и её вывод не показываются. */
     fun clearLocal(sentToShell: Boolean) {
         blocks.clear()
+        awaitingAttachOutput = false
         if (sentToShell && integrated) discarding = true
     }
 
@@ -217,6 +228,12 @@ class TermModel(
     }
 
     fun feed(data: String) {
+        if (data.isNotEmpty() && !discarding && !echoPending && live == null && awaitingAttachOutput) {
+            awaitingAttachOutput = false
+            val b = TermBlock(nextId++, cmd = "", startedAt = clock())
+            b.state = BlockState.Live
+            blocks.add(b)
+        }
         val s = pending + data
         pending = ""
         var i = 0
@@ -331,13 +348,22 @@ class TermModel(
     /** Новая оболочка на месте закрытой: блоки остаются, метки настраиваются заново. */
     fun reset() {
         closed()
-        setupSent = false; integrated = false; discarding = false; echoPending = false; pending = ""
+        setupSent = false; integrated = false; discarding = false; awaitingAttachOutput = false; echoPending = false; pending = ""
         pendingEchoLines.clear(); echoLineBuffer.setLength(0)
         echoEnabled = true; passwordPrompt = false
     }
 
+    /** Завершить snapshot-блок подключённой команды в [BlockState.Plain], когда оболочка вернулась в промт (DSH-195). */
+    fun finishAttachedLiveBlock() {
+        awaitingAttachOutput = false
+        live?.takeIf { it.cmd.isEmpty() }?.let { finish(it, null) }
+    }
+
     /** Оболочка закрылась: живой блок завершается без кода. */
-    fun closed() { live?.let { finish(it, null) } }
+    fun closed() {
+        awaitingAttachOutput = false
+        live?.let { finish(it, null) }
+    }
 
     private fun finish(b: TermBlock, code: Int?) {
         b.durationMs = clock() - b.startedAt

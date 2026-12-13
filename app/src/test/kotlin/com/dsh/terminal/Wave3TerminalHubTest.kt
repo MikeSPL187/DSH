@@ -167,6 +167,62 @@ class Wave3TerminalHubTest {
     }
 
     @Test
+    fun `empty snapshot on new tab sends setupLine on initial prompt without false Live block (DSH-195)`() = runBlocking {
+        val conn = FakeTerminalConnection()
+        val repo = fakeRepo { RemoteResult.Success(conn) }
+
+        val stateFlow = TerminalHub.stateFlow("local-host", "s-term-1", "new-tab")
+        val model = TerminalHub.model("local-host", "s-term-1", "new-tab")
+        TerminalHub.attach(appScope, repo, "local-host", "s-term-1", "new-tab", 80, 24)
+        pumpUntil { stateFlow.value.connected }
+
+        // Новая вкладка: bash ещё не вывел промт, screen пустой.
+        conn.stream.emit("""{"type":"snapshot","writable":true,"echo":true,"screen":""}""")
+        pumpUntil { stateFlow.value.writable }
+        assertTrue("Empty snapshot must not create a false Live block", model.blocks.isEmpty())
+        assertFalse("anyLive() must stay false on an empty new tab", TerminalHub.anyLive())
+        assertFalse("setupLine() waits until shell prompt appears", model.setupSent)
+
+        // Приходит стартовый промт bash: setupLine отправляется, экран остаётся чистым, anyLive() == false.
+        conn.stream.emit("""{"type":"output","data":"root@vm:/workspace# "}""")
+        pumpUntil { model.setupSent }
+        assertTrue("Initial prompt must not pollute blocks", model.blocks.isEmpty())
+        assertFalse("anyLive() must stay false after initial prompt", TerminalHub.anyLive())
+        assertTrue("setupLine with nonce must be written", conn.written.any { it.contains(model.oscNonce) })
+
+        // После OSC 133;D включается shell integration.
+        conn.stream.emit("""{"type":"output","data":"\u001b]133;D;${model.oscNonce};0;/workspace;/root\u0007"}""")
+        pumpUntil { model.integrated }
+        assertFalse(TerminalHub.anyLive())
+    }
+
+    @Test
+    fun `busy snapshot transitions Live block to Plain and sends setupLine when command returns to prompt (DSH-195)`() = runBlocking {
+        val conn = FakeTerminalConnection()
+        val repo = fakeRepo { RemoteResult.Success(conn) }
+
+        val stateFlow = TerminalHub.stateFlow("local-host", "s-term-2", "busy-tab")
+        val model = TerminalHub.model("local-host", "s-term-2", "busy-tab")
+        TerminalHub.attach(appScope, repo, "local-host", "s-term-2", "busy-tab", 80, 24)
+        pumpUntil { stateFlow.value.connected }
+
+        // Подключение к занятому терминалу с непустым экраном.
+        conn.stream.emit("""{"type":"snapshot","writable":true,"echo":true,"screen":"building project...\r\n"}""")
+        pumpUntil { model.live != null }
+        assertTrue("Busy snapshot must mark tab live", TerminalHub.anyLive())
+        assertFalse("setupLine must not be injected while command is running", model.setupSent)
+
+        // Команда завершилась и оболочка вернула промт: блок становится Plain, anyLive() == false, PTY остаётся живым.
+        conn.stream.emit("""{"type":"output","data":"build complete\r\nroot@vm:/workspace# "}""")
+        pumpUntil { model.setupSent && !TerminalHub.anyLive() }
+        assertEquals(1, model.blocks.size)
+        assertEquals(BlockState.Plain, model.blocks.single().state)
+        assertTrue(model.blocks.single().out.plain().contains("build complete"))
+        assertFalse("PTY is still alive, tab must not be marked closed", stateFlow.value.closed)
+        assertTrue(conn.written.any { it.contains(model.oscNonce) })
+    }
+
+    @Test
     fun `term history stores multiline commands as bounded JSON and migrates legacy key while scrubbing secrets`() = runBlocking {
         val prefs = app.getSharedPreferences("dsh_terminal", android.content.Context.MODE_PRIVATE)
         prefs.edit()

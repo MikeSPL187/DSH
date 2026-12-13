@@ -40,7 +40,7 @@ object UsageLedger {
     private const val KEY_CORRUPT_BACKUP = "entries_corrupt_backup"
     private const val FLUSH_COALESCE_MS = 250L
     private var cachedPrefs: SharedPreferences? = null
-    private var cachedRaw: String? = null
+    private var lastKnownDiskRaw: String? = null
     private var cachedEntries: List<Entry>? = null
     private var cachedCorruptTopLevel: Boolean = false
     private var cachedUnparsedItems: List<kotlinx.serialization.json.JsonElement> = emptyList()
@@ -128,9 +128,31 @@ object UsageLedger {
         val prefs = pendingFlushPrefs ?: return
         val entries = cachedEntries ?: return
         pendingFlushPrefs = null
+        flushJob?.cancel()
+        flushJob = null
+        val currentDiskRaw = prefs.getString(KEY_ENTRIES, null)
+        // Проверяем, не изменился ли KEY_ENTRIES извне за 250мс коалесированного окна (DSH-123).
+        if (cachedPrefs === prefs && currentDiskRaw != lastKnownDiskRaw) {
+            val raw = currentDiskRaw ?: "[]"
+            val inspect = decodeInspect(raw)
+            if ((inspect.topLevelCorrupt || inspect.unparsedItems.isNotEmpty()) && raw.isNotBlank()) {
+                backupCorruptRaw(prefs, raw)
+            }
+            lastKnownDiskRaw = currentDiskRaw
+            cachedEntries = inspect.entries
+            cachedCorruptTopLevel = inspect.topLevelCorrupt
+            cachedUnparsedItems = inspect.unparsedItems
+            if (inspect.topLevelCorrupt) return
+            val merged = compact(inspect.entries + entries, now = System.currentTimeMillis())
+            cachedEntries = merged
+            val encoded = encodeWithPreserved(merged, inspect.unparsedItems)
+            lastKnownDiskRaw = encoded
+            prefs.edit().putString(KEY_ENTRIES, encoded).apply()
+            return
+        }
         if (cachedCorruptTopLevel) return
         val encoded = encodeWithPreserved(entries, cachedUnparsedItems)
-        cachedRaw = encoded
+        lastKnownDiskRaw = encoded
         prefs.edit().putString(KEY_ENTRIES, encoded).apply()
     }
 
@@ -139,12 +161,12 @@ object UsageLedger {
         return summarize(loadCached(prefs), now)
     }
 
-    @Synchronized internal fun clearCache() {
+    @Synchronized fun clearCache() {
         flushJob?.cancel()
         flushJob = null
         flushPending()
         cachedPrefs = null
-        cachedRaw = null
+        lastKnownDiskRaw = null
         cachedEntries = null
         cachedCorruptTopLevel = false
         cachedUnparsedItems = emptyList()
@@ -157,18 +179,26 @@ object UsageLedger {
     }
 
     private fun loadCached(prefs: SharedPreferences): List<Entry> {
-        val raw = prefs.getString(KEY_ENTRIES, "[]").orEmpty()
+        val diskRaw = prefs.getString(KEY_ENTRIES, null)
         val hit = cachedEntries
-        if (cachedPrefs === prefs && hit != null && (pendingFlushPrefs === prefs || raw == cachedRaw)) {
+        if (cachedPrefs === prefs && hit != null && diskRaw == lastKnownDiskRaw) {
             return hit
         }
+        if (pendingFlushPrefs === prefs && diskRaw != lastKnownDiskRaw) {
+            flushJob?.cancel()
+            flushJob = null
+            pendingFlushPrefs = null
+        } else if (pendingFlushPrefs != null && pendingFlushPrefs !== prefs) {
+            flushPending()
+        }
+        val raw = diskRaw ?: "[]"
         val inspect = decodeInspect(raw)
         // Защищаем любой битый JSON истории расхода резервной копией до любых записей (DSH-123).
         if ((inspect.topLevelCorrupt || inspect.unparsedItems.isNotEmpty()) && raw.isNotBlank()) {
             backupCorruptRaw(prefs, raw)
         }
         cachedPrefs = prefs
-        cachedRaw = raw
+        lastKnownDiskRaw = diskRaw
         cachedEntries = inspect.entries
         cachedCorruptTopLevel = inspect.topLevelCorrupt
         cachedUnparsedItems = inspect.unparsedItems

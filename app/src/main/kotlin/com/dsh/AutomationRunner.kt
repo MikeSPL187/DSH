@@ -466,9 +466,14 @@ object AutomationRunner {
                 .orEmpty()
             // Определяем реальные файловые изменения по фактическому диффу, ChangesSummary и отпечатку проекта (DSH-065).
             val afterFingerprint = snapshotProjectFingerprint(projectDir)
-            val summaryFromHost = com.dsh.core.model.runSuspendCatching {
-                (dedicatedClient.fetchChangesSummary(LOCAL_HOST, sid) as? com.dsh.core.protocol.RemoteResult.Success)?.data
-            }.getOrNull()
+            val changesSeq = maxOf(repo.currentChangesSeq(LOCAL_HOST, sid), settled?.seq ?: 0L)
+            val summaryFromHost = if (changesSeq > 0L) {
+                com.dsh.core.model.runSuspendCatching {
+                    (dedicatedClient.fetchChangesSummary(LOCAL_HOST, sid, changesSeq) as? com.dsh.core.protocol.RemoteResult.Success)?.data
+                }.getOrNull()
+            } else {
+                null
+            }
             val announcedChanges = summaryFromHost?.files?.isNotEmpty() == true || repo.changesFlow.value?.files?.isNotEmpty() == true
             val changed = announcedChanges || beforeFingerprint != afterFingerprint
             val summary = answer.lineSequence().map { it.trim().trimStart('#', '-', '*', ' ') }.firstOrNull { it.isNotBlank() }?.take(140)

@@ -45,13 +45,17 @@ internal fun rememberDayBoundaryTick(): Int {
         runCatching {
             ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
         }
-        var lastStamp = currentDayStamp()
+        var resumeState = DayBoundaryResumeState(dayStamp = currentDayStamp(), tick = tick)
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                // Всегда пересчитываем таймер до полуночи и обновляем расход при возврате из deep sleep (DSH-153).
-                lastStamp = currentDayStamp()
-                tick += 1
+            val next = nextDayBoundaryOnLifecycleEvent(
+                current = resumeState.copy(tick = tick),
+                event = event,
+                nowStamp = currentDayStamp(),
+            )
+            if (next.tick != tick) {
+                tick = next.tick
             }
+            resumeState = next
         }
         lifecycle.addObserver(observer)
         onDispose {
@@ -72,5 +76,27 @@ internal fun rememberDayBoundaryTick(): Int {
     return tick
 }
 
-private fun currentDayStamp(): String =
-    LocalDate.now(ZoneId.systemDefault()).toString() + "|" + ZoneId.systemDefault().id
+internal data class DayBoundaryResumeState(
+    val dayStamp: String,
+    val tick: Int,
+)
+
+/**
+ * Рассчитать состояние тика при жизненном событии [event] (DSH-153).
+ * На `ON_RESUME` всегда инкрементирует `tick` и обновляет штамп даты/пояса,
+ * чтобы пересчитать таймер до полуночи и перечитать сводку расхода после deep sleep.
+ */
+internal fun nextDayBoundaryOnLifecycleEvent(
+    current: DayBoundaryResumeState,
+    event: Lifecycle.Event,
+    nowStamp: String,
+): DayBoundaryResumeState = if (event == Lifecycle.Event.ON_RESUME) {
+    DayBoundaryResumeState(dayStamp = nowStamp, tick = current.tick + 1)
+} else {
+    current
+}
+
+internal fun currentDayStamp(
+    date: LocalDate = LocalDate.now(ZoneId.systemDefault()),
+    zone: ZoneId = ZoneId.systemDefault(),
+): String = "$date|${zone.id}"

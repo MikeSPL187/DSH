@@ -106,14 +106,11 @@ class VoiceInput internal constructor(
     }
 
     internal fun applyCatalogLimits(catalogMaxSeconds: Int, catalogMaxAudioBytes: Long) {
-        val secs = catalogMaxSeconds.takeIf { it > 0 }?.coerceAtMost(600) ?: 120
-        val bytes = catalogMaxAudioBytes.takeIf { it > 44L } ?: (4L * 1024 * 1024)
-        maxSeconds = secs
-        maxAudioBytes = bytes
-        // Учитываем строгий минимум из байтового и временного лимитов провайдера (DSH-136).
-        val effectivePcm = minOf(bytes - 44L, secs.toLong() * 32_000L).coerceAtLeast(1L)
-        recorder.maxPcmBytes = effectivePcm
-        duplexController.maxUtterancePcmBytes = effectivePcm
+        val limits = computeEffectiveVoiceLimits(catalogMaxSeconds, catalogMaxAudioBytes)
+        maxSeconds = limits.maxSeconds
+        maxAudioBytes = limits.maxAudioBytes
+        recorder.maxPcmBytes = limits.effectivePcmBytes
+        duplexController.maxUtterancePcmBytes = limits.effectivePcmBytes
     }
 
     private fun onRecorderError() {
@@ -240,7 +237,7 @@ class VoiceInput internal constructor(
             if (!started) runtimeUi.voiceError = context.getString(R.string.voice_device_unsupported)
             return
         }
-        val effectivePcm = minOf(maxAudioBytes - 44L, maxSeconds.toLong() * 32_000L).coerceAtLeast(1L)
+        val effectivePcm = computeEffectiveVoiceLimits(maxSeconds, maxAudioBytes).effectivePcmBytes
         recorder.maxPcmBytes = effectivePcm
         duplexController.maxUtterancePcmBytes = effectivePcm
         refreshLimits(startHost)
@@ -493,4 +490,22 @@ internal fun rememberVoiceInput(
         }
     }
     return voice
+}
+
+/** Рассчитанные эффективные лимиты голосовой записи из `SpeechCatalog` (DSH-136). */
+internal data class EffectiveVoiceLimits(
+    val maxSeconds: Int,
+    val maxAudioBytes: Long,
+    val effectivePcmBytes: Long,
+)
+
+/** Строгий минимум из байтового (`bytes - 44`) и временного (`secs * 32_000`) лимитов без завышения (DSH-136). */
+internal fun computeEffectiveVoiceLimits(
+    catalogMaxSeconds: Int,
+    catalogMaxAudioBytes: Long,
+): EffectiveVoiceLimits {
+    val secs = catalogMaxSeconds.takeIf { it > 0 }?.coerceAtMost(600) ?: 120
+    val bytes = catalogMaxAudioBytes.takeIf { it > 44L } ?: (4L * 1024 * 1024)
+    val effectivePcm = minOf(bytes - 44L, secs.toLong() * 32_000L).coerceAtLeast(1L)
+    return EffectiveVoiceLimits(secs, bytes, effectivePcm)
 }

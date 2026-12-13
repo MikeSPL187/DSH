@@ -153,7 +153,11 @@ internal fun MainAppHostPreGateEffects(
     LaunchedEffect(ui.activeHostId, sessions) {
         val currentIds = sessions.mapTo(HashSet()) { it.sessionId }
         if (currentIds.isNotEmpty()) {
-            application.chatRunJournal.onLiveSessions(ui.activeHostId, currentIds)
+            runSuspendCatching {
+                withContext(Dispatchers.IO) {
+                    application.chatRunJournal.onLiveSessions(ui.activeHostId, currentIds)
+                }
+            }
         }
         if (previousSessionIds.isNotEmpty() && currentIds.isNotEmpty()) {
             (previousSessionIds - currentIds).forEach { removedSid ->

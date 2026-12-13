@@ -114,12 +114,16 @@ class ChatRunJournal(private val file: File, private val checkpointScope: Corout
         if (changed) {
             runCatching {
                 file.parentFile?.mkdirs()
-                val temp = File(file.parentFile, "${file.name}.tmp-${System.nanoTime()}")
-                java.io.FileOutputStream(temp).use { stream ->
-                    stream.write(json.encodeToString(cleaned).toByteArray(Charsets.UTF_8))
-                    stream.fd.sync()
+                val temp = File(file.parentFile, file.name + ".tmp")
+                try {
+                    java.io.FileOutputStream(temp).use { stream ->
+                        stream.write(json.encodeToString(cleaned).toByteArray(Charsets.UTF_8))
+                        stream.fd.sync()
+                    }
+                    moveAtomicallyOrReplace(temp, file)
+                } finally {
+                    if (temp.isFile) runCatching { temp.delete() }
                 }
-                moveAtomicallyOrReplace(temp, file)
             }
         }
         return cleaned
@@ -269,10 +273,13 @@ class ChatRunJournal(private val file: File, private val checkpointScope: Corout
                     val runningMatches = mutable.value.filter {
                         it.hostId == host && it.sessionId == event.sessionId && it.status == RunStatus.RUNNING
                     }
-                    runningMatches.singleOrNull()
-                        ?: mutable.value.filter {
-                            it.hostId == host && it.sessionId == event.sessionId && it.id in recovering && it.status in ACTIVE
+                    if (runningMatches.isNotEmpty()) {
+                        runningMatches.singleOrNull()
+                    } else {
+                        mutable.value.filter {
+                            it.hostId == host && it.sessionId == event.sessionId && it.status in ACTIVE
                         }.singleOrNull()
+                    }
                 }
                 if (request != null) {
                     // A restarted Host may replay an active attempt with no in-memory stream.
@@ -361,29 +368,40 @@ class ChatRunJournal(private val file: File, private val checkpointScope: Corout
         if (checkpointJob != null) return
         val elapsed = lastPartialCheckpoint?.let { elapsedMillis() - it }
         if (elapsed == null || elapsed >= CHECKPOINT_MILLIS) {
-            if (commitSafe(currentRecords())) return
-            schedulePartialRetry(CHECKPOINT_MILLIS)
+            try {
+                commitInternal(currentRecords())
+                return
+            } catch (error: IOException) {
+                LOGGER.log(Level.WARNING, "Chat checkpoint failed; retaining pending text for retry", error)
+                schedulePartialRetry(CHECKPOINT_MILLIS, initialFailureReported = true)
+            }
         } else {
-            schedulePartialRetry((CHECKPOINT_MILLIS - elapsed).coerceAtLeast(1))
+            schedulePartialRetry((CHECKPOINT_MILLIS - elapsed).coerceAtLeast(1), initialFailureReported = false)
         }
     }
 
-    private fun schedulePartialRetry(initialDelayMs: Long) {
+    private fun schedulePartialRetry(initialDelayMs: Long, initialFailureReported: Boolean = false) {
         if (checkpointJob != null) return
         val generation = checkpointGeneration
         checkpointJob = checkpointScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
             delay(initialDelayMs)
-            var failureReported = false
+            var failureReported = initialFailureReported
             while (isActive) {
                 val finished = synchronized(this@ChatRunJournal) {
-                    if (!isActive || generation != checkpointGeneration || partials.isEmpty()) true
-                    else {
-                        val ok = commitSafe(currentRecords())
-                        if (!ok && !failureReported) {
-                            LOGGER.log(Level.WARNING, "Chat checkpoint failed; retaining pending text for retry")
-                            failureReported = true
+                    if (!isActive || generation != checkpointGeneration || partials.isEmpty()) {
+                        if (generation == checkpointGeneration) checkpointJob = null
+                        true
+                    } else {
+                        try {
+                            commitInternal(currentRecords())
+                            true
+                        } catch (error: IOException) {
+                            if (!failureReported) {
+                                LOGGER.log(Level.WARNING, "Chat checkpoint failed; retaining pending text for retry", error)
+                                failureReported = true
+                            }
+                            false
                         }
-                        ok
                     }
                 }
                 if (finished) break
@@ -393,25 +411,13 @@ class ChatRunJournal(private val file: File, private val checkpointScope: Corout
         checkpointJob?.start()
     }
 
-    private fun commitSafe(value: List<SavedPrompt>, beforePublish: () -> Unit = {}): Boolean = try {
-        commitInternal(value, beforePublish)
-        true
-    } catch (error: IOException) {
-        LOGGER.log(Level.WARNING, "Chat journal write failed (disk full/IO); retaining in-memory state", error)
-        false
-    }
-
     private fun commit(value: List<SavedPrompt>, beforePublish: () -> Unit = {}) {
-        // Перехватываем IOException, чтобы переполнение диска не роняло приложение (DSH-049).
-        if (!commitSafe(value, beforePublish)) {
-            beforePublish()
-            mutable.value = value
-        }
+        commitInternal(value, beforePublish)
     }
 
     private fun commitInternal(value: List<SavedPrompt>, beforePublish: () -> Unit = {}) {
         file.parentFile?.mkdirs()
-        val temp = File(file.parentFile, "${file.name}.tmp-${System.nanoTime()}")
+        val temp = File(file.parentFile, file.name + ".tmp")
         try {
             java.io.FileOutputStream(temp).use { stream ->
                 stream.write(json.encodeToString(value).toByteArray(Charsets.UTF_8))
@@ -419,7 +425,7 @@ class ChatRunJournal(private val file: File, private val checkpointScope: Corout
             }
             moveAtomicallyOrReplace(temp, file)
         } finally {
-            if (temp.exists()) runCatching { temp.delete() }
+            if (temp.isFile) runCatching { temp.delete() }
         }
         if (partials.isNotEmpty()) lastPartialCheckpoint = elapsedMillis()
         checkpointGeneration++
