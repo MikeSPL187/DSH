@@ -137,9 +137,14 @@ class ChatRunJournal(private val file: File, private val checkpointScope: Corout
     private val liveSessionsByHost = mutableMapOf<String, Set<String>>()
     private val lastSessionSeq = mutableMapOf<Pair<String, String>, Long>()
     private val partials = mutableMapOf<String, JournalPartialBuffer>()
+    private val partialRevs = mutableMapOf<String, Long>()
+    private var nextPartialRev = 0L
     private var lastPartialCheckpoint: Long? = null
     private var checkpointJob: Job? = null
     private var checkpointGeneration = 0L
+    private var writeGeneration = 0L
+    private var diskWriting = false
+    private var structuralWaiters = 0
     private val conversationSessions = mutable.value.filter { it.sessionId != null && it.conversationId.isNotBlank() }
         .associate { (it.hostId to it.conversationId) to it.sessionId!! }.toMutableMap()
     private val submissionTails = mutableMapOf<String, kotlinx.coroutines.CompletableDeferred<Unit>>()
@@ -290,6 +295,7 @@ class ChatRunJournal(private val file: File, private val checkpointScope: Corout
                     if (!emptyRecoverySnapshot && (event.baseline || event.delta.isNotEmpty())) {
                         partials.getOrPut(request.id) { JournalPartialBuffer(request.partial) }
                             .append(event.delta, event.baseline)
+                        partialRevs[request.id] = ++nextPartialRev
                         checkpointPartial()
                     }
                 }
@@ -387,28 +393,140 @@ class ChatRunJournal(private val file: File, private val checkpointScope: Corout
             delay(initialDelayMs)
             var failureReported = initialFailureReported
             while (isActive) {
-                val finished = synchronized(this@ChatRunJournal) {
+                // Снимаем снимок под монитором, а JSON-сериализацию + запись .tmp + fd.sync выполняем ВНЕ монитора (OPT-29),
+                // чтобы стримовые MessageDelta не блокировались на fsync.
+                var snapshot: List<SavedPrompt>? = null
+                var snapGen = 0L
+                var capturedRevs: Map<String, Long> = emptyMap()
+                val doneEarly = synchronized(this@ChatRunJournal) {
+                    waitUntilDiskFreeLocked(isStructural = false)
                     if (!isActive || generation != checkpointGeneration || partials.isEmpty()) {
                         if (generation == checkpointGeneration) checkpointJob = null
                         true
                     } else {
-                        try {
-                            commitInternal(currentRecords())
-                            true
-                        } catch (error: IOException) {
-                            if (!failureReported) {
-                                LOGGER.log(Level.WARNING, "Chat checkpoint failed; retaining pending text for retry", error)
-                                failureReported = true
-                            }
-                            false
-                        }
+                        snapshot = currentRecords()
+                        snapGen = writeGeneration
+                        capturedRevs = HashMap(partialRevs)
+                        diskWriting = true
+                        false
                     }
                 }
-                if (finished) break
+                if (doneEarly) break
+                val targetSnapshot = snapshot ?: break
+
+                val temp = File(file.parentFile, file.name + ".tmp")
+                var writeError: IOException? = null
+                try {
+                    file.parentFile?.mkdirs()
+                    val payload = json.encodeToString(targetSnapshot).toByteArray(Charsets.UTF_8)
+                    java.io.FileOutputStream(temp).use { stream ->
+                        stream.write(payload)
+                        stream.fd.sync()
+                    }
+                } catch (error: IOException) {
+                    if (temp.isFile) runCatching { temp.delete() }
+                    writeError = error
+                } catch (t: Throwable) {
+                    if (temp.isFile) runCatching { temp.delete() }
+                    synchronized(this@ChatRunJournal) {
+                        diskWriting = false
+                        (this@ChatRunJournal as Object).notifyAll()
+                        if (generation == checkpointGeneration) checkpointJob = null
+                    }
+                    throw t
+                }
+
+                if (writeError != null) {
+                    synchronized(this@ChatRunJournal) {
+                        diskWriting = false
+                        (this@ChatRunJournal as Object).notifyAll()
+                    }
+                    if (!failureReported) {
+                        LOGGER.log(Level.WARNING, "Chat checkpoint failed; retaining pending text for retry", writeError)
+                        failureReported = true
+                    }
+                    delay(CHECKPOINT_MILLIS)
+                    continue
+                }
+
+                var shouldRetry = false
+                synchronized(this@ChatRunJournal) {
+                    try {
+                        if (writeGeneration != snapGen || structuralWaiters > 0) {
+                            // Структурный коммит уже прошёл или ждёт очереди: уступаем ему .tmp без лишнего rename.
+                            if (temp.isFile) runCatching { temp.delete() }
+                            shouldRetry = writeGeneration == snapGen && partials.isNotEmpty()
+                            if (!shouldRetry && generation == checkpointGeneration) {
+                                checkpointJob = null
+                            }
+                            diskWriting = false
+                            (this@ChatRunJournal as Object).notifyAll()
+                        } else {
+                            try {
+                                moveAtomicallyOrReplace(temp, file)
+                            } finally {
+                                if (temp.isFile) runCatching { temp.delete() }
+                            }
+                            lastPartialCheckpoint = elapsedMillis()
+                            writeGeneration++
+                            val postGen = writeGeneration
+                            // Очищаем только зафиксированные буферы; дельты, пришедшие во время fsync, остаются в partials.
+                            for ((id, rev) in capturedRevs) {
+                                if (partialRevs[id] == rev) {
+                                    partials.remove(id)
+                                    partialRevs.remove(id)
+                                }
+                            }
+                            recovering.retainAll(targetSnapshot.mapTo(mutableSetOf()) { it.id })
+                            // Освобождаем diskWriting ДО публикации mutable.value, чтобы реентрантный observer не попал в self-wait.
+                            diskWriting = false
+                            (this@ChatRunJournal as Object).notifyAll()
+                            mutable.value = targetSnapshot
+                            // Если за время записи/публикации не пришли новые дельты и структурный commit не изменил поколение — завершаем.
+                            if (writeGeneration == postGen && partials.isEmpty()) {
+                                checkpointGeneration++
+                                checkpointJob = null
+                                shouldRetry = false
+                            } else if (writeGeneration != postGen) {
+                                shouldRetry = false
+                            } else {
+                                shouldRetry = true
+                            }
+                        }
+                    } catch (error: IOException) {
+                        if (temp.isFile) runCatching { temp.delete() }
+                        diskWriting = false
+                        (this@ChatRunJournal as Object).notifyAll()
+                        if (!failureReported) {
+                            LOGGER.log(Level.WARNING, "Chat checkpoint failed; retaining pending text for retry", error)
+                            failureReported = true
+                        }
+                        shouldRetry = true
+                    }
+                }
+                if (!shouldRetry) break
                 delay(CHECKPOINT_MILLIS)
             }
         }
         checkpointJob?.start()
+    }
+
+    private fun waitUntilDiskFreeLocked(isStructural: Boolean) {
+        if (!diskWriting) return
+        if (isStructural) structuralWaiters++
+        try {
+            var interrupted = false
+            while (diskWriting) {
+                try {
+                    (this as Object).wait()
+                } catch (_: InterruptedException) {
+                    interrupted = true
+                }
+            }
+            if (interrupted) Thread.currentThread().interrupt()
+        } finally {
+            if (isStructural) structuralWaiters--
+        }
     }
 
     private fun commit(value: List<SavedPrompt>, beforePublish: () -> Unit = {}) {
@@ -416,6 +534,7 @@ class ChatRunJournal(private val file: File, private val checkpointScope: Corout
     }
 
     private fun commitInternal(value: List<SavedPrompt>, beforePublish: () -> Unit = {}) {
+        waitUntilDiskFreeLocked(isStructural = true)
         file.parentFile?.mkdirs()
         val temp = File(file.parentFile, file.name + ".tmp")
         try {
@@ -428,10 +547,12 @@ class ChatRunJournal(private val file: File, private val checkpointScope: Corout
             if (temp.isFile) runCatching { temp.delete() }
         }
         if (partials.isNotEmpty()) lastPartialCheckpoint = elapsedMillis()
+        writeGeneration++
         checkpointGeneration++
         checkpointJob?.cancel()
         checkpointJob = null
         partials.clear()
+        partialRevs.clear()
         recovering.retainAll(value.mapTo(mutableSetOf()) { it.id })
         beforePublish()
         // Last operation: a synchronous observer may enqueue another request or delta here.
@@ -439,7 +560,7 @@ class ChatRunJournal(private val file: File, private val checkpointScope: Corout
     }
 
     companion object {
-        private const val CHECKPOINT_MILLIS = 500L
+        private const val CHECKPOINT_MILLIS = 1_500L
         private val LOGGER = Logger.getLogger(ChatRunJournal::class.java.name)
         private fun moveAtomicallyOrReplace(temp: File, target: File) {
             try {

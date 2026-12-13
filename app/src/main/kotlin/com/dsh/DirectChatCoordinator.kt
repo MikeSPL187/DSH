@@ -4,6 +4,7 @@ import android.content.Context
 import com.dsh.core.data.DshRepository
 import com.dsh.core.data.StreamingTextBuffer
 import com.dsh.core.data.getAllSessionMessagesOnce
+import com.dsh.core.data.getDirectHistorySnapshotOnce
 import com.dsh.core.data.getResolvedBranchMessages
 import com.dsh.core.data.observeActiveBranchByParent
 import com.dsh.core.data.saveDirectMessages
@@ -167,12 +168,8 @@ class DirectChatCoordinator(
         val useWebSearch = webSearchEnabledFlow.value && !isDeepResearch
         val resolvedProfile = profileResolver(preferredProviderId, preferredModelId)
 
-        val historyMessages = loadActiveBranchHistory(isIncognito)
-        val existingAll = if (!isIncognito && !ui.selectedSessionId.isNullOrBlank()) {
-            loadAllMessages(false, ui.selectedSessionId!!)
-        } else {
-            historyMessages
-        }
+        val (existingAll, resolvedTree) = loadHistoryAndAllOnce(isIncognito)
+        val historyMessages = resolvedTree.map { it.message }
         val parentBeforeSend = historyMessages.lastOrNull()?.messageId
 
         val (encodedImages, hadTooLargeImage) = encodeAttachmentsForDirect(attachments, workspaceDir, isIncognito)
@@ -406,15 +403,19 @@ class DirectChatCoordinator(
         return kind to customUrl
     }
 
-    internal suspend fun loadActiveBranchHistory(isIncognito: Boolean): List<ChatMessage> {
+    internal suspend fun loadHistoryAndAllOnce(
+        isIncognito: Boolean,
+    ): Pair<List<ChatMessage>, List<com.dsh.core.model.BranchResolvedMessage>> {
         if (isIncognito) {
             val st = IncognitoStore.state.value
-            return BranchTreeResolver.resolve(st.messages, st.activeBranchByParent).map { it.message }
+            return st.messages to BranchTreeResolver.resolve(st.messages, st.activeBranchByParent)
         }
-        val sid = ui.selectedSessionId ?: return emptyList()
-        val active = repository.observeActiveBranchByParent(DIRECT_HOST_ID, sid).first()
-        return repository.getResolvedBranchMessages(DIRECT_HOST_ID, sid, active).map { it.message }
+        val sid = ui.selectedSessionId ?: return emptyList<ChatMessage>() to emptyList()
+        return repository.getDirectHistorySnapshotOnce(DIRECT_HOST_ID, sid)
     }
+
+    internal suspend fun loadActiveBranchHistory(isIncognito: Boolean): List<ChatMessage> =
+        loadHistoryAndAllOnce(isIncognito).second.map { it.message }
 
     internal suspend fun loadAllMessages(isIncognito: Boolean, sessionId: String): List<ChatMessage> =
         if (isIncognito) IncognitoStore.state.value.messages

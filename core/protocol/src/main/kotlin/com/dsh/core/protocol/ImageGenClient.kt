@@ -281,16 +281,40 @@ class ImageGenClient internal constructor(
         }
     }
 
-    private fun buildSafeClient(): OkHttpClient = baseClient.newBuilder()
-        .followRedirects(false)
-        .followSslRedirects(false)
-        .dns(SafePublicDns(allowLoopback = allowLoopbackForTest, delegate = baseClient.dns))
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(90, TimeUnit.SECONDS)
-        .writeTimeout(60, TimeUnit.SECONDS)
-        .build()
+    private val safeClient: OkHttpClient by lazy {
+        baseClient.newBuilder()
+            .cookieJar(okhttp3.CookieJar.NO_COOKIES)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .dns(SafePublicDns(allowLoopback = allowLoopbackForTest, delegate = baseClient.dns))
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(90, TimeUnit.SECONDS)
+            .writeTimeout(60, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private fun buildSafeClient(): OkHttpClient = safeClient
+
+    private data class ParsedImagePayload(
+        val b64: String? = null,
+        val remoteUrl: String? = null,
+        val mimeType: String = "image/png",
+        val revisedPrompt: String? = null,
+    )
 
     private suspend fun executeOpenAiImageCall(client: OkHttpClient, request: Request): ImageGenResult {
+        val extracted = parseOpenAiPayload(client, request)
+        val b64 = extracted.b64
+        if (!b64.isNullOrBlank()) {
+            return ImageGenResult(pngBytes = decodeBoundedBase64(b64), mimeType = extracted.mimeType, revisedPrompt = extracted.revisedPrompt)
+        }
+        val remoteUrl = extracted.remoteUrl ?: throw IOException("Neither b64_json nor url in response")
+        val bytes = downloadBoundedImage(client, remoteUrl)
+        return ImageGenResult(pngBytes = bytes, mimeType = extracted.mimeType, revisedPrompt = extracted.revisedPrompt)
+    }
+
+    /** Извлекает только целевую строку base64/URL в узкой области видимости, освобождая raw JSON до декодирования (OPT-34). */
+    private suspend fun parseOpenAiPayload(client: OkHttpClient, request: Request): ParsedImagePayload {
         val raw = client.newCall(request).await().use { response ->
             if (response.code in 300..399) throw IOException("Redirects are not allowed (HTTP ${response.code})")
             val text = response.body?.let { readBoundedUtf8(it, MAX_JSON_RESPONSE_BYTES) }.orEmpty()
@@ -302,17 +326,19 @@ class ImageGenClient internal constructor(
         val root = json.parseBoundedJson(raw) as? JsonObject ?: throw IOException("Invalid image response")
         val item = (root["data"] as? JsonArray)?.firstOrNull() as? JsonObject
             ?: throw IOException("Missing image data")
-        val revised = item.optString("revised_prompt")
-        val b64 = item.optString("b64_json")
-        if (!b64.isNullOrBlank()) {
-            return ImageGenResult(pngBytes = decodeBoundedBase64(b64), revisedPrompt = revised)
-        }
-        val remoteUrl = item.optString("url") ?: throw IOException("Neither b64_json nor url in response")
-        val bytes = downloadBoundedImage(client, remoteUrl)
-        return ImageGenResult(pngBytes = bytes, revisedPrompt = revised)
+        return ParsedImagePayload(
+            b64 = item.optString("b64_json"),
+            remoteUrl = item.optString("url"),
+            revisedPrompt = item.optString("revised_prompt"),
+        )
     }
 
     private suspend fun executeOpenRouterImageCall(client: OkHttpClient, request: Request): ImageGenResult {
+        val (firstUrl, textNote) = parseOpenRouterPayload(client, request)
+        return resolveDataOrRemoteImage(client, firstUrl, textNote)
+    }
+
+    private suspend fun parseOpenRouterPayload(client: OkHttpClient, request: Request): Pair<String, String?> {
         val raw = client.newCall(request).await().use { response ->
             if (response.code in 300..399) throw IOException("Redirects are not allowed (HTTP ${response.code})")
             val text = response.body?.let { readBoundedUtf8(it, MAX_JSON_RESPONSE_BYTES) }.orEmpty()
@@ -344,7 +370,7 @@ class ImageGenClient internal constructor(
         }
         val firstUrl = imageUrlCandidates.firstOrNull()
             ?: throw IOException("No image returned by OpenRouter")
-        return resolveDataOrRemoteImage(client, firstUrl, textNote)
+        return firstUrl to textNote
     }
 
     private suspend fun resolveDataOrRemoteImage(
@@ -383,6 +409,16 @@ class ImageGenClient internal constructor(
     }
 
     private suspend fun executeGeminiImageCall(client: OkHttpClient, request: Request): ImageGenResult {
+        val extracted = parseGeminiPayload(client, request)
+        val b64 = extracted.b64 ?: throw IOException("No inline image returned by Gemini")
+        return ImageGenResult(
+            pngBytes = decodeBoundedBase64(b64),
+            mimeType = extracted.mimeType,
+            revisedPrompt = extracted.revisedPrompt,
+        )
+    }
+
+    private suspend fun parseGeminiPayload(client: OkHttpClient, request: Request): ParsedImagePayload {
         val raw = client.newCall(request).await().use { response ->
             if (response.code in 300..399) throw IOException("Redirects are not allowed (HTTP ${response.code})")
             val text = response.body?.let { readBoundedUtf8(it, MAX_JSON_RESPONSE_BYTES) }.orEmpty()
@@ -398,7 +434,7 @@ class ImageGenClient internal constructor(
             val b64 = prediction.optString("bytesBase64Encoded")
                 ?: throw IOException("Missing bytesBase64Encoded in Imagen prediction")
             val mime = prediction.optString("mimeType") ?: "image/png"
-            return ImageGenResult(pngBytes = decodeBoundedBase64(b64), mimeType = mime)
+            return ParsedImagePayload(b64 = b64, mimeType = mime)
         }
         // Gemini :generateContent формат: candidates[0].content.parts[*].inlineData
         val parts = (((root["candidates"] as? JsonArray)?.firstOrNull() as? JsonObject)
@@ -413,13 +449,14 @@ class ImageGenClient internal constructor(
             val inline = part["inlineData"] as? JsonObject ?: part["inline_data"] as? JsonObject ?: continue
             val b64 = inline.optString("data") ?: continue
             val mime = inline.optString("mimeType") ?: inline.optString("mime_type") ?: "image/png"
-            return ImageGenResult(pngBytes = decodeBoundedBase64(b64), mimeType = mime, revisedPrompt = textNote)
+            return ParsedImagePayload(b64 = b64, mimeType = mime, revisedPrompt = textNote)
         }
         throw IOException("No inline image returned by Gemini")
     }
 
     private fun decodeBoundedBase64(b64: String): ByteArray {
-        val clean = b64.trim()
+        val needsTrim = b64.isNotEmpty() && (b64.first().isWhitespace() || b64.last().isWhitespace())
+        val clean = if (needsTrim) b64.trim() else b64
         if (clean.length > MAX_BASE64_CHARS) {
             throw IOException("Base64 image exceeds 16 MiB limit")
         }
@@ -476,13 +513,22 @@ class ImageGenClient internal constructor(
         return PublicNetGuard.validateRemoteHttpUrl(builder.build().toString(), allowLoopback = allowLoopbackForTest)
     }
 
-    private fun readBoundedUtf8(body: okhttp3.ResponseBody, maxBytes: Int): String {
-        val bytes = readBoundedBytes(body.byteStream(), maxBytes)
-        return String(bytes, Charsets.UTF_8)
+    private class ExposedBuffer(initialSize: Int) : ByteArrayOutputStream(initialSize) {
+        fun rawBuffer(): ByteArray = buf
+        fun toExactByteArray(): ByteArray = if (count == buf.size) buf else buf.copyOf(count)
     }
 
-    private fun readBoundedBytes(stream: java.io.InputStream, maxBytes: Int): ByteArray {
-        val out = ByteArrayOutputStream(minOf(16_384, maxBytes))
+    private fun readBoundedUtf8(body: okhttp3.ResponseBody, maxBytes: Int): String {
+        // Без промежуточного out.toByteArray() копирования 16–24 МиБ ответа (OPT-34).
+        val out = readBoundedToBuffer(body.byteStream(), maxBytes)
+        return String(out.rawBuffer(), 0, out.size(), Charsets.UTF_8)
+    }
+
+    private fun readBoundedBytes(stream: java.io.InputStream, maxBytes: Int): ByteArray =
+        readBoundedToBuffer(stream, maxBytes).toExactByteArray()
+
+    private fun readBoundedToBuffer(stream: java.io.InputStream, maxBytes: Int): ExposedBuffer {
+        val out = ExposedBuffer(minOf(16_384, maxBytes))
         val buf = ByteArray(8192)
         var total = 0
         while (total < maxBytes) {
@@ -492,7 +538,7 @@ class ImageGenClient internal constructor(
             out.write(buf, 0, read)
             total += read
         }
-        return out.toByteArray()
+        return out
     }
 
     private companion object {

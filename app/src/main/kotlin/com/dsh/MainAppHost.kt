@@ -136,7 +136,7 @@ fun MainAppHost(
     LaunchedEffect(ui.chatMode) { onIncognitoModeChanged(ui.chatMode == ChatMode.INCOGNITO) }
 
     val application = remember(context) { context.applicationContext as DshApplication }
-    val status by runner.statusFlow.collectAsState()
+    val status by remember(runner) { runner.uiStatusFlow }.collectAsState(initial = runner.statusFlow.value)
     val hostRegistryState by application.remoteHostRegistry.state.collectAsState()
     val availableHosts = remember(hostRegistryState) {
         listOf<HostDescriptor>(HostDescriptor.Local()) + hostRegistryState.hosts.map { rec ->

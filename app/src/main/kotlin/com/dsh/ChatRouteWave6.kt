@@ -11,8 +11,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import com.dsh.core.data.DshRepository
-import com.dsh.core.data.getResolvedBranchMessages
-import com.dsh.core.data.observeActiveBranchByParent
+import com.dsh.core.data.observeResolvedBranchMessages
 import com.dsh.core.data.observeSessionBookmarkIds
 import com.dsh.core.data.toggleBookmark
 import com.dsh.core.designsystem.DshDialog
@@ -99,34 +98,14 @@ internal fun rememberWave6ChatPresentation(
         Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
     }
 
-    val directRawMessages by remember(repository, sessionId, chatMode) {
+    // Единый однопроходный поток DIRECT-сессии на Dispatchers.Default вместо 3 наблюдателей/чтений Room (OPT-28, AG-OPT-06).
+    val directResolved by remember(repository, sessionId, chatMode) {
         if (chatMode == ChatMode.DIRECT && !sessionId.isNullOrBlank()) {
-            repository.getMessages(DIRECT_HOST_ID, sessionId)
+            repository.observeResolvedBranchMessages(DIRECT_HOST_ID, sessionId)
         } else {
             kotlinx.coroutines.flow.flowOf(emptyList())
         }
     }.collectAsState(initial = emptyList())
-
-    val directActiveBranchMap by remember(repository, sessionId, chatMode) {
-        if (chatMode == ChatMode.DIRECT && !sessionId.isNullOrBlank()) {
-            repository.observeActiveBranchByParent(DIRECT_HOST_ID, sessionId)
-        } else {
-            kotlinx.coroutines.flow.flowOf(emptyMap())
-        }
-    }.collectAsState(initial = emptyMap())
-
-    val directResolved by produceState<List<BranchResolvedMessage>>(
-        initialValue = emptyList(),
-        key1 = chatMode,
-        key2 = sessionId,
-        key3 = directRawMessages to directActiveBranchMap,
-    ) {
-        value = if (chatMode == ChatMode.DIRECT && !sessionId.isNullOrBlank()) {
-            repository.getResolvedBranchMessages(DIRECT_HOST_ID, sessionId, directActiveBranchMap)
-        } else {
-            emptyList()
-        }
-    }
 
     val incognitoResolved = remember(incognitoState.messages, incognitoState.activeBranchByParent) {
         BranchTreeResolver.resolve(incognitoState.messages, incognitoState.activeBranchByParent)

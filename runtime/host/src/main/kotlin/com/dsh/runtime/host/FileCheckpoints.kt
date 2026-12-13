@@ -65,6 +65,8 @@ class FileCheckpoints(private val project: File, storeRoot: File) {
     private val statFile = File(dir, "stat-cache.json")
     private val storeLock = FileCheckpointsStore.lockFor(dir)
     private val json = Json { ignoreUnknownKeys = true }
+    @Volatile private var activeWarmCancel: java.util.concurrent.atomic.AtomicBoolean? = null
+    private val warmInProgress = java.util.concurrent.atomic.AtomicBoolean(false)
 
     private fun repo(): FileRepository {
         GitHubPush.isolate()
@@ -96,7 +98,10 @@ class FileCheckpoints(private val project: File, storeRoot: File) {
         messageId: String = "",
         seq: Long = 0L,
         cancelCheck: () -> Boolean = { false },
-    ): Point? = storeLock.withLock {
+    ): Point? {
+        // Прерываем фоновый прогрев warm(), чтобы не ждать его на storeLock перед отправкой промпта (OPT-30).
+        activeWarmCancel?.set(true)
+        return storeLock.withLock {
         runCatching {
             if (!project.isDirectory || cancelCheck()) return null
             // Строгое чтение индекса ДО записи: повреждённый points.json не перезаписывается одной записью (DSH-099).
@@ -137,6 +142,7 @@ class FileCheckpoints(private val project: File, storeRoot: File) {
                 point
             }
         }.getOrNull()
+        }
     }
 
     /**
@@ -225,9 +231,20 @@ class FileCheckpoints(private val project: File, storeRoot: File) {
         FileCheckpointsStore.writeAtomically(groupsFile, json.encodeToString(all.takeLast(KEEP_GROUPS)))
     }
 
-    /** Обновить кэш снимков без точки: следующий снимок перед сообщением будет быстрым. */
-    fun warm() = storeLock.withLock {
-        runCatching { if (project.isDirectory) repo().use { writeTree(it) } }
+    /** Обновить кэш снимков без точки: следующий снимок перед сообщением будет быстрым (коалесируется и прерывается при [snapshot]). */
+    fun warm() {
+        if (!warmInProgress.compareAndSet(false, true)) return
+        val cancel = java.util.concurrent.atomic.AtomicBoolean(false)
+        activeWarmCancel = cancel
+        try {
+            storeLock.withLock {
+                if (cancel.get()) return@withLock
+                runCatching { if (project.isDirectory) repo().use { writeTree(it, cancelCheck = { cancel.get() }) } }
+            }
+        } finally {
+            if (activeWarmCancel === cancel) activeWarmCancel = null
+            warmInProgress.set(false)
+        }
     }
 
     /** Что изменится, если вернуть файлы к [point]. */
@@ -462,11 +479,20 @@ class FileCheckpoints(private val project: File, storeRoot: File) {
         val newStats = HashMap<String, FileCheckpointsStore.StatEntry>(oldStats.size)
         val cache = DirCache.lock(r.indexFile, r.fs)
         try {
-            val old = HashMap<String, DirCacheEntry>()
+            val old = HashMap<String, DirCacheEntry>(cache.entryCount)
             for (i in 0 until cache.entryCount) cache.getEntry(i).let { old[it.pathString] = it }
             val builder = cache.builder()
             var files = 0
-            r.objectDatabase.newPackInserter().apply { checkExisting(true) }.use { ins ->
+            var statsDirty = !statFile.isFile
+            var indexDirty = !r.indexFile.isFile
+            // Инкрементальные снимки используют loose-inserter (дешевле, чем создавать новый .pack/.idx на пару файлов, AG-OPT-12);
+            // первичный снимок пустого хранилища использует pack-inserter для компактной пакетной записи.
+            val inserter = if (old.isEmpty()) {
+                r.objectDatabase.newPackInserter().apply { checkExisting(true) }
+            } else {
+                r.newObjectInserter()
+            }
+            inserter.use { ins ->
                 TreeWalk(r).use { tw ->
                     val it = FileTreeIterator(r, FileTreeIterator.NoGitlinksStrategy.INSTANCE)
                     tw.addTree(it)
@@ -482,21 +508,30 @@ class FileCheckpoints(private val project: File, storeRoot: File) {
                             continue
                         }
                         val mode = wt.entryFileMode
+                        // JGit FileTreeIterator уже классифицирует симлинки как FileMode.SYMLINK;
+                        // фильтр REGULAR_FILE/EXECUTABLE_FILE отсекает их без дублирующего Files.isSymbolicLink (AG-OPT-12).
                         if (mode != FileMode.REGULAR_FILE && mode != FileMode.EXECUTABLE_FILE) continue
-                        val filePath = File(project, tw.pathString).toPath()
-                        if (Files.isSymbolicLink(filePath)) continue
                         val len = wt.entryLength
                         if (len > MAX_FILE_BYTES) continue
                         if (++files > MAX_FILES) return null
                         val path = tw.pathString
                         val prev = old[path]
                         val modified = wt.entryLastModifiedInstant
+                        val filePath = File(project, path).toPath()
                         val currentTimes = FileCheckpointsStore.readFileTimes(filePath)
-                        val reuse = FileCheckpointsStore.canReuseBlob(prev, oldStats[path], len, modified, currentTimes, indexMtimeMs, indexCtimeNanos)
+                        val prevStat = oldStats[path]
+                        val reuse = FileCheckpointsStore.canReuseBlob(prev, prevStat, len, modified, currentTimes, indexMtimeMs, indexCtimeNanos)
                         val id = if (reuse) prev!!.objectId
                         else wt.openEntryStream().use { s -> ins.insert(Constants.OBJ_BLOB, len, s) }
+                        if (!reuse || prev == null || prev.fileMode != mode || prev.objectId != id) {
+                            indexDirty = true
+                        }
                         if (currentTimes != null) {
-                            newStats[path] = FileCheckpointsStore.StatEntry(len, currentTimes.first, currentTimes.second)
+                            val entry = FileCheckpointsStore.StatEntry(len, currentTimes.first, currentTimes.second)
+                            newStats[path] = entry
+                            if (prevStat != entry) statsDirty = true
+                        } else if (prevStat != null) {
+                            statsDirty = true
                         }
                         builder.add(DirCacheEntry(path).apply {
                             fileMode = mode; setLength(len); setLastModified(modified); setObjectId(id)
@@ -504,11 +539,18 @@ class FileCheckpoints(private val project: File, storeRoot: File) {
                     }
                 }
                 if (cancelCheck()) return null
+                if (files != old.size) indexDirty = true
+                if (newStats.size != oldStats.size) statsDirty = true
                 builder.finish()
                 val tree = cache.writeTree(ins)
                 ins.flush()
-                cache.write(); cache.commit()
-                FileCheckpointsStore.writeStatCache(statFile, newStats, json)
+                if (indexDirty) {
+                    cache.write()
+                    cache.commit()
+                }
+                if (statsDirty) {
+                    FileCheckpointsStore.writeStatCache(statFile, newStats, json)
+                }
                 return tree to files
             }
         } finally {
@@ -585,11 +627,16 @@ class FileCheckpoints(private val project: File, storeRoot: File) {
                     if (!oldDir.isDirectory) return@withLock true
                     if (newDir.exists()) SafeFiles.deleteTree(newDir)
                     newDir.parentFile?.mkdirs()
-                    oldDir.renameTo(newDir) || runCatching {
+                    val moved = oldDir.renameTo(newDir) || runCatching {
                         SafeFiles.copyTree(oldDir, newDir, overwrite = true)
                         SafeFiles.deleteTree(oldDir)
                         true
                     }.getOrDefault(false)
+                    if (moved) {
+                        FileCheckpointsStore.evictStatCache(oldDir)
+                        FileCheckpointsStore.evictStatCache(newDir)
+                    }
+                    moved
                 }
             }
         }

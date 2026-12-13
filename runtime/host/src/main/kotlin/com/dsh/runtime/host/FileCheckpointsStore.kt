@@ -37,6 +37,18 @@ internal object FileCheckpointsStore {
     @Serializable
     data class StatEntry(val length: Long, val mtimeNanos: Long, val ctimeNanos: Long)
 
+    private data class CachedStatFile(
+        val lastModified: Long,
+        val length: Long,
+        val entries: Map<String, StatEntry>,
+    )
+
+    /** Кэш stat-cache в памяти по пути файла (избегает чтения и парсинга JSON при каждом снимке, OPT-30/AG-OPT-12). */
+    private val statCacheMemory = ConcurrentHashMap<String, CachedStatFile>()
+
+    @Volatile
+    private var osLstatSupported: Boolean = true
+
     /** Межэкземплярная блокировка процесса по каноническому пути каталога хранилища (DSH-101). */
     private val locks = ConcurrentHashMap<String, ReentrantLock>()
 
@@ -94,29 +106,75 @@ internal object FileCheckpointsStore {
         return next
     }
 
-    fun readStatCache(statFile: File, json: Json): Map<String, StatEntry> =
-        runCatching {
-            if (statFile.isFile) json.decodeFromString<Map<String, StatEntry>>(statFile.readText()) else emptyMap()
+    fun readStatCache(statFile: File, json: Json): Map<String, StatEntry> {
+        if (!statFile.isFile) return emptyMap()
+        val key = statFile.absolutePath
+        val mod = statFile.lastModified()
+        val len = statFile.length()
+        statCacheMemory[key]?.let { cached ->
+            if (cached.lastModified == mod && cached.length == len) {
+                return cached.entries
+            }
+        }
+        val decoded = runCatching {
+            json.decodeFromString<Map<String, StatEntry>>(statFile.readText())
         }.getOrDefault(emptyMap())
-
-    fun writeStatCache(statFile: File, cache: Map<String, StatEntry>, json: Json) {
-        runCatching { writeAtomically(statFile, json.encodeToString(cache)) }
+        statCacheMemory[key] = CachedStatFile(mod, len, decoded)
+        return decoded
     }
 
-    /** Измерить `(mtimeNanos, ctimeNanos)` для защиты от `racy-git` и подмены `mtime` (DSH-019). */
-    fun readFileTimes(path: Path): Pair<Long, Long>? = runCatching {
-        val mtime = Files.getLastModifiedTime(path, LinkOption.NOFOLLOW_LINKS).toInstant()
-        val mtimeNanos = mtime.epochSecond * 1_000_000_000L + mtime.nano
-        val ctimeObj = runCatching { Files.getAttribute(path, "unix:ctime", LinkOption.NOFOLLOW_LINKS) }.getOrNull()
-        val ctimeNanos = when (ctimeObj) {
-            is FileTime -> {
-                val inst = ctimeObj.toInstant()
-                inst.epochSecond * 1_000_000_000L + inst.nano
-            }
-            else -> -1L
+    fun writeStatCache(statFile: File, cache: Map<String, StatEntry>, json: Json) {
+        runCatching {
+            writeAtomically(statFile, json.encodeToString(cache))
+            statCacheMemory[statFile.absolutePath] = CachedStatFile(
+                lastModified = statFile.lastModified(),
+                length = statFile.length(),
+                entries = HashMap(cache),
+            )
         }
-        mtimeNanos to ctimeNanos
-    }.getOrNull()
+    }
+
+    fun evictStatCache(dir: File) {
+        val prefix = dir.absolutePath
+        statCacheMemory.keys.removeIf { it.startsWith(prefix) }
+    }
+
+    /** Измерить `(mtimeNanos, ctimeNanos)` за один `lstat` (с NIO-фолбэком на JVM) для защиты от `racy-git` и подмены `mtime` (DSH-019, AG-OPT-12). */
+    fun readFileTimes(path: Path): Pair<Long, Long>? {
+        if (osLstatSupported) {
+            try {
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
+                    val st = android.system.Os.lstat(path.toString())
+                    val mtimeNanos = st.st_mtim.tv_sec * 1_000_000_000L + st.st_mtim.tv_nsec
+                    val ctimeNanos = st.st_ctim.tv_sec * 1_000_000_000L + st.st_ctim.tv_nsec
+                    return mtimeNanos to ctimeNanos
+                }
+            } catch (_: android.system.ErrnoException) {
+                return null
+            } catch (_: Throwable) {
+                osLstatSupported = false
+            }
+        }
+        return runCatching {
+            val attrs = runCatching {
+                Files.readAttributes(path, "unix:lastModifiedTime,ctime", LinkOption.NOFOLLOW_LINKS)
+            }.getOrNull()
+            if (attrs != null) {
+                val mtime = (attrs["lastModifiedTime"] as? FileTime)?.toInstant()
+                    ?: Files.getLastModifiedTime(path, LinkOption.NOFOLLOW_LINKS).toInstant()
+                val mtimeNanos = mtime.epochSecond * 1_000_000_000L + mtime.nano
+                val ctimeNanos = when (val c = attrs["ctime"]) {
+                    is FileTime -> c.toInstant().let { it.epochSecond * 1_000_000_000L + it.nano }
+                    else -> -1L
+                }
+                mtimeNanos to ctimeNanos
+            } else {
+                val mtime = Files.getLastModifiedTime(path, LinkOption.NOFOLLOW_LINKS).toInstant()
+                val mtimeNanos = mtime.epochSecond * 1_000_000_000L + mtime.nano
+                mtimeNanos to -1L
+            }
+        }.getOrNull()
+    }
 
     /**
      * Можно ли безопасно переиспользовать blob из `DirCache` без повторного чтения содержимого (DSH-019).

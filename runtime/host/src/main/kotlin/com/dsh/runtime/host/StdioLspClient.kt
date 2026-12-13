@@ -11,10 +11,10 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -110,7 +110,7 @@ class StdioLspClient(
 ) : Closeable {
 
     private data class OutgoingFrame(
-        val bytes: ByteArray,
+        val body: ByteArray,
         val written: CompletableDeferred<Unit>?,
     )
 
@@ -125,6 +125,7 @@ class StdioLspClient(
     private val docVersionByUri = ConcurrentHashMap<String, Int>()
     private val _diagnosticsFlow = MutableStateFlow<Map<String, List<LspDiagnostic>>>(emptyMap())
     val diagnosticsFlow: StateFlow<Map<String, List<LspDiagnostic>>> = _diagnosticsFlow.asStateFlow()
+    private val _diagnosticsSignal = MutableStateFlow(0)
 
     @Volatile
     private var initialized = false
@@ -234,15 +235,20 @@ class StdioLspClient(
         expectedVersion: Int? = null,
     ): List<LspDiagnostic> {
         val targetVersion = expectedVersion ?: docVersionByUri[uri]
-        val deadline = System.currentTimeMillis() + timeoutMs
-        while (System.currentTimeMillis() < deadline && !closed) {
+        fun isReady(): Boolean {
             val epoch = diagnosticsEpochByUri[uri] ?: 0
             val diagVer = diagnosticsVersionByUri[uri]
             val versionOk = targetVersion == null || diagVer == null || diagVer >= targetVersion
-            if (epoch > previousEpoch && versionOk) {
-                return diagnosticsByUri[uri].orEmpty()
+            return epoch > previousEpoch && versionOk
+        }
+        if (!closed && !isReady()) {
+            // Реактивное ожидание прихода publishDiagnostics вместо polling-цикла delay(40L) (AG-OPT-13).
+            withTimeoutOrNull(timeoutMs.coerceAtLeast(0L)) {
+                _diagnosticsSignal.first { closed || isReady() }
             }
-            delay(40L)
+        }
+        if (isReady()) {
+            return diagnosticsByUri[uri].orEmpty()
         }
         val epoch = diagnosticsEpochByUri[uri] ?: 0
         val diagVer = diagnosticsVersionByUri[uri]
@@ -315,9 +321,9 @@ class StdioLspClient(
 
     private suspend fun sendEnvelope(obj: JsonObject) {
         if (closed) throw IOException("LSP client is closed")
-        val bytes = encodeFrame(obj.toString())
+        val body = StdioLspFraming.encodeBody(obj.toString())
         val written = CompletableDeferred<Unit>()
-        val sent = writeChannel.trySend(OutgoingFrame(bytes, written))
+        val sent = writeChannel.trySend(OutgoingFrame(body, written))
         if (sent.isFailure) {
             throw IOException("LSP client is closed")
         }
@@ -330,8 +336,8 @@ class StdioLspClient(
      */
     private fun enqueueEnvelopeNonBlocking(obj: JsonObject) {
         if (closed) return
-        val bytes = runCatching { encodeFrame(obj.toString()) }.getOrNull() ?: return
-        writeChannel.trySend(OutgoingFrame(bytes, written = null))
+        val body = runCatching { StdioLspFraming.encodeBody(obj.toString()) }.getOrNull() ?: return
+        writeChannel.trySend(OutgoingFrame(body, written = null))
     }
 
     private suspend fun writeLoop() {
@@ -342,7 +348,7 @@ class StdioLspClient(
                     continue
                 }
                 try {
-                    transport.output.write(frame.bytes)
+                    StdioLspFraming.writeFrameBody(transport.output, frame.body)
                     transport.output.flush()
                     frame.written?.complete(Unit)
                 } catch (t: Throwable) {
@@ -419,6 +425,7 @@ class StdioLspClient(
                 if (version != null) diagnosticsVersionByUri[uri] = version else diagnosticsVersionByUri.remove(uri)
                 diagnosticsEpochByUri[uri] = (diagnosticsEpochByUri[uri] ?: 0) + 1
                 _diagnosticsFlow.value = HashMap(diagnosticsByUri)
+                _diagnosticsSignal.value = _diagnosticsSignal.value + 1
             }
             return
         }
@@ -464,6 +471,7 @@ class StdioLspClient(
         diagnosticsVersionByUri.clear()
         docVersionByUri.clear()
         _diagnosticsFlow.value = emptyMap()
+        _diagnosticsSignal.value = _diagnosticsSignal.value + 1
         writerJob.cancel()
         readerJob.cancel()
         scope.cancel()

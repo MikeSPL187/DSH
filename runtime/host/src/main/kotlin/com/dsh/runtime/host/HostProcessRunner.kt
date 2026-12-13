@@ -3,9 +3,11 @@ package com.dsh.runtime.host
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -29,6 +31,8 @@ class HostProcessRunner(
 
     @Volatile
     private var process: Process? = null
+    @Volatile
+    private var activeLog: HostLog? = null
     private var stdoutJob: Job? = null
     private var stderrJob: Job? = null
     private var watchdogJob: Job? = null
@@ -43,6 +47,15 @@ class HostProcessRunner(
         RuntimeStatus(phase = RuntimePhase.STOPPED)
     )
     val statusFlow: StateFlow<RuntimeStatus> = _statusFlow.asStateFlow()
+
+    /** Проекция статуса для UI: пропускает обновления только `updatedAtMillis`/`logTail` без смены значимых полей (OPT-35). */
+    val uiStatusFlow: Flow<RuntimeStatus> = _statusFlow.distinctUntilChanged { a, b ->
+        a.phase == b.phase &&
+            a.port == b.port &&
+            a.lastError == b.lastError &&
+            a.exitCode == b.exitCode &&
+            a.stopReason == b.stopReason
+    }
 
     @Synchronized
     fun isRunning(): Boolean {
@@ -87,6 +100,7 @@ class HostProcessRunner(
                     true
                 } else {
                     process = proc
+                    activeLog = log
                     false
                 }
             }
@@ -105,9 +119,11 @@ class HostProcessRunner(
             val outJob = scope.launch(Dispatchers.IO) {
                 runCatching {
                     readBoundedLines(proc.inputStream, MAX_LINE_BYTES) { current ->
-                        appendLogLine(current)
-                        log?.append("[STDOUT]", current)
                         val endpoint = ProcessOutputParser.parseLine(current)
+                        // Один вызов SecretScrubber на строку для кольцевого буфера и файла журнала (OPT-35).
+                        val redacted = redact(current)
+                        appendLogLineRedacted(redacted)
+                        log?.appendRedacted("[STDOUT]", redacted)
                         if (endpoint != null) {
                             publishStatus { status ->
                                 // Порт принимается, только пока запуск идёт и остановки не было: остаточный вывод после
@@ -136,14 +152,15 @@ class HostProcessRunner(
             val errJob = scope.launch(Dispatchers.IO) {
                 runCatching {
                     readBoundedLines(proc.errorStream, MAX_LINE_BYTES) { current ->
-                        appendLogLine(current)
-                        log?.append("[STDERR]", current)
+                        val redacted = redact(current)
+                        appendLogLineRedacted(redacted)
+                        log?.appendRedacted("[STDERR]", redacted)
                     }
                 }
             }
             stderrJob = errJob
 
-            startExitWatchdog(proc, outJob, errJob)
+            startExitWatchdog(proc, outJob, errJob, log)
 
             Result.success(proc)
         } catch (e: Exception) {
@@ -163,7 +180,7 @@ class HostProcessRunner(
      * Обязательно отдельный корутин: при сбое запуска DSH [terminate] никто не вызовет, и без этого пути
      * интерфейс вечно показывал бы STARTING.
      */
-    private fun startExitWatchdog(proc: Process, outJob: Job, errJob: Job) {
+    private fun startExitWatchdog(proc: Process, outJob: Job, errJob: Job, log: HostLog?) {
         val job = scope.launch(Dispatchers.IO) {
             val exitCode = runCatching { proc.waitFor() }.getOrNull() ?: return@launch
             // Выход процесса не значит, что каналы прочитаны: даём корутинам чтения дочитать последние строки —
@@ -172,6 +189,7 @@ class HostProcessRunner(
                 outJob.join()
                 errJob.join()
             }
+            log?.close()
             onProcessExited(proc, exitCode)
         }
         synchronized(lock) {
@@ -273,7 +291,9 @@ class HostProcessRunner(
                     runCatching { proc.waitFor(2, java.util.concurrent.TimeUnit.SECONDS) }
                 }
                 cancelJobs()
-                synchronized(lock) {
+                val logToClose = synchronized(lock) {
+                    val l = activeLog
+                    activeLog = null
                     if (process === proc) process = null
                     stopping = false
                     _statusFlow.value = RuntimeStatus(
@@ -282,7 +302,9 @@ class HostProcessRunner(
                         logTail = logLines.toList(),
                         updatedAtMillis = System.currentTimeMillis(),
                     )
+                    l
                 }
+                logToClose?.close()
             }
         }
     }
@@ -298,8 +320,7 @@ class HostProcessRunner(
         }
     }
 
-    private fun appendLogLine(line: String) {
-        val redacted = redact(line)
+    private fun appendLogLineRedacted(redacted: String) {
         synchronized(lock) {
             logLines.addLast(redacted)
             while (logLines.size > MAX_LOG_LINES) {

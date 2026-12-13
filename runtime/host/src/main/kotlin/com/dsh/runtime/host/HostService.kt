@@ -51,6 +51,7 @@ class HostService : Service() {
 
         private const val IDLE_CHECK_MS = 30_000L
         private const val WAKE_LOCK_TIMEOUT_MS = 2 * 60_000L
+        private const val WAKE_LOCK_RENEW_MIN_MS = 25_000L
 
         /**
          * Оставлять ли Host работать, когда пользователь ушёл из приложения: только если
@@ -94,6 +95,8 @@ class HostService : Service() {
      */
     private var wakeLock: android.os.PowerManager.WakeLock? = null
     private var wakeLockTickScheduled: Boolean = false
+    private var lastWakeLockAcquireElapsedMs: Long = 0L
+    private val wakeLockSyncPosted = java.util.concurrent.atomic.AtomicBoolean(false)
 
     @androidx.annotation.VisibleForTesting
     fun isWakeLockTickScheduledForTest(): Boolean = wakeLockTickScheduled
@@ -104,8 +107,14 @@ class HostService : Service() {
             syncWakeLockOnMain()
         }
     }
+    private val wakeLockSyncRunnable = Runnable {
+        wakeLockSyncPosted.set(false)
+        syncWakeLockOnMain()
+    }
     private val taskActivityListener: () -> Unit = {
-        idleHandler.post { syncWakeLockOnMain() }
+        if (wakeLockSyncPosted.compareAndSet(false, true)) {
+            idleHandler.post(wakeLockSyncRunnable)
+        }
     }
 
     private fun syncWakeLockOnMain() {
@@ -116,10 +125,18 @@ class HostService : Service() {
                 ?.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "dsh:agent-task")
                 ?.apply { setReferenceCounted(false) }
                 .also { wakeLock = it }
-            runCatching { lock?.acquire(WAKE_LOCK_TIMEOUT_MS) }
-            idleHandler.removeCallbacks(wakeLockTick)
-            wakeLockTickScheduled = true
-            idleHandler.postDelayed(wakeLockTick, IDLE_CHECK_MS)
+            val now = android.os.SystemClock.elapsedRealtime()
+            val shouldAcquire = lock != null && (!lock.isHeld || now - lastWakeLockAcquireElapsedMs >= WAKE_LOCK_RENEW_MIN_MS)
+            if (shouldAcquire) {
+                runCatching {
+                    lock?.acquire(WAKE_LOCK_TIMEOUT_MS)
+                    lastWakeLockAcquireElapsedMs = now
+                }
+            }
+            if (!wakeLockTickScheduled) {
+                wakeLockTickScheduled = true
+                idleHandler.postDelayed(wakeLockTick, IDLE_CHECK_MS)
+            }
         } else {
             releaseWakeLock()
             idleHandler.removeCallbacks(wakeLockTick)
@@ -129,6 +146,7 @@ class HostService : Service() {
 
     private fun releaseWakeLock() {
         wakeLock?.let { lock -> if (lock.isHeld) runCatching { lock.release() } }
+        lastWakeLockAcquireElapsedMs = 0L
     }
 
     @RequiresApi(Build.VERSION_CODES.S)
@@ -171,6 +189,8 @@ class HostService : Service() {
         serviceScope.cancel()
         idleHandler.removeCallbacks(stopWhenTasksDone)
         idleHandler.removeCallbacks(wakeLockTick)
+        idleHandler.removeCallbacks(wakeLockSyncRunnable)
+        wakeLockSyncPosted.set(false)
         wakeLockTickScheduled = false
         releaseWakeLock()
         super.onDestroy()

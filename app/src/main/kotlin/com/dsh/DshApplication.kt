@@ -99,7 +99,7 @@ class DshApplication : Application() {
             },
         )
     }
-    val lspServerInstaller by lazy { com.dsh.runtime.host.LspServerInstaller(runtimeLayout, okHttpClient) }
+    val lspServerInstaller by lazy { com.dsh.runtime.host.LspServerInstaller(runtimeLayout, externalHttpClient) }
     private val _mcpOAuthSavedTick = kotlinx.coroutines.flow.MutableStateFlow(0)
     val mcpOAuthSavedTick: kotlinx.coroutines.flow.StateFlow<Int> = _mcpOAuthSavedTick
 
@@ -127,6 +127,9 @@ class DshApplication : Application() {
                     }
 
                     override fun onOpen(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                        // В WAL-режиме Room (по умолчанию на Android 9+) synchronous = NORMAL убирает лишние fsync
+                        // на каждую мелкую запись, сохраняя целостность БД при сбое процесса (OPT-25).
+                        db.query("PRAGMA synchronous = NORMAL").close()
                         db.execSQL(com.dsh.core.data.DshMigrations.CREATE_MESSAGES_FTS_DELETE_TRIGGER_SQL)
                     }
                 },
@@ -138,13 +141,21 @@ class DshApplication : Application() {
     val cookieJar by lazy { HostCookieJar() }
 
     val okHttpClient by lazy {
+        // Без глобального pingInterval(25s): HTTP/2 keep-alive на неактивном радио-модуле тратит батарею;
+        // 25s pingInterval выставляется точечно на WebSocket-клиенте в RemoteStreamMux.wsClientFor (OPT-34).
         OkHttpClient.Builder()
             .cookieJar(cookieJar)
             .proxySelector(LoopbackProxySelector(java.net.ProxySelector.getDefault()))
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
-            .pingInterval(25, TimeUnit.SECONDS)
+            .build()
+    }
+
+    /** Кэшированный внешний HTTP-клиент без HostCookieJar (переиспользует ConnectionPool и Dispatcher, OPT-34). */
+    val externalHttpClient: OkHttpClient by lazy {
+        okHttpClient.newBuilder()
+            .cookieJar(okhttp3.CookieJar.NO_COOKIES)
             .build()
     }
 
@@ -274,8 +285,8 @@ class DshApplication : Application() {
     }
 
     private val hostBindMutex = kotlinx.coroutines.sync.Mutex()
-    private val hostSwitchMutex = kotlinx.coroutines.sync.Mutex()
-    @Volatile private var boundRemoteKey: Triple<String, String, String>? = null
+    internal val hostSwitchMutex = kotlinx.coroutines.sync.Mutex()
+    @Volatile internal var boundRemoteKey: Triple<String, String, String>? = null
 
     /**
      * Подключиться к удалённому HTTPS/облачному Host с обязательным SHA-256 TLS-пиннингом
@@ -324,135 +335,8 @@ class DshApplication : Application() {
     }
 
     /** Переключить активный хост: Телефон (local-host) ⇄ Удалённый ПК / Облако (HTTPS) / SSH (транзакционно, DSH-039). */
-    suspend fun switchToHost(hostId: String, workspacePath: String): Result<Unit> = hostSwitchMutex.withLock {
-        com.dsh.core.model.runSuspendCatching {
-            val localId = com.dsh.core.model.HostDescriptor.Local().id
-            val previousActiveId = remoteHostRegistry.state.value.activeHostId
-            val previousRecord = remoteHostRegistry.find(previousActiveId)
-            val previousSsh = previousRecord?.takeIf { it.transport == com.dsh.core.model.RemoteHostTransport.SSH }
-            val prevUrl = defaultClient.currentBaseUrl()
-            val prevHttp = defaultClient.currentHttpClient()
-            val prevHostId = defaultClient.currentActiveHostId()
-            val prevRemoteKey = boundRemoteKey
-
-            suspend fun restorePreviousClient() {
-                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-                    if (previousRecord != null && previousRecord.transport != com.dsh.core.model.RemoteHostTransport.SSH) {
-                        bindRemoteHost(previousRecord, force = true)
-                    } else if (prevUrl.isNotBlank()) {
-                        defaultClient.rebind(prevUrl, prevHttp, prevHostId)
-                        dshRepository.plugins.bindBridge(com.dsh.core.bridge.BridgeRegistry(prevUrl, prevHttp))
-                        boundRemoteKey = prevRemoteKey
-                    }
-                }
-            }
-
-            if (hostId == localId) {
-                com.dsh.core.model.runSuspendCatching { sshPortForwarder.stopAll() }
-                val hadSsh = kotlinx.coroutines.withContext(Dispatchers.IO) {
-                    val need = sshWorkspaces.restartNeeded(null)
-                    if (need) sshWorkspaces.applyActiveSsh(null)
-                    need
-                }
-                val startRes = com.dsh.core.model.runSuspendCatching {
-                    if (hadSsh) {
-                        com.dsh.core.model.runSuspendCatching { runtimeManager.stop() }
-                        val started = runtimeManager.start(workspacePath).getOrThrow()
-                        val port = started.port ?: localHostPort
-                        check(port > 1 && bindLocalHost(port, started.token ?: localHostToken, localId)) {
-                            "Local Host authentication failed"
-                        }
-                    } else if (localHostPort > 1) {
-                        check(bindLocalHost(localHostPort, localHostToken, localId)) {
-                            "Local Host authentication failed"
-                        }
-                    } else {
-                        val started = runtimeManager.start(workspacePath).getOrThrow()
-                        val port = started.port ?: localHostPort
-                        check(port > 1 && bindLocalHost(port, started.token ?: localHostToken, localId)) {
-                            "Local Host authentication failed"
-                        }
-                    }
-                }
-                if (startRes.isFailure) {
-                    if (hadSsh && previousSsh != null) {
-                        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
-                            com.dsh.core.model.runSuspendCatching { sshWorkspaces.applyActiveSsh(previousSsh) }
-                        }
-                    }
-                    restorePreviousClient()
-                    throw startRes.exceptionOrNull()!!
-                }
-                if (hadSsh) {
-                    kotlinx.coroutines.withContext(Dispatchers.IO) {
-                        sshWorkspaces.markApplied(sshWorkspaces.applyActiveSsh(null))
-                    }
-                }
-                if (!remoteHostRegistry.setActiveHost(localId)) {
-                    if (hadSsh && previousSsh != null) {
-                        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
-                            val rollbackFp = com.dsh.core.model.runSuspendCatching { sshWorkspaces.applyActiveSsh(previousSsh) }.getOrNull()
-                            if (rollbackFp != null) sshWorkspaces.markApplied(rollbackFp)
-                        }
-                    }
-                    restorePreviousClient()
-                    error("Failed to persist active host")
-                }
-                return@runSuspendCatching
-            }
-            val record = remoteHostRegistry.find(hostId)
-                ?: error("Host not found: $hostId")
-            com.dsh.core.model.runSuspendCatching { sshPortForwarder.stopAll() }
-            if (record.transport == com.dsh.core.model.RemoteHostTransport.SSH) {
-                val fp = kotlinx.coroutines.withContext(Dispatchers.IO) {
-                    sshWorkspaces.applyActiveSsh(record)
-                }
-                val sshStart = com.dsh.core.model.runSuspendCatching {
-                    com.dsh.core.model.runSuspendCatching { runtimeManager.stop() }
-                    val started = runtimeManager.start(workspacePath).getOrThrow()
-                    val port = started.port ?: localHostPort
-                    check(port > 1 && bindLocalHost(port, started.token ?: localHostToken, record.id)) {
-                        "SSH Host authentication failed"
-                    }
-                }
-                suspend fun rollbackSshRuntime() {
-                    var reboundFreshLocal = false
-                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
-                        val rollbackFp = com.dsh.core.model.runSuspendCatching { sshWorkspaces.applyActiveSsh(previousSsh) }.getOrNull()
-                        if (rollbackFp != null) sshWorkspaces.markApplied(rollbackFp)
-                        if (previousActiveId == localId || previousSsh != null) {
-                            com.dsh.core.model.runSuspendCatching { runtimeManager.stop() }
-                            val restarted = com.dsh.core.model.runSuspendCatching { runtimeManager.start(workspacePath).getOrNull() }.getOrNull()
-                            val p = restarted?.port ?: localHostPort
-                            if (p > 1) {
-                                reboundFreshLocal = bindLocalHost(p, restarted?.token ?: localHostToken, previousActiveId)
-                            }
-                        }
-                    }
-                    // Не перетираем свежеперезапущенный локальный/SSH Host старым мёртвым портом prevUrl (P0-4).
-                    if (!reboundFreshLocal) {
-                        restorePreviousClient()
-                    }
-                }
-                if (sshStart.isFailure) {
-                    rollbackSshRuntime()
-                    throw sshStart.exceptionOrNull()!!
-                }
-                kotlinx.coroutines.withContext(Dispatchers.IO) { sshWorkspaces.markApplied(fp) }
-                if (!remoteHostRegistry.setActiveHost(record.id)) {
-                    rollbackSshRuntime()
-                    error("Failed to persist active host")
-                }
-            } else {
-                bindRemoteHost(record, force = true).getOrThrow()
-                if (!remoteHostRegistry.setActiveHost(record.id)) {
-                    restorePreviousClient()
-                    error("Failed to persist active host")
-                }
-                kotlinx.coroutines.withContext(Dispatchers.IO) { sshKeyManager.wipeAllMaterializedKeys() }
-            }
-        }
-    }
+    suspend fun switchToHost(hostId: String, workspacePath: String): Result<Unit> =
+        switchToHostImpl(hostId, workspacePath)
 
     val dshRepository: DshRepository by lazy {
         DshRepository(
@@ -634,7 +518,7 @@ class DshApplication : Application() {
             com.dsh.feature.settings.logic.McpOAuthClient.incomingCallbacks.collect { rawUri ->
                 kotlinx.coroutines.delay(350L)
                 if (!com.dsh.feature.settings.logic.McpOAuthClient.hasPendingAuth()) return@collect
-                val outcome = com.dsh.feature.settings.logic.McpOAuthClient.handleCallbackAndExchange(rawUri, okHttpClient).getOrNull()
+                val outcome = com.dsh.feature.settings.logic.McpOAuthClient.handleCallbackAndExchange(rawUri, externalHttpClient).getOrNull()
                     ?: return@collect
                 try {
                     val servers = com.dsh.runtime.host.McpServers(runtimeLayout)
@@ -671,20 +555,6 @@ class DshApplication : Application() {
         return runCatching {
             java.io.File("/proc/self/cmdline").readText().substringBefore('\u0000').trim()
         }.getOrDefault("")
-    }
-}
-
-/**
- * Проверяет, относится ли необработанное `EOFException` именно к WebSocket-потоку OkHttp
- * (имя потока начинается с `"OkHttp"` или в стеке есть кадры `okhttp3.internal.ws`), чтобы
- * не проглатывать чужие `EOFException` из Room, файлов или других библиотек.
- */
-internal fun isOkHttpWebSocketEof(thread: Thread, error: Throwable): Boolean {
-    val chain = generateSequence(error) { it.cause }.toList()
-    if (chain.none { it is java.io.EOFException }) return false
-    if (thread.name.startsWith("OkHttp")) return true
-    return chain.any { t ->
-        t.stackTrace.any { frame -> frame.className.startsWith("okhttp3.internal.ws.") }
     }
 }
 

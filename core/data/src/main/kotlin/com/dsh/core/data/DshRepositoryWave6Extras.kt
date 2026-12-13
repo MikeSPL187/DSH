@@ -15,6 +15,7 @@ import com.dsh.core.model.SessionInfo
 import com.dsh.core.model.runSuspendCatching
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 
@@ -57,9 +58,64 @@ suspend fun DshRepository.saveDirectMessages(messages: List<ChatMessage>) = with
     if (safe.isEmpty()) return@withContext
     val entities = safe.map { it.toEntity(isActiveBranch = 1) }
     val ftsRows = entities.mapNotNull { it.toFtsEntityOrNull() }
-    dao.upsertMessagesWithFts(entities, ftsRows)
     val last = safe.last()
-    dao.touchSession(last.hostId, last.sessionId, System.currentTimeMillis())
+    dao.upsertMessagesWithFtsAndTouch(entities, ftsRows, last.hostId, last.sessionId, System.currentTimeMillis())
+}
+
+/**
+ * Единый однопроходный поток разрешённой ветки DIRECT-сессии на `Dispatchers.Default` (`OPT-28`, `AG-OPT-06`):
+ * заменяет 3 наблюдателя и 3 повторных чтения Room в `ChatRouteWave6`.
+ */
+fun DshRepository.observeResolvedBranchMessages(
+    hostId: String,
+    sessionId: String,
+): Flow<List<BranchResolvedMessage>> =
+    dao.observeAllSessionMessages(hostId, sessionId).map { entities ->
+        resolveBranchEntitiesImpl(entities)
+    }.flowOn(Dispatchers.Default)
+
+/** Однопроходный снимок всех сообщений и активной ветки для отправки/регенерации в DIRECT (`OPT-28`). */
+suspend fun DshRepository.getDirectHistorySnapshotOnce(
+    hostId: String,
+    sessionId: String,
+): Pair<List<ChatMessage>, List<BranchResolvedMessage>> = withContext(Dispatchers.IO) {
+    val entities = dao.getAllSessionMessagesOnce(hostId, sessionId)
+    val messages = entities.map { entity ->
+        val reqId = messageRequestIds.get(Triple(entity.hostId, entity.sessionId, entity.messageId))
+        decodeEntityCached(entity, reqId)
+    }
+    val resolved = resolveBranchFromDecoded(entities, messages)
+    messages to resolved
+}
+
+internal fun DshRepository.resolveBranchEntitiesImpl(entities: List<MessageEntity>): List<BranchResolvedMessage> {
+    if (entities.isEmpty()) return emptyList()
+    val messages = entities.map { entity ->
+        val reqId = messageRequestIds.get(Triple(entity.hostId, entity.sessionId, entity.messageId))
+        decodeEntityCached(entity, reqId)
+    }
+    return resolveBranchFromDecoded(entities, messages)
+}
+
+private fun resolveBranchFromDecoded(
+    entities: List<MessageEntity>,
+    messages: List<ChatMessage>,
+): List<BranchResolvedMessage> {
+    val parentById = BranchTreeResolver.effectiveParentMap(messages)
+    val activeByParent = LinkedHashMap<String, String>()
+    val activeIds = HashSet<String>(entities.size * 2)
+    for (entity in entities) {
+        if (entity.isActiveBranch != 0) {
+            activeIds.add(entity.messageId)
+            val parentKey = BranchTreeResolver.parentKeyFor(parentById[entity.messageId] ?: entity.parentMessageId)
+            activeByParent[parentKey] = entity.messageId
+        }
+    }
+    return BranchTreeResolver.resolve(
+        messages = messages,
+        activeBranchByParent = activeByParent,
+        activeIds = activeIds,
+    )
 }
 
 fun DshRepository.observeActiveBranchByParent(
@@ -67,7 +123,7 @@ fun DshRepository.observeActiveBranchByParent(
     sessionId: String,
 ): Flow<Map<String, String>> =
     dao.observeAllSessionMessages(hostId, sessionId).map { entities ->
-        val chatMessages = entities.map { it.toChatMessage(retryId = null) }
+        val chatMessages = entities.map { decodeEntityCached(it, retryId = null) }
         val parentById = BranchTreeResolver.effectiveParentMap(chatMessages)
         val map = LinkedHashMap<String, String>()
         for (entity in entities) {
@@ -77,7 +133,7 @@ fun DshRepository.observeActiveBranchByParent(
             }
         }
         map
-    }
+    }.flowOn(Dispatchers.Default)
 
 /** Все сообщения сессии без фильтрации по активной ветке (для ветвления и вычисления seq). */
 suspend fun DshRepository.getAllSessionMessagesOnce(
@@ -86,7 +142,7 @@ suspend fun DshRepository.getAllSessionMessagesOnce(
 ): List<ChatMessage> = withContext(Dispatchers.IO) {
     dao.getAllSessionMessagesOnce(hostId, sessionId).map { entity ->
         val reqId = messageRequestIds.get(Triple(entity.hostId, entity.sessionId, entity.messageId))
-        entity.toChatMessage(reqId)
+        decodeEntityCached(entity, reqId)
     }
 }
 
@@ -98,7 +154,7 @@ suspend fun DshRepository.getResolvedBranchMessages(
     val entities = dao.getAllSessionMessagesOnce(hostId, sessionId)
     val messages = entities.map { entity ->
         val reqId = messageRequestIds.get(Triple(entity.hostId, entity.sessionId, entity.messageId))
-        entity.toChatMessage(reqId)
+        decodeEntityCached(entity, reqId)
     }
     val activeIds = entities.asSequence()
         .filter { it.isActiveBranch != 0 }

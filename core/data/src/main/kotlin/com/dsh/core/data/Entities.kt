@@ -57,8 +57,8 @@ data class AppSettingsEntity(
     tableName = "messages",
     primaryKeys = ["hostId", "sessionId", "messageId"],
     indices = [
-        Index(name = "index_messages_hostId_sessionId_createdAt_seq", value = ["hostId", "sessionId", "createdAt", "seq"]),
-        Index(name = "index_messages_hostId_role_sessionId_createdAt_seq", value = ["hostId", "role", "sessionId", "createdAt", "seq"]),
+        Index(name = "index_messages_hostId_sessionId_createdAt_seq", value = ["hostId", "sessionId", "createdAt", "seq", "messageId"]),
+        Index(name = "index_messages_hostId_role_sessionId_createdAt_seq", value = ["hostId", "role", "sessionId", "createdAt", "seq", "messageId"]),
         Index(name = "index_messages_hostId_sessionId_parentMessageId_branchIndex", value = ["hostId", "sessionId", "parentMessageId", "branchIndex"]),
     ],
 )

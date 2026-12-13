@@ -123,8 +123,23 @@ interface DshDao {
     @Query("SELECT hostId, sessionId FROM messages GROUP BY hostId, sessionId HAVING COUNT(*) > :keep")
     suspend fun sessionsWithMoreMessagesThan(keep: Int): List<SessionKey>
 
+    @Query("SELECT COUNT(*) FROM messages WHERE hostId = :hostId AND sessionId = :sessionId")
+    suspend fun countSessionMessages(hostId: String, sessionId: String): Int
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertMessages(messages: List<MessageEntity>)
+
+    /** Единая транзакция вставки сообщения(й) и обновления времени сессии (OPT-27). */
+    @Transaction
+    suspend fun insertMessagesAndTouch(
+        messages: List<MessageEntity>,
+        hostId: String,
+        sessionId: String,
+        updatedAt: Long,
+    ) {
+        touchSession(hostId, sessionId, updatedAt)
+        if (messages.isNotEmpty()) insertMessages(messages)
+    }
 
     /** Пакетная вставка исторических сообщений в одной транзакции без `touchSession`. */
     @Transaction
@@ -290,6 +305,17 @@ interface DshDao {
         val safeFts = ftsRows.filter { it.hostId != INCOGNITO_HOST_ID && it.plainText.isNotBlank() }
         safeFts.chunked(200).forEach { insertFts(it) }
     }
+    @Transaction
+    suspend fun upsertMessagesWithFtsAndTouch(
+        messages: List<MessageEntity>,
+        ftsRows: List<MessageFtsEntity>,
+        hostId: String,
+        sessionId: String,
+        updatedAt: Long,
+    ) {
+        upsertMessagesWithFts(messages, ftsRows)
+        touchSession(hostId, sessionId, updatedAt)
+    }
 }
 
 /** Максимум переменных в одном SQL `IN (:ids)` чанке (ниже лимита SQLite 999 на API 26–30). */
@@ -298,7 +324,13 @@ const val SQL_IN_CHUNK_SIZE = 900
 /** Сессия Host. */
 data class SessionKey(val hostId: String, val sessionId: String)
 
-/** Сколько последних сообщений сессии читается в чат. */
+/** Стартовое окно сообщений сессии при открытии чата (`OPT-26`). */
+const val INITIAL_MESSAGE_WINDOW = 120
+
+/** Шаг локального расширения окна Room при прокрутке вверх (`OPT-26`). */
+const val MESSAGE_WINDOW_STEP = 200
+
+/** Сколько последних сообщений сессии читается по умолчанию в прямых запросах DAO. */
 const val MESSAGE_WINDOW = 1500
 
 /** Сколько сообщений сессии хранится локально. */

@@ -130,34 +130,86 @@ internal suspend fun DshRepository.pruneRemovedHostSessionsImpl(hostId: String, 
     }
 }
 
-/** Очистка служебных вставок, дедупликация эхо-пар и маппинг [MessageEntity] -> [ChatMessage]. */
+/** Ключ LRU-кэша декодированного [ChatMessage] по неизменяемым полям [MessageEntity] (`OPT-27`). */
+internal data class MessageDecodeKey(
+    val hostId: String,
+    val sessionId: String,
+    val messageId: String,
+    val role: String?,
+    val contentJson: String?,
+    val seq: Long?,
+    val createdAt: Long?,
+    val retryId: String?,
+    val parentMessageId: String?,
+    val branchIndex: Int,
+    val quoteJson: String?,
+)
+
+internal fun DshRepository.decodeEntityCached(entity: MessageEntity, retryId: String?): ChatMessage {
+    val key = MessageDecodeKey(
+        hostId = entity.hostId,
+        sessionId = entity.sessionId,
+        messageId = entity.messageId,
+        role = entity.role,
+        contentJson = entity.contentJson,
+        seq = entity.seq,
+        createdAt = entity.createdAt,
+        retryId = retryId,
+        parentMessageId = entity.parentMessageId,
+        branchIndex = entity.branchIndex,
+        quoteJson = entity.quoteJson,
+    )
+    decodedMessageCache.get(key)?.let { return it }
+    return entity.toChatMessage(retryId).also { decodedMessageCache.put(key, it) }
+}
+
+/** Очистка служебных вставок, дедупликация эхо-пар и однократное декодирование через LRU-кэш (`OPT-27`). */
 internal fun DshRepository.cleanAndMapMessagesImpl(entities: List<MessageEntity>): List<ChatMessage> {
-    val cleaned = entities.filterNot { entity ->
-        entity.role == "USER" &&
-            isInjectedContextMessage(MessageBlocksCodec.visibleTextFromRaw(entity.contentJson, MessageRole.USER))
-    }
-    var previous: MessageEntity? = null
-    val seenRequestIds = mutableSetOf<String>()
-    return cleaned.filter { entity ->
-        val prev = previous
+    val out = ArrayList<ChatMessage>(entities.size)
+    var previousEntity: MessageEntity? = null
+    val seenRequestIds = HashSet<String>()
+    for (entity in entities) {
         val reqId = messageRequestIds.get(Triple(entity.hostId, entity.sessionId, entity.messageId))
-        if (entity.role == "USER" && reqId != null && !seenRequestIds.add(reqId)) {
-            return@filter false
-        }
+        val decoded = decodeEntityCached(entity, reqId)
+        if (entity.role == "USER" && isInjectedContextMessage(decoded.content)) continue
+        val prev = previousEntity
+        if (entity.role == "USER" && reqId != null && !seenRequestIds.add(reqId)) continue
         if (entity.role == "USER" && prev != null && prev.role == "USER") {
             val prevReqId = messageRequestIds.get(Triple(prev.hostId, prev.sessionId, prev.messageId))
             val sameRequest = (reqId != null && (reqId == prev.messageId || reqId == prevReqId)) ||
                 (prevReqId != null && prevReqId == entity.messageId)
-            if (sameRequest) {
-                return@filter false
-            }
+            if (sameRequest) continue
         }
-        previous = entity
-        prev == null || !isLegacyEchoPair(prev, entity)
-    }.map { entity ->
-        val reqId = messageRequestIds.get(Triple(entity.hostId, entity.sessionId, entity.messageId))
-        entity.toChatMessage(reqId)
+        previousEntity = entity
+        if (prev != null && isLegacyEchoPair(prev, entity)) continue
+        out.add(decoded)
     }
+    return out
+}
+
+internal suspend fun DshRepository.loadOlderMessagesResultImpl(hostId: String, sessionId: String): Result<Boolean> {
+    val key = SessionKey(hostId, sessionId)
+    val currentLimit = _messageWindowBySession.value[key] ?: INITIAL_MESSAGE_WINDOW
+    val localTotal = com.dsh.core.model.runSuspendCatching {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            dao.countSessionMessages(hostId, sessionId)
+        }
+    }.getOrDefault(0)
+    if (localTotal > currentLimit && currentLimit < DshRepository.MAX_EXPANDED_MESSAGE_WINDOW) {
+        val nextLimit = (currentLimit + MESSAGE_WINDOW_STEP).coerceAtMost(DshRepository.MAX_EXPANDED_MESSAGE_WINDOW)
+        _messageWindowBySession.update { it + (key to nextLimit) }
+        return Result.success(true)
+    }
+    var persistedCount = 0
+    val res = client.loadOlderHistoryPage(hostId, sessionId) { batch ->
+        persistedCount = batch.size
+        persistHistoryBatchImpl(hostId, batch)
+    }
+    if (res is com.dsh.core.protocol.RemoteResult.Success && currentLimit < DshRepository.MAX_EXPANDED_MESSAGE_WINDOW) {
+        val step = maxOf(MESSAGE_WINDOW_STEP, persistedCount)
+        _messageWindowBySession.update { it + (key to (currentLimit + step).coerceAtMost(DshRepository.MAX_EXPANDED_MESSAGE_WINDOW)) }
+    }
+    return res.toResult()
 }
 
 internal fun DshRepository.recordToolArgsImpl(message: ChatMessage) {

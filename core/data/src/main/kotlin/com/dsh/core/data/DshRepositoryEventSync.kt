@@ -262,9 +262,8 @@ internal suspend fun DshRepository.onSessionEventImpl(hostId: String, event: Rem
                 }
             }
             _doneMessages.tryEmit(message)
-            dao.touchSession(message.hostId, message.sessionId, System.currentTimeMillis())
             val entity = message.toEntity()
-            dao.insertMessages(listOf(entity))
+            dao.insertMessagesAndTouch(listOf(entity), message.hostId, message.sessionId, System.currentTimeMillis())
             indexFtsBestEffort(dao, listOf(entity))
         }
         is RemoteEvent.SessionUpdated -> upsertSessions(event.session.hostId, listOf(event.session))
