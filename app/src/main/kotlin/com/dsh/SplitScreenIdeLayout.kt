@@ -350,8 +350,8 @@ private fun IdeRightPaneTabBar(
             DshIconButton(
                 icon = DshGlyphs.Share,
                 contentDescription = stringResource(R.string.ide_open_browser_window),
+                modifier = Modifier.size(40.dp),
                 onClick = onPopOutBrowser,
-                size = 40.dp,
             )
         }
     }

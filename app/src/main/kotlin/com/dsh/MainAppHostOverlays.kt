@@ -7,7 +7,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import com.dsh.core.bridge.BridgePluginCatalog
+import com.dsh.core.bridge.BridgePluginCatalogData
 import com.dsh.core.data.DshRepository
 import com.dsh.core.model.PluginSlotEntry
 import com.dsh.feature.settings.ui.StPage
@@ -28,7 +28,7 @@ internal fun BoxScope.MainAppHostOverlays(
     dshApplication: DshApplication,
     hostAccount: HostAccount,
     status: RuntimeStatus,
-    bridgePluginCatalog: BridgePluginCatalog,
+    bridgePluginCatalog: BridgePluginCatalogData,
     pluginSlotEntries: List<PluginSlotEntry>,
     slotPluginRpc: suspend (String, JsonObject) -> Result<String>,
     rightPanePluginTabs: List<com.dsh.plugin.nativehost.NativeRightPaneTab>,

@@ -344,11 +344,12 @@ class ChatRunJournal(private val file: File, private val checkpointScope: Corout
         val runningPrimaryBySession = mutableMapOf<Pair<String, String>, String>()
         current.groupBy { it.hostId to it.sessionId }.forEach { (pair, items) ->
             val sid = pair.second ?: return@forEach
-            if (pair in snapshots && pair.first in catalogs && sid in catalogs.getValue(pair.first)) {
+            val sessionPair = pair.first to sid
+            if (sessionPair in snapshots && pair.first in catalogs && sid in catalogs.getValue(pair.first)) {
                 val primary = items.firstOrNull { it.status == RunStatus.RUNNING }
                     ?: items.filter { it.id in recovering && it.startedSeq > 0L }.minByOrNull { it.submissionOrder }
                     ?: items.filter { it.id in recovering && it.status in ACTIVE }.minByOrNull { it.submissionOrder }
-                if (primary != null) runningPrimaryBySession[pair] = primary.id
+                if (primary != null) runningPrimaryBySession[sessionPair] = primary.id
             }
         }
         val resolved = mutableSetOf<String>()

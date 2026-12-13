@@ -52,8 +52,13 @@ import java.io.File
 import java.util.UUID
 
 /** Доступ к API-ключу из хранилища строго на время выполнения запроса (без кэширования секрета). */
-fun interface VaultKeyAccessor {
+interface VaultKeyAccessor {
     suspend fun <T> withFirstKey(refs: List<String>, block: suspend (String) -> T): T?
+}
+
+internal object DefaultVaultKeyAccessor : VaultKeyAccessor {
+    override suspend fun <T> withFirstKey(refs: List<String>, block: suspend (String) -> T): T? =
+        DirectProfileResolver.withFirstKey(refs, block)
 }
 
 /**
@@ -72,9 +77,7 @@ class DirectChatCoordinator(
     internal val searchClient: WebSearchClient,
     internal val deepResearchOrchestrator: DeepResearchOrchestrator,
     internal val imageGenClient: ImageGenClient,
-    internal val keyAccessor: VaultKeyAccessor = VaultKeyAccessor { refs, block ->
-        DirectProfileResolver.withFirstKey(refs, block)
-    },
+    internal val keyAccessor: VaultKeyAccessor = DefaultVaultKeyAccessor,
     internal val profileResolver: (providerId: String?, modelId: String?) -> Pair<DirectLlmProfile, List<String>>? =
         { prov, model -> DirectProfileResolver.resolveProfile(prov, model) },
     internal val searchVaultRefsResolver: (WebSearchProviderKind) -> List<String> =

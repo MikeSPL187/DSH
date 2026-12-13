@@ -10,7 +10,7 @@ object FtsQuerySanitizer {
     private val FTS_KEYWORDS = setOf("NEAR", "AND", "OR", "NOT")
 
     /**
-     * Преобразовать сырой запрос в безопасное FTS4 выражение `"tok1"* "tok2"*`
+     * Преобразовать сырой запрос в безопасное FTS4 выражение `"tok1*" "tok2*"`
      * или вернуть `null`, если полезных токенов не осталось.
      */
     fun sanitize(raw: String): String? {
@@ -25,7 +25,7 @@ object FtsQuerySanitizer {
             val tok = current.toString()
             current.setLength(0)
             if (tok !in FTS_KEYWORDS) {
-                tokens.add("\"$tok\"*")
+                tokens.add("\"$tok*\"")
             }
         }
 

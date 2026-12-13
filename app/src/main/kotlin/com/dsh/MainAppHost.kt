@@ -249,8 +249,9 @@ fun MainAppHost(
     )
     val activeTodos by dshRepository.todosFlow.collectAsState()
     val activeToolName = remember(messages) {
-        messages.lastOrNull { it.role == com.dsh.core.model.MessageRole.TOOL_USE }
-            ?.content?.substringBefore(':')?.trim()?.take(40)?.takeIf { it.isNotBlank() }
+        messages.lastOrNull { it.role == com.dsh.core.model.MessageRole.TOOL }?.let { msg ->
+            msg.blocks.firstNotNullOfOrNull { (it as? com.dsh.core.model.MessageBlock.ToolCall)?.name } ?: msg.content.substringBefore(':').trim()
+        }?.take(40)?.takeIf { it.isNotBlank() }
     }
     AppWave6PreGateEffects(
         context = context, ui = ui, runtimeUi = runtimeUi, layout = layout,
@@ -521,13 +522,7 @@ fun MainAppHost(
                 .filter { it in 1..65535 }.toSet()
         }
         if (ui.commandPaletteOpen) {
-            IdeCommandPaletteDialog(
-                ui = ui,
-                sessions = sessions,
-                directSessions = directSessions,
-                terminalSupported = terminalSupported,
-                onDismiss = { ui.commandPaletteOpen = false },
-            )
+            IdeCommandPaletteDialog(ui = ui, sessions = sessions, directSessions = directSessions, terminalSupported = terminalSupported, onDismiss = { ui.commandPaletteOpen = false })
         }
         IdeHardwareShortcutsBox(
             ui = ui,
@@ -545,7 +540,7 @@ fun MainAppHost(
                         AppDrawer(
                             state = drawerUi, ui = ui, runtimeUi = runtimeUi, repository = dshRepository, scope = scope,
                             folders = workspaceFolders, hostWorkspaces = hostWorkspaces, workspaceRoot = activeWorkspace,
-                            sessions = sessions, waitingIds = pendingApprovalWaterfalls.mapNotNull { it.agentId }.toSet(),
+                            sessions = sessions, runningIds = runningSessionIds, waitingIds = pendingApprovalWaterfalls.mapNotNull { it.agentId }.toSet(),
                             previews = sessionPreviews,
                             hostLive = status.phase == RuntimePhase.RUNNING || ui.activeHostId != HostDescriptor.Local().id,
                             defaultWorkspaceLabel = defaultWorkspaceLabel,

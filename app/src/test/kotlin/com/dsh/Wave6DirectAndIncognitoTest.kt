@@ -151,6 +151,10 @@ class Wave6DirectAndIncognitoTest {
             })
             .build()
 
+    private fun fixedVaultKey(token: String): VaultKeyAccessor = object : VaultKeyAccessor {
+        override suspend fun <T> withFirstKey(refs: List<String>, block: suspend (String) -> T): T? = block(token)
+    }
+
     private fun newCoordinator(ui: AppUiState, client: OkHttpClient): DirectChatCoordinator {
         val chat = DirectChatClient(client)
         val search = WebSearchClient(client)
@@ -167,7 +171,7 @@ class Wave6DirectAndIncognitoTest {
             searchClient = search,
             deepResearchOrchestrator = DeepResearchOrchestrator(chat, search, fetcher),
             imageGenClient = img,
-            keyAccessor = VaultKeyAccessor { _, block -> run { block("sk-unit-test-token-123456") } },
+            keyAccessor = fixedVaultKey("sk-unit-test-token-123456"),
             profileResolver = { p, m ->
                 testProfile(
                     id = "${p ?: "openai"}:${m ?: "gpt-4o"}",
@@ -335,7 +339,7 @@ class Wave6DirectAndIncognitoTest {
             ui = ui,
             scope = repoScope,
             chatClient = DirectChatClient(http),
-            keyAccessor = VaultKeyAccessor { _, block -> block("sk-arena-key-123456") },
+            keyAccessor = fixedVaultKey("sk-arena-key-123456"),
             profileResolver = { p, m ->
                 testProfile("${p ?: "a"}:${m ?: "m"}", p ?: "a", m ?: "m") to listOf("KEY")
             },

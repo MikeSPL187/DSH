@@ -66,6 +66,7 @@ internal fun AppDrawer(
     hostWorkspaces: List<HostWorkspaceInfo>,
     workspaceRoot: java.io.File,
     sessions: List<SessionInfo>,
+    runningIds: Set<String> = emptySet(),
     waitingIds: Set<String>,
     previews: Map<String, String>,
     hostLive: Boolean,
@@ -120,7 +121,7 @@ internal fun AppDrawer(
         }
     }
 
-    val hostDrawerSessions = remember(currentFolder, sessions, codingMode, hostMetaById, previews, waitingIds, context) {
+    val hostDrawerSessions = remember(currentFolder, sessions, codingMode, hostMetaById, previews, runningIds, waitingIds, context) {
         if (codingMode && currentFolder != null) {
             currentFolder.sessions.map { s ->
                 val full = hostMetaById[s.sessionId]
@@ -141,13 +142,14 @@ internal fun AppDrawer(
             }
         } else {
             sessions.map { s ->
+                val isRunning = s.sessionId in runningIds
                 DrawerSession(
                     id = s.sessionId,
                     title = s.title.ifBlank { context.getString(R.string.drawer_untitled_session) },
-                    time = if (s.isRunning) context.getString(R.string.drawer_now) else com.dsh.feature.sessions.drawerTime(s.updatedAt),
+                    time = if (isRunning) context.getString(R.string.drawer_now) else com.dsh.feature.sessions.drawerTime(s.updatedAt),
                     preview = previews[s.sessionId],
                     updatedAt = s.updatedAt,
-                    running = s.isRunning,
+                    running = isRunning,
                     waiting = s.sessionId in waitingIds,
                     pinned = s.pinned,
                     archived = s.archived,

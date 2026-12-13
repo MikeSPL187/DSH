@@ -11,7 +11,6 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -25,19 +24,14 @@ class RepositorySessionIsolationTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         val input = Channel<RemoteEvent>(Channel.UNLIMITED)
         val processed = Channel<RemoteEvent>(Channel.UNLIMITED)
-        private val secondaryInput = Channel<RemoteEvent>(Channel.UNLIMITED)
-        private val secondaryProcessed = Channel<RemoteEvent>(Channel.UNLIMITED)
         private fun events(input: Channel<RemoteEvent>, processed: Channel<RemoteEvent>) = flow {
             for (event in input) {
                 emit(event)
                 processed.send(event)
             }
         }
-        val repo = RepositoryFakes { method, args ->
-            if (method == "subscribeEvents") {
-                if (args.firstOrNull() == "second") events(secondaryInput, secondaryProcessed)
-                else merge(events(input, processed), events(secondaryInput, secondaryProcessed))
-            } else emptyFlow<Nothing>()
+        val repo = RepositoryFakes { method, _ ->
+            if (method == "subscribeEvents") events(input, processed) else emptyFlow<Nothing>()
         }.repository(scope)
 
         suspend fun send(event: RemoteEvent) {
@@ -45,16 +39,10 @@ class RepositorySessionIsolationTest {
             withTimeout(5000) { assertEquals(event, processed.receive()) }
         }
 
-        suspend fun sendSecondary(event: RemoteEvent) {
-            secondaryInput.send(event)
-            withTimeout(5000) { assertEquals(event, secondaryProcessed.receive()) }
-        }
-
         fun start() = repo.subscribeRemoteEvents("host")
         fun close() {
             scope.cancel()
             input.close(); processed.close()
-            secondaryInput.close(); secondaryProcessed.close()
         }
     }
 
@@ -115,9 +103,9 @@ class RepositorySessionIsolationTest {
                 fixture.repo.sessionEvents.collect { (_, event) ->
                     if (event is RemoteEvent.SessionRunning && event.sessionId == "old" && !event.running) {
                         fixture.repo.markSessionViewed("new")
-                        // Hold the old stream's delivery while another Host publishes the new view.
-                        runBlocking {
-                            fixture.sendSecondary(RemoteEvent.MessageDelta("new", "concurrent answer"))
+                        // Hold the old stream's delivery while a concurrent event publishes the new view.
+                        runBlocking(Dispatchers.Default) {
+                            fixture.repo.onSessionEventImpl("host", RemoteEvent.MessageDelta("new", "concurrent answer"))
                             withTimeout(5000) { fixture.repo.streamingTextFlow.first { it == "concurrent answer" } }
                         }
                     }

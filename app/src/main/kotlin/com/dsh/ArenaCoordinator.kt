@@ -51,9 +51,7 @@ class ArenaCoordinator(
     private val ui: AppUiState,
     private val scope: CoroutineScope,
     private val chatClient: DirectChatClient,
-    private val keyAccessor: VaultKeyAccessor = VaultKeyAccessor { refs, block ->
-        DirectProfileResolver.withFirstKey(refs, block)
-    },
+    private val keyAccessor: VaultKeyAccessor = DefaultVaultKeyAccessor,
     private val profileResolver: (providerId: String?, modelId: String?) -> Pair<DirectLlmProfile, List<String>>? =
         { prov, model -> DirectProfileResolver.resolveProfile(prov, model) },
 ) {

@@ -17,7 +17,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import com.dsh.core.bridge.BridgePluginCatalog
+import com.dsh.core.bridge.BridgePluginCatalogData
 import com.dsh.core.bridge.BridgePluginCatalogSource
 import com.dsh.core.data.DefaultSettingsRepository
 import com.dsh.core.data.DshRepository
@@ -162,6 +162,7 @@ internal fun MainAppHostChatTopBar(
     onOpenDrawer: () -> Unit,
     scope: CoroutineScope,
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     val codingMode = ui.effectiveCodingMode
     val headerTitle = when {
         !hasActiveMessages -> ""
@@ -430,7 +431,7 @@ internal fun MainAppHostPageSwitch(
     onTakePhoto: (() -> Unit)?,
     terminalSupported: Boolean,
     terminalRoute: @Composable (Boolean) -> Unit,
-    bridgePluginCatalog: BridgePluginCatalog,
+    bridgePluginCatalog: BridgePluginCatalogData,
     pluginSlotEntries: List<PluginSlotEntry>,
     pluginSettingsPages: List<com.dsh.core.model.PluginSettingsPage>,
     officialModelNamespaces: Set<String>,
