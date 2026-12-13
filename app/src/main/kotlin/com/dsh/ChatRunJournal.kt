@@ -160,39 +160,51 @@ class ChatRunJournal(private val file: File, private val checkpointScope: Corout
     @Synchronized fun sessionForConversation(host: String, conversation: String): String? = conversationSessions[host to conversation]
 
     @Synchronized fun bindConversation(host: String, conversation: String, session: String) {
-        val baseline = lastSessionSeq[host to session] ?: 0L
-        commit(currentRecords().map {
-            if (it.hostId == host && it.conversationId == conversation && it.sessionId == null)
-                it.copy(sessionId = session, baselineSeq = if (it.baselineSeq == 0L) baseline else it.baselineSeq) else it
-        }) { conversationSessions[host to conversation] = session }
+        commit(
+            buildValue = {
+                val baseline = lastSessionSeq[host to session] ?: 0L
+                currentRecords().map {
+                    if (it.hostId == host && it.conversationId == conversation && it.sessionId == null)
+                        it.copy(sessionId = session, baselineSeq = if (it.baselineSeq == 0L) baseline else it.baselineSeq) else it
+                }
+            },
+            beforePublish = { conversationSessions[host to conversation] = session },
+        )
     }
 
     @Synchronized fun put(request: SavedPrompt) {
-        val withBaseline = if (request.sessionId != null && request.baselineSeq == 0L) {
-            val baseline = lastSessionSeq[request.hostId to request.sessionId] ?: 0L
-            if (baseline > 0L) request.copy(baselineSeq = baseline) else request
-        } else request
-        commit((currentRecords().filterNot { it.id == withBaseline.id } + withBaseline).sortedBy { it.submissionOrder })
+        commit(buildValue = {
+            val withBaseline = if (request.sessionId != null && request.baselineSeq == 0L) {
+                val baseline = lastSessionSeq[request.hostId to request.sessionId] ?: 0L
+                if (baseline > 0L) request.copy(baselineSeq = baseline) else request
+            } else request
+            (currentRecords().filterNot { it.id == withBaseline.id } + withBaseline).sortedBy { it.submissionOrder }
+        })
     }
 
     @Synchronized fun update(id: String, change: (SavedPrompt) -> SavedPrompt) {
-        commit(currentRecords().map { if (it.id == id) change(it) else it })
+        commit(buildValue = { currentRecords().map { if (it.id == id) change(it) else it } })
     }
 
     /** A later queued request may finish model setup after the first request failed. */
     @Synchronized fun modelSelected(host: String, session: String) {
-        commit(currentRecords().map {
-            if (it.hostId == host && it.sessionId == session && it.requiresModelSelection)
-                it.copy(requiresModelSelection = false) else it
+        commit(buildValue = {
+            currentRecords().map {
+                if (it.hostId == host && it.sessionId == session && it.requiresModelSelection)
+                    it.copy(requiresModelSelection = false) else it
+            }
         })
     }
 
-    @Synchronized fun remove(id: String) { commit(currentRecords().filterNot { it.id == id }) }
+    @Synchronized fun remove(id: String) {
+        commit(buildValue = { currentRecords().filterNot { it.id == id } })
+    }
 
     /**
      * Сбросить осиротевшие ACTIVE-записи для [hostId], если Host остановлен и не исполняет их.
      */
     @Synchronized fun markOrphanedActiveInterrupted(hostId: String) {
+        waitUntilDiskFreeLocked(isStructural = true)
         val current = currentRecords()
         var changed = false
         val updated = current.map { req ->
@@ -204,9 +216,12 @@ class ChatRunJournal(private val file: File, private val checkpointScope: Corout
             }
         }
         if (changed) {
-            commit(updated) {
-                recovering.removeAll(updated.filter { it.hostId == hostId }.mapTo(mutableSetOf()) { it.id })
-            }
+            commit(
+                buildValue = { updated },
+                beforePublish = {
+                    recovering.removeAll(updated.filter { it.hostId == hostId }.mapTo(mutableSetOf()) { it.id })
+                },
+            )
         }
     }
 
@@ -231,6 +246,7 @@ class ChatRunJournal(private val file: File, private val checkpointScope: Corout
             is RemoteEvent.SessionRunning -> {
                 recordSeq(host, event.sessionId, event.seq)
                 if (event.running && event.seq > 0) {
+                    waitUntilDiskFreeLocked(isStructural = true)
                     val reqId = event.requestId
                     val first = if (reqId != null) {
                         mutable.value.firstOrNull {
@@ -251,6 +267,7 @@ class ChatRunJournal(private val file: File, private val checkpointScope: Corout
             }
             is RemoteEvent.TurnCompleted -> {
                 recordSeq(host, event.sessionId, event.state.seq)
+                waitUntilDiskFreeLocked(isStructural = true)
                 val reqId = event.requestId
                 val first = if (reqId != null) {
                     mutable.value.firstOrNull {
@@ -309,7 +326,7 @@ class ChatRunJournal(private val file: File, private val checkpointScope: Corout
         if (recovering.isEmpty()) return
         // A replay can stream many deltas before its catalog/snapshot arrives.
         // Do not materialize a growing tail until metadata can actually resolve a request.
-        val canReconcile = mutable.value.any { request ->
+        fun hasReconcilableRequest(): Boolean = mutable.value.any { request ->
             val missingFromLive = request.sessionId != null &&
                 request.hostId in catalogs &&
                 request.sessionId !in catalogs.getValue(request.hostId) &&
@@ -317,7 +334,9 @@ class ChatRunJournal(private val file: File, private val checkpointScope: Corout
             request.id in recovering && (request.sessionId == null || missingFromLive ||
                 ((request.hostId to request.sessionId) in snapshots && request.hostId in catalogs))
         }
-        if (!canReconcile) return
+        if (!hasReconcilableRequest()) return
+        waitUntilDiskFreeLocked(isStructural = true)
+        if (recovering.isEmpty() || !hasReconcilableRequest()) return
         // Historical events have now replayed; only a current Host catalog can establish interruption.
         val current = currentRecords()
         // Для каждой работающей на Host сессии выбираем максимум ОДНУ выполняющуюся запись,
@@ -360,7 +379,7 @@ class ChatRunJournal(private val file: File, private val checkpointScope: Corout
             } else request
         }
         if (resolved.isNotEmpty()) {
-            commit(replacements) { recovering.removeAll(resolved) }
+            commit(buildValue = { replacements }, beforePublish = { recovering.removeAll(resolved) })
         }
     }
 
@@ -375,7 +394,7 @@ class ChatRunJournal(private val file: File, private val checkpointScope: Corout
         val elapsed = lastPartialCheckpoint?.let { elapsedMillis() - it }
         if (elapsed == null || elapsed >= CHECKPOINT_MILLIS) {
             try {
-                commitInternal(currentRecords())
+                commitInternal(buildValue = { currentRecords() })
                 return
             } catch (error: IOException) {
                 LOGGER.log(Level.WARNING, "Chat checkpoint failed; retaining pending text for retry", error)
@@ -459,8 +478,6 @@ class ChatRunJournal(private val file: File, private val checkpointScope: Corout
                             if (!shouldRetry && generation == checkpointGeneration) {
                                 checkpointJob = null
                             }
-                            diskWriting = false
-                            (this@ChatRunJournal as Object).notifyAll()
                         } else {
                             try {
                                 moveAtomicallyOrReplace(temp, file)
@@ -495,13 +512,22 @@ class ChatRunJournal(private val file: File, private val checkpointScope: Corout
                         }
                     } catch (error: IOException) {
                         if (temp.isFile) runCatching { temp.delete() }
-                        diskWriting = false
-                        (this@ChatRunJournal as Object).notifyAll()
                         if (!failureReported) {
                             LOGGER.log(Level.WARNING, "Chat checkpoint failed; retaining pending text for retry", error)
                             failureReported = true
                         }
                         shouldRetry = true
+                    } catch (t: Throwable) {
+                        if (temp.isFile) runCatching { temp.delete() }
+                        if (generation == checkpointGeneration) {
+                            checkpointJob = null
+                        }
+                        throw t
+                    } finally {
+                        if (diskWriting) {
+                            diskWriting = false
+                            (this@ChatRunJournal as Object).notifyAll()
+                        }
                     }
                 }
                 if (!shouldRetry) break
@@ -529,12 +555,13 @@ class ChatRunJournal(private val file: File, private val checkpointScope: Corout
         }
     }
 
-    private fun commit(value: List<SavedPrompt>, beforePublish: () -> Unit = {}) {
-        commitInternal(value, beforePublish)
+    private fun commit(buildValue: () -> List<SavedPrompt>, beforePublish: () -> Unit = {}) {
+        commitInternal(buildValue, beforePublish)
     }
 
-    private fun commitInternal(value: List<SavedPrompt>, beforePublish: () -> Unit = {}) {
+    private fun commitInternal(buildValue: () -> List<SavedPrompt>, beforePublish: () -> Unit = {}) {
         waitUntilDiskFreeLocked(isStructural = true)
+        val value = buildValue()
         file.parentFile?.mkdirs()
         val temp = File(file.parentFile, file.name + ".tmp")
         try {

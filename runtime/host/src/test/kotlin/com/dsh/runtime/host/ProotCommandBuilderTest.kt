@@ -81,7 +81,7 @@ class ProotCommandBuilderTest {
             assertFalse(trace.contains("setInterval"))
             assertTrue(trace.contains("setTimeout(flush, 3000).unref()"))
             assertTrue(trace.contains("setTimeout(flush, 15000).unref()"))
-            assertTrue(trace.contains("process.once('SIGTERM', flush)"))
+            assertTrue(trace.contains("process.once('SIGTERM', () => { flush(); if (process.listenerCount('SIGTERM') === 0) process.kill(process.pid, 'SIGTERM') })"))
         } finally {
             base.deleteRecursively()
         }

@@ -159,7 +159,7 @@ data class RuntimeLayout(
             |const flush = () => { try { Module.flushCompileCache?.() } catch {} }
             |setTimeout(flush, 3000).unref()
             |setTimeout(flush, 15000).unref()
-            |process.once('SIGTERM', flush)
+            |process.once('SIGTERM', () => { flush(); if (process.listenerCount('SIGTERM') === 0) process.kill(process.pid, 'SIGTERM') })
             |process.once('beforeExit', flush)
             |""".trimMargin()
         if (!startupTracePatch.isFile || startupTracePatch.readText() != traceSource) {

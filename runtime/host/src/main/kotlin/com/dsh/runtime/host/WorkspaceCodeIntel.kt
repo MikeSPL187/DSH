@@ -54,10 +54,11 @@ class WorkspaceCodeIntel(
         val docVersions = ConcurrentHashMap<String, AtomicInteger>()
         val openedDocs = ConcurrentHashMap.newKeySet<String>()
         val lastSyncedText = ConcurrentHashMap<String, String>()
+        val lastSentAtEpoch = ConcurrentHashMap<String, Int>()
     }
 
     private data class DocSyncResult(
-        val epoch: Int,
+        val sentAtEpoch: Int,
         val version: Int,
         val sent: Boolean,
     )
@@ -86,10 +87,10 @@ class WorkspaceCodeIntel(
         val session = prepareDocument(relativePath, text) ?: return@withContext emptyList()
         runSuspendCatching {
             val sync = syncOpenOrChange(session.serverId, session.client, session.uri, relativePath, text)
-            val list = if (!sync.sent && sync.epoch > 0) {
+            val list = if (!sync.sent && session.client.hasFreshDiagnostics(session.uri, sync.sentAtEpoch, sync.version)) {
                 session.client.currentDiagnostics(session.uri)
             } else {
-                session.client.awaitDiagnosticsAfter(session.uri, sync.epoch, expectedVersion = sync.version)
+                session.client.awaitDiagnosticsAfter(session.uri, sync.sentAtEpoch, expectedVersion = sync.version)
             }
             val mapped = list.map { d ->
                 Diagnostic(
@@ -182,6 +183,7 @@ class WorkspaceCodeIntel(
             if (!state.openedDocs.remove(uri)) return@withLock
             state.docVersions.remove(uri)
             state.lastSyncedText.remove(uri)
+            state.lastSentAtEpoch.remove(uri)
             val client = synchronized(clients) { clients[server.id] } ?: return@withLock
             runSuspendCatching { client.didClose(uri) }
             Unit
@@ -207,11 +209,12 @@ class WorkspaceCodeIntel(
         text: String,
     ): DocSyncResult = docSyncMutex.withLock {
         val state = serverDocs.computeIfAbsent(serverId) { ServerDocState() }
-        val epoch = client.diagnosticsEpoch(uri)
         if (uri in state.openedDocs && state.lastSyncedText[uri] == text) {
             val existingVersion = state.docVersions[uri]?.get() ?: 1
-            return@withLock DocSyncResult(epoch, existingVersion, sent = false)
+            val sentAtEpoch = state.lastSentAtEpoch[uri] ?: 0
+            return@withLock DocSyncResult(sentAtEpoch, existingVersion, sent = false)
         }
+        val sentAtEpoch = client.diagnosticsEpoch(uri)
         val version = state.docVersions.getOrPut(uri) { AtomicInteger(0) }.incrementAndGet()
         if (state.openedDocs.add(uri)) {
             val lang = lspServers.serverForPath(relativePath)?.let {
@@ -222,7 +225,8 @@ class WorkspaceCodeIntel(
             client.didChange(uri, version, text)
         }
         state.lastSyncedText[uri] = text
-        DocSyncResult(epoch, version, sent = true)
+        state.lastSentAtEpoch[uri] = sentAtEpoch
+        DocSyncResult(sentAtEpoch, version, sent = true)
     }
 
     private suspend fun prepareDocument(relativePath: String, text: String): PreparedDoc? {

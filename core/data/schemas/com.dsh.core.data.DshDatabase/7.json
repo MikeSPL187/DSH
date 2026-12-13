@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 7,
-    "identityHash": "8f3c9b7a2e41d0f6a91c52e7b3084d1a",
+    "identityHash": "75d5c1c229a9f556a88bef145856358e",
     "entities": [
       {
         "tableName": "sessions",
@@ -206,13 +206,7 @@
               "seq",
               "messageId"
             ],
-            "orders": [
-              "ASC",
-              "ASC",
-              "ASC",
-              "ASC",
-              "ASC"
-            ],
+            "orders": [],
             "createSql": "CREATE INDEX IF NOT EXISTS `index_messages_hostId_sessionId_createdAt_seq` ON `${TABLE_NAME}` (`hostId`, `sessionId`, `createdAt`, `seq`, `messageId`)"
           },
           {
@@ -226,14 +220,7 @@
               "seq",
               "messageId"
             ],
-            "orders": [
-              "ASC",
-              "ASC",
-              "ASC",
-              "ASC",
-              "ASC",
-              "ASC"
-            ],
+            "orders": [],
             "createSql": "CREATE INDEX IF NOT EXISTS `index_messages_hostId_role_sessionId_createdAt_seq` ON `${TABLE_NAME}` (`hostId`, `role`, `sessionId`, `createdAt`, `seq`, `messageId`)"
           },
           {
@@ -533,7 +520,7 @@
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '8f3c9b7a2e41d0f6a91c52e7b3084d1a')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '75d5c1c229a9f556a88bef145856358e')"
     ]
   }
 }

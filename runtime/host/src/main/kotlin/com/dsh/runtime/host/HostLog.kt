@@ -13,6 +13,7 @@ import java.io.FileOutputStream
 class HostLog(private val file: File, private val maxBytes: Long = MAX_BYTES) : Closeable {
     private var written = if (file.isFile) file.length() else 0L
     private var capped = false
+    private var closed = false
     private var stream: BufferedOutputStream? = null
 
     private fun ensureStream(): BufferedOutputStream {
@@ -23,14 +24,14 @@ class HostLog(private val file: File, private val maxBytes: Long = MAX_BYTES) : 
 
     @Synchronized
     fun append(prefix: String, line: String) {
-        if (capped) return
+        if (capped || closed) return
         appendRedacted(prefix, SecretScrubber.scrub(line.take(MAX_LINE)))
     }
 
     /** Записать уже очищенную [SecretScrubber] строку без повторного regex-сканирования (OPT-35). */
     @Synchronized
     fun appendRedacted(prefix: String, redactedLine: String) {
-        if (capped) return
+        if (capped || closed) return
         runCatching {
             val trimmed = if (redactedLine.length > MAX_LINE) redactedLine.substring(0, MAX_LINE) else redactedLine
             val bytes = "$prefix $trimmed\n".toByteArray(Charsets.UTF_8)
@@ -50,6 +51,7 @@ class HostLog(private val file: File, private val maxBytes: Long = MAX_BYTES) : 
 
     @Synchronized
     override fun close() {
+        closed = true
         val current = stream ?: return
         stream = null
         runCatching { current.flush() }

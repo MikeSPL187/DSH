@@ -52,6 +52,7 @@ class HostProcessRunner(
     val uiStatusFlow: Flow<RuntimeStatus> = _statusFlow.distinctUntilChanged { a, b ->
         a.phase == b.phase &&
             a.port == b.port &&
+            a.token == b.token &&
             a.lastError == b.lastError &&
             a.exitCode == b.exitCode &&
             a.stopReason == b.stopReason

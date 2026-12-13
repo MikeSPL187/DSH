@@ -595,7 +595,6 @@ class DefaultHostRuntimeManager(
                 }
                 val stopWatcher = async {
                     lifecycle.stopRequestedFlow.first { it }
-                    runner.terminate()
                     null
                 }
                 try {
@@ -609,6 +608,12 @@ class DefaultHostRuntimeManager(
                     stopWatcher.cancel()
                 }
             }
+        }
+
+        if (lifecycle.stopRequested) {
+            runner.terminate()
+            cleanupStartFailure(bridge)
+            return@withContext Result.success(runner.statusFlow.value)
         }
 
         if (endpoint == null) {

@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -224,6 +225,14 @@ class StdioLspClient(
 
     fun currentDiagnostics(uri: String): List<LspDiagnostic> = diagnosticsByUri[uri].orEmpty()
 
+    /** true, если для [uri] уже получены диагностики новее [sentAtEpoch] и не старше [expectedVersion] (DSH-116). */
+    fun hasFreshDiagnostics(uri: String, sentAtEpoch: Int, expectedVersion: Int): Boolean {
+        val epoch = diagnosticsEpochByUri[uri] ?: 0
+        if (epoch <= sentAtEpoch) return false
+        val diagVer = diagnosticsVersionByUri[uri]
+        return diagVer == null || diagVer >= expectedVersion
+    }
+
     /**
      * Подождать нового `publishDiagnostics` после [previousEpoch], сверяя `params["version"]`
      * с [expectedVersion], чтобы диагностики старой версии не принимались за актуальные (DSH-116).
@@ -425,7 +434,7 @@ class StdioLspClient(
                 if (version != null) diagnosticsVersionByUri[uri] = version else diagnosticsVersionByUri.remove(uri)
                 diagnosticsEpochByUri[uri] = (diagnosticsEpochByUri[uri] ?: 0) + 1
                 _diagnosticsFlow.value = HashMap(diagnosticsByUri)
-                _diagnosticsSignal.value = _diagnosticsSignal.value + 1
+                _diagnosticsSignal.update { it + 1 }
             }
             return
         }
@@ -471,7 +480,7 @@ class StdioLspClient(
         diagnosticsVersionByUri.clear()
         docVersionByUri.clear()
         _diagnosticsFlow.value = emptyMap()
-        _diagnosticsSignal.value = _diagnosticsSignal.value + 1
+        _diagnosticsSignal.update { it + 1 }
         writerJob.cancel()
         readerJob.cancel()
         scope.cancel()
