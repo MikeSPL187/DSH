@@ -119,6 +119,7 @@ class RepositorySessionIsolationTest {
 
     @Test fun switchingHostCancelsPreviousHostSubscriptionsAndIgnoresStaleEvents() = runBlocking<Unit> {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val hostAStarted = java.util.concurrent.atomic.AtomicBoolean(false)
         val hostACancelled = java.util.concurrent.atomic.AtomicBoolean(false)
         val hostAInput = Channel<RemoteEvent>(Channel.UNLIMITED)
         val hostBInput = Channel<RemoteEvent>(Channel.UNLIMITED)
@@ -127,6 +128,7 @@ class RepositorySessionIsolationTest {
             if (method == "subscribeEvents") {
                 when (args.firstOrNull()) {
                     "host-a" -> flow {
+                        hostAStarted.set(true)
                         try {
                             for (e in hostAInput) emit(e)
                         } finally {
@@ -146,6 +148,9 @@ class RepositorySessionIsolationTest {
         try {
             repo.markSessionViewed("host-a", "s1")
             repo.subscribeRemoteEvents("host-a")
+            withTimeout(5000) {
+                while (!hostAStarted.get()) kotlinx.coroutines.delay(5)
+            }
             repo.subscribeRemoteEvents("host-b")
             repo.markSessionViewed("host-b", "s1")
             withTimeout(5000) {
