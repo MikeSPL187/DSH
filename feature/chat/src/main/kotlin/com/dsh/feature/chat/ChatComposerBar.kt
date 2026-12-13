@@ -216,24 +216,24 @@ internal fun ChatComposerArea(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 10.dp)) {
-            AnimatedVisibility(
+            androidx.compose.animation.AnimatedVisibility(
                 visible = readerSpeaking,
                 modifier = Modifier.align(Alignment.CenterStart),
                 enter = fadeIn() + scaleIn(DshMotion.snappy(), initialScale = 0.9f),
                 exit = fadeOut() + scaleOut(DshMotion.snappy(), targetScale = 0.9f),
             ) { ReadingPill(onStop = onStopReading) }
-            AnimatedVisibility(
+            androidx.compose.animation.AnimatedVisibility(
                 visible = showJump && hasMessages,
                 modifier = Modifier.align(Alignment.CenterEnd),
                 enter = fadeIn() + scaleIn(DshMotion.snappy(), initialScale = 0.9f) + slideInVertically { it / 4 },
                 exit = fadeOut() + scaleOut(DshMotion.snappy(), targetScale = 0.9f) + slideOutVertically { it / 4 },
             ) {
-                JumpButton {
+                JumpButton(onClick = {
                     onJumpBottom()
                     jumpScope.launch {
                         listState.animateScrollToItem(listState.layoutInfo.totalItemsCount.coerceAtLeast(1) - 1, Int.MAX_VALUE / 2)
                     }
-                }
+                })
             }
         }
         if (queuedMessages.isNotEmpty()) {

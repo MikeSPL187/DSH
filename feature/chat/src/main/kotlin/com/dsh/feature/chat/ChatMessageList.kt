@@ -51,6 +51,7 @@ import com.dsh.core.model.Wave6CardCodec
 import com.dsh.core.model.WorkflowRunInfo
 import com.dsh.core.model.resolvedBlocks
 import com.dsh.core.model.visibleText
+import com.dsh.core.protocol.AttachmentImageRef
 import com.dsh.core.protocol.ChangesSummaryInfo
 import com.dsh.core.protocol.PresentedFileInfo
 import com.deepseek.dsh.plugin.nativesdk.slots.NativeSlot
@@ -98,7 +99,7 @@ internal fun ChatMessageList(
     memoryEnabled: Boolean,
     memProposals: Map<String, List<MemoryProposal>>,
     memProject: String?,
-    messageImages: Map<String, List<MessageImageRef>>,
+    messageImages: Map<String, List<AttachmentImageRef>>,
     feedbackEnabled: Boolean,
     feedback: Map<String, MessageFeedbackInfo>,
     services: ChatServices,

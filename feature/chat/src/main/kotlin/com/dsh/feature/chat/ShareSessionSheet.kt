@@ -64,10 +64,7 @@ fun ColumnScope.ShareSessionSheetBody(
     val list = messages.orEmpty()
     val prepared by produceState(
         initialValue = Triple("", SessionTranscript.Counts(0, 0), 0),
-        key1 = list,
-        key2 = steps,
-        key3 = title,
-        key4 = header,
+        keys = arrayOf(list, steps, title, header),
     ) {
         value = withContext(Dispatchers.Default) {
             val md = SessionTranscript.markdown(title, header, list, steps, labels)

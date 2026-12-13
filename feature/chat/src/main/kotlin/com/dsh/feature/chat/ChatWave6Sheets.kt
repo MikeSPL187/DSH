@@ -265,7 +265,7 @@ private fun ColumnScope.EditUserBranchSheetBody(
             onClick = { val clean = edited.trim(); if (clean.isNotEmpty()) onSubmit(clean) },
             kind = DshButtonKind.Primary,
             enabled = edited.isNotBlank(),
-            icon = DshGlyphs.Send,
+            icon = DshGlyphs.Up,
             modifier = Modifier.weight(1.2f),
         )
     }
