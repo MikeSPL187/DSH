@@ -39,10 +39,10 @@ class Wave56SettingsRegressionTest {
         assertTrue(isCustomProviderId("custom-openai"))
         assertFalse(isCustomProviderId("openai"))
 
-        val customFlagged = ProviderRow(id = "custom-openai", name = "My OpenAI", sub = "https://x.test", catalog = true)
+        val customFlagged = ProviderRow(id = "custom-openai", name = "My OpenAI", sub = "https://x.test", ok = true, catalog = true)
         assertFalse(isCatalogProviderRow(customFlagged))
 
-        val official = ProviderRow(id = "openai", name = "OpenAI", sub = "platform.openai.com", catalog = true)
+        val official = ProviderRow(id = "openai", name = "OpenAI", sub = "platform.openai.com", ok = true, catalog = true)
         assertTrue(isCatalogProviderRow(official))
     }
 }

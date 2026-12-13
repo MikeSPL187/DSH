@@ -51,6 +51,11 @@ class Wave6WorkerBSettingsTest {
     @get:Rule
     val tmp = TemporaryFolder()
 
+    private fun fixedDns(vararg octets: Int): Dns = object : Dns {
+        override fun lookup(hostname: String): List<InetAddress> =
+            listOf(InetAddress.getByAddress(ByteArray(octets.size) { octets[it].toByte() }))
+    }
+
     private class InMemoryVault : SecretTokenStore {
         private val data = LinkedHashMap<String, String>()
         override fun save(ref: String, key: String): Boolean {
@@ -105,7 +110,7 @@ class Wave6WorkerBSettingsTest {
         // SafePublicDns requireLocalOrLan blocks WAN and cloud metadata IPs
         val wanRebindDns = SafePublicDns(
             allowLoopback = true,
-            delegate = Dns { listOf(InetAddress.getByAddress(byteArrayOf(93, 184.toByte(), 216.toByte(), 34))) },
+            delegate = fixedDns(93, 184, 216, 34),
             allowLan = true,
             requireLocalOrLan = true,
         )
@@ -114,7 +119,7 @@ class Wave6WorkerBSettingsTest {
         }
         val metadataRebindDns = SafePublicDns(
             allowLoopback = false,
-            delegate = Dns { listOf(InetAddress.getByAddress(byteArrayOf(169.toByte(), 254.toByte(), 169.toByte(), 254.toByte()))) },
+            delegate = fixedDns(169, 254, 169, 254),
             allowLan = true,
             requireLocalOrLan = true,
         )
@@ -123,7 +128,7 @@ class Wave6WorkerBSettingsTest {
         }
         val validLanDns = SafePublicDns(
             allowLoopback = false,
-            delegate = Dns { listOf(InetAddress.getByAddress(byteArrayOf(192.toByte(), 168.toByte(), 1, 25))) },
+            delegate = fixedDns(192, 168, 1, 25),
             allowLan = true,
             requireLocalOrLan = true,
         )
@@ -220,7 +225,7 @@ class Wave6WorkerBSettingsTest {
     fun `McpOAuthClient enforces PKCE S256, state verification, single-use exchange and blocks SSRF redirects`() = runBlocking {
         McpOAuthClient.cancelPending()
         val mockClient = OkHttpClient.Builder()
-            .dns(Dns { listOf(InetAddress.getByAddress(byteArrayOf(93, 184.toByte(), 216.toByte(), 34))) })
+            .dns(fixedDns(93, 184, 216, 34))
             .addInterceptor(
                 Interceptor { chain ->
                     val req: Request = chain.request()
