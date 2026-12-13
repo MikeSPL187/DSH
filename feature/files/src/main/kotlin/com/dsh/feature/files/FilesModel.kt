@@ -1,5 +1,6 @@
 package com.dsh.feature.files
 
+import com.dsh.core.model.SafeChildStat
 import com.dsh.core.model.WorkspacePathGuard
 import java.io.File
 
@@ -301,20 +302,19 @@ internal fun deleteTree(file: File, root: File? = null): Boolean {
     }.getOrDefault(false)
 }
 
+/** Единый компаратор сортировки каталога по предвычисленным полям [SafeChildStat] без повторных syscall. */
+internal val SAFE_CHILD_COMPARATOR: Comparator<SafeChildStat> =
+    compareBy<SafeChildStat>({ !it.isDirectory }, { it.isHidden }, { it.lowerName })
+
 /**
  * Содержимое папки: сначала папки, потом файлы, скрытые — в конце; по имени без учёта регистра.
  * Папки-симлинки (и при заданном [root] любые выходы за пределы [root] / симлинки) исключаются.
  */
 internal fun listDir(dir: File, root: File? = null): List<File> {
-    if (WorkspacePathGuard.isSymlink(dir)) return emptyList()
-    if (root != null && !WorkspacePathGuard.contains(root, dir, allowRoot = true)) return emptyList()
-    return (dir.listFiles()?.toList() ?: emptyList())
-        .filter { entry ->
-            if (entry.name == ".git") return@filter false
-            if (WorkspacePathGuard.isSymlink(entry)) return@filter false
-            root == null || WorkspacePathGuard.contains(root, entry, allowRoot = false)
-        }
-        .sortedWith(compareBy<File>({ !it.isDirectory }, { it.name.startsWith(".") }, { it.name.lowercase() }))
+    val children = WorkspacePathGuard.listSafeChildren(root, dir)
+        .filterTo(ArrayList()) { it.file.name != ".git" }
+    children.sortWith(SAFE_CHILD_COMPARATOR)
+    return children.map { it.file }
 }
 
 /** Похоже ли содержимое на текст: нет нулевых байтов в начале файла. */

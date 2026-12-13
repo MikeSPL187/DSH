@@ -42,6 +42,7 @@ import com.dsh.core.designsystem.DshMotion
 import com.dsh.core.designsystem.DshSheetScaffold
 import com.dsh.core.designsystem.kit.BtnKind
 import com.dsh.core.designsystem.kit.KBtn
+import com.dsh.core.model.WorkspacePathGuard
 import com.dsh.core.model.runSuspendCatching
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -155,6 +156,23 @@ fun FilesScreen(
 
     val top = state.stack.last()
     val searching = top == Entry.Search
+    val currentDirPath = (top as? Entry.Dir)?.path
+    val currentDirState by produceState<DirLoadState>(DirLoadState.Loading, root, currentDirPath, version) {
+        if (currentDirPath == null) {
+            value = DirLoadState.Loading
+            return@produceState
+        }
+        value = DirLoadState.Loading
+        value = withContext(Dispatchers.IO) {
+            val target = WorkspacePathGuard.resolveInside(root, currentDirPath, allowRoot = currentDirPath.isEmpty())
+            if (target == null || !target.isDirectory) {
+                DirLoadState.Error
+            } else {
+                DirLoadState.Loaded(directoryEntries(root, target))
+            }
+        }
+    }
+    val currentDirCount = (currentDirState as? DirLoadState.Loaded)?.entries?.size
     BackHandler(enabled = state.sheet == null && (state.stack.size > 1 || (top is Entry.Edit && state.editor.dirty))) {
         state.pop(codeIntel)
     }
@@ -254,7 +272,7 @@ fun FilesScreen(
         modifier = modifier,
     ) {
         Column(Modifier.fillMaxSize().background(c.bg).statusBarsPadding()) {
-            val (title, sub) = titles(top, root, rootLabel, gitInfo, version, state.editor.dirty)
+            val (title, sub) = titles(top, root, rootLabel, gitInfo, version, state.editor.dirty, dirCount = currentDirCount)
             Row(
                 Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -326,6 +344,7 @@ fun FilesScreen(
                         path = e.path,
                         version = version,
                         changed = changedPaths,
+                        preloadedState = if (s == state.stack && e.path == currentDirPath) currentDirState else null,
                         onOpen = { f -> state.push(if (f.isDirectory) Entry.Dir(relPath(root, f)) else Entry.Doc(relPath(root, f))) },
                         onCrumb = { p ->
                             state.forward = false
@@ -492,29 +511,35 @@ fun FilesScreen(
     }
 }
 
-private sealed interface TitleMeta {
-    data class DirCount(val count: Int) : TitleMeta
-    data class DocStats(val size: Long, val modified: Long) : TitleMeta
-}
+private data class DocTitleStats(val size: Long, val modified: Long)
 
 @Composable
-private fun titles(top: Entry, root: File, rootName: String, git: GitInfo?, version: Int, dirty: Boolean = false): Pair<String, String> {
-    val ioMeta by produceState<TitleMeta?>(null, top, root, version) {
-        value = when (top) {
-            is Entry.Dir -> withContext(Dispatchers.IO) {
-                val target = if (top.path.isEmpty()) root else File(root, top.path)
-                TitleMeta.DirCount(listDir(target, root).size)
+private fun titles(
+    top: Entry,
+    root: File,
+    rootName: String,
+    git: GitInfo?,
+    version: Int,
+    dirty: Boolean = false,
+    dirCount: Int? = null,
+): Pair<String, String> {
+    val docStats by produceState<DocTitleStats?>(null, top, root, version) {
+        value = if (top is Entry.Doc) {
+            withContext(Dispatchers.IO) {
+                val target = WorkspacePathGuard.resolveInside(root, top.path, allowRoot = false)
+                if (target != null && target.isFile) {
+                    DocTitleStats(target.length(), target.lastModified())
+                } else {
+                    null
+                }
             }
-            is Entry.Doc -> withContext(Dispatchers.IO) {
-                val target = File(root, top.path)
-                TitleMeta.DocStats(target.length(), target.lastModified())
-            }
-            else -> null
+        } else {
+            null
         }
     }
     return when (top) {
         is Entry.Dir -> {
-            val countLabel = (ioMeta as? TitleMeta.DirCount)?.let { objects(it.count) }
+            val countLabel = dirCount?.let { objects(it) }
             if (top.path.isEmpty()) {
                 stringResource(R.string.fs_title) to if (countLabel != null) "$rootName · $countLabel" else rootName
             } else {
@@ -523,8 +548,7 @@ private fun titles(top: Entry, root: File, rootName: String, git: GitInfo?, vers
         }
         is Entry.Doc -> {
             val dir = if (top.path.contains('/')) top.path.substringBeforeLast('/') + "/" else rootName
-            val stats = ioMeta as? TitleMeta.DocStats
-            File(top.path).name to if (stats != null) "$dir · ${formatFileMeta(stats.size, stats.modified)}" else dir
+            File(top.path).name to if (docStats != null) "$dir · ${formatFileMeta(docStats!!.size, docStats!!.modified)}" else dir
         }
         is Entry.Diff -> stringResource(R.string.fs_diff_title) to top.path
         is Entry.Edit -> File(top.path).name to stringResource(if (dirty) R.string.fe_sub_dirty else R.string.fe_sub)

@@ -77,4 +77,39 @@ class WorkspacePathGuardTest {
         assertFalse(WorkspacePathGuard.contains(root, File(innerLink, "a.txt")))
         assertNull(WorkspacePathGuard.resolveInside(root, "loop/a.txt"))
     }
+
+    @Test
+    fun listSafeChildrenCapturesSingleLstatMetadataRejectsSymlinksAndPreservesSortKeys() {
+        val root = tmp.newFolder("ws4")
+        val outside = tmp.newFolder("outside4")
+        val secret = File(outside, "secret.txt").apply { writeText("secret") }
+        File(root, "BetaDir").mkdir()
+        File(root, "alphaDir").mkdir()
+        File(root, ".hiddenDir").mkdir()
+        File(root, "Яблоко.txt").apply { writeText("ru") }
+        File(root, "арбуз.txt").apply { writeText("ru2") }
+        File(root, ".env").apply { writeText("K=V") }
+        File(root, "Note.md").apply { writeText("hello") }
+        Files.createSymbolicLink(File(root, "link-file").toPath(), secret.toPath())
+        Files.createSymbolicLink(File(root, "link-dir").toPath(), outside.toPath())
+
+        val stats = WorkspacePathGuard.listSafeChildren(root, root)
+        val sorted = stats.sortedWith(compareBy<SafeChildStat>({ !it.isDirectory }, { it.isHidden }, { it.lowerName }))
+        assertEquals(
+            listOf("alphaDir", "BetaDir", ".hiddenDir", "Note.md", "арбуз.txt", "Яблоко.txt", ".env"),
+            sorted.map { it.file.name },
+        )
+        assertTrue(sorted.first { it.file.name == "alphaDir" }.isDirectory)
+        assertFalse(sorted.first { it.file.name == "Note.md" }.isDirectory)
+        assertEquals(5L, sorted.first { it.file.name == "Note.md" }.size)
+        assertTrue(sorted.first { it.file.name == ".env" }.isHidden)
+        assertEquals(7, WorkspacePathGuard.countSafeChildren(root, root))
+
+        // Symlink directory itself must return empty / null.
+        assertTrue(WorkspacePathGuard.listSafeChildren(root, File(root, "link-dir")).isEmpty())
+        assertNull(WorkspacePathGuard.countSafeChildren(root, File(root, "link-dir")))
+        // Escaping directory outside root returns empty / null.
+        assertTrue(WorkspacePathGuard.listSafeChildren(root, outside).isEmpty())
+        assertNull(WorkspacePathGuard.countSafeChildren(root, outside))
+    }
 }
