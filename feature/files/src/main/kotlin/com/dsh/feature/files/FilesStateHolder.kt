@@ -51,7 +51,7 @@ internal data class PullDraft(
 
 /** Открытый лист. */
 internal sealed interface Sheet {
-    data class Actions(val path: String) : Sheet
+    data class Actions(val path: String, val knownIsDirectory: Boolean? = null) : Sheet
     data object Add : Sheet
     data class Rename(val path: String) : Sheet
     data class Delete(val path: String) : Sheet

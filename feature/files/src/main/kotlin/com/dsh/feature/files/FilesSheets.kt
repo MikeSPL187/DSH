@@ -148,7 +148,7 @@ internal fun ColumnScope.SheetBody(
             val meta by produceState<Triple<Boolean, Long, Long>?>(null, f) {
                 value = withContext(Dispatchers.IO) { Triple(f.isDirectory, f.length(), f.lastModified()) }
             }
-            val isDir = meta?.first ?: false
+            val isDir = meta?.first ?: sheet.knownIsDirectory ?: false
             val subtitle = when {
                 meta == null -> sheet.path
                 isDir -> sheet.path

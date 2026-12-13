@@ -20,15 +20,18 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.printToString
 import com.dsh.core.designsystem.DshTheme
 import com.dsh.feature.chat.ModernChatScreen
 import com.dsh.feature.files.FilesScreen
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -36,6 +39,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
+import kotlin.coroutines.ContinuationInterceptor
 
 /** Экранные сценарии отчёта QA DSH 1.1.0: черновик чата (DSH-10) и действия с подпапкой (DSH-11). */
 @RunWith(RobolectricTestRunner::class)
@@ -44,19 +48,74 @@ import java.io.File
 class QaRegressionUiTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
+    @Before
+    fun resetComposeDispatcherState() {
+        pumpAndroidUiDispatcher(rebindHandles = true)
+    }
+
+    /**
+     * Сбрасывает зависшие флаги и устаревшие ссылки Choreographer/Handler в [androidx.compose.ui.platform.AndroidUiDispatcher]
+     * между тестами Robolectric в общем SDK-sandbox (robolectric#7055, robolectric#9043).
+     */
+    private fun pumpAndroidUiDispatcher(rebindHandles: Boolean = false) {
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        val dispatcher = runCatching {
+            androidx.compose.ui.platform.AndroidUiDispatcher.Main[ContinuationInterceptor]
+        }.getOrNull()
+        if (dispatcher != null && dispatcher.javaClass.name == "androidx.compose.ui.platform.AndroidUiDispatcher") {
+            val clazz = dispatcher.javaClass
+            if (rebindHandles) {
+                runCatching {
+                    val field = clazz.getDeclaredField("choreographer").apply { isAccessible = true }
+                    val current = android.view.Choreographer.getInstance()
+                    if (field.get(dispatcher) !== current) field.set(dispatcher, current)
+                }
+                runCatching {
+                    val field = clazz.getDeclaredField("handler").apply { isAccessible = true }
+                    val looper = android.os.Looper.getMainLooper()
+                    val existing = field.get(dispatcher) as? android.os.Handler
+                    if (existing?.looper !== looper) field.set(dispatcher, android.os.Handler.createAsync(looper))
+                }
+            }
+            runCatching {
+                val lock = clazz.getDeclaredField("lock").apply { isAccessible = true }.get(dispatcher) ?: dispatcher
+                val tramp = clazz.getDeclaredField("scheduledTrampolineDispatch").apply { isAccessible = true }
+                val frame = clazz.getDeclaredField("scheduledFrameDispatch").apply { isAccessible = true }
+                val queueField = clazz.getDeclaredField("toRunTrampolined").apply { isAccessible = true }
+                val shouldRun = synchronized(lock) {
+                    val queue = queueField.get(dispatcher) as? Collection<*>
+                    tramp.getBoolean(dispatcher) || frame.getBoolean(dispatcher) || !queue.isNullOrEmpty()
+                }
+                if (shouldRun) {
+                    val cb = clazz.getDeclaredField("dispatchCallback").apply { isAccessible = true }.get(dispatcher)
+                    (cb as? Runnable)?.run()
+                }
+            }
+        }
+        runCatching { androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications() }
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+    }
+
     private fun settle() {
+        pumpAndroidUiDispatcher()
         repeat(4) {
             compose.mainClock.advanceTimeBy(700)
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
         }
+        pumpAndroidUiDispatcher()
         compose.waitForIdle()
     }
 
     private fun waitUntilUi(timeoutMillis: Long = 10_000, condition: () -> Boolean) {
-        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(16))
-        compose.waitUntil(timeoutMillis) {
-            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(16))
-            condition()
+        pumpAndroidUiDispatcher()
+        try {
+            compose.waitUntil(timeoutMillis) {
+                pumpAndroidUiDispatcher()
+                condition()
+            }
+        } catch (e: androidx.compose.ui.test.ComposeTimeoutException) {
+            val dump = runCatching { compose.onRoot(useUnmergedTree = true).printToString(maxDepth = 40) }.getOrDefault("<no-tree>")
+            throw AssertionError("${e.message}\nSemantics tree at timeout:\n$dump", e)
         }
     }
 

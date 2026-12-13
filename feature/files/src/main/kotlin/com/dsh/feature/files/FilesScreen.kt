@@ -350,12 +350,16 @@ fun FilesScreen(
                             state.forward = false
                             state.stack = state.stack.takeWhile { it !is Entry.Dir || it.path != p } + Entry.Dir(p)
                         },
-                        onMore = { state.sheet = Sheet.Actions(it) },
+                        onMore = { rel ->
+                            val knownDir = (currentDirState as? DirLoadState.Loaded)?.entries
+                                ?.firstOrNull { it.relativePath == rel }?.directory
+                            state.sheet = Sheet.Actions(rel, knownIsDirectory = knownDir)
+                        },
                     )
                     is Entry.Doc -> {
                         val docFile = state.file(e.path)
                         if (docFile != null) {
-                            DocView(docFile, root, e.path, changedPaths[e.path], onDiff = { state.push(Entry.Diff(e.path)) }, onAsk = { onAsk(docFile) }, onAttach = { onAttach(docFile) }, onMore = { state.sheet = Sheet.Actions(e.path) }, markdown = markdown, onOpenInBrowser = onOpenInBrowser)
+                            DocView(docFile, root, e.path, changedPaths[e.path], onDiff = { state.push(Entry.Diff(e.path)) }, onAsk = { onAsk(docFile) }, onAttach = { onAttach(docFile) }, onMore = { state.sheet = Sheet.Actions(e.path, knownIsDirectory = false) }, markdown = markdown, onOpenInBrowser = onOpenInBrowser)
                         } else {
                             Empty(stringResource(R.string.fe_unreadable))
                         }
