@@ -37,19 +37,35 @@ class AppUiState(
             page = value
         }
     fun closePlugins() { activePage = pluginsReturnPage }
+    private val sessionLock = Any()
     var activeHostId by mutableStateOf("local-host")
     var pendingChatId by mutableStateOf(java.util.UUID.randomUUID().toString())
     private var sessionIdState by mutableStateOf<String?>(null)
     var selectedSessionId: String?
         get() = sessionIdState
         set(value) {
-            val changed = value == null || value != sessionIdState
-            sessionIdState = value
-            // Сбрасываем pendingChatId при любом переходе (включая ручной переход в существующий чат, DSH-171).
-            if (changed) {
-                pendingChatId = java.util.UUID.randomUUID().toString()
+            synchronized(sessionLock) {
+                val changed = value == null || value != sessionIdState
+                sessionIdState = value
+                // Сбрасываем pendingChatId при любом переходе (включая ручной переход в существующий чат, DSH-171).
+                if (changed) {
+                    pendingChatId = java.util.UUID.randomUUID().toString()
+                }
             }
         }
+    /** Атомарный снимок пары (selectedSessionId, pendingChatId) против гонки между dispatch() и фоновым createSession(). */
+    internal fun captureSessionTarget(): Pair<String?, String> = synchronized(sessionLock) {
+        sessionIdState to pendingChatId
+    }
+    /** Привязать созданную сессию только если пользователь не успел переключиться в другой чат (DSH-171). */
+    internal fun bindPendingSession(conversationId: String, sessionId: String): Boolean = synchronized(sessionLock) {
+        if (sessionIdState == null && pendingChatId == conversationId) {
+            selectedSessionId = sessionId
+            true
+        } else {
+            false
+        }
+    }
     /** A sender can finish session creation after the Activity owning its UI state was destroyed. */
     internal fun resumePendingConversation(journal: ChatRunJournal): Boolean {
         if (selectedSessionId != null) return false

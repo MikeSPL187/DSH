@@ -139,8 +139,9 @@ class ChatSender(
         replacing: String? = null,
         useExplicitTarget: Boolean = false,
     ) {
+        val (capturedSession, capturedPendingChatId) = ui.captureSessionTarget()
         val targetHost = if (useExplicitTarget) outgoing.hostId else ui.activeHostId
-        val targetSession = if (useExplicitTarget) outgoing.sessionId else ui.selectedSessionId
+        val targetSession = if (useExplicitTarget) outgoing.sessionId else capturedSession
         val submission = journal.reserveSubmission(targetHost)
         val request = outgoing.copy(
             id = java.util.UUID.randomUUID().toString(),
@@ -150,7 +151,7 @@ class ChatSender(
             workspaceName = outgoing.workspaceName.ifBlank { runtimeUi.activeWorkspaceName },
             createdAt = System.currentTimeMillis(),
             submissionOrder = submission.order,
-            conversationId = outgoing.conversationId.ifBlank { ui.pendingChatId },
+            conversationId = outgoing.conversationId.ifBlank { capturedPendingChatId },
         )
         (context.applicationContext as DshApplication).applicationScope.launch {
             activeSends.incrementAndGet()
@@ -255,15 +256,13 @@ class ChatSender(
                     com.dsh.core.model.WorkspacePathGuard.resolveInside(baseDir, safeSid, allowRoot = false)?.mkdirs()
                 }
             }
-            // Не перебиваем ручной переход пользователя в другую существующую сессию (DSH-171).
-            if (ui.selectedSessionId == null && ui.pendingChatId == outgoing.conversationId) {
-                ui.selectedSessionId = sid
-            }
             createdSession = true
             val created = sid
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 runCatching { journal.bindConversation(outgoing.hostId, outgoing.conversationId, created) }
             }
+            // Не перебиваем ручной переход пользователя в другую существующую сессию (DSH-171).
+            ui.bindPendingSession(outgoing.conversationId, sid)
         }
         val targetSession = sid
         // The previous queued request may have created the session but failed model setup.
