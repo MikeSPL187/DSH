@@ -1,16 +1,95 @@
 """Compare repeated physical Macrobenchmark reports without accepting mismatched workloads."""
 import argparse
+import hashlib
 import json
 import math
+import os
+import tempfile
 from pathlib import Path
 
 REGRESSION_PERCENT = 5.0
 TIMINGS = {"timeToInitialDisplayMs", "timeToFullDisplayMs", "frameDurationCpuMs", "frameOverrunMs"}
 SETTINGS = ("deviceId", "osBuild", "refreshHz", "fontScale", "powerSave", "compilationMode", "ramGb", "appState")
+ALLOWED_REFRESH_HZ = (60, 90, 120)
 
 
 def load(path):
     return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
+def canonical_report_sha256(report):
+    canonical = json.dumps(report, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    return hashlib.sha256(canonical).hexdigest()
+
+
+def _extract_context_token(report, key):
+    context = report.get("context")
+    if not isinstance(context, dict):
+        return None
+    val = context.get(key)
+    if val is None:
+        return None
+    if isinstance(val, str):
+        stripped = val.strip()
+        return stripped if stripped else None
+    if isinstance(val, bool):
+        return None
+    if isinstance(val, (int, float)):
+        if not math.isfinite(val):
+            raise ValueError(f"Non-finite context.{key}")
+        return val
+    return json.dumps(val, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+def validate_unique_reports(baseline_report, candidate_reports):
+    """Reject cloned/copied report payloads (by canonical JSON SHA-256) and duplicate runId/timestamp."""
+    all_reports = [("baseline", baseline_report)] + [
+        (f"candidate[{idx}]", rep) for idx, rep in enumerate(candidate_reports)
+    ]
+    seen_hashes = {}
+    seen_run_ids = {}
+    seen_timestamps = {}
+    for label, report in all_reports:
+        digest = canonical_report_sha256(report)
+        if digest in seen_hashes:
+            raise ValueError(
+                f"Duplicate report content detected ({label} matches {seen_hashes[digest]}; sha256={digest[:12]})"
+            )
+        seen_hashes[digest] = label
+        run_id = _extract_context_token(report, "runId")
+        if run_id is not None:
+            if run_id in seen_run_ids:
+                raise ValueError(
+                    f"Duplicate context.runId detected ({label} matches {seen_run_ids[run_id]}: {run_id})"
+                )
+            seen_run_ids[run_id] = label
+        ts = _extract_context_token(report, "timestamp")
+        if ts is not None:
+            if ts in seen_timestamps:
+                raise ValueError(
+                    f"Duplicate context.timestamp detected ({label} matches {seen_timestamps[ts]}: {ts})"
+                )
+            seen_timestamps[ts] = label
+
+
+def write_json_atomic(output_path, payload):
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(payload, indent=2, allow_nan=False) + "\n"
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{output_path.name}.",
+        suffix=".tmp",
+        dir=str(output_path.parent),
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, output_path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def validate_devices(baseline, candidate):
@@ -37,8 +116,8 @@ def validate_devices(baseline, candidate):
             elif key == "powerSave":
                 if not isinstance(val, bool):
                     raise ValueError("Device powerSave must be a boolean")
-        if isinstance(record["refreshHz"], bool) or record["refreshHz"] not in (60, 120):
-            raise ValueError("Measure at fixed 60 or 120 Hz")
+        if isinstance(record["refreshHz"], bool) or record["refreshHz"] not in ALLOWED_REFRESH_HZ:
+            raise ValueError("Measure at fixed 60, 90 or 120 Hz")
         if isinstance(record["ramGb"], bool) or not isinstance(record["ramGb"], (float, int)) or not math.isfinite(record["ramGb"]) or record["ramGb"] < 8:
             raise ValueError("Reference device requires at least 8 GB RAM")
     if any(baseline[key] != candidate[key] for key in SETTINGS):
@@ -139,13 +218,16 @@ def main():
             raise ValueError("Baseline report cannot be reused as a candidate report")
         baseline_device, candidate_device = load(args.baseline_device), load(args.candidate_device)
         validate_devices(baseline_device, candidate_device)
-        report = compare(load(args.baseline), [load(path) for path in args.candidate])
+        baseline_report = load(args.baseline)
+        candidate_reports = [load(path) for path in args.candidate]
+        validate_unique_reports(baseline_report, candidate_reports)
+        report = compare(baseline_report, candidate_reports)
         report["baselineDevice"] = baseline_device
         report["candidateDevice"] = candidate_device
+        write_json_atomic(output_path, report)
     except (ValueError, KeyError, TypeError, AttributeError, OSError) as error:
         output_path.unlink(missing_ok=True)
         parser.exit(2, f"Invalid performance evidence: {error}\n")
-    output_path.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     return 0 if report["accepted"] else 1
 
 

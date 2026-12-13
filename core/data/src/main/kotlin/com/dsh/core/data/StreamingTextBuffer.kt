@@ -10,7 +10,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 /** Lossless stream accumulation; only presentation snapshots are coalesced (default 16 ms = 1 frame @ 60Hz / 2 frames @ 120Hz). */
-internal class StreamingTextBuffer(
+class StreamingTextBuffer(
     private val scope: CoroutineScope,
     private val lock: Any = Any(),
     private val coalesceMs: Long = DEFAULT_COALESCE_MS,
@@ -40,6 +40,14 @@ internal class StreamingTextBuffer(
             }
             pending?.start()
         }
+    }
+
+    /** Flush any pending buffered text to [snapshots] immediately (e.g. at end of turn). */
+    fun flushNow() = synchronized(lock) {
+        generation++
+        pending?.cancel()
+        pending = null
+        mutable.value = text.toString()
     }
 
     /** A session switch or terminal event must invalidate every pending presentation. */
