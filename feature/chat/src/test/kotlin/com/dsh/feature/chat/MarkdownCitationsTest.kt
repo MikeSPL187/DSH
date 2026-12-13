@@ -66,6 +66,24 @@ class MarkdownCitationsTest {
         assertEquals(1, hits.size)
         assertEquals(listOf(1), hits.single().indices)
         assertTrue(findCitationTokensInMarkdown("```bash\necho [1]\n```").isEmpty())
+
+        val source = CitationSource(index = 1, url = "https://a.example", domain = "a.example", title = "Source A")
+        val clicked = mutableListOf<Int>()
+        val annotated = inlineMarkdownOf(
+            source = "URL https://example.com/page[1] and valid [1].",
+            accent = Color.Blue,
+            muted = Color.Gray,
+            codeBg = Color.LightGray,
+            citations = listOf(source),
+            accentSoft = Color.Cyan,
+            citationInk = Color.Blue,
+            onCitationClick = { clicked += it.index },
+        )
+        val citationLinks = annotated.getLinkAnnotations(0, annotated.length)
+            .filter { (it.item as? LinkAnnotation.Clickable)?.tag?.startsWith("citation:") == true }
+        assertEquals(1, citationLinks.size)
+        (citationLinks.single().item as LinkAnnotation.Clickable).linkInteractionListener!!.onClick(citationLinks.single().item)
+        assertEquals(listOf(1), clicked)
     }
 
     @Test

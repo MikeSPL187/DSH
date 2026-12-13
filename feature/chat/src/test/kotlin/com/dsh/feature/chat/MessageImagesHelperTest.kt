@@ -9,8 +9,11 @@ class MessageImagesHelperTest {
     fun `calculateInSampleSize downsamples high-res images to power of two`() {
         // 12MP (4000x3000) into 396x396 thumbnail -> half is 2000x1500 -> sampleSize 4 keeps >=396x396 (1000x750)
         assertEquals(4, calculateInSampleSize(4000, 3000, 396, 396))
-        // 4000x3000 into 256x256 -> sampleSize 4 (2000/4=500, 1500/4=375; 1500/8=187 < 256)
-        assertEquals(4, calculateInSampleSize(4000, 3000, 256, 256))
+        // 4000x3000 into 256x256 -> sampleSize 8 keeps >=256x256 (500x375; sampleSize 16 gives 250x187 < 256)
+        assertEquals(8, calculateInSampleSize(4000, 3000, 256, 256))
+        // Boundary around 3000/8 = 375
+        assertEquals(8, calculateInSampleSize(4000, 3000, 375, 375))
+        assertEquals(4, calculateInSampleSize(4000, 3000, 376, 376))
         // Compact image stays at 1
         assertEquals(1, calculateInSampleSize(300, 200, 396, 396))
         // Invalid dimensions safely return 1
