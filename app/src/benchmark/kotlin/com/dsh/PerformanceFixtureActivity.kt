@@ -8,6 +8,7 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.runtime.DisposableEffect
@@ -64,25 +65,24 @@ class PerformanceFixtureActivity : ComponentActivity() {
                                     }
                                 }
                             }
+                            // K2 Compose Compiler запрещает @Composable внутри try/finally:
+                            // ограничиваем beginSection/endSection без try-блока (async-секция уже в DisposableEffect).
                             Trace.beginSection(TRACE_FILES_OPEN)
-                            try {
-                                FilesScreen(
-                                    root = root,
-                                    rootLabel = "Benchmark ($count)",
-                                    refreshKey = 0,
-                                    git = null,
-                                    onClose = { finish() },
-                                    onAttach = {},
-                                    onAsk = {},
-                                    onReview = {},
-                                    commitMessage = null,
-                                    onShare = {},
-                                    onImport = {},
-                                    onToast = {},
-                                )
-                            } finally {
-                                Trace.endSection()
-                            }
+                            FilesScreen(
+                                root = root,
+                                rootLabel = "Benchmark ($count)",
+                                refreshKey = 0,
+                                git = null,
+                                onClose = { finish() },
+                                onAttach = {},
+                                onAsk = {},
+                                onReview = {},
+                                commitMessage = null,
+                                onShare = {},
+                                onImport = {},
+                                onToast = {},
+                            )
+                            Trace.endSection()
                         } else if (ready) {
                             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                 Button(onClick = { mounted = true }) {
@@ -125,7 +125,7 @@ class PerformanceFixtureActivity : ComponentActivity() {
                             if (!started) {
                                 Button(
                                     onClick = { started = true },
-                                    modifier = Modifier.align(Alignment.TopEnd).padding(16.dp),
+                                    modifier = Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(16.dp),
                                 ) {
                                     Text(ACTION_START_STREAM)
                                 }

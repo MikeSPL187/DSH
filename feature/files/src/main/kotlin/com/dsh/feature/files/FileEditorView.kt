@@ -110,28 +110,7 @@ internal fun EditView(
             )
             return@Column
         }
-        if (editor.findOpen) FindBar(editor)
-        var focused by remember { mutableStateOf(false) }
-        val edge by animateColorAsState(if (focused) c.accent else c.line, tween(250), label = "fe-edge")
-        val shape = RoundedCornerShape(16.dp)
-        val label = stringResource(R.string.fe_area)
-        val focus = remember { androidx.compose.ui.focus.FocusRequester() }
-        val vScroll = rememberScrollState()
-        val syntaxCache = remember { SyntaxHighlightCache() }
-        val textMeasurer = rememberTextMeasurer(cacheSize = 128)
-        var layoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
-        var viewportHeightPx by remember { mutableIntStateOf(0) }
-        val ext = remember(file.path) { file.extension.lowercase() }
         val textContent = editor.value.text
-        val lineStarts = remember(textContent) { lineStartOffsetsOf(textContent) }
-        val diagnosticSpans = remember(textContent, lineStarts, editor.diagnostics) {
-            diagnosticSpansOf(textContent, lineStarts, editor.diagnostics)
-        }
-        val diagByLine = remember(editor.diagnostics) {
-            editor.diagnostics
-                .groupBy { (it.line - 1).coerceAtLeast(0) }
-                .mapValues { (_, list) -> list.minBy { it.severity.ordinal }.severity }
-        }
         val activeQuery = if (editor.findOpen) editor.query else ""
         val activeMatches by produceState<List<Int>>(
             initialValue = if (editor.findOpen && activeQuery.isNotEmpty() && textContent.length <= ASYNC_MATCH_THRESHOLD_CHARS) {
@@ -157,6 +136,27 @@ internal fun EditView(
                 editor.cachePrecomputedMatches(textContent, activeQuery, computed)
                 value = computed
             }
+        }
+        if (editor.findOpen) FindBar(editor, matches = activeMatches)
+        var focused by remember { mutableStateOf(false) }
+        val edge by animateColorAsState(if (focused) c.accent else c.line, tween(250), label = "fe-edge")
+        val shape = RoundedCornerShape(16.dp)
+        val label = stringResource(R.string.fe_area)
+        val focus = remember { androidx.compose.ui.focus.FocusRequester() }
+        val vScroll = rememberScrollState()
+        val syntaxCache = remember { SyntaxHighlightCache() }
+        val textMeasurer = rememberTextMeasurer(cacheSize = 128)
+        var layoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
+        var viewportHeightPx by remember { mutableIntStateOf(0) }
+        val ext = remember(file.path) { file.extension.lowercase() }
+        val lineStarts = remember(textContent) { lineStartOffsetsOf(textContent) }
+        val diagnosticSpans = remember(textContent, lineStarts, editor.diagnostics) {
+            diagnosticSpansOf(textContent, lineStarts, editor.diagnostics)
+        }
+        val diagByLine = remember(editor.diagnostics) {
+            editor.diagnostics
+                .groupBy { (it.line - 1).coerceAtLeast(0) }
+                .mapValues { (_, list) -> list.minBy { it.severity.ordinal }.severity }
         }
         val visualLook = remember(ext, c, activeQuery, activeMatches, editor.current, syntaxCache, diagnosticSpans) {
             EditorLook(

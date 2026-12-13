@@ -323,6 +323,7 @@ class NativePluginLoader(private val context: Context) {
     fun unbind(pluginId: String) {
         val detached = synchronized(bindingLock) {
             pluginGenerations[pluginId] = generationCounter.incrementAndGet()
+            inFlightBinds.remove(pluginId)
             detachLocked(pluginId)
         }
         disposeDetachedBinding(detached)
@@ -353,7 +354,8 @@ class NativePluginLoader(private val context: Context) {
     /** Отвязать все активные IPC-плагины. */
     fun unbindAll() {
         val detached = synchronized(bindingLock) {
-            val ids = (bindings.keys + pluginGenerations.keys).toSet()
+            val ids = (bindings.keys + pluginGenerations.keys + inFlightBinds.keys).toSet()
+            inFlightBinds.clear()
             ids.mapNotNull { id ->
                 pluginGenerations[id] = generationCounter.incrementAndGet()
                 detachLocked(id)

@@ -255,12 +255,16 @@ fun ImageMarkupSheet(
                     text = stringResource(if (exporting) R.string.w6_markup_exporting else R.string.w6_markup_done),
                     onClick = {
                         val bmp = decodedBitmap ?: return@KBtn
-                        if (exporting || !bitmapGuard.acquireForExport(bmp)) return@KBtn
+                        if (exporting) return@KBtn
                         exporting = true
                         val snapshot = strokes.toList()
-                        scope.launch {
-                            val bytes = withContext(Dispatchers.IO) {
-                                try {
+                        scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                            if (!bitmapGuard.acquireForExport(bmp)) {
+                                exporting = false
+                                return@launch
+                            }
+                            val bytes = try {
+                                withContext(Dispatchers.IO) {
                                     val workCopy = runCatching { bmp.copy(Bitmap.Config.ARGB_8888, true) }.getOrNull()
                                         ?: return@withContext null
                                     try {
@@ -268,9 +272,9 @@ fun ImageMarkupSheet(
                                     } finally {
                                         workCopy.recycle()
                                     }
-                                } finally {
-                                    bitmapGuard.releaseAfterExport(bmp)
                                 }
+                            } finally {
+                                bitmapGuard.releaseAfterExport(bmp)
                             }
                             exporting = false
                             if (bytes != null) onExport(bytes)

@@ -219,6 +219,7 @@ class TermModel(
 
     /** `clear`: блоки исчезают, а сама команда и её вывод не показываются. */
     fun clearLocal(sentToShell: Boolean) {
+        pendingVersionBlock = null
         blocks.clear()
         awaitingAttachOutput = false
         if (sentToShell && integrated) discarding = true
@@ -349,6 +350,10 @@ class TermModel(
         }
         touched?.let { b ->
             if (deferPublish) {
+                val prev = pendingVersionBlock
+                if (prev != null && prev !== b) {
+                    prev.version++
+                }
                 pendingVersionBlock = b
             } else {
                 if (pendingVersionBlock === b) pendingVersionBlock = null
@@ -366,6 +371,7 @@ class TermModel(
     /** Новая оболочка на месте закрытой: блоки остаются, метки настраиваются заново. */
     fun reset() {
         closed()
+        pendingVersionBlock = null
         setupSent = false; integrated = false; discarding = false; awaitingAttachOutput = false; echoPending = false; pending = ""
         pendingEchoLines.clear(); echoLineBuffer.setLength(0)
         echoEnabled = true; passwordPrompt = false
@@ -395,6 +401,8 @@ class TermModel(
             else -> BlockState.Err
         }
         if (b.state == BlockState.Ok && b.out.isBlank()) b.folded = false
+        if (pendingVersionBlock === b) pendingVersionBlock = null
+        b.version++
     }
 
     private fun handleEscape(seq: String, out: TermLines?): Boolean {

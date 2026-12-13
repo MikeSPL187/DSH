@@ -81,9 +81,14 @@ internal object MarkdownParseCache {
     }
 }
 
+private data class StablePrefixSnapshot(
+    val prefix: String = "",
+    val blocks: List<MarkdownBlock> = emptyList(),
+)
+
 private class StreamingMarkdownPrefixState {
-    var stablePrefix: String = ""
-    var stableBlocks: List<MarkdownBlock> = emptyList()
+    @Volatile
+    var snapshot: StablePrefixSnapshot = StablePrefixSnapshot()
 }
 
 /**
@@ -199,7 +204,8 @@ fun MarkdownMessageText(
     val streamPrefixState = remember(isStreaming) { if (isStreaming) StreamingMarkdownPrefixState() else null }
     val initialBlocks = remember(text, isStreaming) {
         if (isStreaming && streamPrefixState != null) {
-            if (text.length <= 2048 || (streamPrefixState.stablePrefix.isNotEmpty() && text.startsWith(streamPrefixState.stablePrefix) && text.length - streamPrefixState.stablePrefix.length <= 2048)) {
+            val snap = streamPrefixState.snapshot
+            if (text.length <= 2048 || (snap.prefix.isNotEmpty() && text.startsWith(snap.prefix) && text.length - snap.prefix.length <= 2048)) {
                 parseStreamingIncremental(text, streamPrefixState)
             } else {
                 null
@@ -281,29 +287,38 @@ fun MarkdownMessageText(
 
 private fun parseStreamingIncremental(text: String, state: StreamingMarkdownPrefixState): List<MarkdownBlock> {
     if (text.isEmpty()) {
-        state.stablePrefix = ""
-        state.stableBlocks = emptyList()
+        synchronized(state) { state.snapshot = StablePrefixSnapshot() }
         return emptyList()
     }
     val split = findStableMarkdownSplit(text)
     if (split > 0) {
-        if (state.stablePrefix.isNotEmpty() && text.startsWith(state.stablePrefix) && split >= state.stablePrefix.length) {
-            if (split > state.stablePrefix.length) {
-                val deltaStable = text.substring(state.stablePrefix.length, split)
-                state.stableBlocks = state.stableBlocks + parseMarkdownBlocks(deltaStable)
-                state.stablePrefix = text.substring(0, split)
+        val prev = state.snapshot
+        val next = if (prev.prefix.isNotEmpty() && text.startsWith(prev.prefix) && split >= prev.prefix.length) {
+            if (split > prev.prefix.length) {
+                val deltaStable = text.substring(prev.prefix.length, split)
+                StablePrefixSnapshot(text.substring(0, split), prev.blocks + parseMarkdownBlocks(deltaStable))
+            } else {
+                prev
             }
         } else {
             val newStable = text.substring(0, split)
-            state.stableBlocks = parseMarkdownBlocks(newStable)
-            state.stablePrefix = newStable
+            StablePrefixSnapshot(newStable, parseMarkdownBlocks(newStable))
         }
-        val tail = text.substring(state.stablePrefix.length)
-        return if (tail.isBlank()) state.stableBlocks else state.stableBlocks + parseMarkdownBlocks(tail)
+        synchronized(state) {
+            val cur = state.snapshot
+            // Не перезаписываем более длинный совместимый префикс устаревшим результатом отменённого фонового разбора.
+            if (cur.prefix.isEmpty() || !text.startsWith(cur.prefix) || next.prefix.length >= cur.prefix.length) {
+                state.snapshot = next
+            }
+        }
+        val tail = text.substring(next.prefix.length)
+        return if (tail.isBlank()) next.blocks else next.blocks + parseMarkdownBlocks(tail)
     }
-    if (state.stablePrefix.isNotEmpty() && !text.startsWith(state.stablePrefix)) {
-        state.stablePrefix = ""
-        state.stableBlocks = emptyList()
+    synchronized(state) {
+        val cur = state.snapshot
+        if (cur.prefix.isNotEmpty() && !text.startsWith(cur.prefix)) {
+            state.snapshot = StablePrefixSnapshot()
+        }
     }
     return parseMarkdownBlocks(text)
 }

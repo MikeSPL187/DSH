@@ -193,13 +193,21 @@ internal data class EditorLook(
 
 /** `.fe-find`: «Найти» (N из M, ↑ ↓, ✕) и «Заменить на» («Заменить», «Все»). */
 @Composable
-internal fun FindBar(editor: FileEditor) {
+internal fun FindBar(editor: FileEditor, matches: List<Int> = editor.matches) {
     val c = Dsh.colors
     val ctx = androidx.compose.ui.platform.LocalContext.current
-    val m = editor.matches
+    val m = matches
     Column(Modifier.padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            FindField(editor.query, { editor.query = it; editor.seek(0) }, stringResource(R.string.fe_find), Modifier.weight(1f))
+            FindField(
+                editor.query,
+                {
+                    editor.query = it
+                    editor.current = 0
+                },
+                stringResource(R.string.fe_find),
+                Modifier.weight(1f),
+            )
             Text(
                 when {
                     editor.query.isEmpty() -> ""

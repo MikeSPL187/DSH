@@ -66,7 +66,7 @@ class DshRenderingBenchmark {
         )
         assertTrue(
             "Directory header missing expected count=10000",
-            device.wait(Until.hasObject(By.text("Benchmark (10000)")), 5_000),
+            device.wait(Until.hasObject(By.textStartsWith("Benchmark (10000)")), 5_000),
         )
     }
 
@@ -102,6 +102,10 @@ class DshRenderingBenchmark {
             device.swipe(x, top, x, bottom, 30)
             device.swipe(x, bottom, x, top, 30)
         }
+        // Гарантируем, что нижний streaming_assistant элемент возвращён в viewport перед проверкой финального токена.
+        repeat(3) {
+            device.swipe(x, bottom, x, top, 15)
+        }
         assertTrue(
             "Buffered stream did not finish publishing final token",
             device.wait(Until.hasObject(By.textContains("streaming-1999")), 15_000),
@@ -120,7 +124,7 @@ class DshRenderingBenchmark {
             if (scenario == "files") {
                 assertTrue(
                     "Benchmark directory fixture header missing expected count=$count",
-                    device.wait(Until.hasObject(By.text("Benchmark ($count)")), 5_000),
+                    device.wait(Until.hasObject(By.textStartsWith("Benchmark ($count)")), 5_000),
                 )
             }
         },

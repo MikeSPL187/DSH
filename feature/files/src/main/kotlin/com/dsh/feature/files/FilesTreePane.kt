@@ -32,8 +32,10 @@ import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -78,12 +80,18 @@ private data class ChildCountKey(
 
 private data class CachedChildCount(val count: Int?)
 
-/** Ограниченный кэш и дедупликатор подсчёта видимых элементов подкаталогов (`Semaphore(2)`). */
+/** Ограниченный кэш и дедупликатор подсчёта видимых элементов подкаталогов (`Semaphore(2)` с отменой неактуальных запросов). */
 internal object DirChildCountLoader {
     private const val MAX_CACHE_ENTRIES = 512
     private val semaphore = Semaphore(permits = 2)
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val inFlight = ConcurrentHashMap<ChildCountKey, Deferred<Int?>>()
+
+    private class InFlightEntry(val deferred: Deferred<Int?>) {
+        val waiters = java.util.concurrent.atomic.AtomicInteger(0)
+    }
+
+    private val inFlightLock = Any()
+    private val inFlight = HashMap<ChildCountKey, InFlightEntry>()
     private val cache = object : LinkedHashMap<ChildCountKey, CachedChildCount>(128, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<ChildCountKey, CachedChildCount>?): Boolean =
             size > MAX_CACHE_ENTRIES
@@ -94,29 +102,49 @@ internal object DirChildCountLoader {
         synchronized(cache) {
             cache[key]?.let { return it.count }
         }
-        inFlight[key]?.let { return it.await() }
-        val created = ioScope.async(start = CoroutineStart.LAZY) {
-            try {
-                val result = semaphore.withPermit {
-                    countVisibleChildren(entry.file, root)
+        val active = synchronized(inFlightLock) {
+            val existing = inFlight[key]
+            if (existing != null && !existing.deferred.isCancelled) {
+                existing.waiters.incrementAndGet()
+                existing
+            } else {
+                lateinit var holder: InFlightEntry
+                val created = ioScope.async(start = CoroutineStart.LAZY) {
+                    try {
+                        val result = semaphore.withPermit {
+                            countVisibleChildren(entry.file, root)
+                        }
+                        synchronized(cache) {
+                            cache[key] = CachedChildCount(result)
+                        }
+                        result
+                    } finally {
+                        synchronized(inFlightLock) {
+                            if (inFlight[key] === holder) {
+                                inFlight.remove(key)
+                            }
+                        }
+                    }
                 }
-                synchronized(cache) {
-                    cache[key] = CachedChildCount(result)
-                }
-                result
-            } finally {
-                inFlight.remove(key)
+                holder = InFlightEntry(created)
+                holder.waiters.incrementAndGet()
+                inFlight[key] = holder
+                holder
             }
         }
-        val winner = inFlight.putIfAbsent(key, created)
-        val deferred = if (winner != null) {
-            created.cancel()
-            winner
-        } else {
-            created.start()
-            created
+        active.deferred.start()
+        return try {
+            active.deferred.await()
+        } finally {
+            if (active.waiters.decrementAndGet() <= 0) {
+                synchronized(inFlightLock) {
+                    if (active.waiters.get() <= 0 && !active.deferred.isCompleted) {
+                        if (inFlight[key] === active) inFlight.remove(key)
+                        active.deferred.cancel()
+                    }
+                }
+            }
         }
-        return deferred.await()
     }
 }
 
@@ -167,8 +195,15 @@ internal fun DirView(
     preloadedState: DirLoadState? = null,
 ) {
     val c = Dsh.colors
-    val fallbackState by produceState<DirLoadState>(DirLoadState.Loading, root, path, version, preloadedState != null) {
-        if (preloadedState != null) return@produceState
+    // Удерживаем последний загруженный снимок для (root, path, version), чтобы уходящий во время AnimatedContent
+    // DirView не мигал в Loading и не запускал повторный IO-обход при обнулении preloadedState.
+    var lastLoaded by remember(root.absolutePath, path, version) { mutableStateOf<DirLoadState.Loaded?>(null) }
+    if (preloadedState is DirLoadState.Loaded && lastLoaded !== preloadedState) {
+        lastLoaded = preloadedState
+    }
+    val hasExternalState = preloadedState != null || lastLoaded != null
+    val fallbackState by produceState<DirLoadState>(DirLoadState.Loading, root, path, version, hasExternalState) {
+        if (hasExternalState) return@produceState
         value = DirLoadState.Loading
         value = withContext(Dispatchers.IO) {
             val target = WorkspacePathGuard.resolveInside(root, path, allowRoot = path.isEmpty())
@@ -179,7 +214,7 @@ internal fun DirView(
             }
         }
     }
-    val dirState = preloadedState ?: fallbackState
+    val dirState = preloadedState ?: lastLoaded ?: fallbackState
     val entries = (dirState as? DirLoadState.Loaded)?.entries.orEmpty()
     val dirChangeCounts = remember(changed) { buildDirChangeCounts(changed) }
     val recent by produceState(emptyList<RecentEntry>(), root, version, path) {

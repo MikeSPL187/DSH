@@ -42,6 +42,8 @@ internal object WorkspaceGitJGit {
             val candidate = if (raw.startsWith('/')) File(raw) else File(projectDir, raw)
             if (WorkspacePathGuard.isSymlink(candidate)) return null
             if (!candidate.isDirectory) return null
+            // JGit 5.13.5 не поддерживает linked worktrees (файл commondir): откатываемся на PRoot git.
+            if (File(candidate, "commondir").exists()) return null
             return candidate.takeIf { WorkspacePathGuard.contains(workspaceRoot, it, allowRoot = false) }
         }
         return null
@@ -50,6 +52,8 @@ internal object WorkspaceGitJGit {
     private inline fun <T> withSafeRepo(projectDir: File, workspaceRoot: File, block: (Repository) -> T): T? {
         val gitDir = resolveSafeGitDir(projectDir, workspaceRoot) ?: return null
         return runCatching {
+            // Изолируем JGit SystemReader до открытия репозитория, чтобы не читать системный/пользовательский .gitconfig.
+            GitHubPush.isolate()
             FileRepositoryBuilder()
                 .setGitDir(gitDir)
                 .setWorkTree(projectDir)
@@ -96,7 +100,7 @@ internal object WorkspaceGitJGit {
             val inHead = if (headId != null) {
                 RevWalk(repo).use { walk ->
                     val commit = walk.parseCommit(headId)
-                    TreeWalk.forPath(repo, path, commit.tree) != null
+                    TreeWalk.forPath(walk.objectReader, path, commit.tree)?.use { true } ?: false
                 }
             } else {
                 false
