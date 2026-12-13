@@ -165,12 +165,12 @@ fun TerminalScreen(
         val validKeys = tabs.mapTo(HashSet()) { it.id } + ""
         draftsByTab.keys.retainAll(validKeys)
     }
-    val draft = draftsByTab[tabKey] ?: TabInputDraft()
+    fun currentDraft(): TabInputDraft = draftsByTab[tabKey] ?: TabInputDraft()
+    val draft = currentDraft()
     fun updateDraft(transform: (TabInputDraft) -> TabInputDraft) {
-        draftsByTab[tabKey] = transform(draftsByTab[tabKey] ?: TabInputDraft())
+        draftsByTab[tabKey] = transform(currentDraft())
     }
     val input = draft.input
-    val recall = draft.recall
     val ctrl = draft.ctrl
     val alt = draft.alt
     val pasteConfirm = draft.pasteConfirm
@@ -186,7 +186,8 @@ fun TerminalScreen(
     }
     fun recallBy(d: Int) {
         if (secretInput || history.isEmpty()) return
-        val nextRecall = (recall + d).coerceIn(-1, history.lastIndex)
+        val cur = currentDraft()
+        val nextRecall = (cur.recall + d).coerceIn(-1, history.lastIndex)
         val nextText = if (nextRecall < 0) "" else history[history.lastIndex - nextRecall]
         updateDraft { it.copy(recall = nextRecall, input = TextFieldValue(nextText, TextRange(nextText.length))) }
     }
@@ -200,15 +201,17 @@ fun TerminalScreen(
         updateDraft { it.copy(input = TextFieldValue(""), recall = -1) }
     }
     fun submit() {
-        val t = input.text
+        val t = currentDraft().input.text
         if (TermPaste.needsConfirm(t)) { updateDraft { it.copy(pasteConfirm = t) }; return }
         send(TermPaste.clean(t))
     }
     /** Залипшие Ctrl / Alt превращают следующую букву в управляющий код. */
     fun typed(v: TextFieldValue) {
-        val added = if (v.text.length == input.text.length + 1 && v.text.startsWith(input.text)) v.text.last() else null
-        if (added != null && (ctrl || alt)) {
-            if (ctrl) {
+        val cur = currentDraft()
+        val curText = cur.input.text
+        val added = if (v.text.length == curText.length + 1 && v.text.startsWith(curText)) v.text.last() else null
+        if (added != null && (cur.ctrl || cur.alt)) {
+            if (cur.ctrl) {
                 when (added.lowercaseChar()) {
                     'c', 'с' -> { onRaw("\u0003"); toast.show("^C") }
                     'l', 'д' -> onClear()
@@ -346,12 +349,12 @@ fun TerminalScreen(
                 }
                 // `.keys`
                 Row(Modifier.padding(top = 8.dp).fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    KeyCap("Esc", enabled = canType) { if (input.text.isEmpty() && busy) onRaw("\u001b") else setInput("") }
+                    KeyCap("Esc", enabled = canType) { if (currentDraft().input.text.isEmpty() && busy) onRaw("\u001b") else setInput("") }
                     KeyCap("Tab", enabled = canType) {
                         if (secretInput) {
                             if (busy) onRaw("\t")
                         } else {
-                            val v = input.text
+                            val v = currentDraft().input.text
                             history.asReversed().firstOrNull { it.startsWith(v) && it != v && v.isNotEmpty() }?.let { setInput(it) }
                                 ?: if (busy) onRaw("\t") else Unit
                         }
@@ -362,12 +365,13 @@ fun TerminalScreen(
                     KeyCap("Alt", on = alt, enabled = canType) {
                         updateDraft { d -> val next = !d.alt; d.copy(alt = next, ctrl = if (next) false else d.ctrl) }
                     }
-                    KeyCap("↑", enabled = canType) { if (busy && (input.text.isEmpty() || secretInput)) onRaw("\u001b[A") else recallBy(1) }
-                    KeyCap("↓", enabled = canType) { if (busy && (input.text.isEmpty() || secretInput)) onRaw("\u001b[B") else recallBy(-1) }
+                    KeyCap("↑", enabled = canType) { if (busy && (currentDraft().input.text.isEmpty() || secretInput)) onRaw("\u001b[A") else recallBy(1) }
+                    KeyCap("↓", enabled = canType) { if (busy && (currentDraft().input.text.isEmpty() || secretInput)) onRaw("\u001b[B") else recallBy(-1) }
                     listOf("|", "~", "/", "-").forEach { k ->
                         KeyCap(k, enabled = canType) {
-                            val t = input.text.substring(0, input.selection.min) + k + input.text.substring(input.selection.max)
-                            updateDraft { it.copy(input = TextFieldValue(t, TextRange(input.selection.min + 1))) }
+                            val curIn = currentDraft().input
+                            val t = curIn.text.substring(0, curIn.selection.min) + k + curIn.text.substring(curIn.selection.max)
+                            updateDraft { it.copy(input = TextFieldValue(t, TextRange(curIn.selection.min + 1))) }
                         }
                     }
                 }
@@ -399,7 +403,7 @@ fun TerminalScreen(
             Row(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 KBtn(stringResource(R.string.tm_paste_cancel), onClick = { updateDraft { it.copy(pasteConfirm = null) } }, modifier = Modifier.weight(1f), height = 48.dp)
                 KBtn(stringResource(R.string.tm_paste_run), onClick = {
-                    val t = pasteConfirm
+                    val t = currentDraft().pasteConfirm
                     updateDraft { it.copy(pasteConfirm = null) }
                     if (t != null) send(TermPaste.clean(t))
                 }, modifier = Modifier.weight(1f), kind = BtnKind.Primary, height = 48.dp)

@@ -21,7 +21,7 @@ class BackupExportController(private val scope: CoroutineScope) {
                     create()
                 } catch (cancelled: kotlinx.coroutines.CancellationException) {
                     throw cancelled
-                } catch (error: Exception) {
+                } catch (error: Throwable) {
                     Result.failure(error)
                 }
                 mutable.value = State(busy = false, result = result)

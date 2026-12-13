@@ -334,7 +334,8 @@ internal object CanvasStageZoomAndTex {
         val unicode = TexUnicodeFallback.render(rawLatex)
         val safeUnicode = CanvasHtmlBuilder.escapeHtml(unicode)
         val safeRaw = CanvasHtmlBuilder.escapeHtml(rawLatex)
-        val encoded = CanvasHtmlBuilder.jsonJsString(TexUnicodeFallback.stripDelimiters(rawLatex))
+        val stripped = TexUnicodeFallback.stripDelimiters(rawLatex)
+        val mathMl = renderLatexToMathMl(stripped)
         val safeTitle = CanvasHtmlBuilder.escapeHtml(title.ifBlank { "LaTeX" })
         return """
             <!DOCTYPE html>
@@ -358,188 +359,331 @@ internal object CanvasStageZoomAndTex {
             </head>
             <body>
               <div class="card">
-                <div id="mathOut" class="math-display"></div>
-                <div id="unicodeOut" class="unicode-fallback">$safeUnicode</div>
+                <div id="mathOut" class="math-display">$mathMl</div>
+                <div id="unicodeOut" class="unicode-fallback" style="display:none">$safeUnicode</div>
               </div>
               <details><summary>TeX</summary><pre>$safeRaw</pre></details>
               <script>
-                (function() {
-                  var src = $encoded, mathNs = 'http://www.w3.org/1998/Math/MathML';
-                  function mEl(tag, text) { var n = document.createElementNS(mathNs, tag); if (text !== undefined) n.textContent = text; return n; }
-                  var syms = {
-                    alpha:'α',beta:'β',gamma:'γ',delta:'δ',epsilon:'ε',varepsilon:'ε',zeta:'ζ',eta:'η',theta:'θ',vartheta:'ϑ',
-                    iota:'ι',kappa:'κ',lambda:'λ',mu:'μ',nu:'ν',xi:'ξ',pi:'π',rho:'ρ',sigma:'σ',tau:'τ',upsilon:'υ',phi:'φ',
-                    varphi:'ϕ',chi:'χ',psi:'ψ',omega:'ω',Gamma:'Γ',Delta:'Δ',Theta:'Θ',Lambda:'Λ',Xi:'Ξ',Pi:'Π',Sigma:'Σ',
-                    Phi:'Φ',Psi:'Ψ',Omega:'Ω',times:'×',cdot:'·',div:'÷',pm:'±',mp:'∓',le:'≤',leq:'≤',ge:'≥',geq:'≥',ne:'≠',
-                    neq:'≠',approx:'≈',equiv:'≡',sim:'∼',propto:'∝',infty:'∞',partial:'∂',nabla:'∇',to:'→',rightarrow:'→',
-                    leftarrow:'←',leftrightarrow:'↔',Rightarrow:'⇒',Leftarrow:'⇐',Leftrightarrow:'⇔',iff:'⇔',mapsto:'↦',
-                    in:'∈',notin:'∉',subset:'⊂',subseteq:'⊆',cup:'∪',cap:'∩',emptyset:'∅',forall:'∀',exists:'∃',neg:'¬',
-                    land:'∧',lor:'∨',oplus:'⊕',otimes:'⊗',dots:'…',ldots:'…',cdots:'⋯',vdots:'⋮',ddots:'⋱'
-                  };
-                  var underOverOps = { sum:'∑', prod:'∏', bigcup:'⋃', bigcap:'⋂', lim:'lim', limsup:'lim sup', liminf:'lim inf', max:'max', min:'min', sup:'sup', inf:'inf' };
-                  var integralOps = { int:'∫', oint:'∮', iint:'∬', iiint:'∭' };
-                  var funcOps = { sin:1,cos:1,tan:1,cot:1,sec:1,csc:1,arcsin:1,arccos:1,arctan:1,sinh:1,cosh:1,tanh:1,log:1,ln:1,exp:1,det:1,arg:1,ker:1,dim:1,gcd:1 };
-                  var bboard = { N:'ℕ',Z:'ℤ',Q:'ℚ',R:'ℝ',C:'ℂ',H:'ℍ',P:'ℙ',E:'𝔼' };
-                  var matEnvs = { pmatrix:['(',')'], smallmatrix:['(',')'], bmatrix:['[',']'], Bmatrix:['{','}'], vmatrix:['|','|'], Vmatrix:['‖','‖'], matrix:['',''], cases:['{',''] };
-                  function skipWs(s, idx) { while (idx < s.length && /\s/.test(s[idx])) idx++; return idx; }
-                  function readGrp(s, idx) {
-                    idx = skipWs(s, idx);
-                    if (idx >= s.length) return ['', idx];
-                    if (s[idx] !== '{') {
-                      if (s[idx] === '\\') {
-                        var e = idx + 1; while (e < s.length && /[A-Za-z]/.test(s[e])) e++;
-                        if (e === idx + 1 && e < s.length) e++;
-                        return [s.slice(idx, e), e];
-                      }
-                      return [s[idx], idx + 1];
-                    }
-                    var d = 0, i = idx;
-                    while (i < s.length) {
-                      if (s[i] === '\\') { i += 2; continue; }
-                      if (s[i] === '{') d++; else if (s[i] === '}') { d--; if (d === 0) return [s.slice(idx + 1, i), i + 1]; }
-                      i++;
-                    }
-                    return [s.slice(idx + 1), s.length];
-                  }
-                  function findEnvEnd(s, start, env) {
-                    var cur = start, nest = 1;
-                    while (cur < s.length) {
-                      var sl = s.indexOf('\\', cur); if (sl < 0) return null;
-                      if (s.slice(sl, sl + 6) === '\\begin' && !/[A-Za-z]/.test(s[sl + 6] || '')) {
-                        var gB = readGrp(s, sl + 6); if (gB[0].trim() === env) nest++; cur = gB[1];
-                      } else if (s.slice(sl, sl + 4) === '\\end' && !/[A-Za-z]/.test(s[sl + 4] || '')) {
-                        var gE = readGrp(s, sl + 4); if (gE[0].trim() === env && --nest === 0) return [s.slice(start, sl), gE[1]]; cur = gE[1];
-                      } else cur = sl + 2;
-                    }
-                    return null;
-                  }
-                  function splitEnv(body) {
-                    var rows = [], rStart = 0, bi = 0, bd = 0, ed = 0;
-                    while (bi < body.length) {
-                      var c = body[bi];
-                      if (c === '{') { bd++; bi++; } else if (c === '}') { if (bd > 0) bd--; bi++; }
-                      else if (c === '\\') {
-                        if (bd === 0 && ed === 0 && body[bi + 1] === '\\') {
-                          rows.push(body.slice(rStart, bi)); bi += 2;
-                          var op = skipWs(body, bi); if (body[op] === '[') { var cb = body.indexOf(']', op + 1); if (cb > op) bi = cb + 1; }
-                          rStart = bi;
-                        } else if (body.slice(bi, bi + 6) === '\\begin' && !/[A-Za-z]/.test(body[bi + 6] || '')) { ed++; bi = readGrp(body, bi + 6)[1]; }
-                        else if (body.slice(bi, bi + 4) === '\\end' && !/[A-Za-z]/.test(body[bi + 4] || '')) { if (ed > 0) ed--; bi = readGrp(body, bi + 4)[1]; }
-                        else bi += 2;
-                      } else bi++;
-                    }
-                    if (rStart < body.length) rows.push(body.slice(rStart));
-                    return rows.map(function(r) {
-                      var cells = [], cStart = 0, ci = 0, cbd = 0, ced = 0;
-                      while (ci < r.length) {
-                        var rc = r[ci];
-                        if (rc === '{') { cbd++; ci++; } else if (rc === '}') { if (cbd > 0) cbd--; ci++; }
-                        else if (rc === '\\') {
-                          if (r.slice(ci, ci + 6) === '\\begin' && !/[A-Za-z]/.test(r[ci + 6] || '')) { ced++; ci = readGrp(r, ci + 6)[1]; }
-                          else if (r.slice(ci, ci + 4) === '\\end' && !/[A-Za-z]/.test(r[ci + 4] || '')) { if (ced > 0) ced--; ci = readGrp(r, ci + 4)[1]; }
-                          else ci += 2;
-                        } else if (rc === '&' && cbd === 0 && ced === 0) { cells.push(r.slice(cStart, ci)); ci++; cStart = ci; }
-                        else ci++;
-                      }
-                      cells.push(r.slice(cStart));
-                      return cells;
-                    }).filter(function(cells) { return cells.some(function(x) { return x.trim().length > 0; }); });
-                  }
-                  function readScripts(s, idx, depth) {
-                    var sub = null, sup = null;
-                    for (var pass = 0; pass < 2; pass++) {
-                      var p = skipWs(s, idx);
-                      if (p < s.length && s.slice(p, p + 7) === '\\limits' && !/[A-Za-z]/.test(s[p + 7] || '')) { idx = p + 7; p = skipWs(s, idx); }
-                      if (p < s.length && s[p] === '_' && !sub) { var gs = readGrp(s, p + 1); sub = parse(gs[0], depth + 1); idx = gs[1]; }
-                      else if (p < s.length && s[p] === '^' && !sup) { var gp = readGrp(s, p + 1); sup = parse(gp[0], depth + 1); idx = gp[1]; }
-                      else break;
-                    }
-                    return { sub: sub, sup: sup, next: idx };
-                  }
-                  function attachScripts(base, sub, sup, underOver) {
-                    if (!sub && !sup) return base;
-                    var tag = underOver ? (sub && sup ? 'munderover' : (sub ? 'munder' : 'mover')) : (sub && sup ? 'msubsup' : (sub ? 'msub' : 'msup'));
-                    var n = mEl(tag); n.appendChild(base); if (sub) n.appendChild(sub); if (sup) n.appendChild(sup); return n;
-                  }
-                  function parse(s, depth) {
-                    var row = mEl('mrow');
-                    if (depth > 14) { row.appendChild(mEl('mi', s)); return row; }
-                    var i = 0;
-                    while (i < s.length) {
-                      var ch = s[i];
-                      if (/\s/.test(ch)) { i++; continue; }
-                      if (ch === '\\') {
-                        if (i + 1 < s.length && !/[A-Za-z]/.test(s[i + 1])) {
-                          var esc = s[i + 1];
-                          if (esc === '|') row.appendChild(mEl('mo', '‖'));
-                          else if ('{}%$&#_'.indexOf(esc) >= 0) row.appendChild(mEl('mo', esc));
-                          i += 2; continue;
-                        }
-                        var j = i + 1; while (j < s.length && /[A-Za-z]/.test(s[j])) j++;
-                        var cmd = s.slice(i + 1, j); i = j;
-                        if (cmd === 'begin') {
-                          var ge = readGrp(s, i), env = ge[0].trim(); i = ge[1];
-                          var found = matEnvs[env] ? findEnvEnd(s, i, env) : null;
-                          if (found) {
-                            i = found[1];
-                            var wrap = mEl('mrow'), fences = matEnvs[env], tbl = mEl('mtable');
-                            if (fences[0]) { var lo = mEl('mo', fences[0]); lo.setAttribute('stretchy', 'true'); wrap.appendChild(lo); }
-                            splitEnv(found[0]).forEach(function(rCells) {
-                              var tr = mEl('mtr');
-                              rCells.forEach(function(cellTxt) {
-                                var td = mEl('mtd');
-                                if (env === 'cases') td.setAttribute('columnalign', 'left');
-                                td.appendChild(parse(cellTxt.trim(), depth + 1)); tr.appendChild(td);
-                              });
-                              tbl.appendChild(tr);
-                            });
-                            wrap.appendChild(tbl);
-                            if (fences[1]) { var ro = mEl('mo', fences[1]); ro.setAttribute('stretchy', 'true'); wrap.appendChild(ro); }
-                            row.appendChild(wrap);
-                          }
-                        } else if (cmd === 'end') { i = readGrp(s, i)[1]; }
-                        else if (cmd === 'frac' || cmd === 'dfrac' || cmd === 'tfrac') {
-                          var g1 = readGrp(s, i), g2 = readGrp(s, g1[1]); i = g2[1];
-                          var mf = mEl('mfrac'); mf.appendChild(parse(g1[0], depth + 1)); mf.appendChild(parse(g2[0], depth + 1)); row.appendChild(mf);
-                        } else if (cmd === 'sqrt') {
-                          var pSq = skipWs(s, i), deg = null;
-                          if (s[pSq] === '[') { var cbSq = s.indexOf(']', pSq + 1); if (cbSq > pSq) { deg = s.slice(pSq + 1, cbSq); pSq = cbSq + 1; } }
-                          var gs = readGrp(s, pSq); i = gs[1];
-                          if (deg !== null) { var mr = mEl('mroot'); mr.appendChild(parse(gs[0], depth + 1)); mr.appendChild(parse(deg, depth + 1)); row.appendChild(mr); }
-                          else { var ms = mEl('msqrt'); ms.appendChild(parse(gs[0], depth + 1)); row.appendChild(ms); }
-                        } else if (underOverOps[cmd] || integralOps[cmd]) {
-                          var opNode = mEl('mo', underOverOps[cmd] || integralOps[cmd]), sc = readScripts(s, i, depth); i = sc.next;
-                          row.appendChild(attachScripts(opNode, sc.sub, sc.sup, Boolean(underOverOps[cmd])));
-                        } else if (funcOps[cmd]) {
-                          var fnNode = mEl('mi', cmd); fnNode.setAttribute('mathvariant', 'normal');
-                          var fsc = readScripts(s, i, depth); i = fsc.next;
-                          row.appendChild(attachScripts(fnNode, fsc.sub, fsc.sup, false));
-                        } else if (cmd === 'mathbb') {
-                          var gb = readGrp(s, i); i = gb[1];
-                          row.appendChild(mEl('mi', gb[0].split('').map(function(c) { return bboard[c] || c; }).join('')));
-                        } else if (syms[cmd]) { row.appendChild(mEl('mo', syms[cmd])); }
-                        else if (cmd === 'text' || cmd === 'textrm' || cmd === 'mathrm') { var gt = readGrp(s, i); i = gt[1]; row.appendChild(mEl('mtext', gt[0])); }
-                        else if (cmd && !/^(left|right|big|Big|bigg|Bigg|displaystyle|textstyle|limits|nolimits)$/.test(cmd)) { row.appendChild(mEl('mi', cmd)); }
-                      } else if ((ch === '^' || ch === '_') && row.lastChild) {
-                        var base = row.removeChild(row.lastChild), bsc = readScripts(s, i, depth); i = bsc.next;
-                        row.appendChild(attachScripts(base, bsc.sub, bsc.sup, false));
-                      } else if (/[0-9.]/.test(ch)) {
-                        var k = i; while (k < s.length && /[0-9.]/.test(s[k])) k++;
-                        row.appendChild(mEl('mn', s.slice(i, k))); i = k;
-                      } else if (/[+\-*/=<>(),\[\]|!:]/.test(ch)) { row.appendChild(mEl('mo', ch)); i++; }
-                      else if (ch === '{') { var grp = readGrp(s, i); i = grp[1]; row.appendChild(parse(grp[0], depth + 1)); }
-                      else if (ch === '}') { i++; }
-                      else { row.appendChild(mEl('mi', ch)); i++; }
-                    }
-                    return row;
-                  }
-                  var math = mEl('math'); math.setAttribute('display', 'block'); math.appendChild(parse(src, 0));
-                  document.getElementById('mathOut').appendChild(math);
-                  document.getElementById('unicodeOut').style.display = 'none';
-                })();
+                if (typeof MathMLElement === 'undefined') {
+                  document.getElementById('mathOut').style.display = 'none';
+                  document.getElementById('unicodeOut').style.display = 'block';
+                }
               </script>
             </body>
             </html>
         """.trimIndent()
+    }
+
+    private val TEX_SYMS = mapOf(
+        "alpha" to "α", "beta" to "β", "gamma" to "γ", "delta" to "δ", "epsilon" to "ε", "varepsilon" to "ε",
+        "zeta" to "ζ", "eta" to "η", "theta" to "θ", "vartheta" to "ϑ", "iota" to "ι", "kappa" to "κ",
+        "lambda" to "λ", "mu" to "μ", "nu" to "ν", "xi" to "ξ", "pi" to "π", "rho" to "ρ", "sigma" to "σ",
+        "tau" to "τ", "upsilon" to "υ", "phi" to "φ", "varphi" to "ϕ", "chi" to "χ", "psi" to "ψ", "omega" to "ω",
+        "Gamma" to "Γ", "Delta" to "Δ", "Theta" to "Θ", "Lambda" to "Λ", "Xi" to "Ξ", "Pi" to "Π", "Sigma" to "Σ",
+        "Phi" to "Φ", "Psi" to "Ψ", "Omega" to "Ω", "times" to "×", "cdot" to "·", "div" to "÷", "pm" to "±",
+        "mp" to "∓", "le" to "≤", "leq" to "≤", "ge" to "≥", "geq" to "≥", "ne" to "≠", "neq" to "≠",
+        "approx" to "≈", "equiv" to "≡", "sim" to "∼", "propto" to "∝", "infty" to "∞", "partial" to "∂",
+        "nabla" to "∇", "to" to "→", "rightarrow" to "→", "leftarrow" to "←", "leftrightarrow" to "↔",
+        "Rightarrow" to "⇒", "Leftarrow" to "⇐", "Leftrightarrow" to "⇔", "iff" to "⇔", "mapsto" to "↦",
+        "in" to "∈", "notin" to "∉", "subset" to "⊂", "subseteq" to "⊆", "cup" to "∪", "cap" to "∩",
+        "emptyset" to "∅", "forall" to "∀", "exists" to "∃", "neg" to "¬", "land" to "∧", "lor" to "∨",
+        "oplus" to "⊕", "otimes" to "⊗", "dots" to "…", "ldots" to "…", "cdots" to "⋯", "vdots" to "⋮", "ddots" to "⋱",
+    )
+    private val UNDER_OVER_OPS = mapOf(
+        "sum" to "∑", "prod" to "∏", "bigcup" to "⋃", "bigcap" to "⋂",
+        "lim" to "lim", "limsup" to "lim sup", "liminf" to "lim inf",
+        "max" to "max", "min" to "min", "sup" to "sup", "inf" to "inf",
+    )
+    private val INTEGRAL_OPS = mapOf("int" to "∫", "oint" to "∮", "iint" to "∬", "iiint" to "∭")
+    private val FUNC_OPS = setOf(
+        "sin", "cos", "tan", "cot", "sec", "csc", "arcsin", "arccos", "arctan",
+        "sinh", "cosh", "tanh", "log", "ln", "exp", "det", "arg", "ker", "dim", "gcd",
+    )
+    private val BBOARD = mapOf('N' to "ℕ", 'Z' to "ℤ", 'Q' to "ℚ", 'R' to "ℝ", 'C' to "ℂ", 'H' to "ℍ", 'P' to "ℙ", 'E' to "𝔼")
+    private val MAT_ENVS = mapOf(
+        "pmatrix" to ("(" to ")"), "smallmatrix" to ("(" to ")"), "bmatrix" to ("[" to "]"),
+        "Bmatrix" to ("{" to "}"), "vmatrix" to ("|" to "|"), "Vmatrix" to ("‖" to "‖"),
+        "matrix" to ("" to ""), "cases" to ("{" to ""),
+    )
+    private val IGNORED_TEX_CMDS = setOf("left", "right", "big", "Big", "bigg", "Bigg", "displaystyle", "textstyle", "limits", "nolimits")
+
+    private data class TexScripts(val sub: String?, val sup: String?, val next: Int)
+
+    internal fun renderLatexToMathMl(tex: String): String =
+        "<math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"block\">${parseTexRow(tex, 0)}</math>"
+
+    private fun mTag(tag: String, text: String, attrs: String = ""): String =
+        "<$tag$attrs>${CanvasHtmlBuilder.escapeHtml(text)}</$tag>"
+
+    private fun skipWs(s: String, start: Int): Int {
+        var idx = start
+        while (idx < s.length && s[idx].isWhitespace()) idx++
+        return idx
+    }
+
+    private fun readGrp(s: String, start: Int): Pair<String, Int> {
+        val idx = skipWs(s, start)
+        if (idx >= s.length) return "" to idx
+        if (s[idx] != '{') {
+            if (s[idx] == '\\') {
+                var e = idx + 1
+                while (e < s.length && s[e].isLetter()) e++
+                if (e == idx + 1 && e < s.length) e++
+                return s.substring(idx, e) to e
+            }
+            return s[idx].toString() to (idx + 1)
+        }
+        var d = 0
+        var i = idx
+        while (i < s.length) {
+            if (s[i] == '\\') { i += 2; continue }
+            if (s[i] == '{') d++
+            else if (s[i] == '}') {
+                d--
+                if (d == 0) return s.substring(idx + 1, i) to (i + 1)
+            }
+            i++
+        }
+        return s.substring(idx + 1) to s.length
+    }
+
+    private fun isCmdAt(s: String, pos: Int, cmd: String): Boolean =
+        s.startsWith(cmd, pos) && (pos + cmd.length >= s.length || !s[pos + cmd.length].isLetter())
+
+    private fun findEnvEnd(s: String, start: Int, env: String): Pair<String, Int>? {
+        var cur = start
+        var nest = 1
+        while (cur < s.length) {
+            val sl = s.indexOf('\\', cur)
+            if (sl < 0) return null
+            if (isCmdAt(s, sl, "\\begin")) {
+                val (name, next) = readGrp(s, sl + 6)
+                if (name.trim() == env) nest++
+                cur = next
+            } else if (isCmdAt(s, sl, "\\end")) {
+                val (name, next) = readGrp(s, sl + 4)
+                if (name.trim() == env && --nest == 0) return s.substring(start, sl) to next
+                cur = next
+            } else {
+                cur = (sl + 2).coerceAtMost(s.length)
+            }
+        }
+        return null
+    }
+
+    private fun splitEnv(body: String): List<List<String>> {
+        val rows = mutableListOf<String>()
+        var rStart = 0
+        var bi = 0
+        var bd = 0
+        var ed = 0
+        while (bi < body.length) {
+            when (body[bi]) {
+                '{' -> { bd++; bi++ }
+                '}' -> { if (bd > 0) bd--; bi++ }
+                '\\' -> {
+                    if (bd == 0 && ed == 0 && bi + 1 < body.length && body[bi + 1] == '\\') {
+                        rows += body.substring(rStart, bi)
+                        bi += 2
+                        val op = skipWs(body, bi)
+                        if (op < body.length && body[op] == '[') {
+                            val cb = body.indexOf(']', op + 1)
+                            if (cb > op) bi = cb + 1
+                        }
+                        rStart = bi
+                    } else if (isCmdAt(body, bi, "\\begin")) {
+                        ed++; bi = readGrp(body, bi + 6).second
+                    } else if (isCmdAt(body, bi, "\\end")) {
+                        if (ed > 0) ed--; bi = readGrp(body, bi + 4).second
+                    } else {
+                        bi = (bi + 2).coerceAtMost(body.length)
+                    }
+                }
+                else -> bi++
+            }
+        }
+        if (rStart < body.length) rows += body.substring(rStart)
+        return rows.map { r ->
+            val cells = mutableListOf<String>()
+            var cStart = 0
+            var ci = 0
+            var cbd = 0
+            var ced = 0
+            while (ci < r.length) {
+                when (r[ci]) {
+                    '{' -> { cbd++; ci++ }
+                    '}' -> { if (cbd > 0) cbd--; ci++ }
+                    '\\' -> {
+                        if (isCmdAt(r, ci, "\\begin")) { ced++; ci = readGrp(r, ci + 6).second }
+                        else if (isCmdAt(r, ci, "\\end")) { if (ced > 0) ced--; ci = readGrp(r, ci + 4).second }
+                        else ci = (ci + 2).coerceAtMost(r.length)
+                    }
+                    '&' -> if (cbd == 0 && ced == 0) { cells += r.substring(cStart, ci); ci++; cStart = ci } else ci++
+                    else -> ci++
+                }
+            }
+            cells += r.substring(cStart)
+            cells
+        }.filter { cells -> cells.any { it.trim().isNotEmpty() } }
+    }
+
+    private fun readScripts(s: String, start: Int, depth: Int): TexScripts {
+        var idx = start
+        var sub: String? = null
+        var sup: String? = null
+        repeat(2) {
+            var p = skipWs(s, idx)
+            if (p < s.length && isCmdAt(s, p, "\\limits")) {
+                idx = p + 7
+                p = skipWs(s, idx)
+            }
+            if (p < s.length && s[p] == '_' && sub == null) {
+                val (g, next) = readGrp(s, p + 1)
+                sub = parseTexRow(g, depth + 1)
+                idx = next
+            } else if (p < s.length && s[p] == '^' && sup == null) {
+                val (g, next) = readGrp(s, p + 1)
+                sup = parseTexRow(g, depth + 1)
+                idx = next
+            } else {
+                return TexScripts(sub, sup, idx)
+            }
+        }
+        return TexScripts(sub, sup, idx)
+    }
+
+    private fun attachScripts(base: String, sub: String?, sup: String?, underOver: Boolean): String {
+        if (sub == null && sup == null) return base
+        val tag = if (underOver) {
+            if (sub != null && sup != null) "munderover" else if (sub != null) "munder" else "mover"
+        } else {
+            if (sub != null && sup != null) "msubsup" else if (sub != null) "msub" else "msup"
+        }
+        return buildString {
+            append('<').append(tag).append('>').append(base)
+            if (sub != null) append(sub)
+            if (sup != null) append(sup)
+            append("</").append(tag).append('>')
+        }
+    }
+
+    private fun parseTexRow(s: String, depth: Int): String {
+        if (depth > 14) return "<mrow>${mTag("mi", s)}</mrow>"
+        val nodes = mutableListOf<String>()
+        var i = 0
+        while (i < s.length) {
+            val ch = s[i]
+            if (ch.isWhitespace()) { i++; continue }
+            if (ch == '\\') {
+                if (i + 1 < s.length && !s[i + 1].isLetter()) {
+                    val esc = s[i + 1]
+                    if (esc == '|') nodes += mTag("mo", "‖")
+                    else if (esc in "{}%\$&#_") nodes += mTag("mo", esc.toString())
+                    i += 2
+                    continue
+                }
+                var j = i + 1
+                while (j < s.length && s[j].isLetter()) j++
+                val cmd = s.substring(i + 1, j)
+                i = j
+                when {
+                    cmd == "begin" -> {
+                        val (rawEnv, afterEnv) = readGrp(s, i)
+                        val env = rawEnv.trim()
+                        i = afterEnv
+                        val fences = MAT_ENVS[env]
+                        val found = if (fences != null) findEnvEnd(s, i, env) else null
+                        if (fences != null && found != null) {
+                            i = found.second
+                            val tdAttr = if (env == "cases") " columnalign=\"left\"" else ""
+                            val tbl = buildString {
+                                append("<mrow>")
+                                if (fences.first.isNotEmpty()) append(mTag("mo", fences.first, " stretchy=\"true\""))
+                                append("<mtable>")
+                                for (rCells in splitEnv(found.first)) {
+                                    append("<mtr>")
+                                    for (cellTxt in rCells) {
+                                        append("<mtd$tdAttr>").append(parseTexRow(cellTxt.trim(), depth + 1)).append("</mtd>")
+                                    }
+                                    append("</mtr>")
+                                }
+                                append("</mtable>")
+                                if (fences.second.isNotEmpty()) append(mTag("mo", fences.second, " stretchy=\"true\""))
+                                append("</mrow>")
+                            }
+                            nodes += tbl
+                        }
+                    }
+                    cmd == "end" -> i = readGrp(s, i).second
+                    cmd == "frac" || cmd == "dfrac" || cmd == "tfrac" -> {
+                        val (n1, p1) = readGrp(s, i)
+                        val (n2, p2) = readGrp(s, p1)
+                        i = p2
+                        nodes += "<mfrac>${parseTexRow(n1, depth + 1)}${parseTexRow(n2, depth + 1)}</mfrac>"
+                    }
+                    cmd == "sqrt" -> {
+                        var pSq = skipWs(s, i)
+                        var deg: String? = null
+                        if (pSq < s.length && s[pSq] == '[') {
+                            val cbSq = s.indexOf(']', pSq + 1)
+                            if (cbSq > pSq) { deg = s.substring(pSq + 1, cbSq); pSq = cbSq + 1 }
+                        }
+                        val (arg, next) = readGrp(pSq.let { s }, pSq)
+                        i = next
+                        nodes += if (deg != null) {
+                            "<mroot>${parseTexRow(arg, depth + 1)}${parseTexRow(deg, depth + 1)}</mroot>"
+                        } else {
+                            "<msqrt>${parseTexRow(arg, depth + 1)}</msqrt>"
+                        }
+                    }
+                    cmd in UNDER_OVER_OPS || cmd in INTEGRAL_OPS -> {
+                        val opSym = UNDER_OVER_OPS[cmd] ?: INTEGRAL_OPS.getValue(cmd)
+                        val sc = readScripts(s, i, depth)
+                        i = sc.next
+                        nodes += attachScripts(mTag("mo", opSym), sc.sub, sc.sup, cmd in UNDER_OVER_OPS)
+                    }
+                    cmd in FUNC_OPS -> {
+                        val sc = readScripts(s, i, depth)
+                        i = sc.next
+                        nodes += attachScripts(mTag("mi", cmd, " mathvariant=\"normal\""), sc.sub, sc.sup, false)
+                    }
+                    cmd == "mathbb" -> {
+                        val (gb, next) = readGrp(s, i)
+                        i = next
+                        nodes += mTag("mi", gb.map { BBOARD[it] ?: it.toString() }.joinToString(""))
+                    }
+                    cmd in TEX_SYMS -> nodes += mTag("mo", TEX_SYMS.getValue(cmd))
+                    cmd == "text" || cmd == "textrm" || cmd == "mathrm" -> {
+                        val (gt, next) = readGrp(s, i)
+                        i = next
+                        nodes += mTag("mtext", gt)
+                    }
+                    cmd.isNotEmpty() && cmd !in IGNORED_TEX_CMDS -> nodes += mTag("mi", cmd)
+                }
+            } else if ((ch == '^' || ch == '_') && nodes.isNotEmpty()) {
+                val base = nodes.removeAt(nodes.lastIndex)
+                val sc = readScripts(s, i, depth)
+                i = sc.next
+                nodes += attachScripts(base, sc.sub, sc.sup, false)
+            } else if (ch.isDigit() || ch == '.') {
+                var k = i
+                while (k < s.length && (s[k].isDigit() || s[k] == '.')) k++
+                nodes += mTag("mn", s.substring(i, k))
+                i = k
+            } else if (ch in "+-*/=<>(),[]|!:") {
+                nodes += mTag("mo", ch.toString())
+                i++
+            } else if (ch == '{') {
+                val (grp, next) = readGrp(s, i)
+                i = next
+                nodes += parseTexRow(grp, depth + 1)
+            } else if (ch == '}') {
+                i++
+            } else {
+                nodes += mTag("mi", ch.toString())
+                i++
+            }
+        }
+        return "<mrow>${nodes.joinToString("")}</mrow>"
     }
 }

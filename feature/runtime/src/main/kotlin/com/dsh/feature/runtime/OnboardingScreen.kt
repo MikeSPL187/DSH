@@ -80,7 +80,6 @@ import com.dsh.core.model.runSuspendCatching
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
-import java.net.URI
 
 /** Чей API подключается на шаге «Подключите модель». */
 enum class OnboardingProvider { DEEPSEEK, CUSTOM }
@@ -154,18 +153,6 @@ fun isLocalOrLanModelBaseUrl(raw: String, allowLan: Boolean): Boolean {
         com.dsh.core.model.PublicNetGuard.isExplicitLanIpv4Host(host)
 }
 
-/** Автокоммит адреса «Свой API» без нажатия Done: валидный HTTPS URL с доменом или локальная Ollama. */
-internal fun isPlausibleCustomBaseUrl(raw: String): Boolean {
-    val trimmed = raw.trim()
-    if (isLocalOllamaBaseUrl(trimmed)) return true
-    if (!trimmed.startsWith("https://")) return false
-    val uri = runCatching { URI(trimmed) }.getOrNull() ?: return false
-    val host = uri.host?.takeIf { it.isNotBlank() } ?: return false
-    if (host.endsWith(".")) return false
-    val tld = host.substringAfterLast('.', "")
-    return host.contains('.') && tld.length >= 2 && tld.all { it.isLetterOrDigit() }
-}
-
 /**
  * Первый запуск DSH — точная копия экрана `#onboard` из прототипа:
  * приветствие → «Подключите модель» → «Где хранить проекты» → «Устанавливаю Linux».
@@ -228,13 +215,15 @@ fun OnboardingScreen(
 
     val isOllamaUrl = provider == OnboardingProvider.CUSTOM && isLocalOllamaBaseUrl(baseUrl)
     val urlOk = provider == OnboardingProvider.DEEPSEEK || baseUrl.trim().startsWith("https://") || isOllamaUrl
+    // Адрес своего API подтверждается потерей фокуса, клавишей «Готово» или выбором пресета:
+    // пауза в наборе `https://openai.co…` не должна отправлять API-ключ на недонабранный чужой домен.
+    // Автокоммит по таймеру разрешён только для локального loopback Ollama/LM Studio без секретного ключа.
     var committedUrl by rememberSaveable { mutableStateOf("") }
 
-    // Автокоммит адреса «Свой API» после паузы, чтобы введённый baseUrl не терялся без нажатия Done.
-    LaunchedEffect(provider, baseUrl) {
-        if (provider != OnboardingProvider.CUSTOM) return@LaunchedEffect
+    LaunchedEffect(provider, baseUrl, key) {
+        if (provider != OnboardingProvider.CUSTOM || key.isNotBlank()) return@LaunchedEffect
         val trimmed = baseUrl.trim()
-        if (!isPlausibleCustomBaseUrl(trimmed) || trimmed == committedUrl) return@LaunchedEffect
+        if (!isLocalOllamaBaseUrl(trimmed) || trimmed == committedUrl) return@LaunchedEffect
         delay(800)
         committedUrl = trimmed
     }

@@ -165,9 +165,14 @@ class ChatSender(
                 kotlinx.coroutines.withTimeoutOrNull(DELIVER_QUEUE_WAIT_MS) {
                     submission.previous?.await()
                 }
-                val error = kotlinx.coroutines.withTimeoutOrNull(DELIVER_TIMEOUT_MS) {
-                    deliver(request, request.id)
-                } ?: com.dsh.core.model.Tr.t("Request timed out. Retry.", "Истекло время отправки. Повторите.")
+                val outcome = kotlinx.coroutines.withTimeoutOrNull(DELIVER_TIMEOUT_MS) {
+                    deliver(request, request.id) to true
+                }
+                val error = if (outcome == null) {
+                    com.dsh.core.model.Tr.t("Request timed out. Retry.", "Истекло время отправки. Повторите.")
+                } else {
+                    outcome.first
+                }
                 if (error != null) {
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                         runCatching {

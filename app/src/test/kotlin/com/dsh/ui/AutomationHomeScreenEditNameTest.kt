@@ -63,6 +63,7 @@ class AutomationHomeScreenEditNameTest {
         compose.waitForIdle()
         // Поле имени должно быть доступно и для существующей автоматизации.
         compose.onNode(hasSetTextAction() and hasText("Старое имя")).performTextReplacement("Новое имя")
+        compose.mainClock.advanceTimeBy(600)
         compose.waitForIdle()
 
         assertTrue("save must be called with the updated name", "Новое имя" in savedNames)

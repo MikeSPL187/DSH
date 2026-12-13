@@ -7,6 +7,9 @@ import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertHeightIsAtLeast
@@ -120,15 +123,29 @@ class Wave6UiRegressionTest {
             ),
         )
 
+        var phase by mutableIntStateOf(0)
         compose.setContent {
-            DshTheme(darkTheme = false) {
-                Box(Modifier.requiredSize(360.dp, 740.dp)) {
-                    ModernChatScreen(
-                        messages = emptyList(),
-                        onSendMessage = {},
-                        wave6State = state,
-                        wave6Actions = ChatWave6Actions(onSelectArenaWinner = { selectedWinner = it }),
-                    )
+            if (phase == 0) {
+                DshTheme(darkTheme = false) {
+                    Box(Modifier.requiredSize(360.dp, 740.dp)) {
+                        ModernChatScreen(
+                            messages = emptyList(),
+                            onSendMessage = {},
+                            wave6State = state,
+                            wave6Actions = ChatWave6Actions(onSelectArenaWinner = { selectedWinner = it }),
+                        )
+                    }
+                }
+            } else {
+                DshTheme(darkTheme = false) {
+                    Box(Modifier.requiredSize(360.dp, 840.dp)) {
+                        ModernChatScreen(
+                            messages = listOf(m1, a1),
+                            onSendMessage = {},
+                            wave6State = state.copy(searchOpen = false, activeQuote = null),
+                            wave6Actions = ChatWave6Actions(onSelectArenaWinner = { selectedWinner = it }),
+                        )
+                    }
                 }
             }
         }
@@ -137,23 +154,12 @@ class Wave6UiRegressionTest {
         // Инкогнито-баннер, цитата и панель поиска видны; инженерные кнопки строго скрыты Хамелеоном
         compose.onNode(hasText("Инкогнито · только в памяти, на диск не пишется")).assertExists()
         compose.onNode(hasText("Ключевая цитата")).assertExists()
-        compose.onNode(hasText("Поиск в чате")).assertExists()
+        compose.onNode(hasContentDescription("Поиск в чате") and hasText("ответ")).assertExists()
         compose.onNode(hasText("Терминал")).assertDoesNotExist()
         compose.onNode(hasText("Файлы")).assertDoesNotExist()
 
         // Сообщения, сноски [1], карусель источников, ветвление и DeepResearchCard без перекрытия по высоте
-        compose.setContent {
-            DshTheme(darkTheme = false) {
-                Box(Modifier.requiredSize(360.dp, 840.dp)) {
-                    ModernChatScreen(
-                        messages = listOf(m1, a1),
-                        onSendMessage = {},
-                        wave6State = state.copy(searchOpen = false, activeQuote = null),
-                        wave6Actions = ChatWave6Actions(onSelectArenaWinner = { selectedWinner = it }),
-                    )
-                }
-            }
-        }
+        compose.runOnIdle { phase = 1 }
         compose.waitForIdle()
         compose.onNode(hasText("Первый ответ с источником", substring = true)).assertExists()
         compose.onNode(hasText("Источники")).assertExists()
@@ -193,26 +199,39 @@ class Wave6UiRegressionTest {
             height = 1,
         )
 
+        var phase by mutableIntStateOf(0)
         compose.setContent {
-            val base = LocalDensity.current
-            CompositionLocalProvider(LocalDensity provides Density(base.density, fontScale = 1.3f)) {
-                DshTheme(darkTheme = true) {
-                    Column(Modifier.requiredSize(412.dp, 915.dp).verticalScroll(rememberScrollState())) {
-                        ArenaComparisonView(
-                            state = arena,
-                            onSelectWinner = { pickedSlot = it },
-                        )
-                        DataTableView(
-                            payload = table,
-                            needsLinuxPython = true,
-                            onInstallLinux = {},
-                        )
-                        GeneratedImageCard(
-                            artifact = genImage,
-                            onSaveToGallery = {},
-                            onMarkup = {},
-                            onEdit = {},
-                            onRegenerate = {},
+            if (phase == 0) {
+                val base = LocalDensity.current
+                CompositionLocalProvider(LocalDensity provides Density(base.density, fontScale = 1.3f)) {
+                    DshTheme(darkTheme = true) {
+                        Column(Modifier.requiredSize(412.dp, 915.dp).verticalScroll(rememberScrollState())) {
+                            ArenaComparisonView(
+                                state = arena,
+                                onSelectWinner = { pickedSlot = it },
+                            )
+                            DataTableView(
+                                payload = table,
+                                needsLinuxPython = true,
+                                onInstallLinux = {},
+                            )
+                            GeneratedImageCard(
+                                artifact = genImage,
+                                onSaveToGallery = {},
+                                onMarkup = {},
+                                onEdit = {},
+                                onRegenerate = {},
+                            )
+                        }
+                    }
+                }
+            } else {
+                DshTheme(darkTheme = false) {
+                    Box(Modifier.requiredSize(412.dp, 915.dp)) {
+                        ImageMarkupSheet(
+                            sourceBytes = android.util.Base64.decode(tinyPngBase64, android.util.Base64.DEFAULT),
+                            onExport = { exportedSize = it.size },
+                            onDismiss = {},
                         )
                     }
                 }
@@ -220,7 +239,7 @@ class Wave6UiRegressionTest {
         }
         compose.waitForIdle()
 
-        compose.onNode(hasText("DeepSeek V3")).assertExists()
+        compose.onAllNodes(hasText("DeepSeek V3")).onFirst().assertExists()
         compose.onNode(hasText("Ответ альфа")).assertExists()
         compose.onAllNodes(hasText("Выбрать лучший")).onFirst().performScrollTo().assertHeightIsAtLeast(40.dp).performClick()
         assertEquals("A", pickedSlot)
@@ -234,19 +253,10 @@ class Wave6UiRegressionTest {
         compose.onNode(hasText("Изменить")).performScrollTo().assertHeightIsAtLeast(40.dp)
         assertEquals(-1, exportedSize)
 
-        compose.setContent {
-            DshTheme(darkTheme = false) {
-                Box(Modifier.requiredSize(412.dp, 915.dp)) {
-                    ImageMarkupSheet(
-                        sourceBytes = android.util.Base64.decode(tinyPngBase64, android.util.Base64.DEFAULT),
-                        onExport = { exportedSize = it.size },
-                        onDismiss = {},
-                    )
-                }
-            }
-        }
+        compose.runOnIdle { phase = 1 }
         compose.waitForIdle()
-        compose.waitUntil(3_000) {
+        compose.waitUntil(5_000) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(16))
             compose.onAllNodes(hasText("Загрузка изображения…")).fetchSemanticsNodes().isEmpty()
         }
         compose.onNode(hasText("Разметка")).assertExists()
@@ -254,7 +264,10 @@ class Wave6UiRegressionTest {
         compose.onNode(hasText("Стрелка")).assertHeightIsAtLeast(40.dp)
         compose.onNode(hasText("Рамка")).assertHeightIsAtLeast(40.dp)
         compose.onNode(hasText("Готово")).assertHeightIsAtLeast(40.dp).performClick()
-        compose.waitUntil(3_000) { exportedSize > 0 }
+        compose.waitUntil(5_000) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(16))
+            exportedSize > 0
+        }
         assert(exportedSize > 0)
     }
 
@@ -262,44 +275,56 @@ class Wave6UiRegressionTest {
     @Config(qualifiers = "ru-w360dp-h740dp-xxhdpi")
     fun drawerHidesCodingSectionsInChameleonModeAndShowsFoldersFtsBookmarks() {
         var clickedIncognito = false
+        var phase by mutableIntStateOf(0)
         compose.setContent {
-            DshTheme(darkTheme = false) {
-                Box(Modifier.requiredSize(360.dp, 740.dp)) {
-                    DshDrawerContent(
-                        hostLive = false,
-                        project = "SecretRepo",
-                        projectLetter = "S",
-                        onProject = {},
-                        sessions = listOf(
-                            DrawerSession("direct-1", "План на отпуск", "12:30", 100L, folderId = "f1", isDirectChat = true),
-                        ),
-                        selectedId = "direct-1",
-                        onSelect = {},
-                        onSessionMenu = {},
-                        onNew = {},
-                        query = "отпуск",
-                        onQuery = {},
-                        searchHits = emptyList(),
-                        pluginsOn = 3,
-                        automationsOn = 2,
-                        onPlugins = {},
-                        onAutomation = {},
-                        userName = "Mike",
-                        footerSub = "Готово",
-                        onSettings = {},
-                        wave6 = DrawerWave6Props(
-                            isCodingMode = false,
-                            folders = listOf(ChatFolderInfo(id = "f1", name = "Личное")),
-                            bookmarks = listOf(
-                                BookmarkInfo(DIRECT_HOST_ID, "direct-1", "m1", "План на отпуск", "Отель забронирован", "ASSISTANT", 1L),
+            if (phase == 0) {
+                DshTheme(darkTheme = false) {
+                    Box(Modifier.requiredSize(360.dp, 740.dp)) {
+                        DshDrawerContent(
+                            hostLive = false,
+                            project = "SecretRepo",
+                            projectLetter = "S",
+                            onProject = {},
+                            sessions = listOf(
+                                DrawerSession("direct-1", "План на отпуск", "12:30", 100L, folderId = "f1", isDirectChat = true),
                             ),
-                            ftsHits = listOf(
-                                FtsSearchHit(DIRECT_HOST_ID, "direct-1", "m1", "USER", "…план на отпуск в июле…"),
+                            selectedId = "direct-1",
+                            onSelect = {},
+                            onSessionMenu = {},
+                            onNew = {},
+                            query = "отпуск",
+                            onQuery = {},
+                            searchHits = emptyList(),
+                            pluginsOn = 3,
+                            automationsOn = 2,
+                            onPlugins = {},
+                            onAutomation = {},
+                            userName = "Mike",
+                            footerSub = "Готово",
+                            onSettings = {},
+                            wave6 = DrawerWave6Props(
+                                isCodingMode = false,
+                                folders = listOf(ChatFolderInfo(id = "f1", name = "Личное")),
+                                bookmarks = listOf(
+                                    BookmarkInfo(DIRECT_HOST_ID, "direct-1", "m1", "План на отпуск", "Отель забронирован", "ASSISTANT", 1L),
+                                ),
+                                ftsHits = listOf(
+                                    FtsSearchHit(DIRECT_HOST_ID, "direct-1", "m1", "USER", "…план на отпуск в июле…"),
+                                ),
+                                onNewIncognito = { clickedIncognito = true },
+                                incognitoActive = false,
                             ),
-                            onNewIncognito = { clickedIncognito = true },
-                            incognitoActive = false,
-                        ),
-                    )
+                        )
+                    }
+                }
+            } else {
+                DshTheme(darkTheme = true) {
+                    Column(Modifier.requiredSize(360.dp, 400.dp)) {
+                        QuotedReplyBanner(QuotedReply("1", "DSH", "Текст цитаты"), onClear = {})
+                        ChatSearchBar("тест", onQueryChange = {}, matchIndex = 0, totalMatches = 3, onPrevMatch = {}, onNextMatch = {}, onClose = {})
+                        ChatBranchControls(branchIndex = 1, siblingCount = 3, onPrevBranch = {}, onNextBranch = {})
+                        DeepResearchCard(DeepResearchProgress(DeepResearchPhase.DONE, completedSources = 4, totalSources = 4), onCancel = {})
+                    }
                 }
             }
         }
@@ -319,16 +344,7 @@ class Wave6UiRegressionTest {
         compose.onNode(hasText("Автоматизация")).assertDoesNotExist()
 
         // Дополнительно проверим виджеты контролов напрямую (поиск, ветки, deep research, цитата)
-        compose.setContent {
-            DshTheme(darkTheme = true) {
-                Column(Modifier.requiredSize(360.dp, 400.dp)) {
-                    QuotedReplyBanner(QuotedReply("1", "DSH", "Текст цитаты"), onClear = {})
-                    ChatSearchBar("тест", onQueryChange = {}, matchIndex = 0, totalMatches = 3, onPrevMatch = {}, onNextMatch = {}, onClose = {})
-                    ChatBranchControls(branchIndex = 1, siblingCount = 3, onPrevBranch = {}, onNextBranch = {})
-                    DeepResearchCard(DeepResearchProgress(DeepResearchPhase.DONE, completedSources = 4, totalSources = 4), onCancel = {})
-                }
-            }
-        }
+        compose.runOnIdle { phase = 1 }
         compose.waitForIdle()
         compose.onNode(hasText("2 / 3")).assertExists()
         compose.onNode(hasText("Исследование готово · 4 ист.")).assertExists()

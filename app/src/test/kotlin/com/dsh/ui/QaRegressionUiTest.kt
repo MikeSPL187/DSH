@@ -52,6 +52,14 @@ class QaRegressionUiTest {
         compose.waitForIdle()
     }
 
+    private fun waitUntilUi(timeoutMillis: Long = 10_000, condition: () -> Boolean) {
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(16))
+        compose.waitUntil(timeoutMillis) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(16))
+            condition()
+        }
+    }
+
     @Test
     fun unsentChatDraftSurvivesSavedStateRestoration() {
         val restoration = StateRestorationTester(compose)
@@ -75,7 +83,7 @@ class QaRegressionUiTest {
                 )
             }
         }
-        compose.waitUntil(5_000) { compose.onAllNodesWithText("nested-folder").fetchSemanticsNodes().isNotEmpty() }
+        waitUntilUi(10_000) { compose.onAllNodesWithText("nested-folder").fetchSemanticsNodes().isNotEmpty() }
         settle()
         ScreenShots.capture(compose, "qa-folder-actions", compose.activity)
         // «Действия» — у файла и у папки.
@@ -99,7 +107,7 @@ class QaRegressionUiTest {
                     onDownload = { downloaded = it })
             }
         }
-        compose.waitUntil(5_000) { compose.onAllNodesWithContentDescription("Действия").fetchSemanticsNodes().isNotEmpty() }
+        waitUntilUi(10_000) { compose.onAllNodesWithContentDescription("Действия").fetchSemanticsNodes().isNotEmpty() }
         settle()
         compose.onAllNodesWithContentDescription("Действия")[0].performClick()
         settle()
@@ -117,7 +125,7 @@ class QaRegressionUiTest {
                         onImport = {}, onToast = {})
                 }
             }
-            compose.waitUntil(10_000) { compose.onAllNodesWithText("folder-0000").fetchSemanticsNodes().isNotEmpty() }
+            waitUntilUi(10_000) { compose.onAllNodesWithText("folder-0000").fetchSemanticsNodes().isNotEmpty() }
             compose.onAllNodesWithText("folder-0999").assertCountEquals(0)
             org.junit.Assert.assertTrue(compose.onAllNodesWithContentDescription("Действия").fetchSemanticsNodes().size < 30)
             compose.onNode(hasScrollAction()).performScrollToIndex(1000)

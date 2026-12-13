@@ -126,9 +126,9 @@ class Wave57AppTests {
 
     @Test
     fun terminalHubLastFailedIsolatesSessionsAndExcludesMaskedOrSecretBlocks() {
-        val nonce = "a1b2c3d4e5f60708a1b2c3d4"
         try {
             val m1 = TerminalHub.model("h1", "s1", "t1")
+            val nonce = m1.oscNonce
             TerminalHub.setActive("h1", "s1", "t1")
             m1.setupLine()
             m1.feed("\u001b]133;D;$nonce;0;/r;/r\u0007")

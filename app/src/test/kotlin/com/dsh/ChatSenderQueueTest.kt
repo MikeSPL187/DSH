@@ -68,8 +68,9 @@ class ChatSenderQueueTest {
             pumpUntil { creating.get() != null }
             assertNull(old.selectedSessionId)
             // rememberSaveable restores the pending conversation, but creates a new state instance.
+            val savedPendingChatId = old.pendingChatId
             fun restored() = AppUiState(AppSettings(), app.filesDir, true).apply {
-                pendingChatId = old.pendingChatId
+                pendingChatId = savedPendingChatId
                 activePage = ActivePage.SETTINGS
             }
             val current = restored()

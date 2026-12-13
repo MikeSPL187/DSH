@@ -82,7 +82,7 @@ class Wave6StageBUiRegressionTest {
         chipNode.performClick()
         assertEquals("Проверь @diff", inserted)
 
-        val diffBtn = compose.onAllNodes(hasText("Обзор диффа", substring = true)).onFirst()
+        val diffBtn = compose.onAllNodes(hasText("Ревью диффа", substring = true)).onFirst()
         diffBtn.assertHeightIsAtLeast(40.dp)
         diffBtn.performClick()
         assertTrue(diffReviewOpened)

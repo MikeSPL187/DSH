@@ -43,11 +43,12 @@ class AppUiState(
     var selectedSessionId: String?
         get() = sessionIdState
         set(value) {
+            val changed = value == null || value != sessionIdState
+            sessionIdState = value
             // Сбрасываем pendingChatId при любом переходе (включая ручной переход в существующий чат, DSH-171).
-            if (value == null || value != sessionIdState) {
+            if (changed) {
                 pendingChatId = java.util.UUID.randomUUID().toString()
             }
-            sessionIdState = value
         }
     /** A sender can finish session creation after the Activity owning its UI state was destroyed. */
     internal fun resumePendingConversation(journal: ChatRunJournal): Boolean {

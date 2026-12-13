@@ -240,8 +240,8 @@ class MainActivity : ComponentActivity() {
 internal fun applyRecentsProtection(activity: android.app.Activity, protect: Boolean) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         activity.setRecentsScreenshotEnabled(!protect)
-    }
-    if (protect) {
+        activity.window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+    } else if (protect) {
         activity.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
     } else {
         activity.window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)

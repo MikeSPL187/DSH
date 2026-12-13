@@ -28,32 +28,36 @@ class KeyCheckTargetTest {
     fun customKeyIsCheckedOnlyAgainstCommittedUrl() {
         val checkedUrls = mutableListOf<String>()
         compose.mainClock.autoAdvance = false
-        compose.setContent {
-            DshTheme {
-                OnboardingScreen(
-                    install = com.dsh.feature.runtime.LinuxInstall(),
-                    sharedAccessGranted = false,
-                    checkKey = { _, url, _ -> checkedUrls += url; KeyCheck.Ok() },
-                    onWhereKey = {}, onChoosePrivate = {}, onRequestShared = {}, onRetryInstall = {},
-                    notify = true, onNotifyChange = {}, language = "ru", onLanguage = {},
-                    onFinish = {}, onRestoreBackup = {},
-                )
+        try {
+            compose.setContent {
+                DshTheme {
+                    OnboardingScreen(
+                        install = com.dsh.feature.runtime.LinuxInstall(),
+                        sharedAccessGranted = false,
+                        checkKey = { _, url, _ -> checkedUrls += url; KeyCheck.Ok() },
+                        onWhereKey = {}, onChoosePrivate = {}, onRequestShared = {}, onRetryInstall = {},
+                        notify = true, onNotifyChange = {}, language = "ru", onLanguage = {},
+                        onFinish = {}, onRestoreBackup = {},
+                    )
+                }
             }
-        }
-        fun tap(text: String) { compose.onAllNodes(hasText(text))[0].performClick(); compose.mainClock.advanceTimeBy(1_200) }
-        tap("Начать")
-        tap("Свой API")
-        val fields = compose.onAllNodes(hasSetTextAction())
-        // Ключ уже введён, адрес набирается и замирает на полпути — на чужом домене.
-        fields[1].performTextInput("sk-7f3a9c2e41b84d0e9a65")
-        compose.mainClock.advanceTimeBy(1_500)
-        fields[0].performTextInput("https://openai.co")
-        compose.mainClock.advanceTimeBy(1_500)
-        assertEquals(emptyList<String>(), checkedUrls)
+            fun tap(text: String) { compose.onAllNodes(hasText(text))[0].performClick(); compose.mainClock.advanceTimeBy(1_200) }
+            tap("Начать")
+            tap("Свой API")
+            val fields = compose.onAllNodes(hasSetTextAction())
+            // Ключ уже введён, адрес набирается и замирает на полпути — на чужом домене.
+            fields[1].performTextInput("sk-7f3a9c2e41b84d0e9a65")
+            compose.mainClock.advanceTimeBy(1_500)
+            fields[0].performTextInput("https://openai.co")
+            compose.mainClock.advanceTimeBy(1_500)
+            assertEquals(emptyList<String>(), checkedUrls)
 
-        fields[0].performTextInput("m/v1")
-        fields[0].performImeAction()
-        compose.mainClock.advanceTimeBy(1_500)
-        assertEquals(listOf("https://openai.com/v1"), checkedUrls)
+            fields[0].performTextInput("m/v1")
+            fields[0].performImeAction()
+            compose.mainClock.advanceTimeBy(1_500)
+            assertEquals(listOf("https://openai.com/v1"), checkedUrls)
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
     }
 }

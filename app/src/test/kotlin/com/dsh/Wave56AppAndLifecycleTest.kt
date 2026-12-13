@@ -73,7 +73,7 @@ class Wave56AppAndLifecycleTest {
 
             val orphanFile = File(dir, "orphan-outbox.json")
             orphanFile.writeText(
-                """[{"text":"hi","prompt":"hi","images":[],"model":{"model":"m","provider":"p"},"id":"r-orphan","hostId":"local-host","sessionId":null,"status":"QUEUED","createdAt":100}]""",
+                """[{"text":"hi","prompt":"hi","images":[],"model":{"modelId":"m","providerId":"p"},"id":"r-orphan","hostId":"local-host","sessionId":null,"status":"QUEUED","createdAt":100}]""",
             )
             val recovered = ChatRunJournal(orphanFile, backgroundScope)
             val item = recovered.records.value.single()
