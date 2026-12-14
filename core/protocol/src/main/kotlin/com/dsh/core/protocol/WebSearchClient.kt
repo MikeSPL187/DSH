@@ -242,6 +242,7 @@ class WebSearchClient internal constructor(
                 ?.takeIf { it.isNotBlank() }
             val snippet = highlights
                 ?: obj.optString("snippet")
+                ?: obj.optString("summary")
                 ?: obj.optString("content")
                 ?: obj.optString("text")
                 ?: ""

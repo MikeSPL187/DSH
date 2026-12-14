@@ -11,9 +11,11 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
@@ -42,6 +44,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
@@ -325,9 +328,13 @@ fun ModernChatScreen(
 
     fun send() {
         if (!canSend) return
-        val attachmentBlock = attachments.filterNot { it.isImageAttachment() }
-            .joinToString(" ") { it.asMessageReference() }
-            .let { block -> if (block.isBlank()) "" else block + "\n\n" }
+        val attachmentBlock = if (wave6State.isCodingMode) {
+            attachments.filterNot { it.isImageAttachment() }
+                .joinToString(" ") { it.asMessageReference() }
+                .let { block -> if (block.isBlank()) "" else block + "\n\n" }
+        } else {
+            ""
+        }
         val commandPrefix = activeCommandToken?.let { "/$it " } ?: ""
         val text = commandPrefix + attachmentBlock + inputValue.text.trim()
         updateInputValue(TextFieldValue(""))
@@ -351,7 +358,7 @@ fun ModernChatScreen(
         if (subagentView != null) (if (net != null) 86.dp else 64.dp) else 0.dp
     var composerTop by remember { mutableIntStateOf(0) }
     val bottomInset = maxOf(WindowInsets.ime.getBottom(density), WindowInsets.navigationBars.getBottom(density))
-    val threadBottom = with(density) { composerTop.toDp() } + 16.dp
+    val threadBottom = 16.dp
     ChatThreadAutoScrollEffects(listState, chatRows.size, isThinking, approval?.eventId, stickyToBottom, streamingTextFlow, bottomInset, composerTop)
     val homeScroll = rememberScrollState()
     val scrolled by remember { derivedStateOf { homeScroll.value > 8 || listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 8 } }
@@ -432,81 +439,126 @@ fun ModernChatScreen(
                 .background(Dsh.colors.bg)
                 .windowInsetsPadding(WindowInsets.systemBars.only(WindowInsetsSides.Horizontal)),
         ) {
-            Box(Modifier.fillMaxSize().dshHideBehindOverlay(dangerOverlayOpen)) {
-                OfficialSlot(slot = NativeSlot.CONVERSATION_VIEW, arrangement = SlotArrangement.BLOCK) {}
-                if (messages.isEmpty() && wave6State.arenaState == null && wave6State.deepResearchProgress == null) {
-                    ChatEmptyState(
-                        isSending = isSending,
-                        homeScroll = homeScroll,
-                        threadTop = threadTop,
-                        threadBottom = threadBottom,
-                        userName = userName,
-                        resume = resume,
-                        onResume = onResume,
-                        onCardPrompt = { prompt -> updateInputText(prompt); composerFocused = true },
+            Column(Modifier.fillMaxSize().dshHideBehindOverlay(dangerOverlayOpen)) {
+                Box(Modifier.weight(1f).fillMaxWidth().testTag("chat-content-pane")) {
+                    OfficialSlot(slot = NativeSlot.CONVERSATION_VIEW, arrangement = SlotArrangement.BLOCK) {}
+                    if (messages.isEmpty() && wave6State.arenaState == null && wave6State.deepResearchProgress == null) {
+                        ChatEmptyState(
+                            isSending = isSending,
+                            homeScroll = homeScroll,
+                            threadTop = threadTop,
+                            threadBottom = threadBottom,
+                            userName = userName,
+                            resume = resume,
+                            onResume = onResume,
+                            onCardPrompt = { prompt ->
+                                updateInputText(prompt)
+                                composerFocused = true
+                                composerFocusTick++
+                            },
+                        )
+                    } else {
+                        ChatMessageList(
+                            messages = messages,
+                            chatRows = chatRows,
+                            listState = listState,
+                            stickyScrollConnection = stickyScrollConnection,
+                            threadTop = threadTop,
+                            threadBottom = threadBottom,
+                            collapsedTurns = collapsedTurns,
+                            runningWorkKey = runningWorkKey,
+                            finalAnswerId = finalAnswerId,
+                            streamingText = streamingText,
+                            streamingReasoning = streamingReasoning,
+                            streamingTextFlow = streamingTextFlow,
+                            streamingReasoningFlow = streamingReasoningFlow,
+                            translateReasoning = translateReasoning,
+                            pendingApproval = pendingApproval,
+                            destructive = destructive,
+                            dangerInfo = dangerInfo,
+                            decided = decided,
+                            onDecide = ::decide,
+                            onOpenDanger = { dangerOpen = true },
+                            onOpenToolDetail = { sheets.toolDetail = it },
+                            onOpenTrajectory = { sheets.trajectoryOpen = true },
+                            onAnswerUserQuestion = onAnswerUserQuestion,
+                            onActionMessage = { sheets.actionMessage = it },
+                            onRetryMessage = onRetryMessage,
+                            onVariantFor = { sheets.variantFor = it },
+                            onOpenVariants = { sheets.variantsOpen = true },
+                            onOpenChangeDiff = { sheets.changeDiffIndex = it },
+                            onOpenMemory = onOpenMemory,
+                            onOpenPlan = onOpenPlan,
+                            onOpenDeliverable = onOpenDeliverable,
+                            onLoadOlder = onLoadOlder,
+                            memoryEnabled = memory.on,
+                            memProposals = memProposals,
+                            memProject = memProject,
+                            messageImages = messageImages,
+                            feedbackEnabled = feedbackFlow != null && wave6State.chatMode == com.dsh.core.model.ChatMode.AGENT,
+                            feedback = feedback,
+                            services = services,
+                            changes = changes,
+                            workflowRuns = workflowRuns,
+                            pendingPlan = pendingPlan,
+                            deliverables = deliverables,
+                            wave6State = wave6State,
+                            wave6Actions = wave6Actions,
+                            onInspectCitation = { src -> sheets.wave6Sheet = ChatWave6SheetTarget.SourceDetail(src) },
+                            onMarkupArtifact = { artifact ->
+                                wave6Actions.onMarkupGeneratedImage(artifact)
+                                sheets.markupRequest = buildMarkupRequestForArtifact(artifact)
+                            },
+                            onEditArtifact = { artifact ->
+                                sheets.wave6Sheet = ChatWave6SheetTarget.ImageGenPrompt(artifact)
+                            },
+                            onOpenArenaPicker = { sheets.wave6Sheet = ChatWave6SheetTarget.ArenaPicker },
+                        )
+                    }
+
+                    ChatFade(Modifier.align(Alignment.BottomCenter))
+
+                    topBar?.invoke(
+                        scrolled,
+                        if (stats.hasContext && messages.isNotEmpty() && subagentView == null && wave6State.isCodingMode) {
+                            ChatContextChip(stats.contextPercent) { sheets.contextOpen = true }
+                        } else null,
                     )
-                } else {
-                    ChatMessageList(
-                        messages = messages,
-                        chatRows = chatRows,
-                        listState = listState,
-                        stickyScrollConnection = stickyScrollConnection,
-                        threadTop = threadTop,
-                        threadBottom = threadBottom,
-                        collapsedTurns = collapsedTurns,
-                        runningWorkKey = runningWorkKey,
-                        finalAnswerId = finalAnswerId,
-                        streamingText = streamingText,
-                        streamingReasoning = streamingReasoning,
-                        streamingTextFlow = streamingTextFlow,
-                        streamingReasoningFlow = streamingReasoningFlow,
-                        translateReasoning = translateReasoning,
-                        pendingApproval = pendingApproval,
-                        destructive = destructive,
-                        dangerInfo = dangerInfo,
-                        decided = decided,
-                        onDecide = ::decide,
-                        onOpenDanger = { dangerOpen = true },
-                        onOpenToolDetail = { sheets.toolDetail = it },
-                        onOpenTrajectory = { sheets.trajectoryOpen = true },
-                        onAnswerUserQuestion = onAnswerUserQuestion,
-                        onActionMessage = { sheets.actionMessage = it },
-                        onRetryMessage = onRetryMessage,
-                        onVariantFor = { sheets.variantFor = it },
-                        onOpenVariants = { sheets.variantsOpen = true },
-                        onOpenChangeDiff = { sheets.changeDiffIndex = it },
-                        onOpenMemory = onOpenMemory,
-                        onOpenPlan = onOpenPlan,
-                        onOpenDeliverable = onOpenDeliverable,
-                        onLoadOlder = onLoadOlder,
-                        memoryEnabled = memory.on,
-                        memProposals = memProposals,
-                        memProject = memProject,
-                        messageImages = messageImages,
-                        feedbackEnabled = feedbackFlow != null,
-                        feedback = feedback,
-                        services = services,
-                        changes = changes,
-                        workflowRuns = workflowRuns,
-                        pendingPlan = pendingPlan,
-                        deliverables = deliverables,
-                        wave6State = wave6State,
-                        wave6Actions = wave6Actions,
-                        onInspectCitation = { src -> sheets.wave6Sheet = ChatWave6SheetTarget.SourceDetail(src) },
-                        onMarkupArtifact = { artifact ->
-                            wave6Actions.onMarkupGeneratedImage(artifact)
-                            sheets.markupRequest = buildMarkupRequestForArtifact(artifact)
-                        },
-                        onEditArtifact = { artifact ->
-                            sheets.wave6Sheet = ChatWave6SheetTarget.ImageGenPrompt(artifact)
-                        },
-                        onOpenArenaPicker = { sheets.wave6Sheet = ChatWave6SheetTarget.ArenaPicker },
-                    )
+                    if (subagentView != null) {
+                        SubagentBand(subagentView, onSubagentBack, Modifier.padding(top = statusTop + 64.dp + netShift + if (net != null) 22.dp else 0.dp))
+                    }
+                    if (wave6State.searchOpen) {
+                        ChatSearchBar(
+                            query = wave6State.searchQuery,
+                            onQueryChange = wave6Actions.onSearchQueryChange,
+                            matchIndex = searchMatchIdx,
+                            totalMatches = searchMatches.size,
+                            onPrevMatch = {
+                                if (searchMatches.isNotEmpty()) {
+                                    searchMatchIdx = if (searchMatchIdx <= 0) searchMatches.lastIndex else searchMatchIdx - 1
+                                }
+                            },
+                            onNextMatch = {
+                                if (searchMatches.isNotEmpty()) {
+                                    searchMatchIdx = (searchMatchIdx + 1) % searchMatches.size
+                                }
+                            },
+                            onClose = wave6Actions.onToggleSearch,
+                            modifier = Modifier.padding(top = statusTop + 64.dp + netShift, start = 12.dp, end = 12.dp),
+                        )
+                    }
+                    AnimatedVisibility(
+                        visible = net != null,
+                        enter = fadeIn(DshMotion.lively()) + slideInVertically(DshMotion.lively()) { -it / 2 },
+                        exit = fadeOut(DshMotion.smooth()) + slideOutVertically(DshMotion.smooth()) { -it / 3 },
+                        modifier = Modifier.padding(top = statusTop + 64.dp, start = 12.dp, end = 12.dp),
+                    ) {
+                        NetBar(net ?: NetState.Back, onRetry = { if (net == NetState.HostDenied) onRestartHost() else onRetryNet() })
+                    }
                 }
 
-                ChatFade(Modifier.align(Alignment.BottomCenter))
                 ChatComposerArea(
-                    modifier = Modifier.align(Alignment.BottomCenter),
+                    modifier = Modifier.fillMaxWidth().background(Dsh.colors.bg),
                     listState = listState,
                     hasMessages = messages.isNotEmpty(),
                     readerSpeaking = reader.speaking,
@@ -594,44 +646,6 @@ fun ModernChatScreen(
                         )
                     },
                 )
-
-                topBar?.invoke(
-                    scrolled,
-                    if (stats.hasContext && messages.isNotEmpty() && subagentView == null && wave6State.isCodingMode) {
-                        ChatContextChip(stats.contextPercent) { sheets.contextOpen = true }
-                    } else null,
-                )
-                if (subagentView != null) {
-                    SubagentBand(subagentView, onSubagentBack, Modifier.padding(top = statusTop + 64.dp + netShift + if (net != null) 22.dp else 0.dp))
-                }
-                if (wave6State.searchOpen) {
-                    ChatSearchBar(
-                        query = wave6State.searchQuery,
-                        onQueryChange = wave6Actions.onSearchQueryChange,
-                        matchIndex = searchMatchIdx,
-                        totalMatches = searchMatches.size,
-                        onPrevMatch = {
-                            if (searchMatches.isNotEmpty()) {
-                                searchMatchIdx = if (searchMatchIdx <= 0) searchMatches.lastIndex else searchMatchIdx - 1
-                            }
-                        },
-                        onNextMatch = {
-                            if (searchMatches.isNotEmpty()) {
-                                searchMatchIdx = (searchMatchIdx + 1) % searchMatches.size
-                            }
-                        },
-                        onClose = wave6Actions.onToggleSearch,
-                        modifier = Modifier.padding(top = statusTop + 64.dp + netShift, start = 12.dp, end = 12.dp),
-                    )
-                }
-                AnimatedVisibility(
-                    visible = net != null,
-                    enter = fadeIn(DshMotion.lively()) + slideInVertically(DshMotion.lively()) { -it / 2 },
-                    exit = fadeOut(DshMotion.smooth()) + slideOutVertically(DshMotion.smooth()) { -it / 3 },
-                    modifier = Modifier.padding(top = statusTop + 64.dp, start = 12.dp, end = 12.dp),
-                ) {
-                    NetBar(net ?: NetState.Back, onRetry = { if (net == NetState.HostDenied) onRestartHost() else onRetryNet() })
-                }
             }
             AnimatedVisibility(
                 visible = dangerOverlayOpen,

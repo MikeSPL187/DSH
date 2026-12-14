@@ -18,7 +18,8 @@ data class SseEvent(
  */
 object BoundedSseReader {
     const val DEFAULT_MAX_LINE_BYTES = 131_072
-    const val DEFAULT_MAX_TOTAL_CHARS = 524_288
+    // Сырой SSE-поток DeepSeek ~300 байт/токен: 16 МБ хватает на ~50k токенов (рассуждение + ответ).
+    const val DEFAULT_MAX_TOTAL_CHARS = 16 * 1024 * 1024
     private const val NEWLINE_BYTE: Byte = '\n'.code.toByte()
 
     suspend fun read(

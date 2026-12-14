@@ -442,7 +442,8 @@ fun MainAppHost(
         val openTermUrl = remember(ui) { { url: String -> ui.browser = BrowserTarget(url) } }
         CompositionLocalProvider(LocalOpenUrl provides openTermUrl) {
             DshTerminalRoute(
-                repository = dshRepository, hostId = ui.activeHostId, sessionId = ui.selectedSessionId,
+                repository = dshRepository, hostId = ui.activeHostId,
+                sessionId = ui.selectedSessionId?.takeUnless { it.startsWith("direct-") },
                 workspacePath = "/workspace/${runtimeUi.activeWorkspaceName}", distro = terminalDistro,
                 onBack = if (page) ({ ui.activePage = ActivePage.CHAT }) else null,
                 prefill = terminalPrefill, onPrefilled = { terminalPrefill = null },
@@ -524,49 +525,44 @@ fun MainAppHost(
         if (ui.commandPaletteOpen) {
             IdeCommandPaletteDialog(ui = ui, sessions = sessions, directSessions = directSessions, terminalSupported = terminalSupported, onDismiss = { ui.commandPaletteOpen = false })
         }
-        IdeHardwareShortcutsBox(
-            ui = ui,
-            rightPaneFocused = ideRightPaneFocused,
-            terminalSupported = terminalSupported,
-        ) {
+        val switchHost: (String, (() -> Unit)?) -> Unit = { targetHostId, after ->
+            scope.launch {
+                val res = application.switchToHost(targetHostId, activeWorkspace.absolutePath)
+                if (res.isSuccess) {
+                    ui.activeHostId = targetHostId
+                    ui.selectedSessionId = null
+                    runtimeUi.hostAuthFailed = false
+                    after?.invoke()
+                } else {
+                    val msg = res.exceptionOrNull()?.message.orEmpty()
+                    Toast.makeText(context, msg.ifBlank { context.getString(R.string.host_switch_failed) }, Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+        IdeHardwareShortcutsBox(ui = ui, rightPaneFocused = ideRightPaneFocused, terminalSupported = terminalSupported) {
             DshSheetScaffold(
-                sheet = drawerUi.sheet,
-                onDismiss = { drawerUi.sheet = null },
+                sheet = drawerUi.sheet, onDismiss = { drawerUi.sheet = null },
                 modifier = Modifier.dshHideBehindOverlay(activePlanOverlay || ui.sessionInspectorOpen),
             ) {
                 DshPushDrawer(
                     state = drawerState,
                     drawer = {
+                        val drawerHostLive = !runtimeUi.hostAuthFailed && (
+                            if (ui.activeHostId == HostDescriptor.Local().id || ui.activeHostId.startsWith("ssh_")) {
+                                status.phase == RuntimePhase.RUNNING && runtimeUi.localHostBound
+                            } else true
+                        )
                         AppDrawer(
                             state = drawerUi, ui = ui, runtimeUi = runtimeUi, repository = dshRepository, scope = scope,
                             folders = workspaceFolders, hostWorkspaces = hostWorkspaces, workspaceRoot = activeWorkspace,
                             sessions = sessions, runningIds = runningSessionIds, waitingIds = pendingApprovalWaterfalls.mapNotNull { it.agentId }.toSet(),
-                            previews = sessionPreviews,
-                            hostLive = status.phase == RuntimePhase.RUNNING || ui.activeHostId != HostDescriptor.Local().id,
-                            defaultWorkspaceLabel = defaultWorkspaceLabel,
+                            previews = sessionPreviews, hostLive = drawerHostLive, defaultWorkspaceLabel = defaultWorkspaceLabel,
                             pluginsOn = bridgePluginCatalog.bundles.count { it.enabled } +
                                 runtimeUi.nativePluginItems.count { it.statusLabel == context.getString(R.string.plugin_status_installed) },
-                            pluginsAwaitingTrust = nativePlugins.pendingApprovals.size,
-                            userName = accountState.profile?.name,
-                            updateVersion = updateInfo?.tag?.takeIf { UpdateCenter.hasUpdate(context) },
-                            hosts = drawerHosts,
-                            onSwitchHost = { targetHostId ->
-                                scope.launch {
-                                    val res = application.switchToHost(targetHostId, activeWorkspace.absolutePath)
-                                    if (res.isSuccess) {
-                                        ui.activeHostId = targetHostId
-                                        ui.selectedSessionId = null
-                                        runtimeUi.hostAuthFailed = false
-                                    } else {
-                                        val msg = res.exceptionOrNull()?.message.orEmpty()
-                                        Toast.makeText(
-                                            context,
-                                            msg.ifBlank { context.getString(R.string.host_switch_failed) },
-                                            Toast.LENGTH_LONG,
-                                        ).show()
-                                    }
-                                }
-                            },
+                            pluginsAwaitingTrust = nativePlugins.pendingApprovals.size, userName = accountState.profile?.name,
+                            updateVersion = updateInfo?.tag?.takeIf { UpdateCenter.hasUpdate(context) }, hosts = drawerHosts,
+                            onSwitchHost = { id -> switchHost(id, null) },
+                            onSwitchHostThen = { id, after -> switchHost(id, after) },
                             onManageHosts = { ui.settingsInitialSection = StPage.HostAdd; ui.activePage = ActivePage.SETTINGS },
                         )
                     },
@@ -595,15 +591,12 @@ fun MainAppHost(
                     val chatTopBar: @Composable (Boolean, ChatContextChip?) -> Unit = { scrolled, contextChip ->
                         MainAppHostChatTopBar(
                             ui = ui, runtimeUi = runtimeUi, dshRepository = dshRepository, status = status,
-                            messages = messages, hasActiveMessages = hasActiveMessages,
-                            sessions = sessions, directSessions = directSessions, teamTasks = teamTasks, hostJobs = hostJobs,
-                            agentTeam = agentTeam, agentTeamEnabled = agentTeamEnabled,
-                            sessionInspectorEnabled = sessionInspectorEnabled,
-                            hasRightPaneEntries = rightPanePluginTabs.isNotEmpty() || rightPaneGuideEntries.isNotEmpty(),
-                            workspaceLabel = workspaceLabelOf(runtimeUi.activeWorkspaceName),
-                            scrolled = scrolled, contextChip = contextChip,
-                            onToggleRightPane = { pluginPanesOpen = true },
-                            onOpenDrawer = { scope.launch { drawerState.open() } }, scope = scope,
+                            messages = messages, hasActiveMessages = hasActiveMessages, sessions = sessions, directSessions = directSessions,
+                            teamTasks = teamTasks, hostJobs = hostJobs, agentTeam = agentTeam, agentTeamEnabled = agentTeamEnabled,
+                            sessionInspectorEnabled = sessionInspectorEnabled, hasRightPaneEntries = rightPanePluginTabs.isNotEmpty() || rightPaneGuideEntries.isNotEmpty(),
+                            workspaceLabel = workspaceLabelOf(runtimeUi.activeWorkspaceName), scrolled = scrolled, contextChip = contextChip,
+                            onToggleRightPane = { pluginPanesOpen = true }, onOpenDrawer = { scope.launch { drawerState.open() } },
+                            onStopDirect = { directCoordinator.stopStreaming(); arenaCoordinator.cancel() }, scope = scope,
                         )
                     }
                     val chatPage = ui.activePage == ActivePage.CHAT
@@ -644,32 +637,24 @@ fun MainAppHost(
                                             modelProviders = modelProviders, appPluginInstaller = appPluginInstaller,
                                             bundleToggle = bundleToggle, nativePlugins = nativePlugins,
                                             chatTopBar = chatTopBar, userName = accountState.profile?.name,
-                                            hasApiKey = accountState.hasApiKey, sessions = sessions, activeSession = activeSession,
+                                            hasApiKey = accountState.hasApiKey, sessions = sessions,
+                                            directSessions = directSessions, activeSession = activeSession,
                                             runningSessionIds = runningSessionIds, messages = messages,
                                             chatApproval = resolvedApprovals.chatApproval, catalogInfo = effectiveCatalogInfo,
                                             cachedModelGroups = activeCachedModels?.groups.orEmpty(), availableModelNames = availableModelNames,
                                             effectiveModelIdByName = effectiveModelIdByName, activeWorkspace = activeWorkspace,
                                             activeWorkspaceFolderPath = activeWorkspaceFolderPath,
                                             workspaceLabelOf = ::workspaceLabelOf, workspaceFolders = workspaceFolders,
-                                            chatSender = chatSender,
-                                            directCoordinator = directCoordinator,
-                                            arenaCoordinator = arenaCoordinator,
-                                            voice = voice, voiceEnabled = voiceEnabled,
-                                            cotTranslationEnabled = cotTranslationEnabled, chatAttachments = chatAttachments,
+                                            chatSender = chatSender, directCoordinator = directCoordinator, arenaCoordinator = arenaCoordinator,
+                                            voice = voice, voiceEnabled = voiceEnabled, cotTranslationEnabled = cotTranslationEnabled, chatAttachments = chatAttachments,
                                             onPickAttachments = { attachmentPickerLauncher.launch(arrayOf("*/*")) },
-                                            onPickPhotos = {
-                                                photoPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                                            },
-                                            onTakePhoto = takePhotoAction,
-                                            terminalSupported = terminalSupported, terminalRoute = terminalRoute,
+                                            onPickPhotos = { photoPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                                            onTakePhoto = takePhotoAction, terminalSupported = terminalSupported, terminalRoute = terminalRoute,
                                             bridgePluginCatalog = bridgePluginCatalog, pluginSlotEntries = pluginSlotEntries,
                                             pluginSettingsPages = pluginSettingsPages, officialModelNamespaces = officialModelNamespaces,
-                                            availableHosts = availableHosts, status = status,
-                                            openAllFilesSettings = openAllFilesSettings,
-                                            onWorkspaceChanged = { workspaceChoiceKey++ },
-                                            onOpenDrawer = { scope.launch { drawerState.open() } }, scope = scope,
-                                            ideBlockedPorts = ideBlockedPorts,
-                                            onIdeRightPaneFocusChanged = { ideRightPaneFocused = it },
+                                            availableHosts = availableHosts, status = status, openAllFilesSettings = openAllFilesSettings,
+                                            onWorkspaceChanged = { workspaceChoiceKey++ }, onOpenDrawer = { scope.launch { drawerState.open() } },
+                                            scope = scope, ideBlockedPorts = ideBlockedPorts, onIdeRightPaneFocusChanged = { ideRightPaneFocused = it },
                                         )
                                     }
                                 }

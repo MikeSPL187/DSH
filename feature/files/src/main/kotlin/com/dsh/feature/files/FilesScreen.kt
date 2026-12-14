@@ -90,6 +90,9 @@ fun FilesScreen(
     openDiffReviewTick: Int = 0,
     /** Монотонный счётчик открытия поиска по проекту. */
     openSearchTick: Int = 0,
+    /** Необязательная начальная папка внутри [root], которую нужно открыть сразу. */
+    initialDir: File? = null,
+    onInitialDirConsumed: () -> Unit = {},
 ) {
     val c = Dsh.colors
     val scope = rememberCoroutineScope()
@@ -97,6 +100,29 @@ fun FilesScreen(
     val uri = LocalUriHandler.current
     val state = remember(root) { FilesStateHolder(initialTab, scope, root, onClose, onToast, res) }
     val version = refreshKey + state.tick
+
+    LaunchedEffect(initialDir, root) {
+        val target = initialDir ?: return@LaunchedEffect
+        val rootPath = runCatching { root.canonicalPath }.getOrDefault(root.absolutePath)
+        val targetPath = runCatching { target.canonicalPath }.getOrDefault(target.absolutePath)
+        val rel = when {
+            targetPath == rootPath -> ""
+            targetPath.startsWith("$rootPath${File.separator}") ->
+                targetPath.removePrefix("$rootPath${File.separator}").replace('\\', '/')
+            else -> null
+        }
+        if (rel != null) {
+            state.tab = 0
+            state.sheet = null
+            state.stack = when {
+                rel.isEmpty() -> listOf(Entry.Dir(""))
+                target.isDirectory -> listOf(Entry.Dir(""), Entry.Dir(rel))
+                target.isFile -> listOf(Entry.Dir(""), Entry.Doc(rel))
+                else -> state.stack
+            }
+        }
+        onInitialDirConsumed()
+    }
 
     LaunchedEffect(openDiffReviewTick) {
         if (openDiffReviewTick > 0) {
@@ -265,6 +291,15 @@ fun FilesScreen(
                     onJumpDiagnostic = { d -> state.sheet = null; state.editor.jumpTo(d.line, d.col) },
                     onJumpOutline = { sym -> state.sheet = null; state.editor.jumpTo(sym.line, sym.col) },
                     onJumpDefinition = { target -> state.sheet = null; state.jumpToTarget(target, codeIntel) },
+                    onPathChanged = { oldPath, newPath ->
+                        state.stack = state.stack.mapNotNull { entry ->
+                            when (entry) {
+                                is Entry.Doc -> if (entry.path == oldPath) newPath?.let { Entry.Doc(it) } else entry
+                                is Entry.Diff -> if (entry.path == oldPath) newPath?.let { Entry.Diff(it) } else entry
+                                else -> entry
+                            }
+                        }.ifEmpty { listOf(Entry.Dir("")) }
+                    },
                 )
             }
         },

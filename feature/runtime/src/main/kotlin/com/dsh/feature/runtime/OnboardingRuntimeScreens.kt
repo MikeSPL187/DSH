@@ -83,7 +83,17 @@ internal fun LinuxStep(install: LinuxInstall, notify: Boolean, onNotifyChange: (
  * тот же заголовок и блок хода установки, кнопка «Повторить» при ошибке.
  */
 @Composable
-fun LinuxSetupScreen(install: LinuxInstall, onRetry: () -> Unit, modifier: Modifier = Modifier, onCopyReport: (() -> Unit)? = null) {
+fun LinuxSetupScreen(
+    install: LinuxInstall,
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier,
+    onCopyReport: (() -> Unit)? = null,
+    onCancel: (() -> Unit)? = null,
+    cancelLabel: String? = null,
+) {
+    if (onCancel != null) {
+        androidx.activity.compose.BackHandler(onBack = onCancel)
+    }
     val c = Dsh.colors
     Column(modifier.fillMaxSize().background(c.bg).statusBarsPadding()) {
         Column(
@@ -105,8 +115,8 @@ fun LinuxSetupScreen(install: LinuxInstall, onRetry: () -> Unit, modifier: Modif
             primaryText = stringResource(if (install.error != null) R.string.ob_retry else R.string.ob_installing),
             primaryEnabled = install.error != null,
             onPrimary = onRetry,
-            altText = null,
-            onAlt = {},
+            altText = onCancel?.let { cancelLabel ?: stringResource(R.string.ob_skip_linux) },
+            onAlt = { onCancel?.invoke() },
         )
     }
 }
@@ -431,7 +441,16 @@ fun HostStartScreen(
  * «Где хранить проекты» — снова дать доступ или перейти в приватную папку DSH.
  */
 @Composable
-fun StorageAccessScreen(onAllow: () -> Unit, onPrivate: () -> Unit, modifier: Modifier = Modifier) {
+fun StorageAccessScreen(
+    onAllow: () -> Unit,
+    onPrivate: () -> Unit,
+    modifier: Modifier = Modifier,
+    onCancel: (() -> Unit)? = null,
+    cancelLabel: String? = null,
+) {
+    if (onCancel != null) {
+        androidx.activity.compose.BackHandler(onBack = onCancel)
+    }
     val c = Dsh.colors
     var shared by remember { mutableStateOf(true) }
     Column(modifier.fillMaxSize().background(c.bg).statusBarsPadding()) {
@@ -448,8 +467,8 @@ fun StorageAccessScreen(onAllow: () -> Unit, onPrivate: () -> Unit, modifier: Mo
             primaryText = stringResource(if (shared) R.string.ob_allow else R.string.ob_continue),
             primaryEnabled = true,
             onPrimary = { if (shared) onAllow() else onPrivate() },
-            altText = null,
-            onAlt = {},
+            altText = onCancel?.let { cancelLabel ?: stringResource(R.string.ob_skip_linux) },
+            onAlt = { onCancel?.invoke() },
         )
     }
 }

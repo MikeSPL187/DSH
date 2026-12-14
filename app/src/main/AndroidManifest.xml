@@ -32,10 +32,13 @@
         android:protectionLevel="signature" />
     <uses-permission android:name="${bindPluginPermission}" />
 
-    <!-- Android 11+: видимость пакетов — приложению нужны сервисы плагинов с действием PLUGIN_UI. -->
+    <!-- Android 11+: видимость пакетов — сервисы плагинов и системное распознавание речи. -->
     <queries>
         <intent>
             <action android:name="com.deepseek.dsh.action.PLUGIN_UI" />
+        </intent>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
         </intent>
     </queries>
 

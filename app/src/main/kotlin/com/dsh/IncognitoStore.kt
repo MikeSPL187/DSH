@@ -70,13 +70,13 @@ object IncognitoStore {
         quote: QuotedReply? = null,
         messageId: String = "inc_${UUID.randomUUID()}",
     ): ChatMessage {
-        val encoded = MessageBlocksCodec.encode(blocks)
+        val visible = MessageBlocksCodec.visibleText(blocks).ifBlank { text }
         val msg = ChatMessage(
             hostId = INCOGNITO_HOST_ID,
             sessionId = SESSION_ID,
             messageId = messageId,
             role = role,
-            content = encoded,
+            content = visible,
             seq = (_state.value.messages.maxOfOrNull { it.seq } ?: 0L) + 1L,
             createdAt = System.currentTimeMillis(),
             blocks = blocks,
@@ -160,6 +160,10 @@ object IncognitoStore {
 
     fun updateArena(arena: ArenaComparisonState?) {
         _state.update { it.copy(arenaState = arena) }
+    }
+
+    fun updateArenaAtomic(transform: (ArenaComparisonState?) -> ArenaComparisonState?) {
+        _state.update { it.copy(arenaState = transform(it.arenaState)) }
     }
 
     /** Бесследно стирает всю инкогнито-переписку и зануляет байтовые буферы в RAM. */

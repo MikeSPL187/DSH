@@ -100,6 +100,13 @@ class DirectChatCoordinator(
 
     @Volatile
     internal var activeJob: Job? = null
+    internal val activeJobGen = java.util.concurrent.atomic.AtomicLong(0L)
+
+    internal fun clearStreamingIfCurrent(gen: Long, isIncognito: Boolean) {
+        if (activeJobGen.get() == gen) {
+            clearStreaming(isIncognito)
+        }
+    }
 
     fun consumeStatusNotice(): String? {
         val current = statusNoticeFlow.value
@@ -127,6 +134,7 @@ class DirectChatCoordinator(
     }
 
     fun stopStreaming() {
+        activeJobGen.incrementAndGet()
         activeJob?.cancel()
         activeJob = null
         deepResearchProgressFlow.value = null
@@ -141,9 +149,14 @@ class DirectChatCoordinator(
         workspaceDir: File,
         quote: QuotedReply? = null,
     ) {
-        activeJob?.cancel()
+        val prev = activeJob
+        val gen = activeJobGen.incrementAndGet()
         val snapshot = attachments.toList()
         activeJob = scope.launch {
+            if (prev != null && prev.isActive) {
+                prev.cancel()
+                runSuspendCatching { prev.join() }
+            }
             sendSuspend(
                 text = text,
                 preferredProviderId = preferredProviderId,
@@ -151,6 +164,7 @@ class DirectChatCoordinator(
                 attachments = snapshot,
                 workspaceDir = workspaceDir,
                 quote = quote,
+                jobGen = gen,
             )
         }
     }
@@ -162,6 +176,7 @@ class DirectChatCoordinator(
         attachments: List<ChatAttachment>,
         workspaceDir: File,
         quote: QuotedReply? = null,
+        jobGen: Long = activeJobGen.incrementAndGet(),
     ) {
         val trimmed = text.trim()
         if (trimmed.isEmpty() && attachments.isEmpty()) return
@@ -175,29 +190,31 @@ class DirectChatCoordinator(
         val historyMessages = resolvedTree.map { it.message }
         val parentBeforeSend = historyMessages.lastOrNull()?.messageId
 
-        val (encodedImages, hadTooLargeImage) = encodeAttachmentsForDirect(attachments, workspaceDir, isIncognito)
-        if (hadTooLargeImage) {
-            withContext(Dispatchers.Main) {
-                android.widget.Toast.makeText(context, context.getString(R.string.send_image_too_large), android.widget.Toast.LENGTH_LONG).show()
-            }
-            if (trimmed.isEmpty() && encodedImages.isEmpty()) return
-        }
-        val nonImageSummary = buildNonImagePromptContext(attachments, workspaceDir, isIncognito)
-        val effectiveUserPrompt = listOfNotNull(trimmed.takeIf { it.isNotEmpty() }, nonImageSummary)
-            .joinToString("\n\n")
-            .ifBlank { trimmed }
-
+        val displaySeed = trimmed.ifEmpty { attachments.joinToString(", ") { it.displayName } }
         val takenRamAttachments = if (isIncognito) {
             IncognitoStore.takeAndClearAttachments()
         } else {
             emptyList()
         }
         try {
-            val sessionId = ensureTargetSessionId(isIncognito, trimmed)
+            beginStreaming(isIncognito)
+            val (encodedImages, hadTooLargeImage) = encodeAttachmentsForDirect(attachments, workspaceDir, isIncognito)
+            if (hadTooLargeImage) {
+                withContext(Dispatchers.Main) {
+                    android.widget.Toast.makeText(context, context.getString(R.string.send_image_too_large), android.widget.Toast.LENGTH_LONG).show()
+                }
+                if (trimmed.isEmpty() && encodedImages.isEmpty()) return
+            }
+            val nonImageSummary = buildNonImagePromptContext(attachments, workspaceDir, isIncognito)
+            val effectiveUserPrompt = listOfNotNull(trimmed.takeIf { it.isNotEmpty() }, nonImageSummary)
+                .joinToString("\n\n")
+                .ifBlank { trimmed }
+
+            val sessionId = ensureTargetSessionId(isIncognito, displaySeed)
             val userMsg = persistUserMessage(
                 isIncognito = isIncognito,
                 sessionId = sessionId,
-                displayText = trimmed.ifEmpty { attachments.joinToString(", ") { it.displayName } },
+                displayText = displaySeed,
                 parentMessageId = parentBeforeSend,
                 quote = quote,
                 nextSeq = nextSequenceFor(isIncognito, existingAll),
@@ -244,7 +261,7 @@ class DirectChatCoordinator(
         } finally {
             takenRamAttachments.forEach { it.bytes.fill(0) }
             if (isIncognito) attachments.forEach { it.inMemoryBytes?.fill(0) }
-            clearStreaming(isIncognito)
+            clearStreamingIfCurrent(jobGen, isIncognito)
         }
     }
 
@@ -278,6 +295,10 @@ class DirectChatCoordinator(
                     count = 6,
                     customUrl = customUrl,
                 )
+                searchRes.onFailure { err ->
+                    val reason = SecretScrubber.scrub(err.message.orEmpty()).take(160)
+                    statusNoticeFlow.value = reason.ifBlank { context.getString(R.string.direct_offline) }
+                }
                 val hits = searchRes.getOrNull().orEmpty()
                 if (hits.isNotEmpty()) {
                     citations = hits.mapIndexed { idx, r -> r.toCitation(idx + 1) }
@@ -293,7 +314,14 @@ class DirectChatCoordinator(
             quote = quote,
             imageParts = images,
         )
-        val outcome = executeStream(profile, llmRefs, turns, systemPrompt, isIncognito)
+        val outcome = executeStream(profile, refs = llmRefs, turns = turns, systemPrompt = systemPrompt, isIncognito = isIncognito, onCancelledPartial = { partialText, partialThinking ->
+            if (partialText.isNotBlank() || partialThinking.isNotBlank()) {
+                val blocks = buildAssistantBlocks(partialThinking, partialText, null, citations)
+                withContext(kotlinx.coroutines.NonCancellable) {
+                    persistAssistantMessage(isIncognito, sessionId, userMsg.messageId, blocks, userMsg.seq + 1L)
+                }
+            }
+        })
         val blocks = buildAssistantBlocks(outcome.thinking, outcome.text, outcome.errorMessage, citations)
         persistAssistantMessage(isIncognito, sessionId, userMsg.messageId, blocks, userMsg.seq + 1L)
     }
@@ -306,10 +334,11 @@ class DirectChatCoordinator(
 
     internal suspend fun executeStream(
         profile: DirectLlmProfile,
-        llmRefs: List<String>,
+        refs: List<String>,
         turns: List<DirectTurnMessage>,
         systemPrompt: String,
         isIncognito: Boolean,
+        onCancelledPartial: (suspend (text: String, thinking: String) -> Unit)? = null,
     ): StreamOutcome {
         val accText = StringBuilder()
         val accThinking = StringBuilder()
@@ -340,7 +369,7 @@ class DirectChatCoordinator(
         }
 
         val ran = runSuspendCatching {
-            val handled = keyAccessor.withFirstKey(llmRefs) { key ->
+            val handled = keyAccessor.withFirstKey(refs) { key ->
                 collectWithKey(key)
                 true
             }
@@ -354,7 +383,10 @@ class DirectChatCoordinator(
         }
         if (ran.isFailure) {
             val err = ran.exceptionOrNull()
-            if (err is CancellationException) throw err
+            if (err is CancellationException) {
+                onCancelledPartial?.invoke(accText.toString(), accThinking.toString())
+                throw err
+            }
             return StreamOutcome(
                 accText.toString(),
                 accThinking.toString(),
@@ -385,6 +417,7 @@ class DirectChatCoordinator(
             text.isNotBlank() && errorMessage.isNullOrBlank() -> SecretScrubber.scrub(text)
             text.isNotBlank() && !errorMessage.isNullOrBlank() -> "${SecretScrubber.scrub(text)}\n\n⚠️ $errorMessage"
             !errorMessage.isNullOrBlank() -> "⚠️ $errorMessage"
+            thinking.isBlank() -> "⚠️ ${context.getString(R.string.direct_offline)}"
             else -> ""
         }
         add(MessageBlock.Text(bodyText))
@@ -435,20 +468,35 @@ class DirectChatCoordinator(
 
     internal suspend fun ensureTargetSessionId(isIncognito: Boolean, seedTitle: String): String {
         if (isIncognito) return IncognitoStore.SESSION_ID
-        ui.selectedSessionId?.takeIf { it.isNotBlank() }?.let { return it }
+        val existingSid = ui.selectedSessionId?.takeIf { it.startsWith("direct-") }
+        val cleanTitle = sessionTitle(seedTitle)
+        if (existingSid != null) {
+            // Если чат начался с 1–2 символов (например «a»), обновляем заголовок на первом осмысленном сообщении.
+            if (cleanTitle.length >= 3) {
+                runSuspendCatching {
+                    val existing = repository.getSessions(DIRECT_HOST_ID).first().firstOrNull { it.sessionId == existingSid }
+                    if (existing != null && existing.title.trim().length <= 2) {
+                        repository.upsertDirectSession(existing.copy(title = cleanTitle, updatedAt = System.currentTimeMillis()))
+                    }
+                }
+            }
+            return existingSid
+        }
         val newId = "direct-${UUID.randomUUID()}"
         repository.upsertDirectSession(
             SessionInfo(
                 hostId = DIRECT_HOST_ID,
                 sessionId = newId,
-                title = sessionTitle(seedTitle).ifBlank { context.getString(R.string.app_name) },
+                title = cleanTitle.ifBlank { context.getString(R.string.app_name) },
                 workspacePath = "",
                 status = "idle",
                 updatedAt = System.currentTimeMillis(),
                 isDirectChat = true,
             ),
         )
-        ui.selectedSessionId = newId
+        withContext(Dispatchers.Main.immediate) {
+            ui.selectedSessionId = newId
+        }
         return newId
     }
 

@@ -24,7 +24,18 @@ internal fun DshAutomationRoute(
     val toast = com.dsh.core.designsystem.kit.rememberToast()
     val reasoning = com.dsh.feature.chat.ReasoningLevel.entries.map { context.getString(it.labelResId) }
     androidx.compose.runtime.LaunchedEffect(Unit) { HostSchedules.refresh?.invoke() }
-    val modelCatalog by app.dshRepository.hostSettings.modelCatalogFlow.collectAsState()
+    val rawCatalog by app.dshRepository.hostSettings.modelCatalogFlow.collectAsState()
+    val fallbackGroups = androidx.compose.runtime.remember(rawCatalog) {
+        if (rawCatalog.groups.isEmpty()) DirectProfileResolver.availableDirectModelGroups() else emptyList()
+    }
+    val modelCatalog = androidx.compose.runtime.remember(rawCatalog, fallbackGroups) {
+        if (rawCatalog.groups.isNotEmpty() || fallbackGroups.isEmpty()) rawCatalog
+        else com.dsh.core.model.ModelCatalogInfo(
+            groups = fallbackGroups,
+            routableProviders = fallbackGroups.map { it.id },
+            defaultModel = fallbackGroups.firstOrNull()?.models?.firstOrNull()?.id.orEmpty(),
+        )
+    }
     val appSettings by app.settingsRepository.settingsFlow.collectAsState()
     val default = automationDefault(AutomationStore.defaultModel, appSettings, modelCatalog)
     androidx.compose.runtime.LaunchedEffect(modelCatalog, default) {
@@ -74,17 +85,17 @@ internal fun DshAutomationRoute(
         }
         override fun runNow(id: String) {
             val a = AutomationStore.get(id) ?: return
-            val selected = resolveAutomationModel(a, modelCatalog, default) ?: run {
-                toast.show(context.getString(R.string.au_run_no_model)); return
-            }
-            AutomationStore.updateIfPresent(id) { current ->
-                current.copy(
-                    model = selected.model,
-                    providerId = selected.providerId,
-                    modelId = selected.modelId,
-                    reasoning = selected.reasoning,
-                    reasoningEffort = selected.reasoningEffort,
-                )
+            val selected = resolveAutomationModel(a, modelCatalog, default)
+            if (selected != null) {
+                AutomationStore.updateIfPresent(id) { current ->
+                    current.copy(
+                        model = selected.model,
+                        providerId = selected.providerId,
+                        modelId = selected.modelId,
+                        reasoning = selected.reasoning,
+                        reasoningEffort = selected.reasoningEffort,
+                    )
+                }
             }
             AutomationStore.get(id)?.let { toast.show(context.getString(R.string.au_run_started, it.name)) }
             app.applicationScope.launch {
@@ -109,7 +120,7 @@ internal fun DshAutomationRoute(
         actions = actions,
         agentTasks = tasks,
         projects = projects,
-        models = modelCatalog.groups.flatMap { group -> group.models.map { automationModelLabel(modelCatalog, group, it) } },
+        models = modelCatalog.groups.flatMap { group -> group.models.map { automationModelLabel(modelCatalog, group, it) } }.ifEmpty { models },
         reasoningLevels = reasoning,
         defaultModel = default,
         toast = toast,

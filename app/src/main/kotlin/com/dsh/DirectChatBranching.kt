@@ -33,13 +33,19 @@ fun DirectChatCoordinator.launchRegenerateAssistantReply(
     preferredModelId: String?,
     workspaceDir: File,
 ) {
-    activeJob?.cancel()
+    val prev = activeJob
+    val gen = activeJobGen.incrementAndGet()
     activeJob = scope.launch {
+        if (prev != null && prev.isActive) {
+            prev.cancel()
+            com.dsh.core.model.runSuspendCatching { prev.join() }
+        }
         regenerateAssistantReply(
             assistantMessage = assistantMessage,
             preferredProviderId = preferredProviderId,
             preferredModelId = preferredModelId,
             workspaceDir = workspaceDir,
+            jobGen = gen,
         )
     }
 }
@@ -53,14 +59,20 @@ fun DirectChatCoordinator.launchEditUserMessageAsBranch(
 ) {
     val clean = newText.trim()
     if (clean.isEmpty()) return
-    activeJob?.cancel()
+    val prev = activeJob
+    val gen = activeJobGen.incrementAndGet()
     activeJob = scope.launch {
+        if (prev != null && prev.isActive) {
+            prev.cancel()
+            com.dsh.core.model.runSuspendCatching { prev.join() }
+        }
         editUserMessageAsBranch(
             userMessage = userMessage,
             newText = clean,
             preferredProviderId = preferredProviderId,
             preferredModelId = preferredModelId,
             workspaceDir = workspaceDir,
+            jobGen = gen,
         )
     }
 }
@@ -70,8 +82,10 @@ suspend fun DirectChatCoordinator.regenerateAssistantReply(
     preferredProviderId: String?,
     preferredModelId: String?,
     workspaceDir: File,
+    jobGen: Long = activeJobGen.incrementAndGet(),
 ) {
     val isIncognito = ui.chatMode == ChatMode.INCOGNITO || assistantMessage.hostId == INCOGNITO_HOST_ID
+    val targetMessageId = assistantMessage.messageId.removeSuffix("_a")
     val resolvedProfile = profileResolver(preferredProviderId, preferredModelId)
     if (resolvedProfile == null) {
         statusNoticeFlow.value = context.getString(R.string.direct_no_key)
@@ -81,11 +95,11 @@ suspend fun DirectChatCoordinator.regenerateAssistantReply(
         val allMessages = loadAllMessages(isIncognito, assistantMessage.sessionId)
         val effectiveParents = BranchTreeResolver.effectiveParentMap(allMessages)
         val resolvedBranch = resolveActiveTree(isIncognito, assistantMessage.sessionId, allMessages)
-        val targetIdx = resolvedBranch.indexOfFirst { it.message.messageId == assistantMessage.messageId }
+        val targetIdx = resolvedBranch.indexOfFirst { it.message.messageId == targetMessageId }
         val userAnchor = if (targetIdx > 0) {
             resolvedBranch.subList(0, targetIdx).lastOrNull { it.message.role == MessageRole.USER }?.message
         } else {
-            val anchorId = effectiveParents[assistantMessage.messageId] ?: assistantMessage.parentMessageId
+            val anchorId = effectiveParents[targetMessageId] ?: assistantMessage.parentMessageId
             allMessages.lastOrNull { it.messageId == anchorId }
         } ?: return
 
@@ -106,36 +120,51 @@ suspend fun DirectChatCoordinator.regenerateAssistantReply(
             text = userAnchor.visibleText(),
             quote = userAnchor.quoteJson?.let { Wave6CardCodec.decodeQuote(it) },
         )
-        val result = executeStream(profile, refs, turns, DirectChatDefaults.MINIMAL_SYSTEM_PROMPT, isIncognito)
-        val blocks = buildAssistantBlocks(result.thinking, result.text, result.errorMessage, emptyList())
-        val newMsg = ChatMessage(
-            hostId = if (isIncognito) INCOGNITO_HOST_ID else DIRECT_HOST_ID,
-            sessionId = assistantMessage.sessionId,
-            messageId = newMessageId(isIncognito, "a"),
-            role = MessageRole.ASSISTANT,
-            content = MessageBlocksCodec.encode(blocks),
-            seq = nextSeq,
-            createdAt = System.currentTimeMillis(),
-            blocks = blocks,
-            parentMessageId = parentId,
-            branchIndex = nextBranchIndex,
-        )
-        if (isIncognito) {
-            IncognitoStore.appendMessage(
+        suspend fun persistBranch(blocks: List<MessageBlock>) {
+            val newMsg = ChatMessage(
+                hostId = if (isIncognito) INCOGNITO_HOST_ID else DIRECT_HOST_ID,
+                sessionId = assistantMessage.sessionId,
+                messageId = newMessageId(isIncognito, "a"),
                 role = MessageRole.ASSISTANT,
-                text = newMsg.visibleText(),
+                content = MessageBlocksCodec.encode(blocks),
+                seq = nextSeq,
+                createdAt = System.currentTimeMillis(),
                 blocks = blocks,
                 parentMessageId = parentId,
                 branchIndex = nextBranchIndex,
-                messageId = newMsg.messageId,
             )
-        } else {
-            repository.createBranchMessage(newMsg, previousSiblingIds = existingSiblings.map { it.messageId })
+            if (isIncognito) {
+                IncognitoStore.appendMessage(
+                    role = MessageRole.ASSISTANT,
+                    text = newMsg.visibleText(),
+                    blocks = blocks,
+                    parentMessageId = parentId,
+                    branchIndex = nextBranchIndex,
+                    messageId = newMsg.messageId,
+                )
+            } else {
+                repository.createBranchMessage(newMsg, previousSiblingIds = existingSiblings.map { it.messageId })
+            }
         }
+        val result = executeStream(
+            profile = profile,
+            refs = refs,
+            turns = turns,
+            systemPrompt = DirectChatDefaults.MINIMAL_SYSTEM_PROMPT,
+            isIncognito = isIncognito,
+            onCancelledPartial = { partialText, partialThinking ->
+                if (partialText.isNotBlank() || partialThinking.isNotBlank()) {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                        persistBranch(buildAssistantBlocks(partialThinking, partialText, null, emptyList()))
+                    }
+                }
+            },
+        )
+        persistBranch(buildAssistantBlocks(result.thinking, result.text, result.errorMessage, emptyList()))
     } catch (cancelled: CancellationException) {
         throw cancelled
     } finally {
-        clearStreaming(isIncognito)
+        clearStreamingIfCurrent(jobGen, isIncognito)
     }
 }
 
@@ -149,6 +178,7 @@ suspend fun DirectChatCoordinator.editUserMessageAsBranch(
     preferredProviderId: String?,
     preferredModelId: String?,
     workspaceDir: File,
+    jobGen: Long = activeJobGen.incrementAndGet(),
 ) {
     val clean = newText.trim()
     if (clean.isEmpty()) return
@@ -243,16 +273,17 @@ suspend fun DirectChatCoordinator.editUserMessageAsBranch(
     } catch (cancelled: CancellationException) {
         throw cancelled
     } finally {
-        clearStreaming(isIncognito)
+        clearStreamingIfCurrent(jobGen, isIncognito)
     }
 }
 
 suspend fun DirectChatCoordinator.switchBranch(messageId: String, targetBranchIndex: Int) {
+    val cleanId = messageId.removeSuffix("_a")
     val isIncognito = ui.chatMode == ChatMode.INCOGNITO
     if (isIncognito) {
         val state = IncognitoStore.state.value
         val resolved = BranchTreeResolver.resolve(state.messages, state.activeBranchByParent)
-        val entry = resolved.firstOrNull { it.message.messageId == messageId } ?: return
+        val entry = resolved.firstOrNull { it.message.messageId == cleanId } ?: return
         val targetId = entry.siblingMessageIds.getOrNull(targetBranchIndex) ?: return
         IncognitoStore.selectBranch(entry.parentKey, targetId)
         return
@@ -260,7 +291,7 @@ suspend fun DirectChatCoordinator.switchBranch(messageId: String, targetBranchIn
     val sid = ui.selectedSessionId ?: return
     val activeMap = repository.observeActiveBranchByParent(DIRECT_HOST_ID, sid).first()
     val resolved = repository.getResolvedBranchMessages(DIRECT_HOST_ID, sid, activeMap)
-    val entry = resolved.firstOrNull { it.message.messageId == messageId } ?: return
+    val entry = resolved.firstOrNull { it.message.messageId == cleanId } ?: return
     val targetId = entry.siblingMessageIds.getOrNull(targetBranchIndex) ?: return
     repository.switchMessageBranch(DIRECT_HOST_ID, sid, entry.siblingMessageIds, targetId)
 }

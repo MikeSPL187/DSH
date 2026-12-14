@@ -197,6 +197,8 @@ private fun ArenaSlotCard(
         Box(Modifier.fillMaxWidth().height(1.dp).background(c.line))
         if (slot.error != null && slot.text.isBlank()) {
             DshStagePill(text = slot.error.orEmpty(), icon = DshGlyphs.Alert, tone = Tone.Red)
+        } else if (slot.text.isBlank() && slot.reasoning.isNotBlank()) {
+            ReasoningStep(text = slot.reasoning, translate = null)
         } else if (slot.text.isBlank()) {
             Text(
                 text = stringResource(R.string.w6_arena_waiting),
@@ -204,6 +206,9 @@ private fun ArenaSlotCard(
                 color = c.t3,
             )
         } else {
+            if (slot.reasoning.isNotBlank()) {
+                ReasoningStep(text = slot.reasoning, translate = null)
+            }
             MarkdownMessageText(text = slot.text, color = c.t1, isStreaming = slot.streaming)
         }
         if (slot.error != null && slot.text.isNotBlank()) {

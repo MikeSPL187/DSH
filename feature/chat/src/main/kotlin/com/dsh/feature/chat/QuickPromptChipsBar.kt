@@ -124,24 +124,6 @@ fun QuickPromptChipsBar(
     val pillShape = RoundedCornerShape(13.dp)
 
     if (!enabled) {
-        Row(
-            modifier = modifier.fillMaxWidth().padding(horizontal = 4.dp),
-            horizontalArrangement = Arrangement.End,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(pillShape)
-                    .background(c.s2)
-                    .border(1.dp, c.line, pillShape)
-                    .clickable(role = Role.Button, onClick = onOpenCustomize)
-                    .semantics { contentDescription = customizeDesc },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(DshGlyphs.Sliders, contentDescription = null, tint = c.t3, modifier = Modifier.size(16.dp))
-            }
-        }
         return
     }
 

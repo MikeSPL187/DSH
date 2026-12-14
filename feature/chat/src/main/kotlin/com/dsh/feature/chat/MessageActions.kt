@@ -20,7 +20,7 @@ import com.dsh.core.model.visibleText
 fun androidx.compose.foundation.layout.ColumnScope.MessageActionsBody(
     message: ChatMessage,
     onCopy: (String) -> Unit,
-    onFork: (Int) -> Unit,
+    onFork: ((Int) -> Unit)? = null,
     onDismiss: () -> Unit,
     onRewind: (() -> Unit)? = null,
     onUndo: (() -> Unit)? = null,
@@ -73,7 +73,7 @@ fun androidx.compose.foundation.layout.ColumnScope.MessageActionsBody(
                 stringResource(if (speaking) R.string.tts_stop else R.string.message_action_speak), onSpeak,
             )
         }
-        if (message.seq > 0L && (message.role == MessageRole.USER || message.role == MessageRole.ASSISTANT)) {
+        if (onFork != null && message.seq > 0L && (message.role == MessageRole.USER || message.role == MessageRole.ASSISTANT)) {
             DshSheetItem(
                 DshGlyphs.Flow, stringResource(R.string.message_action_fork), { onFork(message.seq.toInt()); onDismiss() },
                 sub = stringResource(R.string.message_action_fork_sub),

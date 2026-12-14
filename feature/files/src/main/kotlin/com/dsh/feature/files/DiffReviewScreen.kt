@@ -152,8 +152,7 @@ fun MultiFileDiffReviewScreen(
     val revertFailedMsg = stringResource(R.string.fs_revert_failed)
 
     LaunchedEffect(info.changes, version, git, showStagedDiff) {
-        val currentPaths = info.changes.mapTo(HashSet()) { it.path }
-        processedByPath.keys.retainAll(currentPaths)
+        processedByPath.clear()
         for (ch in info.changes) {
             val rows = runSuspendCatching {
                 if (showStagedDiff) git?.diffStaged(ch.path).orEmpty()

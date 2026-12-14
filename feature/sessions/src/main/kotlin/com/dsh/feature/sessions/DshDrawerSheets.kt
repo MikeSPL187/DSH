@@ -96,7 +96,7 @@ fun ColumnScope.SessionSheetBody(
     session: DrawerSession,
     onRename: () -> Unit,
     onPin: () -> Unit,
-    onFork: () -> Unit,
+    onFork: (() -> Unit)? = null,
     onArchive: () -> Unit,
     onShare: (() -> Unit)? = null,
     folders: List<ChatFolderInfo> = emptyList(),
@@ -111,7 +111,7 @@ fun ColumnScope.SessionSheetBody(
     DshSheetList {
         DshSheetItem(DshGlyphs.Pencil, stringResource(R.string.dw_rename), onRename, first = true)
         DshSheetItem(DshGlyphs.Pin, stringResource(if (session.pinned) R.string.dw_unpin else R.string.dw_pin), onPin)
-        DshSheetItem(DshGlyphs.Git, stringResource(R.string.dw_fork), onFork, sub = stringResource(R.string.dw_fork_sub))
+        if (onFork != null) DshSheetItem(DshGlyphs.Git, stringResource(R.string.dw_fork), onFork, sub = stringResource(R.string.dw_fork_sub))
         if (onShare != null) DshSheetItem(DshGlyphs.Share, stringResource(R.string.dw_share), onShare, sub = stringResource(R.string.dw_share_sub))
         if (onAssignFolder != null && folders.isNotEmpty()) {
             val folderName = folders.firstOrNull { it.id == session.folderId }?.name ?: stringResource(R.string.w6_dw_folder_none)

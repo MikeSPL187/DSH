@@ -204,8 +204,17 @@ class DeepResearchOrchestrator(
             appendLine()
             append("Question: ").append(question.take(1000))
         }
+        // Для рассуждающих моделей DeepSeek при малом max_tokens бюджет уходит в reasoning_content,
+        // оставляя content пустым; используем быстрый deepseek-chat для декомпозиции запросов.
+        val decomposeProfile = if (profile.providerId.contains("deepseek", ignoreCase = true) &&
+            profile.modelId in setOf("deepseek-reasoner", "deepseek-v4-pro", "deepseek-flash")
+        ) {
+            profile.copy(modelId = "deepseek-chat")
+        } else {
+            profile
+        }
         val raw = chatClient.completeOnce(
-            profile = profile,
+            profile = decomposeProfile,
             apiKey = apiKey,
             messages = listOf(DirectTurnMessage(role = "user", text = prompt)),
             systemPrompt = "You generate focused web search queries. Reply with a JSON array of strings only.",

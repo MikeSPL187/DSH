@@ -41,6 +41,13 @@ internal fun HostDataSync(
     val account by oauthManager.accountFlow.collectAsState()
     val connState by application.defaultClient.connectionState.collectAsState()
 
+    // Восстанавливаем признак наличия DeepSeek API-ключа при холодном старте без чтения секрета.
+    LaunchedEffect(Unit) {
+        if (!account.hasApiKey && com.dsh.feature.settings.logic.ApiKeyVault.has(DEEPSEEK_VAULT_REF)) {
+            oauthManager.markHasApiKey(true)
+        }
+    }
+
     LaunchedEffect(connState) {
         if (connState is com.dsh.core.protocol.ConnectionState.FatalAuth) {
             runtimeUi.hostAuthFailed = true
@@ -81,6 +88,7 @@ internal fun HostDataSync(
             }
         }
         repository.refreshSessions(hostId)
+        modelProviders.refresh(hostId)
         repository.hostSettings.refreshModelCatalog(hostId)
         repository.plugins.refreshPluginInventory(hostId)
         // Каталог моста — слоты и значки, список Host — запас, если моста нет.
@@ -93,7 +101,11 @@ internal fun HostDataSync(
     // Локальный Host запущен: привязать клиент к его порту и токену и перечитать всё (строго при !remote).
     LaunchedEffect(status.phase, status.port, status.token, hostId, remote) {
         if (remote) return@LaunchedEffect
-        val port = status.port ?: return@LaunchedEffect
+        val port = status.port
+        if (status.phase != com.dsh.runtime.host.RuntimePhase.RUNNING || port == null) {
+            runtimeUi.localHostBound = false
+            return@LaunchedEffect
+        }
         // Host не принял вход — сказать один раз и предложить перезапуск, а не сыпать отказами (G-19).
         val accepted = application.bindLocalHost(port, status.token, hostId)
         runtimeUi.hostAuthFailed = !accepted
@@ -103,6 +115,8 @@ internal fun HostDataSync(
         }
         repository.refreshSessions(hostId)
         modelProviders.refresh(hostId)
+        // Пробрасываем локально сохранённые API-ключи (Direct-онбординг / Настройки) в локальный Host.
+        LocalProviderKeySync.syncToLocalHost(hostId, repository, modelProviders)
         repository.hostSettings.refreshModelCatalog(hostId)
         repository.plugins.refreshPluginInventory(hostId)
         // Аккаунт — параллельно с каталогом плагинов: они независимы.
@@ -147,29 +161,36 @@ internal fun HostDataSync(
         HostTheme.wire(repository, hostId, scope)
     }
 
-    // Открытая сессия: фоновые процессы и поток follow (снимок досылает историю и результаты).
-    LaunchedEffect(hostId, ui.selectedSessionId, bound) {
+    // Открытая сессия: фоновые процессы и поток follow (только для Agent-сессий при привязанном Host).
+    LaunchedEffect(hostId, ui.selectedSessionId, ui.chatMode, bound) {
         val sid = ui.selectedSessionId
-        if (sid != null && bound) {
-            repository.tasks.watchJobs(hostId, sid)
+        val isAgentSession = ui.chatMode == com.dsh.core.model.ChatMode.AGENT &&
+            !sid.isNullOrBlank() &&
+            !sid.startsWith("direct-")
+        if (isAgentSession && bound) {
+            repository.tasks.watchJobs(hostId, sid!!)
             repository.watchSession(hostId, sid)
         } else {
             repository.tasks.unwatchJobs()
         }
     }
 
-    // Слэш-команды и навыки — по открытой сессии; commands/change тоже обновляет список.
-    LaunchedEffect(hostId, ui.selectedSessionId) {
+    // Слэш-команды и навыки — по открытой агентской сессии при привязанном Host.
+    LaunchedEffect(hostId, ui.selectedSessionId, ui.chatMode, bound) {
         val sid = ui.selectedSessionId ?: return@LaunchedEffect
+        if (!bound || ui.chatMode != com.dsh.core.model.ChatMode.AGENT || sid.startsWith("direct-")) return@LaunchedEffect
         repository.commands.refreshHostCommands(hostId, sid)
         repository.commands.refreshHostSkills(hostId, sid)
     }
 
-    // Вошли в аккаунт или задали ключ — провайдеры, каталог моделей и плагины меняются.
-    LaunchedEffect(account.isSignedIn, account.hasApiKey) {
-        if (!account.isSignedIn && !account.hasApiKey) return@LaunchedEffect
+    // Вошли в аккаунт или задали ключ — провайдеры, каталог моделей и плагины меняются (только при привязанном Host).
+    LaunchedEffect(account.isSignedIn, account.hasApiKey, hostId, bound) {
+        if (!bound || (!account.isSignedIn && !account.hasApiKey)) return@LaunchedEffect
         delay(600)
         modelProviders.refresh(hostId)
+        if (!remote) {
+            LocalProviderKeySync.syncToLocalHost(hostId, repository, modelProviders)
+        }
         repository.hostSettings.refreshModelCatalog(hostId)
         repository.plugins.refreshPluginInventory(hostId)
     }

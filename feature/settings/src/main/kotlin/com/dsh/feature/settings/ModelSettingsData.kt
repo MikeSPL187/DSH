@@ -108,7 +108,11 @@ fun parseModelProviders(
         // Ненастроенные элементы каталога остаются (configured=false): по этому признаку
         // панель решает, показывать ли карточку, а остальные идут в «Добавить провайдера».
         val apiKeyEnv = (profile?.get("apiKeyEnv") as? JsonPrimitive)?.content
-        val keyRef = apiKeyEnv ?: provider.uppercase().replace('-', '_') + "_API_KEY"
+        val keyRef = apiKeyEnv ?: if (provider == "deepseek-official" || provider == "deepseek") {
+            "DEEPSEEK_API_KEY"
+        } else {
+            provider.uppercase().replace('-', '_') + "_API_KEY"
+        }
         val credential = credentials[keyRef]
         val baseUrl = (profile?.get("baseURL") as? JsonPrimitive)?.content.orEmpty()
         val modelList = (profile?.get("models") as? JsonArray)?.mapNotNull { model ->
@@ -120,7 +124,9 @@ fun parseModelProviders(
             }
         }.orEmpty().distinct()
 
-        val declared = obj["declared"]?.toString() != "false"
+        // В DSH-agent `declared: true` — пользовательский маршрут (нужно передавать `api`),
+        // `declared: false` (или отсутствует у встроенных) — маршрут адаптера (не перезаписывать `api`).
+        val declared = obj["declared"]?.toString() != "true"
         val pluginProvided = settingsNs.startsWith("llm-subscription")
         ModelProviderUi(
             id = provider,

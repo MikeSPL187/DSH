@@ -65,6 +65,7 @@ internal fun rememberWave6ChatPresentation(
     arenaCoordinator: ArenaCoordinator,
     agentMessages: List<ChatMessage>,
     agentRunning: Boolean,
+    workspaceRoot: File,
     workspaceDir: File,
     attachments: MutableList<ChatAttachment>,
     currentProviderId: String?,
@@ -209,7 +210,7 @@ internal fun rememberWave6ChatPresentation(
                                 runtimeUi = runtimeUi,
                                 repository = repository,
                                 runtimeManager = runtimeManager,
-                                workspaceRoot = workspaceDir,
+                                workspaceRoot = workspaceRoot,
                             )
                         }
                     },
@@ -256,7 +257,7 @@ internal fun rememberWave6ChatPresentation(
                             runtimeUi = runtimeUi,
                             repository = repository,
                             runtimeManager = runtimeManager,
-                            workspaceRoot = workspaceDir,
+                            workspaceRoot = workspaceRoot,
                         )
                     }
                 } else {
@@ -341,7 +342,7 @@ internal fun rememberWave6ChatPresentation(
                         runtimeUi = runtimeUi,
                         repository = repository,
                         runtimeManager = runtimeManager,
-                        workspaceRoot = workspaceDir,
+                        workspaceRoot = workspaceRoot,
                     )
                 }
             }
@@ -464,7 +465,7 @@ internal fun rememberWave6ChatPresentation(
                         repository.toggleBookmark(
                             hostId = targetHost,
                             sessionId = targetSid,
-                            messageId = message.messageId,
+                            messageId = message.messageId.removeSuffix("_a"),
                             sessionTitle = sessionTitle?.takeIf { it.isNotBlank() } ?: targetSid,
                             excerpt = message.visibleText(),
                             role = message.role.name,

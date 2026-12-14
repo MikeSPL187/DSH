@@ -171,18 +171,20 @@ private fun ColumnScope.ArenaModelPickerSheetBody(
             }
         } else {
             var itemIndex = 0
-            groups.forEach { grp ->
-                grp.models.forEach { m ->
-                    val isPrimary = m.id == primaryModelId || "${grp.id}/${m.id}" == primaryModelId
-                    com.dsh.core.designsystem.DshSheetItem(
-                        icon = DshGlyphs.Cpu,
-                        text = m.name,
-                        onClick = { onPick(grp.id, m.id, m.name) },
-                        first = itemIndex++ == 0,
-                        sub = listOfNotNull(grp.name, m.description?.takeIf { it.isNotBlank() }).joinToString(" · ")
-                            .let { if (isPrimary) "$it (A)" else it },
-                    )
-                }
+            val allEntries = groups.flatMap { grp -> grp.models.map { grp to it } }
+            val candidates = allEntries.filterNot { (grp, m) ->
+                m.id == primaryModelId || "${grp.id}/${m.id}" == primaryModelId
+            }.ifEmpty { allEntries }
+            candidates.forEach { (grp, m) ->
+                val isPrimary = m.id == primaryModelId || "${grp.id}/${m.id}" == primaryModelId
+                com.dsh.core.designsystem.DshSheetItem(
+                    icon = DshGlyphs.Cpu,
+                    text = m.name,
+                    onClick = { onPick(grp.id, m.id, m.name) },
+                    first = itemIndex++ == 0,
+                    sub = listOfNotNull(grp.name, m.description?.takeIf { it.isNotBlank() }).joinToString(" · ")
+                        .let { if (isPrimary) "$it (A)" else it },
+                )
             }
         }
     }

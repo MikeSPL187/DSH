@@ -111,8 +111,14 @@ class McpServers(private val layout: RuntimeLayout, private val registryFile: Fi
 
     private fun save(servers: List<Server>) {
         // Проверяем наличие патч-слоя и применяем патч ДО фиксации реестра; при ошибке откатываем патч (DSH-084).
+        // Если Linux rootfs ещё не установлен, сохраняем реестр — он применится в applyToProfile() при первом старте Host.
         val patch = webAppPatchFile(layout)
-        if (!patch.isFile) error("dsh-web-app patch layer is missing")
+        if (!patch.isFile) {
+            if (layout.rootfsDir.isDirectory) error("dsh-web-app patch layer is missing")
+            registryFile.parentFile?.mkdirs()
+            atomicWrite(registryFile, json.encodeToString(servers))
+            return
+        }
         val prevPatch = patch.readText()
         WebAppPatchStore.replaceKind(patch, WebAppPatchStore.KIND_MCP, servers.map { it.name to renderBody(it) })
         try {

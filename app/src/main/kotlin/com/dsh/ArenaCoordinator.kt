@@ -201,7 +201,9 @@ class ArenaCoordinator(
             )
             IncognitoStore.updateArena(null)
         } else {
-            val baseSeq = System.currentTimeMillis()
+            val existingAll = com.dsh.core.data.getAllSessionMessagesOnce(repository, DIRECT_HOST_ID, sid)
+            val baseSeq = (existingAll.maxOfOrNull { it.seq } ?: 0L) + 1L
+            val nowMs = System.currentTimeMillis()
             val otherId = "arena_other_${UUID.randomUUID()}"
             if (otherHasContent) {
                 val otherBlocks = buildSlotBlocks(other)
@@ -212,7 +214,7 @@ class ArenaCoordinator(
                     role = MessageRole.ASSISTANT,
                     content = MessageBlocksCodec.encode(otherBlocks),
                     seq = baseSeq,
-                    createdAt = baseSeq,
+                    createdAt = nowMs,
                     blocks = otherBlocks,
                     parentMessageId = parentId,
                     branchIndex = 0,
@@ -226,7 +228,7 @@ class ArenaCoordinator(
                 role = MessageRole.ASSISTANT,
                 content = MessageBlocksCodec.encode(winnerBlocks),
                 seq = baseSeq + 1L,
-                createdAt = baseSeq + 1L,
+                createdAt = nowMs + 1L,
                 blocks = winnerBlocks,
                 parentMessageId = parentId,
                 branchIndex = if (otherHasContent) 1 else 0,
@@ -342,9 +344,10 @@ class ArenaCoordinator(
         transform: (ArenaSlotState) -> ArenaSlotState,
     ) {
         if (isIncognito) {
-            val cur = IncognitoStore.state.value.arenaState ?: return
-            val next = if (slotId == "A") cur.copy(slotA = transform(cur.slotA)) else cur.copy(slotB = transform(cur.slotB))
-            IncognitoStore.updateArena(next)
+            IncognitoStore.updateArenaAtomic { cur ->
+                cur ?: return@updateArenaAtomic null
+                if (slotId == "A") cur.copy(slotA = transform(cur.slotA)) else cur.copy(slotB = transform(cur.slotB))
+            }
         } else {
             directArenaStateFlow.update { cur ->
                 cur ?: return@update null
@@ -381,7 +384,7 @@ class ArenaCoordinator(
 
     private suspend fun ensureSessionId(isIncognito: Boolean, seedTitle: String): String {
         if (isIncognito) return IncognitoStore.SESSION_ID
-        ui.selectedSessionId?.takeIf { it.isNotBlank() }?.let { return it }
+        ui.selectedSessionId?.takeIf { it.startsWith("direct-") }?.let { return it }
         val newId = "direct-${UUID.randomUUID()}"
         repository.upsertDirectSession(
             SessionInfo(
@@ -394,7 +397,9 @@ class ArenaCoordinator(
                 isDirectChat = true,
             ),
         )
-        ui.selectedSessionId = newId
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
+            ui.selectedSessionId = newId
+        }
         return newId
     }
 
@@ -408,7 +413,8 @@ class ArenaCoordinator(
         if (isIncognito) {
             return IncognitoStore.appendMessage(role = MessageRole.USER, text = text, parentMessageId = parentId)
         }
-        val nextSeq = (history.maxOfOrNull { it.seq } ?: 0L) + 1L
+        val all = com.dsh.core.data.getAllSessionMessagesOnce(repository, DIRECT_HOST_ID, sessionId)
+        val nextSeq = (all.maxOfOrNull { it.seq } ?: history.maxOfOrNull { it.seq } ?: 0L) + 1L
         val msg = ChatMessage(
             hostId = DIRECT_HOST_ID,
             sessionId = sessionId,

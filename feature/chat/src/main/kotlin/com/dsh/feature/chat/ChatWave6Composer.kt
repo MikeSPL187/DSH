@@ -119,20 +119,6 @@ fun ChatWave6ComposerStrip(
             }
         }
 
-        if (state.canEscalateToAgent && state.chatMode != ChatMode.AGENT) {
-            KBtn(
-                text = stringResource(R.string.w6_escalate_agent),
-                onClick = actions.onEscalateToAgent,
-                kind = BtnKind.Surface,
-                icon = DshGlyphs.Term,
-                height = 40.dp,
-                radius = 14.dp,
-                fontSize = 13.sp,
-                horizontal = 12.dp,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-
         Row(
             modifier = Modifier
                 .fillMaxWidth()

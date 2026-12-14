@@ -233,4 +233,49 @@ class DirectChatClientTest {
             server.shutdown()
         }
     }
+
+    @Test
+    fun `merges consecutive user turns for OpenAI-compatible endpoints and allows multi-megabyte SSE streams`() = runBlocking {
+        assertTrue(
+            "SSE total cap must accommodate long reasoning streams",
+            BoundedSseReader.DEFAULT_MAX_TOTAL_CHARS >= 8 * 1024 * 1024,
+        )
+        val server = MockWebServer()
+        server.start()
+        try {
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setHeader("Content-Type", "text/event-stream")
+                    .setBody("data: {\"choices\":[{\"delta\":{\"content\":\"OK\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"),
+            )
+            val client = DirectChatClient(OkHttpClient(), allowLoopbackOverride = true)
+            val profile = DirectLlmProfile(
+                id = "ds-r1",
+                providerId = "deepseek",
+                displayName = "DeepSeek R1",
+                protocol = DirectLlmProtocol.OPENAI_COMPAT,
+                baseUrl = server.url("/v1").toString(),
+                modelId = "deepseek-reasoner",
+                vaultRef = "deepseek",
+            )
+            val events = client.streamChat(
+                profile = profile,
+                apiKey = "sk-test",
+                messages = listOf(
+                    DirectTurnMessage(role = "user", text = "First question"),
+                    DirectTurnMessage(role = "user", text = "Follow-up after failed reply"),
+                ),
+            ).toList()
+            assertTrue(events.any { it is DirectStreamEvent.TextDelta && it.text == "OK" })
+            val payload = server.takeRequest().body.readUtf8()
+            val messages = org.json.JSONObject(payload).getJSONArray("messages")
+            assertEquals("Consecutive user turns must be merged into one user turn", 1, messages.length())
+            val merged = messages.getJSONObject(0).getString("content")
+            assertTrue(merged.contains("First question"))
+            assertTrue(merged.contains("Follow-up after failed reply"))
+        } finally {
+            server.shutdown()
+        }
+    }
 }

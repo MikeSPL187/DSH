@@ -326,7 +326,10 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
         }
     }
     val pluginRows by d.repository.plugins.pluginRowsFlow.collectAsState()
-    val hostUp = status?.phase == RuntimePhase.RUNNING
+    val isRemoteNonSsh = hostRegistryState.hosts.firstOrNull { it.id == hostId }
+        ?.let { it.transport != com.dsh.core.model.RemoteHostTransport.SSH } == true ||
+        settings.remoteHostUrl.isNotBlank()
+    val hostUp = if (isRemoteNonSsh) !d.runtimeUi.hostAuthFailed else status?.phase == RuntimePhase.RUNNING
     LaunchedEffect(hostId, hostUp, limitsTick) {
         val read = if (hostUp) runSuspendCatching { d.repository.hostSettings.agentSettings(hostId) }.getOrNull() else null
         limits = read?.first.orEmpty()
@@ -334,7 +337,7 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
     }
 
     // Host: время работы, память и процессор.
-    val running = status?.phase == RuntimePhase.RUNNING
+    val running = hostUp
     var runningSince by remember { mutableLongStateOf(0L) }
     var mcpChecksCompleted by remember { mutableStateOf(false) }
     LaunchedEffect(hostId, running, runningSince, mcpTick) {
@@ -599,6 +602,11 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
         ),
     )
 
+    LaunchedEffect(initialPage) {
+        if (initialPage != null) {
+            d.ui.settingsInitialSection = null
+        }
+    }
     SettingsHomeScreen(
         ui, onClose = d.onClose, actions = actions, initialPage = initialPage ?: StPage.Root, toast = toast,
         markdown = { text -> com.dsh.feature.chat.MarkdownMessageText(text) },

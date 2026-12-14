@@ -174,6 +174,7 @@ internal fun AppWave6PreGateEffects(
             }
             Incoming.Target.CAMERA -> {
                 IncomingShare.consume(inc)
+                if (ui.selectedSessionId?.startsWith("direct-") != true) ui.selectedSessionId = null
                 ui.chatMode = ChatMode.DIRECT
                 ui.escalatedToAgent = false
                 ui.activePage = ActivePage.CHAT

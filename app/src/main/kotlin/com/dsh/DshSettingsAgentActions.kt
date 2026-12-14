@@ -66,10 +66,10 @@ internal class SettingsAgentActions(
         if (ProviderCatalog.isSubscriptionToken(key)) return false
         val hostReady = d.runtimeUi.localHostBound || hostId != com.dsh.core.model.HostDescriptor.Local().id
         val provider = if (hostReady) {
-            d.modelProviders.deepSeek(d.officialNamespaces) ?: run {
+            if (!d.modelProviders.hasRefreshed) {
                 d.modelProviders.refresh(hostId)
-                d.modelProviders.deepSeek(d.officialNamespaces)
             }
+            d.modelProviders.deepSeek(d.officialNamespaces)
         } else null
         if (provider != null && d.modelProviders.save(hostId, provider, key)) {
             d.oauthManager.signInWithApiKey(key)
@@ -141,6 +141,12 @@ internal class SettingsAgentActions(
                 configured = false,
             )
             if (d.modelProviders.save(hostId, provider, cleanKey, safeRemoteUrl, models)) {
+                // Зеркалим в Direct-профиль, чтобы провайдер работал и в 0ms Direct Chat.
+                if (com.dsh.feature.settings.logic.DshUserPrefs.customDirectBaseUrl.isBlank()) {
+                    com.dsh.feature.settings.logic.DshUserPrefs.customDirectBaseUrl = safeRemoteUrl
+                    com.dsh.feature.settings.logic.DshUserPrefs.customDirectModels = models.joinToString(",")
+                    com.dsh.feature.settings.logic.ApiKeyVault.save("CUSTOM_API_API_KEY", cleanKey)
+                }
                 onKeyTick()
                 return true
             }
@@ -175,8 +181,9 @@ internal class SettingsAgentActions(
                 onKeyTick()
                 return true
             }
+            return false
         }
-        if (hostId != com.dsh.core.model.HostDescriptor.Local().id) return false
+        if (hostReady || hostId != com.dsh.core.model.HostDescriptor.Local().id) return false
         val saved = com.dsh.feature.settings.logic.ApiKeyVault.save(catalogVaultRefFor(id), key.trim())
         if (saved) onKeyTick()
         return saved
@@ -197,10 +204,21 @@ internal class SettingsAgentActions(
             onKeyTick()
             return true
         }
-        val provider = d.modelProviders.list(d.officialNamespaces).firstOrNull { it.id == id }
+        val hostReady = d.runtimeUi.localHostBound || hostId != com.dsh.core.model.HostDescriptor.Local().id
+        val provider = if (hostReady) d.modelProviders.list(d.officialNamespaces).firstOrNull { it.id == id } else null
         if (provider != null) {
             val ok = d.modelProviders.remove(hostId, provider)
-            if (ok) onKeyTick()
+            if (ok) {
+                if (ProviderCatalog.spec(id) != null) {
+                    com.dsh.feature.settings.logic.ApiKeyVault.delete(catalogVaultRefFor(id))
+                }
+                if (id == "custom-api") {
+                    com.dsh.feature.settings.logic.DshUserPrefs.customDirectBaseUrl = ""
+                    com.dsh.feature.settings.logic.DshUserPrefs.customDirectModels = ""
+                    com.dsh.feature.settings.logic.ApiKeyVault.delete("CUSTOM_API_API_KEY")
+                }
+                onKeyTick()
+            }
             return ok
         }
         if (id == "custom-api") {

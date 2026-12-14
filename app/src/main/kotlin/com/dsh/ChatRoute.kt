@@ -46,6 +46,7 @@ internal class ChatDeps(
     val userName: String?,
     val hasApiKey: Boolean,
     val sessions: List<SessionInfo>,
+    val directSessions: List<SessionInfo> = emptyList(),
     val activeSession: SessionInfo?,
     val runningSessionIds: Set<String>,
     val messages: List<ChatMessage>,
@@ -103,7 +104,12 @@ internal fun ChatRoute(d: ChatDeps) {
         .collectAsState(initial = ComposerStats())
 
     val defaultProvider = if (d.hasApiKey) "deepseek-official" else "deepseek-account"
-    val directGroups = remember(ui.chatMode, ui.activePage) { DirectProfileResolver.availableDirectModelGroups() }
+    val directGroups = remember(
+        ui.chatMode, ui.activePage, d.hasApiKey,
+        com.dsh.feature.settings.logic.DshUserPrefs.ollamaEnabled,
+        com.dsh.feature.settings.logic.DshUserPrefs.lmStudioEnabled,
+        com.dsh.feature.settings.logic.DshUserPrefs.customDirectBaseUrl,
+    ) { DirectProfileResolver.availableDirectModelGroups() }
     val modelScopeKey = "${ui.effectiveChatHostId}|${sessionId ?: "new:${ui.pendingChatId}"}"
     val model = rememberChatModelSelection(
         catalog = d.catalog,
@@ -126,29 +132,15 @@ internal fun ChatRoute(d: ChatDeps) {
             d.availableModels
         }
     }
-    val activeSelectedModel = if (ui.chatMode != ChatMode.AGENT && model.name.isBlank()) {
-        directGroups.firstOrNull()?.models?.firstOrNull()?.name.orEmpty()
-    } else {
-        model.name
-    }
-    val activeSelectedModelId = if (ui.chatMode != ChatMode.AGENT && model.id.isBlank()) {
-        directGroups.firstOrNull()?.models?.firstOrNull()?.id.orEmpty()
-    } else {
-        model.id
-    }
-    val activeProviderId = if (ui.chatMode != ChatMode.AGENT) {
-        model.providerGroup?.id ?: directGroups.firstOrNull()?.id ?: defaultProvider
-    } else {
-        model.providerGroup?.id ?: defaultProvider
-    }
-    LaunchedEffect(activeProviderId, activeSelectedModelId) {
-        DirectProfileResolver.setActiveSelection(activeProviderId, activeSelectedModelId)
-    }
+    val activeSelectedModel = if (ui.chatMode != ChatMode.AGENT && model.name.isBlank()) directGroups.firstOrNull()?.models?.firstOrNull()?.name.orEmpty() else model.name
+    val activeSelectedModelId = if (ui.chatMode != ChatMode.AGENT && model.id.isBlank()) directGroups.firstOrNull()?.models?.firstOrNull()?.id.orEmpty() else model.id
+    val activeProviderId = if (ui.chatMode != ChatMode.AGENT) (model.providerGroup?.id ?: directGroups.firstOrNull()?.id ?: defaultProvider) else (model.providerGroup?.id ?: defaultProvider)
+    LaunchedEffect(activeProviderId, activeSelectedModelId) { DirectProfileResolver.setActiveSelection(activeProviderId, activeSelectedModelId) }
     val app = remember(context) { context.applicationContext as DshApplication }
     val workspaceDir = remember(d.workspace, runtimeUi.activeWorkspaceName) {
         File(d.workspace, runtimeUi.activeWorkspaceName).takeIf { it.isDirectory } ?: d.workspace
     }
-    val activeSessionTitle = d.sessions.find { it.sessionId == sessionId }?.title
+    val activeSessionTitle = (if (ui.chatMode == ChatMode.DIRECT) d.directSessions else d.sessions).find { it.sessionId == sessionId }?.title
     val lastUserPrompt = remember(d.messages, ui.chatMode) {
         if (ui.chatMode == ChatMode.AGENT) d.messages.lastOrNull { it.role == MessageRole.USER }?.visibleText() else null
     }
@@ -156,37 +148,18 @@ internal fun ChatRoute(d: ChatDeps) {
     var capturedClipboardText by remember { mutableStateOf("") }
     var sendTrigger by remember { mutableStateOf<(String) -> Unit>({}) }
     val diagnostics = rememberChatDiagnosticsController(
-        layout = app.runtimeLayout,
-        workspaceRoot = d.workspace,
-        projectName = runtimeUi.activeWorkspaceName,
-        projectDir = workspaceDir,
-        chatMode = ui.chatMode,
-        sessionId = sessionId,
-        agentRunning = agentRunningNow,
-        changes = changes,
-        onSendPrompt = { errPrompt -> sendTrigger(errPrompt) },
+        layout = app.runtimeLayout, workspaceRoot = d.workspace, projectName = runtimeUi.activeWorkspaceName,
+        projectDir = workspaceDir, chatMode = ui.chatMode, sessionId = sessionId, agentRunning = agentRunningNow,
+        changes = changes, onSendPrompt = { errPrompt -> sendTrigger(errPrompt) },
     )
     val wave6 = rememberWave6ChatPresentation(
-        ui = ui,
-        runtimeUi = runtimeUi,
-        repository = repository,
-        runtimeManager = d.runtimeManager,
-        directCoordinator = d.directCoordinator,
-        arenaCoordinator = d.arenaCoordinator,
-        agentMessages = d.messages,
-        agentRunning = agentRunningNow,
-        workspaceDir = workspaceDir,
-        attachments = d.attachments,
-        currentProviderId = activeProviderId,
-        currentModelId = activeSelectedModelId,
-        currentModelLabel = activeSelectedModel,
-        sessionTitle = activeSessionTitle,
-        lastUserPrompt = lastUserPrompt,
-        voice = d.voice,
-        lspErrorCount = diagnostics.errorCount,
-        onSendLspErrors = diagnostics.onSendErrorsToAgent,
-        onCaptureClipboardMention = { clip -> capturedClipboardText = clip },
-        scope = scope,
+        ui = ui, runtimeUi = runtimeUi, repository = repository, runtimeManager = d.runtimeManager,
+        directCoordinator = d.directCoordinator, arenaCoordinator = d.arenaCoordinator, agentMessages = d.messages,
+        agentRunning = agentRunningNow, workspaceRoot = d.workspace, workspaceDir = workspaceDir, attachments = d.attachments,
+        currentProviderId = activeProviderId, currentModelId = activeSelectedModelId, currentModelLabel = activeSelectedModel,
+        sessionTitle = activeSessionTitle, lastUserPrompt = lastUserPrompt, voice = d.voice,
+        lspErrorCount = diagnostics.errorCount, onSendLspErrors = diagnostics.onSendErrorsToAgent,
+        onCaptureClipboardMention = { clip -> capturedClipboardText = clip }, scope = scope,
     )
     var reasoningLevel by remember {
         mutableStateOf(
@@ -300,7 +273,7 @@ internal fun ChatRoute(d: ChatDeps) {
                 capturedClipboardText = ""
                 ""
             }
-            if (!containsRichMentions(text)) {
+            if (ui.chatMode == ChatMode.INCOGNITO || !containsRichMentions(text)) {
                 dispatchResolvedSend(text, isDirect, quote, capturedAttachments)
             } else {
                 val blockedPorts = setOf(
@@ -499,7 +472,9 @@ internal fun ChatRoute(d: ChatDeps) {
         isSending = if (ui.chatMode == ChatMode.AGENT) runtimeUi.isSending else wave6.isThinking,
         workspaceName = d.workspaceLabel,
         workspaceNames = d.workspaceNames,
-        onWorkspaceSelected = { name -> runtimeUi.activeWorkspaceName = name },
+        onWorkspaceSelected = { name ->
+            runtimeUi.activeWorkspaceName = if (name == d.workspaceLabel) DEFAULT_WORKSPACE_DIR_NAME else name
+        },
         onAddWorkspace = {
             runtimeUi.newWorkspaceName = ""
             runtimeUi.showAddWorkspaceDialog = true
@@ -681,7 +656,7 @@ internal fun ChatRoute(d: ChatDeps) {
             }
         },
         attachments = d.attachments,
-        hostId = hostId,
+        hostId = ui.effectiveChatHostId,
         pendingChatId = ui.pendingChatId,
         onRemoveAttachment = { d.attachments.remove(it) },
         onPickAttachments = d.onPickAttachments,

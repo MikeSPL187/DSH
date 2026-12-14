@@ -302,13 +302,19 @@ private fun StartCard(icon: ImageVector, title: String, sub: String, modifier: M
     Column(
         modifier.heightIn(min = 108.dp).pressScale(ia, 0.97f).clip(shape).background(c.s1).border(1.dp, c.line, shape)
             .clickable(ia, ripple(), role = Role.Button, onClick = onClick)
-            .padding(start = 15.dp, end = 15.dp, top = 15.dp, bottom = 16.dp),
+            .padding(start = 13.dp, end = 13.dp, top = 14.dp, bottom = 15.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Box(Modifier.size(32.dp).clip(RoundedCornerShape(10.dp)).background(c.accentSoft), contentAlignment = Alignment.Center) {
             Icon(icon, null, tint = c.accent, modifier = Modifier.size(18.dp))
         }
-        Text(title, style = ckBody(14.5.sp, 18.85.sp, FontWeight.Medium), color = c.t1)
+        Text(
+            title,
+            style = ckBody(14.5.sp, 18.85.sp, FontWeight.Medium).copy(hyphens = androidx.compose.ui.text.style.Hyphens.Auto),
+            color = c.t1,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
         Text(sub, style = ckBody(12.5.sp, 16.9.sp), color = c.t3, modifier = Modifier.padding(top = 0.dp))
     }
 }
@@ -560,13 +566,13 @@ private fun GlyphSwap(icon: ImageVector, on: Boolean, tint: Color) {
     )
 }
 
-/** Затемнение снизу `.fade`: лента уходит под поле ввода. */
+/** Мягкий градиент снизу ленты перед областью композера. */
 @Composable
 fun ChatFade(modifier: Modifier = Modifier) {
     val bg = Dsh.colors.bg
     Box(
-        modifier.fillMaxWidth().height(200.dp).background(
-            Brush.verticalGradient(0f to Color.Transparent, 0.45f to bg.copy(alpha = 0.82f), 0.8f to bg, 1f to bg),
+        modifier.fillMaxWidth().height(24.dp).background(
+            Brush.verticalGradient(0f to Color.Transparent, 1f to bg),
         ),
     )
 }
@@ -655,277 +661,5 @@ fun NetBar(state: NetState, onRetry: () -> Unit, modifier: Modifier = Modifier) 
             Modifier.height(40.dp).clip(RoundedCornerShape(11.dp)).background(c.s2).clickable(role = Role.Button, onClick = onRetry).padding(horizontal = 12.dp),
             contentAlignment = Alignment.Center,
         ) { Text(stringResource(if (state == NetState.HostDenied) R.string.ck_host_restart else R.string.ck_retry), style = ckBody(13.5.sp, 17.sp, FontWeight.Medium), color = c.accent) }
-    }
-}
-
-/**
- * Вложения над строкой ввода `.atts`: плитка 54 dp — миниатюра фото или значок файла,
- * имя и тип; круглая «×» убирает.
- */
-@Composable
-internal fun AttachmentRail(attachments: List<ChatAttachment>, onRemove: (ChatAttachment) -> Unit, modifier: Modifier = Modifier) {
-    val c = Dsh.colors
-    Row(modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        attachments.forEach { a ->
-            Box {
-                Row(
-                    Modifier.height(54.dp).widthIn(max = 200.dp).clip(RoundedCornerShape(14.dp)).background(c.s2).padding(start = 6.dp, end = 28.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    val thumb = rememberThumb(a.localPath.takeIf { a.isImageAttachment() })
-                    if (thumb != null) {
-                        androidx.compose.foundation.Image(
-                            thumb, null, contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                            modifier = Modifier.size(42.dp).clip(RoundedCornerShape(10.dp)).border(1.dp, c.line, RoundedCornerShape(10.dp)),
-                        )
-                    } else Box(Modifier.size(42.dp).clip(RoundedCornerShape(10.dp)).background(c.s1), contentAlignment = Alignment.Center) {
-                        Icon(if (a.isImageAttachment()) DshGlyphs.Image else DshGlyphs.File, null, tint = c.accent, modifier = Modifier.size(18.dp))
-                    }
-                    Column {
-                        Text(a.displayName, style = ckBody(13.sp, 16.sp, FontWeight.Medium), color = c.t1, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 120.dp))
-                        Text(
-                            if (a.isImageAttachment()) stringResource(R.string.ck_att_image) else listOf(stringResource(R.string.ck_att_file), a.formattedSize()).filter { it.isNotBlank() }.joinToString(" · "),
-                            style = ckBody(12.5.sp, 16.sp), color = c.t2, maxLines = 1,
-                        )
-                    }
-                }
-                // `.x`: круг 20 dp, касаемая зона 40.
-                val desc = stringResource(R.string.ck_att_remove)
-                Box(
-                    Modifier.align(Alignment.TopEnd).size(40.dp).graphicsLayer { translationX = 10.dp.toPx(); translationY = -6.dp.toPx() }
-                        .clip(CircleShape).clickable(role = Role.Button) { onRemove(a) }.semantics { contentDescription = desc },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Box(Modifier.size(20.dp).clip(CircleShape).background(c.t3), contentAlignment = Alignment.Center) {
-                        Icon(DshGlyphs.X, null, tint = c.bg, modifier = Modifier.size(12.dp))
-                    }
-                }
-            }
-        }
-    }
-}
-
-/** Миниатюра фото ~126 px по меньшей стороне, читается в фоне. */
-@Composable
-private fun rememberThumb(path: String?): androidx.compose.ui.graphics.ImageBitmap? {
-    var bmp by remember(path) { androidx.compose.runtime.mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
-    LaunchedEffect(path) {
-        if (path == null) return@LaunchedEffect
-        bmp = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            runCatching {
-                val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                android.graphics.BitmapFactory.decodeFile(path, o)
-                var s = 1
-                while (minOf(o.outWidth, o.outHeight) / (s * 2) >= 126) s *= 2
-                android.graphics.BitmapFactory.decodeFile(path, android.graphics.BitmapFactory.Options().apply { inSampleSize = s })?.asImageBitmap()
-            }.getOrNull()
-        }
-    }
-    return bmp
-}
-
-/** Плашка режима плана над полем ввода: агент сначала покажет шаги и подождёт «да». */
-@Composable
-internal fun PlanModeBar(onExit: () -> Unit) {
-    val c = Dsh.colors
-    val shape = RoundedCornerShape(18.dp)
-    Row(
-        Modifier.padding(start = 10.dp, end = 10.dp, bottom = 8.dp).fillMaxWidth().clip(shape).background(c.accentSoft.compositeOn(c.bg))
-            .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Icon(DshGlyphs.Tasks, null, tint = c.accent, modifier = Modifier.size(18.dp))
-        Column(Modifier.weight(1f)) {
-            Text(stringResource(R.string.plan_banner_title), style = ckBody(14.sp, 18.sp, FontWeight.Medium), color = c.accent)
-            Text(stringResource(R.string.plan_banner_desc), style = ckBody(12.5.sp, 16.sp), color = c.t2, maxLines = 2)
-        }
-        ChatIconBtn(DshGlyphs.X, stringResource(R.string.plan_banner_exit), tint = c.t2, iconSize = 18.dp, onClick = onExit)
-    }
-}
-
-/** Действие с целью сессии из [PlanDock]. */
-enum class GoalAction { PAUSE, RESUME, EDIT, COMPLETE, CLEAR }
-
-/**
- * Цель и план сессии (goal / todos Host): свёрнуто — цель или текущий шаг, состояние и полоса прогресса;
- * развёрнуто — полный текст цели, «Пауза/Продолжить», «Изменить», «Готово», «Убрать» (вторым касанием)
- * и все шаги с отметками. Ошибка изменения показывается здесь же.
- * @param onGoal выполнить действие; для [GoalAction.EDIT] передаётся новый текст.
- */
-@Composable
-internal fun PlanDock(
-    goal: com.dsh.core.model.GoalInfo?,
-    todos: List<com.dsh.core.model.TodoEntryInfo>,
-    onGoal: suspend (GoalAction, String?) -> Result<Unit> = { _, _ -> Result.success(Unit) },
-) {
-    val c = Dsh.colors
-    var open by remember { androidx.compose.runtime.mutableStateOf(false) }
-    var editing by remember { androidx.compose.runtime.mutableStateOf(false) }
-    var draft by remember { androidx.compose.runtime.mutableStateOf("") }
-    var sure by remember { androidx.compose.runtime.mutableStateOf(false) }
-    var busy by remember { androidx.compose.runtime.mutableStateOf(false) }
-    var failed by remember { androidx.compose.runtime.mutableStateOf(false) }
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
-    LaunchedEffect(sure) { if (sure) { kotlinx.coroutines.delay(3000); sure = false } }
-    fun run(action: GoalAction, text: String? = null) {
-        if (busy) return
-        busy = true; failed = false
-        scope.launch {
-            val ok = onGoal(action, text).isSuccess
-            busy = false; failed = !ok
-            if (ok && action == GoalAction.EDIT) editing = false
-        }
-    }
-    val done = todos.count { it.status == "completed" }
-    val current = todos.firstOrNull { it.status == "in_progress" } ?: todos.firstOrNull { it.status != "completed" }
-    val shape = RoundedCornerShape(18.dp)
-    val canAct = goal != null && goal.id.isNotEmpty() && goal.phase != "complete"
-    Column(
-        Modifier.padding(start = 10.dp, end = 10.dp, bottom = 8.dp).fillMaxWidth().floatShadow(shape, c.isDark).clip(shape)
-            .background(c.glass.compositeOn(c.bg)).border(1.dp, c.glassLine, shape)
-            .padding(horizontal = 14.dp, vertical = 4.dp),
-    ) {
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 40.dp).clickable(role = Role.Button) { open = !open; editing = false },
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Icon(if (goal != null) DshGlyphs.Flow else DshGlyphs.Tasks, null, tint = c.accent, modifier = Modifier.size(16.dp))
-            Text(
-                goal?.objective ?: (current?.content ?: stringResource(R.string.ck_plan_done)),
-                style = ckBody(14.sp, 18.sp, FontWeight.Medium), color = c.t1,
-                maxLines = if (open) 6 else 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
-            )
-            if (todos.isNotEmpty()) Text(stringResource(R.string.ck_plan_progress, done, todos.size), style = ckBody(12.5.sp, 16.sp), color = c.t3)
-            Icon(DshGlyphs.Chev, null, tint = c.t3, modifier = Modifier.size(16.dp).graphicsLayer { rotationZ = if (open) 180f else 0f })
-        }
-        if (goal != null) {
-            val paused = goal.phase == "paused"
-            val blocked = goal.phase == "blocked"
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Box(Modifier.size(7.dp).clip(CircleShape).background(if (paused || blocked) c.warn else c.ok))
-                Text(
-                    when {
-                        paused -> stringResource(R.string.goal_state_paused)
-                        blocked -> stringResource(R.string.goal_state_blocked)
-                        goal.maxGoalRounds > 0 -> stringResource(R.string.goal_state_rounds, goal.roundsStarted.coerceAtLeast(1), goal.maxGoalRounds)
-                        else -> stringResource(R.string.goal_state_active)
-                    },
-                    style = ckBody(12.5.sp, 16.sp), color = c.t3, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-        val progress = when {
-            todos.isNotEmpty() -> done / todos.size.toFloat()
-            goal != null && goal.maxGoalRounds > 0 -> (goal.roundsStarted / goal.maxGoalRounds.toFloat()).coerceIn(0f, 1f)
-            else -> null
-        }
-        if (progress != null) Box(Modifier.padding(top = 8.dp).fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)).background(c.s3)) {
-            Box(Modifier.fillMaxWidth(progress).height(4.dp).clip(RoundedCornerShape(2.dp)).background(c.accent))
-        }
-        goal?.blockedReason?.takeIf { it.isNotBlank() }?.let { Text(it, style = ckBody(12.5.sp, 16.sp), color = c.warn, modifier = Modifier.padding(top = 6.dp)) }
-        if (failed) Text(stringResource(R.string.goal_failed), style = ckBody(12.5.sp, 16.sp), color = c.danger, modifier = Modifier.padding(top = 6.dp))
-        AnimatedVisibility(open && canAct && !editing, enter = expandVertically(DshMotion.snappy()) + fadeIn(), exit = shrinkVertically(DshMotion.snappy()) + fadeOut()) {
-            val g = goal!!
-            Column(Modifier.padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    val resume = g.phase != "active"
-                    GoalButton(if (resume) DshGlyphs.Play else DshGlyphs.Pause, stringResource(if (resume) R.string.goal_resume else R.string.goal_pause), Modifier.weight(1f), enabled = !busy) {
-                        run(if (resume) GoalAction.RESUME else GoalAction.PAUSE)
-                    }
-                    GoalButton(DshGlyphs.Pencil, stringResource(R.string.goal_edit), Modifier.weight(1f), enabled = !busy) { draft = g.objective; editing = true }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    GoalButton(DshGlyphs.Check, stringResource(R.string.goal_done), Modifier.weight(1f), enabled = !busy) { run(GoalAction.COMPLETE) }
-                    GoalButton(DshGlyphs.X, stringResource(if (sure) R.string.goal_clear_sure else R.string.goal_clear), Modifier.weight(1f), danger = sure, enabled = !busy) {
-                        if (sure) { sure = false; run(GoalAction.CLEAR) } else sure = true
-                    }
-                }
-            }
-        }
-        AnimatedVisibility(open && editing, enter = expandVertically(DshMotion.snappy()) + fadeIn(), exit = shrinkVertically(DshMotion.snappy()) + fadeOut()) {
-            Column(Modifier.padding(top = 10.dp, bottom = 4.dp)) {
-                val fieldDesc = stringResource(R.string.goal_field)
-                BasicTextField(
-                    value = draft, onValueChange = { draft = it },
-                    textStyle = ckBody(14.sp, 19.sp).copy(color = c.t1), cursorBrush = SolidColor(c.accent),
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 72.dp).clip(RoundedCornerShape(12.dp)).background(c.s1)
-                        .border(1.dp, c.accent, RoundedCornerShape(12.dp)).padding(horizontal = 12.dp, vertical = 10.dp)
-                        .semantics { contentDescription = fieldDesc },
-                )
-                Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End)) {
-                    GoalButton(null, stringResource(R.string.action_cancel), enabled = !busy) { editing = false }
-                    GoalButton(null, stringResource(R.string.goal_save), accent = true, enabled = !busy && draft.isNotBlank()) { run(GoalAction.EDIT, draft.trim()) }
-                }
-            }
-        }
-        AnimatedVisibility(open && todos.isNotEmpty(), enter = expandVertically(DshMotion.snappy()) + fadeIn(), exit = shrinkVertically(DshMotion.snappy()) + fadeOut()) {
-            Column(Modifier.padding(top = 8.dp, bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                todos.forEach { t ->
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        val st = when (t.status) { "completed" -> c.ok; "in_progress" -> c.accent; else -> c.t3 }
-                        Box(Modifier.size(16.dp).clip(CircleShape).background(if (t.status == "completed") st else Color.Transparent).border(1.5.dp, st, CircleShape), contentAlignment = Alignment.Center) {
-                            if (t.status == "completed") Icon(DshGlyphs.Check, null, tint = Color.White, modifier = Modifier.size(11.dp))
-                            if (t.status == "in_progress") Box(Modifier.size(6.dp).clip(CircleShape).background(st))
-                        }
-                        Text(t.content, style = ckBody(13.5.sp, 18.sp), color = if (t.status == "completed") c.t3 else c.t1, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-            }
-        }
-        Spacer(Modifier.height(6.dp))
-    }
-}
-
-/** Кнопка действия с целью: 40 dp, R12, значок 14 dp. */
-@Composable
-private fun GoalButton(
-    icon: ImageVector?,
-    label: String,
-    modifier: Modifier = Modifier,
-    accent: Boolean = false,
-    danger: Boolean = false,
-    enabled: Boolean = true,
-    onClick: () -> Unit,
-) {
-    val c = Dsh.colors
-    val bg = when {
-        accent -> c.accent
-        danger -> c.danger.copy(alpha = 0.14f)
-        else -> c.s2
-    }
-    val fg = when {
-        accent -> c.onAccent
-        danger -> c.danger
-        else -> c.t1
-    }
-    Row(
-        modifier.height(40.dp).clip(RoundedCornerShape(12.dp)).background(bg).clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 12.dp).graphicsLayer { alpha = if (enabled) 1f else 0.5f },
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-    ) {
-        if (icon != null) Icon(icon, null, tint = fg, modifier = Modifier.size(14.dp))
-        Text(label, style = ckBody(13.5.sp, 18.sp), color = fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
-    }
-}
-
-/** Над строкой ввода: в черновике секрет — агент и журнал сессии получат его целиком; «Убрать» вырезает его. */
-@Composable
-internal fun SecretWarning(shown: String, onRemove: () -> Unit) {
-    val c = Dsh.colors
-    Row(
-        Modifier.padding(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 4.dp).fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(c.warnSoft)
-            .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Icon(DshGlyphs.Key, null, tint = c.warn, modifier = Modifier.size(16.dp))
-        Text(stringResource(R.string.secret_warning, shown), style = ckBody(12.5.sp, 16.sp), color = c.t1, modifier = Modifier.weight(1f))
-        Box(
-            Modifier.height(40.dp).clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button, onClick = onRemove).padding(horizontal = 12.dp),
-            contentAlignment = Alignment.Center,
-        ) { Text(stringResource(R.string.secret_remove), style = ckBody(13.5.sp, 18.sp, FontWeight.Medium), color = c.warn) }
     }
 }

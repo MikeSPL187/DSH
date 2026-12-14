@@ -45,4 +45,27 @@ class Wave56SettingsRegressionTest {
         val official = ProviderRow(id = "openai", name = "OpenAI", sub = "platform.openai.com", ok = true, catalog = true)
         assertTrue(isCatalogProviderRow(official))
     }
+
+    @Test
+    fun `parseModelProviders treats built-in pi-ai providers as declared and custom declared routes as custom`() {
+        val raw = """
+            {
+              "result": {
+                "providers": [
+                  {"id":"google","name":"Google Gemini","models":["gemini-2.5-pro"],"declared":false,"apiKeyRef":"GOOGLE_API_KEY","settingsNamespace":"llm-pi-ai","settingsPath":["providers","google"]},
+                  {"id":"custom-api","name":"Custom","models":["m1"],"declared":true,"apiKeyRef":"CUSTOM_API_API_KEY","settingsNamespace":"llm-pi-ai","settingsPath":["providers","custom-api"]},
+                  {"id":"deepseek-official","name":"DeepSeek","models":["deepseek-flash"],"declared":false,"settingsNamespace":"deepseek-official","settingsPath":["providers","deepseek"]}
+                ]
+              }
+            }
+        """.trimIndent()
+        val parsed = parseModelProviders(raw, settingsRaw = null, credentialsRaw = null)
+        val google = parsed.single { it.id == "google" }
+        val custom = parsed.single { it.id == "custom-api" }
+        val deepseek = parsed.single { it.id == "deepseek-official" }
+
+        assertTrue("Built-in pi-ai provider must be treated as declared (no forced api field)", google.declared)
+        assertFalse("User-declared custom provider must remain editable/non-builtin", custom.declared)
+        assertEquals("DEEPSEEK_API_KEY", deepseek.keyRef)
+    }
 }

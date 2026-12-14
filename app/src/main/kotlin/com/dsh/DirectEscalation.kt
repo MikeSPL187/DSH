@@ -53,6 +53,8 @@ object DirectEscalation {
         return SecretScrubber.scrub(raw).take(MAX_TOTAL_CONTEXT_CHARS)
     }
 
+    private val escalating = java.util.concurrent.atomic.AtomicBoolean(false)
+
     suspend fun escalate(
         ui: AppUiState,
         runtimeUi: AppRuntimeUiState,
@@ -60,6 +62,24 @@ object DirectEscalation {
         runtimeManager: HostRuntimeManager,
         workspaceRoot: File,
         directHostId: String = ui.activeHostId,
+    ): EscalationOutcome {
+        if (!escalating.compareAndSet(false, true)) {
+            return EscalationOutcome(createdSessionId = null, scrubbedContext = "")
+        }
+        try {
+            return escalateInternal(ui, runtimeUi, repository, runtimeManager, workspaceRoot, directHostId)
+        } finally {
+            escalating.set(false)
+        }
+    }
+
+    private suspend fun escalateInternal(
+        ui: AppUiState,
+        runtimeUi: AppRuntimeUiState,
+        repository: DshRepository,
+        runtimeManager: HostRuntimeManager,
+        workspaceRoot: File,
+        directHostId: String,
     ): EscalationOutcome {
         val wasIncognito = ui.chatMode == ChatMode.INCOGNITO
         val sourceMessages: List<ChatMessage> = if (wasIncognito) {
@@ -113,7 +133,7 @@ object DirectEscalation {
             withContext(Dispatchers.IO) {
                 runSuspendCatching { runtimeManager.warmUp(workspaceRoot.absolutePath) }
             }
-            localRuntimeReady = awaitRuntimeRunning(runtimeManager)
+            localRuntimeReady = awaitRuntimeRunning(runtimeManager, runtimeUi)
         }
 
         ui.activeHostId = targetHostId
@@ -157,16 +177,23 @@ object DirectEscalation {
 
     private suspend fun awaitRuntimeRunning(
         runtimeManager: HostRuntimeManager,
+        runtimeUi: AppRuntimeUiState,
         timeoutMs: Long = WARMUP_TIMEOUT_MS,
         pollIntervalMs: Long = WARMUP_POLL_MS,
     ): Boolean {
         val deadline = System.currentTimeMillis() + timeoutMs
+        var runningSince: Long? = null
         while (true) {
-            val phase = runSuspendCatching { runtimeManager.getStatus().phase }.getOrNull()
-            when (phase) {
-                RuntimePhase.RUNNING -> return true
+            val status = runSuspendCatching { runtimeManager.getStatus() }.getOrNull()
+            when (status?.phase) {
+                RuntimePhase.RUNNING -> {
+                    if (runtimeUi.localHostBound || status.port == null) return true
+                    val now = System.currentTimeMillis()
+                    if (runningSince == null) runningSince = now
+                    if (now - runningSince >= BIND_GRACE_MS) return true
+                }
                 RuntimePhase.UNINSTALLED, RuntimePhase.ERROR -> return false
-                else -> Unit
+                else -> runningSince = null
             }
             if (System.currentTimeMillis() >= deadline) return false
             delay(pollIntervalMs)
@@ -177,5 +204,6 @@ object DirectEscalation {
     private const val MAX_MSG_CHARS = 1500
     private const val MAX_TOTAL_CONTEXT_CHARS = 8000
     private const val WARMUP_TIMEOUT_MS = 18_000L
+    private const val BIND_GRACE_MS = 3_000L
     private const val WARMUP_POLL_MS = 300L
 }

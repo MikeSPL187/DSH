@@ -114,8 +114,12 @@ internal fun StartupGate(
         }
         runtimeUi.rootfsReady = false
         runtimeUi.rootfsSetupError = null
-        val result = runtimeManager.installRootfs { progress, message ->
-            runtimeUi.rootfsSetupProgress = progress to message
+        val result = try {
+            runtimeManager.installRootfs { progress, message ->
+                runtimeUi.rootfsSetupProgress = progress to message
+            }
+        } finally {
+            runtimeUi.forceRootfsInstall = false
         }
         result.exceptionOrNull()?.let { error ->
             runtimeUi.rootfsSetupError = error.message ?: context.getString(R.string.rootfs_install_failed)
@@ -146,6 +150,13 @@ internal fun StartupGate(
         return false
     }
 
+    val returnToDirectChat: () -> Unit = {
+        runtimeUi.forceRootfsInstall = false
+        ui.chatMode = com.dsh.core.model.ChatMode.DIRECT
+        ui.escalatedToAgent = false
+        ui.activePage = ActivePage.CHAT
+    }
+
     if (!runtimeUi.showOnboarding && runtimeUi.rootfsReady != true) {
         // Переустановка Linux (обязательное обновление): тот же блок, что на шаге 3 первого запуска.
         val install = rememberFriendlyLinuxInstall(runtimeUi)
@@ -160,6 +171,7 @@ internal fun StartupGate(
                     }
                 }
             } else null,
+            onCancel = returnToDirectChat,
         )
         return false
     }
@@ -170,11 +182,16 @@ internal fun StartupGate(
         com.dsh.feature.runtime.StorageAccessScreen(
             onAllow = openAllFilesSettings,
             onPrivate = {
-                StorageAccess.choosePrivateWorkspace(context)
-                ui.hasAllFilesAccess = true
-                // Пути рабочей папки вычисляются при создании экрана: пересоздаём его.
-                gateActivity?.recreate()
+                scope.launch {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        StorageAccess.choosePrivateWorkspace(context)
+                    }
+                    ui.hasAllFilesAccess = true
+                    // Пути рабочей папки вычисляются при создании экрана: пересоздаём его.
+                    gateActivity?.recreate()
+                }
             },
+            onCancel = returnToDirectChat,
         )
         return false
     }

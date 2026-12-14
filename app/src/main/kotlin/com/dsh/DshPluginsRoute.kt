@@ -60,6 +60,7 @@ internal class PluginDeps(
     val rootfsDir: java.io.File,
     /** Папка, которую установщик видит как `/cache`. */
     val installCacheDir: java.io.File,
+    val hostLive: Boolean = true,
     val pins: () -> Map<String, com.dsh.plugin.nativehost.NativePluginPin>,
     val loadSettings: suspend (String) -> PluginSettingsDocument?,
     val saveSettings: suspend (String, JsonObject, Int) -> Boolean,
@@ -105,6 +106,10 @@ internal fun DshPluginsRoute(d: PluginDeps) {
     val catalogState by pluginRepo.bridgePluginCatalogFlow.collectAsState()
     val catalogWarnings by pluginRepo.bridgeWarningsFlow.collectAsState()
     val catalogStatus = when {
+        !d.hostLive -> com.dsh.core.model.Tr.t(
+            "Linux Host is stopped. Switch to Agent mode or start Host in Settings to manage Host plugins.",
+            "Linux Host остановлен. Перейдите в режим Агента или запустите Host в Настройках для управления плагинами.",
+        )
         catalogWarnings.isNotEmpty() -> com.dsh.core.model.Tr.t("Catalog unavailable. Retrying…", "Каталог недоступен. Повторяем загрузку…")
         catalogState.source == com.dsh.core.bridge.BridgePluginCatalogSource.NONE -> com.dsh.core.model.Tr.t("Loading Host catalog…", "Загружаем каталог Host…")
         else -> null
@@ -114,7 +119,11 @@ internal fun DshPluginsRoute(d: PluginDeps) {
     // Маркет: рекомендации и доступные обновления с полной пагинацией и учётом сетевых ошибок (DSH-112).
     var market by remember { mutableStateOf<List<MarketEntry>>(emptyList()) }
     var marketLoadFailed by remember { mutableStateOf(false) }
-    LaunchedEffect(tick) {
+    LaunchedEffect(tick, d.hostLive) {
+        if (!d.hostLive) {
+            marketLoadFailed = false
+            return@LaunchedEffect
+        }
         marketLoadFailed = false
         val indexesResult = d.marketIndexes()
         if (indexesResult.isFailure) {

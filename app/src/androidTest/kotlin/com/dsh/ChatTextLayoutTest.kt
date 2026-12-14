@@ -147,4 +147,71 @@ class ChatTextLayoutTest {
         compose.onNode(hasText("Готово", substring = true)).assertIsDisplayed()
         screenshot("reasoning-finished")
     }
+
+    @Test fun emptyChatHomeAndComposerNeverOverlapAndCardsNeverSplitWords() {
+        var heightDp by mutableStateOf(740)
+        compose.setContent {
+            val frame = Frame(360, 1f)
+            val context = LocalContext.current
+            val config = Configuration(LocalConfiguration.current).apply { setLocale(Locale.forLanguageTag("ru")) }
+            val localized = remember(context) { context.createConfigurationContext(config) }
+            CompositionLocalProvider(
+                LocalContext provides localized,
+                LocalConfiguration provides config,
+                LocalDensity provides Density(LocalDensity.current.density, frame.scale),
+            ) {
+                DshTheme(darkTheme = frame.dark) {
+                    Box(
+                        Modifier
+                            .width(frame.width.dp)
+                            .height(heightDp.dp)
+                            .background(Dsh.colors.bg)
+                            .testTag("text-viewport"),
+                    ) {
+                        ModernChatScreen(
+                            messages = emptyList(),
+                            onSendMessage = {},
+                            selectedModel = "DeepSeek-V4.1-Flash",
+                            selectedModelId = "deepseek-flash",
+                            selectedProviderId = "deepseek-official",
+                            availableModels = listOf("DeepSeek-V4.1-Flash", "DeepSeek Chat"),
+                            wave6State = Wave6ChatState(
+                                mode = com.dsh.core.model.ChatMode.DIRECT,
+                                isCodingMode = false,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+        // 1. All 4 StartCard titles must render completely; "Автозадачи" must not split mid-word.
+        val autoNode = compose.onNodeWithText("Автозадачи", useUnmergedTree = true).assertIsDisplayed()
+        val autoLayouts = mutableListOf<TextLayoutResult>()
+        autoNode.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(autoLayouts) }
+        assertEquals(1, autoLayouts.size)
+        assertEquals("Автозадачи must fit on one line without mid-word split", 1, autoLayouts.single().lineCount)
+        fullText("Автозадачи")
+        // 2. Model chip must be visible immediately even when composer is unfocused.
+        compose.onNodeWithText("DeepSeek-V4.1-Flash", useUnmergedTree = true).assertIsDisplayed()
+        // 3. Composer and welcome content must never overlap.
+        val composerBounds = compose.onNodeWithTag("chat-composer", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val autoBounds = autoNode.fetchSemanticsNode().boundsInRoot
+        assertTrue(
+            "Composer top (${composerBounds.top}) must be at or below StartCard bottom (${autoBounds.bottom})",
+            composerBounds.top >= autoBounds.bottom - 1f,
+        )
+        screenshot("home-360")
+
+        // 4. Simulate open soft keyboard (short viewport height = 420dp): composer must stay cleanly separated.
+        compose.runOnIdle { heightDp = 420 }
+        compose.waitForIdle()
+        val imeComposerBounds = compose.onNodeWithTag("chat-composer", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val emptyBounds = compose.onNodeWithTag("chat-content-pane", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        assertTrue(
+            "Under IME height, composer top (${imeComposerBounds.top}) must not overlap chat-content-pane bottom (${emptyBounds.bottom})",
+            imeComposerBounds.top >= emptyBounds.bottom - 1f,
+        )
+        screenshot("home-ime-360")
+    }
 }

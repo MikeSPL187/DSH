@@ -30,6 +30,10 @@ internal class ModelProviders(
     private var providersRaw by mutableStateOf<String?>(null)
     private var settingsRaw by mutableStateOf<String?>(null)
     private var credentialsRaw by mutableStateOf<String?>(null)
+    private var lastHostId: String? = null
+
+    /** Загружен ли каталог настраиваемых провайдеров с текущего Host (не синтетический fallback). */
+    val hasRefreshed: Boolean get() = providersRaw != null
 
     /** Провайдеры для экрана; [officialNamespaces] отделяют официальных от провайдеров плагинов. */
     fun list(officialNamespaces: Set<String>): List<ModelProviderUi> =
@@ -43,11 +47,17 @@ internal class ModelProviders(
 
     /** Перечитать каталог, настройки и состояние ключей всех провайдеров. */
     suspend fun refresh(hostId: String) {
+        if (lastHostId != null && lastHostId != hostId) {
+            providersRaw = null
+            settingsRaw = null
+            credentialsRaw = null
+        }
+        lastHostId = hostId
         val settings = repository.hostSettings
-        settingsRaw = settings.describeSettingsRaw(hostId)
-        providersRaw = settings.configurableProvidersRaw(hostId)
+        settings.describeSettingsRaw(hostId)?.let { settingsRaw = it }
+        settings.configurableProvidersRaw(hostId)?.let { providersRaw = it }
         val refs = list(repository.plugins.officialSettingsNamespaces()).map { it.keyRef }.distinct()
-        credentialsRaw = settings.describeCredentialsRaw(hostId, refs)
+        settings.describeCredentialsRaw(hostId, refs)?.let { credentialsRaw = it }
     }
 
     /**
@@ -203,6 +213,7 @@ internal class ModelProviders(
         if (provider != null && !repository.plugins.unsetCredential(hostId, provider.keyRef)) return false
         ApiKeyVault.delete(if (provider == null) DEEPSEEK_VAULT_REF else vaultRefOf(provider))
         refresh(hostId)
+        repository.hostSettings.refreshModelCatalog(hostId)
         return true
     }
 }

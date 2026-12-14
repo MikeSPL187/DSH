@@ -103,6 +103,7 @@ fun ColumnScope.ModelSheetBody(
     defaultModelId: String? = null,
     selectedModelId: String = "",
     selectedProviderId: String = "",
+    onOpenSettings: (() -> Unit)? = null,
 ) {
     val c = Dsh.colors
     val hasIdMatch = remember(groups, selectedModelId, selectedProviderId) {
@@ -117,6 +118,16 @@ fun ColumnScope.ModelSheetBody(
     Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         if (groups.isEmpty() && flatModels.isEmpty()) {
             Text(stringResource(R.string.model_none_available), style = ckBody(14.sp), color = c.t3, modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp))
+            if (onOpenSettings != null) {
+                Spacer(Modifier.height(6.dp))
+                com.dsh.core.designsystem.DshButton(
+                    text = stringResource(R.string.cmd_model),
+                    onClick = onOpenSettings,
+                    kind = com.dsh.core.designsystem.DshButtonKind.Primary,
+                    icon = DshGlyphs.Key,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
         }
         if (groups.isEmpty()) flatModels.forEach { name ->
             val selected = (selectedModelId.isNotBlank() && name == selectedModelId) || name == selectedModel

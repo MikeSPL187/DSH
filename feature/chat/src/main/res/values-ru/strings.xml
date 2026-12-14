@@ -126,7 +126,7 @@
     <string name="chat_card_script">Написать скрипт</string>
     <string name="chat_card_script_sub">Bash, Python, Node — прямо тут</string>
     <string name="chat_card_script_prompt">Напиши скрипт, который </string>
-    <string name="chat_card_auto">Автоматизировать</string>
+    <string name="chat_card_auto">Автозадачи</string>
     <string name="chat_card_auto_sub">Задачи по расписанию</string>
     <string name="chat_card_auto_prompt">Каждое утро проверяй обновления зависимостей и пиши мне итог</string>
     <string name="chat_approval_no_reason">Агент хочет выполнить этот шаг.</string>

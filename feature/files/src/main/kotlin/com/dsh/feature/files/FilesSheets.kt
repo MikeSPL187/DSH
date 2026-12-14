@@ -92,6 +92,7 @@ internal fun ColumnScope.SheetBody(
     onJumpDiagnostic: (EditorDiagnostic) -> Unit,
     onJumpOutline: (OutlineSymbol) -> Unit,
     onJumpDefinition: (DefinitionTarget) -> Unit,
+    onPathChanged: (oldPath: String, newPath: String?) -> Unit = { _, _ -> },
 ) {
     val c = Dsh.colors
     val scope = rememberCoroutineScope()
@@ -166,12 +167,16 @@ internal fun ColumnScope.SheetBody(
                 }
             }
             DshSheetList {
-                DshSheetItem(DshGlyphs.Spark, stringResource(R.string.fs_fa_ask), { onDone(); onAsk(f) }, first = true)
-                DshSheetItem(DshGlyphs.At, stringResource(R.string.fs_fa_attach), { onDone(); onAttach(f) })
+                var firstItem = true
+                if (!isDir) {
+                    DshSheetItem(DshGlyphs.Spark, stringResource(R.string.fs_fa_ask), { onDone(); onAsk(f) }, first = firstItem)
+                    firstItem = false
+                    DshSheetItem(DshGlyphs.At, stringResource(R.string.fs_fa_attach), { onDone(); onAttach(f) })
+                }
                 if (!isDir && onDownload != null) DshSheetItem(DshGlyphs.Down, stringResource(R.string.fs_fa_download), { onDone(); onDownload(f) })
                 if (!isDir) DshSheetItem(DshGlyphs.Share, stringResource(R.string.fs_fa_share), { onDone(); onShare(f) })
                 if (!isDir && editable(sheet.path)) DshSheetItem(DshGlyphs.Code, stringResource(R.string.fe_edit), { onEdit(sheet.path) })
-                DshSheetItem(DshGlyphs.Pencil, stringResource(R.string.fs_fa_rename), { onSheet(Sheet.Rename(sheet.path)) })
+                DshSheetItem(DshGlyphs.Pencil, stringResource(R.string.fs_fa_rename), { onSheet(Sheet.Rename(sheet.path)) }, first = firstItem)
             }
             DshSheetList(Modifier.padding(top = 10.dp)) {
                 DshSheetItem(DshGlyphs.Trash, stringResource(R.string.fs_fa_delete), { onSheet(Sheet.Delete(sheet.path)) }, first = true, danger = true)
@@ -225,14 +230,18 @@ internal fun ColumnScope.SheetBody(
             val parent = f.parentFile ?: root
             NameForm(stringResource(R.string.fs_rename_title), f.name, stringResource(R.string.fs_rename), parent, except = f.name) { name ->
                 scope.launch {
-                    val ok = withContext(Dispatchers.IO) {
+                    val renamedPath = withContext(Dispatchers.IO) {
+                        val nextRel = relPath(root, File(parent, name))
                         val target = if (WorkspacePathGuard.isSafeSegment(name)) {
-                            WorkspacePathGuard.resolveInside(root, relPath(root, File(parent, name)), allowRoot = false)
+                            WorkspacePathGuard.resolveInside(root, nextRel, allowRoot = false)
                         } else null
-                        target != null && runCatching { f.renameTo(target) }.getOrDefault(false)
+                        if (target != null && runCatching { f.renameTo(target) }.getOrDefault(false)) nextRel else null
                     }
-                    if (ok) { refresh(); onDone() }
-                    else onToast(resources.getString(R.string.fs_rename_failed, f.name))
+                    if (renamedPath != null) {
+                        onPathChanged(sheet.path, renamedPath)
+                        refresh()
+                        onDone()
+                    } else onToast(resources.getString(R.string.fs_rename_failed, f.name))
                 }
             }
         }
@@ -253,6 +262,7 @@ internal fun ColumnScope.SheetBody(
                 DshButton(stringResource(R.string.fs_delete), {
                     scope.launch {
                         val ok = withContext(Dispatchers.IO) { deleteTree(f, root = root) }
+                        if (ok) onPathChanged(sheet.path, null)
                         refresh()
                         onToast(if (ok) deleted else deleteFailed)
                         onDone()

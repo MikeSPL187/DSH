@@ -296,12 +296,16 @@ internal fun ChatComposerArea(
                         onOpenArenaPicker = onOpenArenaPicker,
                         onOpenImageGen = onOpenImageGen,
                         modifier = Modifier.padding(bottom = 4.dp),
-                        voiceEnabled = voiceEnabled,
+                        voiceEnabled = voiceEnabled && wave6State.isCodingMode,
                     )
-                    if (mention == null) {
+                    val filteredQuickChips = remember(resolvedQuickChips, wave6State.isCodingMode) {
+                        if (wave6State.isCodingMode) resolvedQuickChips
+                        else resolvedQuickChips.filterNot { it.id in setOf("diff", "fix", "tests") }
+                    }
+                    if (mention == null && !composerFocused && filteredQuickChips.any { it.enabled }) {
                         QuickPromptChipsBar(
                             enabled = wave6State.quickPromptsEnabled,
-                            chips = resolvedQuickChips,
+                            chips = filteredQuickChips,
                             onInsertPrompt = { chipPrompt ->
                                 onUpdateInputValue(insertTextAtSelection(inputValue, chipPrompt))
                                 onComposerFocusChange(true)
@@ -365,7 +369,7 @@ internal fun ChatComposerArea(
                                     voiceEnabled -> onVoiceStart()
                                 }
                             },
-                            chipsOpen = (composerFocused || canSend) && mention == null,
+                            chipsOpen = mention == null,
                             visualTransformation = mentionStyles,
                             focusRequest = composerFocusTick + localFocusTick,
                             onFocus = onComposerFocusChange,

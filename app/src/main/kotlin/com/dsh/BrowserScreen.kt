@@ -232,7 +232,7 @@ fun BrowserScreen(
         }
         Box(Modifier.weight(1f).fillMaxWidth().background(if (canvasMode) c.bg else Color.White)) {
             if (!rendererCrashed) {
-                key(renderGeneration) {
+                key(renderGeneration, target.url, target.workspaceRoot?.absolutePath, target.canvasId) {
                     AndroidView(
                         factory = { context ->
                             WebView(context).apply {
@@ -362,10 +362,7 @@ fun BrowserScreen(
 
                                     override fun onPageFinished(view: WebView, pageUrl: String) {
                                         closeActivePort()
-                                        val isSvgCanvas = canvasIdRef.get()?.let { cid ->
-                                            CanvasStage.load(context.cacheDir, cid)?.kind == "svg"
-                                        } == true
-                                        val origin = if (!skipDevToolsJs && !isSvgCanvas) {
+                                        val origin = if (!skipDevToolsJs) {
                                             BrowserDevTools.trustedTargetOrigin(pageUrl)
                                         } else {
                                             null

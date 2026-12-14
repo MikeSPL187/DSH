@@ -39,12 +39,12 @@ class DeepSeekOAuthManager {
      * Отмечается только «ключ задан», аккаунт остаётся без входа; сам ключ здесь не хранится.
      */
     fun signInWithApiKey(apiKey: String) {
-        _accountFlow.value = DeepSeekAccountState(
-            isSignedIn = false,
-            profile = null,
-            wallets = emptyList(),
-            hasApiKey = apiKey.isNotBlank()
-        )
+        markHasApiKey(apiKey.isNotBlank())
+    }
+
+    /** Восстановить флаг наличия локального API-ключа без чтения секрета в память. */
+    fun markHasApiKey(hasKey: Boolean) {
+        _accountFlow.value = _accountFlow.value.copy(hasApiKey = hasKey)
     }
 
     /** После credential-stored из account/watch — профиль и баланс из Host. */

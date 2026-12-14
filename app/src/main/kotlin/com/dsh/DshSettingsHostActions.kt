@@ -86,7 +86,17 @@ internal class SettingsHostActions(
     }
 
     suspend fun setHostRunning(run: Boolean): Boolean = withContext(Dispatchers.IO) {
-        if (run) d.runtimeManager.start(d.workspace.absolutePath).isSuccess else d.runtimeManager.stop().isSuccess
+        if (!run) return@withContext d.runtimeManager.stop().isSuccess
+        if (!d.runtimeManager.isRootfsInstalled()) {
+            withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
+                d.runtimeUi.forceRootfsInstall = true
+                d.ui.chatMode = com.dsh.core.model.ChatMode.AGENT
+                d.ui.escalatedToAgent = true
+                d.ui.activePage = ActivePage.CHAT
+            }
+            return@withContext true
+        }
+        d.runtimeManager.start(d.workspace.absolutePath).isSuccess
     }
 
     suspend fun selectHost(hostId: String): String? {

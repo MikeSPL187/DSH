@@ -160,10 +160,16 @@ internal fun MainAppHostChatTopBar(
     contextChip: ChatContextChip?,
     onToggleRightPane: () -> Unit,
     onOpenDrawer: () -> Unit,
+    onStopDirect: () -> Unit = {},
     scope: CoroutineScope,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val codingMode = ui.effectiveCodingMode
+    val activeDirectModelLabel = remember(DirectProfileResolver.currentActiveModelId, ui.chatMode) {
+        val mid = DirectProfileResolver.currentActiveModelId
+        DirectProfileResolver.availableDirectModels().firstOrNull { it.modelId == mid }?.displayName
+            ?: DirectProfileResolver.availableDirectModels().firstOrNull()?.displayName
+    }
     val headerTitle = when {
         !hasActiveMessages -> ""
         ui.chatMode == com.dsh.core.model.ChatMode.INCOGNITO ->
@@ -176,16 +182,25 @@ internal fun MainAppHostChatTopBar(
     val headerWorkspace = when {
         codingMode -> workspaceLabel
         ui.chatMode == com.dsh.core.model.ChatMode.INCOGNITO ->
-            stringResource(com.dsh.feature.chat.R.string.w6_mode_incognito)
-        else -> null
+            activeDirectModelLabel ?: stringResource(com.dsh.feature.chat.R.string.w6_mode_direct)
+        else -> activeDirectModelLabel ?: stringResource(com.dsh.feature.chat.R.string.w6_mode_direct)
     }
+    val isLocalOrSshHost = ui.activeHostId == HostDescriptor.Local().id || ui.activeHostId.startsWith("ssh_")
+    val hostLiveNow = if (codingMode) {
+        if (isLocalOrSshHost) {
+            status.phase == RuntimePhase.RUNNING && runtimeUi.localHostBound && !runtimeUi.hostAuthFailed
+        } else {
+            !runtimeUi.hostAuthFailed
+        }
+    } else false
     Box(modifier = Modifier.fillMaxWidth()) {
         ModernTopAppBar(
             workspace = headerWorkspace,
-            live = if (codingMode) (status.phase == RuntimePhase.RUNNING || ui.activeHostId != HostDescriptor.Local().id) else false,
+            live = hostLiveNow,
             scrolled = scrolled,
             context = if (codingMode) contextChip else null,
             onNew = {
+                onStopDirect()
                 if (ui.chatMode == com.dsh.core.model.ChatMode.INCOGNITO) {
                     IncognitoStore.clear()
                     ui.chatMode = com.dsh.core.model.ChatMode.DIRECT
@@ -196,20 +211,7 @@ internal fun MainAppHostChatTopBar(
             },
             title = headerTitle,
             onToggleRightPane = if (codingMode && hasRightPaneEntries) onToggleRightPane else null,
-            onToggleIncognito = {
-                if (ui.chatMode == com.dsh.core.model.ChatMode.INCOGNITO) {
-                    IncognitoStore.clear()
-                    ui.chatMode = com.dsh.core.model.ChatMode.DIRECT
-                    ui.selectedSessionId = null
-                    ui.activeDirectQuote = null
-                } else {
-                    IncognitoStore.clear()
-                    ui.chatMode = com.dsh.core.model.ChatMode.INCOGNITO
-                    ui.escalatedToAgent = false
-                    ui.selectedSessionId = null
-                    ui.activeDirectQuote = null
-                }
-            },
+            onToggleIncognito = null,
             incognitoActive = ui.chatMode == com.dsh.core.model.ChatMode.INCOGNITO,
             onSearchChat = {
                 val next = !ui.chatSearchOpen
@@ -241,6 +243,8 @@ internal fun MainAppHostChatTopBar(
             teamEnabled = codingMode && agentTeamEnabled,
             currentSessionId = ui.selectedSessionId,
             onOpenMember = { memberSessionId ->
+                ui.chatMode = com.dsh.core.model.ChatMode.AGENT
+                ui.escalatedToAgent = true
                 ui.selectedSessionId = memberSessionId
                 ui.activePage = ActivePage.CHAT
                 scope.launch { dshRepository.tasks.refreshAgentTeam(ui.activeHostId, memberSessionId) }
@@ -276,13 +280,15 @@ internal fun MainAppHostFilesContent(
         activeWorkspaceFolderPath,
         enabled = ui.activePage == ActivePage.FILES || (ui.ideSplitActive && ui.ideRightTab == IdeRightTab.FILES),
     ) { runtimeUi.filesRevision += 1 }
+    val projectDir = File(activeWorkspaceFolderPath)
+    var importTargetDir by remember(projectDir) { mutableStateOf(projectDir) }
     val filesImportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments(),
     ) { uris ->
         if (uris.isNotEmpty()) {
             scope.launch {
                 val result = withContext(Dispatchers.IO) {
-                    AttachmentImporter.importInto(context, ui.filesDir, uris, activeWorkspace)
+                    AttachmentImporter.importInto(context, importTargetDir, uris, activeWorkspace)
                 }
                 runtimeUi.filesRevision += 1
                 runtimeUi.workspaceRevision += 1
@@ -296,7 +302,16 @@ internal fun MainAppHostFilesContent(
         }
     }
 
-    val projectDir = File(activeWorkspaceFolderPath)
+    val requestedDir = ui.filesDir.takeIf {
+        it.exists() && it.absolutePath != activeWorkspace.absolutePath && it.absolutePath != projectDir.absolutePath
+    }
+    val requestedInsideProject = requestedDir != null && runCatching {
+        val rp = projectDir.canonicalPath
+        val tp = requestedDir.canonicalPath
+        tp == rp || tp.startsWith("$rp${File.separator}")
+    }.getOrDefault(false)
+    val effectiveRoot = if (requestedDir != null && !requestedInsideProject && requestedDir.isDirectory) requestedDir else projectDir
+    val effectiveLabel = if (effectiveRoot != projectDir) effectiveRoot.name else workspaceLabel
     val filesGit = remember(activeWorkspace, runtimeUi.activeWorkspaceName, activeWorkspaceFolderPath) {
         WorkspaceFilesGit(WorkspaceGit(layout, activeWorkspace), runtimeUi.activeWorkspaceName, File(activeWorkspaceFolderPath))
     }
@@ -327,11 +342,14 @@ internal fun MainAppHostFilesContent(
     val downloadWorkspaceFile = rememberWorkspaceFileDownload()
     val askTemplate = stringResource(com.dsh.feature.files.R.string.fs_ask_prompt)
     FilesScreen(
-        root = projectDir,
-        rootLabel = workspaceLabel,
+        root = effectiveRoot,
+        rootLabel = effectiveLabel,
         refreshKey = runtimeUi.filesRevision,
-        git = filesGit,
-        onClose = { ui.activePage = ActivePage.CHAT },
+        git = if (effectiveRoot == projectDir) filesGit else null,
+        onClose = {
+            if (effectiveRoot != projectDir) ui.filesDir = activeWorkspace
+            ui.activePage = ActivePage.CHAT
+        },
         onAttach = { f -> attachToChat(f); ui.activePage = ActivePage.CHAT },
         onAsk = { f ->
             attachToChat(f)
@@ -340,6 +358,8 @@ internal fun MainAppHostFilesContent(
             ui.activePage = ActivePage.CHAT
         },
         onReview = { text ->
+            ui.chatMode = com.dsh.core.model.ChatMode.AGENT
+            ui.escalatedToAgent = true
             ui.selectedSessionId = null
             ui.pendingAutoSend = text
             ui.activePage = ActivePage.CHAT
@@ -374,16 +394,18 @@ internal fun MainAppHostFilesContent(
         search = filesSearch,
         codeIntel = filesCodeIntel,
         onImport = { dir ->
-            ui.filesDir = dir
+            importTargetDir = dir
             filesImportLauncher.launch(arrayOf("*/*"))
         },
         onToast = { text -> Toast.makeText(context, text, Toast.LENGTH_SHORT).show() },
         markdown = { text -> MarkdownMessageText(text) },
         onOpenInBrowser = { f ->
-            BrowserUrls.workspaceUrl(projectDir, f)?.let { url -> ui.browser = BrowserTarget(url, projectDir) }
+            BrowserUrls.workspaceUrl(effectiveRoot, f)?.let { url -> ui.browser = BrowserTarget(url, effectiveRoot) }
         },
         openDiffReviewTick = ui.filesOpenDiffReviewTick,
         openSearchTick = ui.filesOpenSearchTick,
+        initialDir = requestedDir?.takeIf { requestedInsideProject },
+        onInitialDirConsumed = { ui.filesDir = activeWorkspace },
     )
 }
 
@@ -407,6 +429,7 @@ internal fun MainAppHostPageSwitch(
     userName: String?,
     hasApiKey: Boolean,
     sessions: List<SessionInfo>,
+    directSessions: List<SessionInfo> = emptyList(),
     activeSession: SessionInfo?,
     runningSessionIds: Set<String>,
     messages: List<ChatMessage>,
@@ -460,6 +483,7 @@ internal fun MainAppHostPageSwitch(
                         ChatDeps(
                             ui = ui, runtimeUi = runtimeUi, repository = dshRepository, settingsRepository = settingsRepository,
                             topBar = chatTopBar, userName = userName, hasApiKey = hasApiKey, sessions = sessions,
+                            directSessions = directSessions,
                             activeSession = activeSession, runningSessionIds = runningSessionIds, messages = messages,
                             approval = chatApproval, catalog = catalogInfo, cachedModelGroups = cachedModelGroups,
                             availableModels = availableModelNames, modelIdByName = effectiveModelIdByName,
@@ -491,7 +515,7 @@ internal fun MainAppHostPageSwitch(
             },
             terminalContent = {
                 if (terminalSupported) terminalRoute(!ui.ideSplitActive) else TerminalUnavailableScreen(
-                    onBack = { ui.activePage = ActivePage.SETTINGS; ui.settingsInitialSection = StPage.Host },
+                    onBack = { ui.activePage = ActivePage.CHAT },
                     onEnable = { bundleToggle.toggle("@deepseek-ai/dsh-experimental-terminal-bundle", true) },
                 )
             },
@@ -505,6 +529,11 @@ internal fun MainAppHostPageSwitch(
                 settingsPages = pluginSettingsPages,
                 rootfsDir = layout.rootfsDir,
                 installCacheDir = layout.cacheDir,
+                hostLive = !runtimeUi.hostAuthFailed && (
+                    if (ui.activeHostId == HostDescriptor.Local().id || ui.activeHostId.startsWith("ssh_")) {
+                        status.phase == RuntimePhase.RUNNING && runtimeUi.localHostBound
+                    } else true
+                ),
                 pins = { nativePlugins.trustStore.pins() },
                 loadSettings = { ns -> dshRepository.plugins.pluginSettingsDocument(ns) },
                 saveSettings = { ns, patch, revision -> dshRepository.plugins.updatePluginSettings(ns, patch, revision) },
@@ -548,8 +577,16 @@ internal fun MainAppHostPageSwitch(
                 trustCandidate = nativePlugins.pendingApprovals.firstOrNull(),
                 onTrust = { nativePlugins.trust(it) },
                 onDismissTrust = { nativePlugins.dismiss(it) },
-                onAsk = { text -> ui.pendingComposerText = text; ui.selectedSessionId = null; ui.activePage = ActivePage.CHAT },
+                onAsk = { text ->
+                    ui.chatMode = com.dsh.core.model.ChatMode.AGENT
+                    ui.escalatedToAgent = true
+                    ui.pendingComposerText = text
+                    ui.selectedSessionId = null
+                    ui.activePage = ActivePage.CHAT
+                },
                 onCreateWithAgent = {
+                    ui.chatMode = com.dsh.core.model.ChatMode.AGENT
+                    ui.escalatedToAgent = true
                     ui.pendingAgentPreset = "cordis"
                     ui.pendingComposerText = context.getString(R.string.plr_create_prefill)
                     ui.selectedSessionId = null
@@ -572,7 +609,12 @@ internal fun MainAppHostPageSwitch(
                 .ifEmpty { listOf(AutoProject(activeWorkspace.name, activeWorkspace.absolutePath)) },
             models = availableModelNames,
             hostTasks = HostSchedules.flow?.collectAsState()?.value.orEmpty(),
-            onOpenSession = { sid -> ui.selectedSessionId = sid; ui.activePage = ActivePage.CHAT },
+            onOpenSession = { sid ->
+                ui.chatMode = com.dsh.core.model.ChatMode.AGENT
+                ui.escalatedToAgent = true
+                ui.selectedSessionId = sid
+                ui.activePage = ActivePage.CHAT
+            },
             onClose = { ui.activePage = ActivePage.CHAT },
         )
 

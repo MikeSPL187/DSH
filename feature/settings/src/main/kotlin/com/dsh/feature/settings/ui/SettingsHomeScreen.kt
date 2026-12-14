@@ -164,6 +164,12 @@ fun SettingsHomeScreen(
             restore = { names -> PageStack(StPage.valueOf(names.first())).also { st -> names.drop(1).forEach { st.push(StPage.valueOf(it)) } } },
         ),
     ) { PageStack(StPage.Root).also { if (initialPage != StPage.Root) it.push(initialPage) } }
+    LaunchedEffect(initialPage) {
+        if (initialPage != StPage.Root && stack.top != initialPage) {
+            while (stack.canPop) stack.pop()
+            stack.push(initialPage)
+        }
+    }
     LaunchedEffect(stack.top) { onPageChanged(stack.top) }
     val editor = remember { InstructionEditor() }
     val scope = rememberCoroutineScope()

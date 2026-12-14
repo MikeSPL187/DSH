@@ -195,7 +195,7 @@ internal fun ChatMessageList(
                                     )
                                 }
                                 UserBubble(
-                                    m.content,
+                                    m.visibleText().ifBlank { m.content },
                                     Modifier.padding(top = 6.dp, bottom = if (branch != null && branch.siblingCount > 1) 4.dp else 22.dp),
                                     onRetry = if (m.failed) ({ onRetryMessage(m.retryMessageId ?: m.messageId) }) else null,
                                     failureReason = m.failureReason,
@@ -230,7 +230,7 @@ internal fun ChatMessageList(
                                     val fromCards = cards.filter { it.kind == Wave6CardCodec.CARD_DATA_TABLE }
                                         .mapNotNull { Wave6CardCodec.decodeDataTable(it.json) }
                                     val fromState = wave6State.dataTables[m.messageId] ?: wave6State.dataTables[normalizedId]
-                                    if (fromState != null) fromCards + fromState else fromCards
+                                    fromCards.ifEmpty { listOfNotNull(fromState) }
                                 }
                                 val hasNeedsLinuxCard = remember(cards) {
                                     cards.any { it.kind == Wave6CardCodec.CARD_NEEDS_LINUX }
@@ -358,8 +358,8 @@ internal fun ChatMessageList(
                                         ChatBranchControls(
                                             branchIndex = branch.branchIndex,
                                             siblingCount = branch.siblingCount,
-                                            onPrevBranch = { wave6Actions.onSelectBranch(m.messageId, branch.branchIndex - 1) },
-                                            onNextBranch = { wave6Actions.onSelectBranch(m.messageId, branch.branchIndex + 1) },
+                                            onPrevBranch = { wave6Actions.onSelectBranch(normalizedId, branch.branchIndex - 1) },
+                                            onNextBranch = { wave6Actions.onSelectBranch(normalizedId, branch.branchIndex + 1) },
                                         )
                                     }
                                     if (normalizedId == lastAssistantHostId) {

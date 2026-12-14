@@ -145,7 +145,16 @@ object QuickLlm {
             preferredModelId = preferredModelId ?: DirectProfileResolver.currentActiveModelId,
         ) ?: return@withContext DeepSeekQuick.Outcome.NoKey
 
-        val (profile, vaultRefs) = resolved
+        val (rawProfile, vaultRefs) = resolved
+        // Короткие служебные запросы (/btw, сводки) с рассуждающими моделями DeepSeek
+        // расходуют maxTokens на reasoning_content и возвращают пустой content — используем deepseek-chat.
+        val profile = if (rawProfile.providerId.contains("deepseek", ignoreCase = true) &&
+            rawProfile.modelId in setOf("deepseek-reasoner", "deepseek-v4-pro", "deepseek-flash")
+        ) {
+            rawProfile.copy(modelId = "deepseek-chat")
+        } else {
+            rawProfile
+        }
         val withVault = DirectProfileResolver.withFirstKey(vaultRefs) { key -> runStream(profile, key) }
         if (withVault != null) return@withContext withVault
         if (profile.isLocalOllama) return@withContext runStream(profile, apiKey = "")

@@ -22,6 +22,30 @@ object DirectProfileResolver {
     private val defaultEntries: List<ResolvedProfile> = listOf(
         ResolvedProfile(
             profile = DirectLlmProfile(
+                id = "deepseek-flash",
+                providerId = "deepseek-official",
+                displayName = "DeepSeek-V4.1-Flash",
+                protocol = DirectLlmProtocol.OPENAI_COMPAT,
+                baseUrl = "https://api.deepseek.com/v1",
+                modelId = "deepseek-flash",
+                vaultRef = DEEPSEEK_VAULT_REF,
+            ),
+            vaultRefs = listOf(DEEPSEEK_VAULT_REF, "DEEPSEEK_API_KEY", "llm_deepseek"),
+        ),
+        ResolvedProfile(
+            profile = DirectLlmProfile(
+                id = "deepseek-v4-pro",
+                providerId = "deepseek-official",
+                displayName = "DeepSeek-V4-Pro",
+                protocol = DirectLlmProtocol.OPENAI_COMPAT,
+                baseUrl = "https://api.deepseek.com/v1",
+                modelId = "deepseek-v4-pro",
+                vaultRef = DEEPSEEK_VAULT_REF,
+            ),
+            vaultRefs = listOf(DEEPSEEK_VAULT_REF, "DEEPSEEK_API_KEY", "llm_deepseek"),
+        ),
+        ResolvedProfile(
+            profile = DirectLlmProfile(
                 id = "deepseek-chat",
                 providerId = "deepseek-official",
                 displayName = "DeepSeek Chat",
@@ -194,18 +218,24 @@ object DirectProfileResolver {
         }
 
         if (prov.isNotBlank() || model.isNotBlank()) {
-            val matched = defaultEntries.firstOrNull { entry ->
-                val p = entry.profile
-                val providerMatch = prov.isNotBlank() && (
-                    p.providerId.equals(prov, ignoreCase = true) ||
-                        prov.contains(p.providerId.substringBefore('-')) ||
-                        (prov == "google" && p.protocol == DirectLlmProtocol.GEMINI)
-                    )
-                val modelMatch = model.isNotBlank() && p.modelId.equals(model, ignoreCase = true)
-                (providerMatch || prov.isBlank()) && (modelMatch || providerMatch)
-            }
+            fun matchesProvider(p: DirectLlmProfile): Boolean = prov.isNotBlank() && (
+                p.providerId.equals(prov, ignoreCase = true) ||
+                    prov.contains(p.providerId.substringBefore('-')) ||
+                    (prov == "google" && p.protocol == DirectLlmProtocol.GEMINI)
+                )
+            fun matchesModel(p: DirectLlmProfile): Boolean = model.isNotBlank() && (
+                p.modelId.equals(model, ignoreCase = true) ||
+                    p.displayName.equals(model, ignoreCase = true)
+                )
+            val matched = defaultEntries.firstOrNull { matchesProvider(it.profile) && matchesModel(it.profile) }
+                ?: defaultEntries.firstOrNull { prov.isBlank() && matchesModel(it.profile) }
+                ?: defaultEntries.firstOrNull { matchesProvider(it.profile) }
             if (matched != null && matched.vaultRefs.any { ApiKeyVault.has(it) }) {
-                val tuned = if (model.isNotBlank()) matched.profile.copy(modelId = model) else matched.profile
+                val tuned = if (model.isNotBlank() && !matchesModel(matched.profile)) {
+                    matched.profile.copy(modelId = model, displayName = model)
+                } else {
+                    matched.profile
+                }
                 return tuned to matched.vaultRefs
             }
             if (prov.isNotBlank() && model.isNotBlank()) {
@@ -313,18 +343,31 @@ object DirectProfileResolver {
         availableDirectModels()
             .groupBy { it.providerId }
             .map { (providerId, profiles) ->
+                val groupLabel = displayProviderName(providerId)
                 com.dsh.core.model.ModelProviderGroup(
                     id = providerId,
-                    name = providerId.replaceFirstChar { it.uppercase() },
+                    name = groupLabel,
                     models = profiles.map { p ->
                         com.dsh.core.model.ModelItem(
                             id = p.modelId,
                             name = p.displayName,
-                            description = p.providerId,
+                            description = "",
                         )
                     },
                 )
             }
+
+    private fun displayProviderName(providerId: String): String = when (providerId.lowercase()) {
+        "deepseek-official", "deepseek" -> "DeepSeek"
+        "anthropic" -> "Anthropic"
+        "openai" -> "OpenAI"
+        "google" -> "Google Gemini"
+        "openrouter" -> "OpenRouter"
+        "custom-api" -> "Custom API"
+        "ollama" -> "Ollama"
+        "lmstudio" -> "LM Studio"
+        else -> providerId.replaceFirstChar { it.uppercase() }
+    }
 
     /** Безопасно расшифровать первый доступный ключ из [vaultRefs] на время выполнения [block]. */
     suspend fun <T> withFirstKey(vaultRefs: List<String>, block: suspend (String) -> T): T? {

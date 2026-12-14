@@ -101,4 +101,30 @@ class WebSearchClientTest {
             server.shutdown()
         }
     }
+
+    @Test
+    fun `parses DeepSeek search summary field when snippet is absent`() = runBlocking {
+        val server = MockWebServer()
+        server.start()
+        try {
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setBody(
+                        """{"results":[{"url":"https://deepseek.com/news","title":"DeepSeek News","summary":"Summary-only body from live search"}]}""",
+                    ),
+            )
+            val client = WebSearchClient(OkHttpClient(), allowLoopbackForTest = true)
+            val res = client.search(
+                provider = WebSearchProviderKind.DEEPSEEK_SEARCH,
+                query = "deepseek",
+                apiKey = "ds-key",
+                customUrl = server.url("/v1/tools/search").toString(),
+            ).getOrThrow()
+            assertEquals(1, res.size)
+            assertEquals("Summary-only body from live search", res.single().snippet)
+        } finally {
+            server.shutdown()
+        }
+    }
 }

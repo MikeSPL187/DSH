@@ -88,6 +88,10 @@ internal fun resolveChatSheet(
                 defaultModelId = defaultModelId,
                 selectedModelId = selectedModelId,
                 selectedProviderId = selectedProviderId,
+                onOpenSettings = {
+                    sheets.modelMenuOpen = false
+                    onOpenSpending()
+                },
             )
         }
     }
@@ -156,14 +160,18 @@ internal fun resolveChatSheet(
                     if (messages.any { it.role == MessageRole.USER }) {
                         add(PlusCommand(DshGlyphs.Tasks, stringResource(R.string.w6_cmd_outline), null) { sheets.commandSheetOpen = false; sheets.wave6Sheet = ChatWave6SheetTarget.Outline; wave6Actions.onOpenOutline() })
                     }
-                    add(PlusCommand(DshGlyphs.Image, stringResource(R.string.w6_cmd_gen_image), null) { sheets.commandSheetOpen = false; sheets.wave6Sheet = ChatWave6SheetTarget.ImageGenPrompt() })
+                    if (wave6State.chatMode != ChatMode.AGENT) {
+                        add(PlusCommand(DshGlyphs.Image, stringResource(R.string.w6_cmd_gen_image), null) { sheets.commandSheetOpen = false; sheets.wave6Sheet = ChatWave6SheetTarget.ImageGenPrompt() })
+                    }
                     if (wave6State.isCodingMode) {
                         add(PlusCommand(DshGlyphs.Msg, stringResource(R.string.cmd_feedback), stringResource(R.string.cmd_feedback_desc)) { command("feedback") })
                     }
                     if (messages.any { it.role == MessageRole.USER }) {
                         add(PlusCommand(DshGlyphs.Share, stringResource(R.string.sh_title), stringResource(R.string.dw_share_sub_chat)) { sheets.commandSheetOpen = false; sheets.shareOpen = true })
                     }
-                    add(PlusCommand(DshGlyphs.Down, stringResource(R.string.cmd_export), stringResource(R.string.cmd_export_desc)) { command("export") })
+                    if (wave6State.chatMode == ChatMode.AGENT && messages.isNotEmpty()) {
+                        add(PlusCommand(DshGlyphs.Down, stringResource(R.string.cmd_export), stringResource(R.string.cmd_export_desc)) { command("export") })
+                    }
                     if (wave6State.isCodingMode) {
                         sheetSkills.forEach { sk ->
                             add(PlusCommand(DshGlyphs.Spark, "/${sk.name}", sk.description.ifBlank { null }) { sheets.commandSheetOpen = false; onAppendToComposer("/${sk.name} ") })
@@ -296,7 +304,7 @@ internal fun resolveChatSheet(
                         .setPrimaryClip(android.content.ClipData.newPlainText("message", text))
                     android.widget.Toast.makeText(ctx, copied, android.widget.Toast.LENGTH_SHORT).show()
                 },
-                onFork = services::forkAt,
+                onFork = if (wave6State.chatMode == ChatMode.AGENT) services::forkAt else null,
                 onDismiss = { sheets.actionMessage = null },
                 onRewind = if (wave6State.chatMode == ChatMode.AGENT) ({ sheets.actionMessage = null; sheets.rewindMessage = msg }) else null,
                 onEdit = when {
@@ -329,7 +337,7 @@ internal fun resolveChatSheet(
                 },
                 speaking = reader.speaking,
                 onQuote = { quote -> wave6Actions.onQuoteSelection(quote) },
-                isBookmarked = msg.messageId in wave6State.bookmarkedMessageIds,
+                isBookmarked = msg.messageId in wave6State.bookmarkedMessageIds || hostMessageIdOf(msg.messageId) in wave6State.bookmarkedMessageIds,
                 onToggleBookmark = if (!wave6State.isIncognito) ({ wave6Actions.onToggleBookmark(msg) }) else null,
                 onUndo = if (canUndo) ({
                     sheets.actionMessage = null

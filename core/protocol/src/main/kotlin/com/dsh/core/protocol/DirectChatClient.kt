@@ -260,7 +260,8 @@ class DirectChatClient internal constructor(
                     put("content", cleanSystem)
                 })
             }
-            for (turn in messages) {
+            val normalizedTurns = normalizeConsecutiveUserTurns(messages)
+            for (turn in normalizedTurns) {
                 val role = when (turn.role.lowercase()) {
                     "assistant", "model" -> "assistant"
                     "system" -> "system"
@@ -292,6 +293,35 @@ class DirectChatClient internal constructor(
                 })
             }
         })
+    }
+
+    private fun normalizeConsecutiveUserTurns(messages: List<DirectTurnMessage>): List<DirectTurnMessage> {
+        if (messages.size < 2) return messages
+        val out = ArrayList<DirectTurnMessage>(messages.size)
+        for (turn in messages) {
+            val isUser = !turn.role.equals("assistant", ignoreCase = true) &&
+                !turn.role.equals("model", ignoreCase = true) &&
+                !turn.role.equals("system", ignoreCase = true)
+            val prev = out.lastOrNull()
+            val prevIsUser = prev != null &&
+                !prev.role.equals("assistant", ignoreCase = true) &&
+                !prev.role.equals("model", ignoreCase = true) &&
+                !prev.role.equals("system", ignoreCase = true)
+            if (isUser && prevIsUser) {
+                val mergedText = listOf(formatTurnText(prev), formatTurnText(turn))
+                    .filter { it.isNotBlank() }
+                    .joinToString("\n\n")
+                out[out.lastIndex] = DirectTurnMessage(
+                    role = "user",
+                    text = mergedText,
+                    quote = null,
+                    imageParts = prev.imageParts + turn.imageParts,
+                )
+            } else {
+                out.add(turn)
+            }
+        }
+        return out
     }
 
     private fun buildAnthropicPayload(
