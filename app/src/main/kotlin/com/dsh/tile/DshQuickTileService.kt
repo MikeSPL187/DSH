@@ -1,5 +1,6 @@
 package com.dsh.tile
 
+import android.annotation.SuppressLint
 import android.app.PendingIntent
 import android.content.Intent
 import android.os.Build
@@ -43,9 +44,14 @@ class DshQuickTileService : TileService() {
             )
             startActivityAndCollapse(pending)
         } else {
-            @Suppress("DEPRECATION")
-            startActivityAndCollapse(launchIntent)
+            startActivityAndCollapseLegacy(launchIntent)
         }
+    }
+
+    @Suppress("DEPRECATION")
+    @SuppressLint("StartActivityAndCollapseDeprecated")
+    private fun startActivityAndCollapseLegacy(launchIntent: Intent) {
+        startActivityAndCollapse(launchIntent)
     }
 
     private companion object {

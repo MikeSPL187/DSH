@@ -136,7 +136,7 @@ fun MainAppHost(
     LaunchedEffect(ui.chatMode) { onIncognitoModeChanged(ui.chatMode == ChatMode.INCOGNITO) }
 
     val application = remember(context) { context.applicationContext as DshApplication }
-    val status by remember(runner) { runner.uiStatusFlow }.collectAsState(initial = runner.statusFlow.value)
+    val status by remember(runner) { runner.uiStatusFlow }.collectAsState(initial = remember(runner) { initialRuntimeStatus(runner) })
     val hostRegistryState by application.remoteHostRegistry.state.collectAsState()
     val availableHosts = remember(hostRegistryState) {
         listOf<HostDescriptor>(HostDescriptor.Local()) + hostRegistryState.hosts.map { rec ->
@@ -689,3 +689,5 @@ fun MainAppHost(
         }
     }
 }
+
+private fun initialRuntimeStatus(runner: HostProcessRunner): com.dsh.runtime.host.RuntimeStatus = runner.statusFlow.value
