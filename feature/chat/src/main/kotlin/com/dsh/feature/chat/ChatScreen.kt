@@ -547,7 +547,7 @@ fun ModernChatScreen(
                             modifier = Modifier.padding(top = statusTop + 64.dp + netShift, start = 12.dp, end = 12.dp),
                         )
                     }
-                    AnimatedVisibility(
+                    androidx.compose.animation.AnimatedVisibility(
                         visible = net != null,
                         enter = fadeIn(DshMotion.lively()) + slideInVertically(DshMotion.lively()) { -it / 2 },
                         exit = fadeOut(DshMotion.smooth()) + slideOutVertically(DshMotion.smooth()) { -it / 3 },

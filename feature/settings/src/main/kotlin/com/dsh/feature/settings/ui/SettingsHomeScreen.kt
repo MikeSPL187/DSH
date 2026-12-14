@@ -166,7 +166,7 @@ fun SettingsHomeScreen(
     ) { PageStack(StPage.Root).also { if (initialPage != StPage.Root) it.push(initialPage) } }
     LaunchedEffect(initialPage) {
         if (initialPage != StPage.Root && stack.top != initialPage) {
-            while (stack.canPop) stack.pop()
+            stack.resetTo(StPage.Root)
             stack.push(initialPage)
         }
     }
