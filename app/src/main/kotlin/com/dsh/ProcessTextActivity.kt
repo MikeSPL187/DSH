@@ -13,21 +13,23 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -37,15 +39,20 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -122,10 +129,7 @@ class ProcessTextActivity : ComponentActivity() {
                 val app = applicationContext as DshApplication
                 val locked = biometricGateActive()
                 if (locked) {
-                    LockedProcessTextCard(
-                        onDismiss = { finish() },
-                    )
-                    BiometricGate()
+                    BiometricGate(onBack = { finish() })
                 } else {
                     ProcessTextCard(
                         okHttpClient = app.okHttpClient,
@@ -177,27 +181,6 @@ class ProcessTextActivity : ComponentActivity() {
 }
 
 @Composable
-private fun LockedProcessTextCard(onDismiss: () -> Unit) {
-    val c = Dsh.colors
-    Box(
-        Modifier.fillMaxSize().clickable(onClick = onDismiss).padding(20.dp),
-        contentAlignment = Alignment.BottomCenter,
-    ) {
-        Column(
-            Modifier.fillMaxWidth().navigationBarsPadding()
-                .clip(RoundedCornerShape(24.dp))
-                .background(c.s1)
-                .border(1.dp, c.line, RoundedCornerShape(24.dp))
-                .padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text(stringResource(R.string.process_text_title), style = Dsh.type.title, color = c.t1)
-            Text(stringResource(R.string.process_text_unlock_hint), style = Dsh.type.callout, color = c.t2)
-        }
-    }
-}
-
-@Composable
 private fun ProcessTextCard(
     okHttpClient: okhttp3.OkHttpClient,
     selectedText: String,
@@ -212,14 +195,18 @@ private fun ProcessTextCard(
     val scope = rememberCoroutineScope()
     val client = remember(okHttpClient) { DirectChatClient(okHttpClient) }
 
-    var activeAction by remember { mutableStateOf(ProcessTextActivity.QuickAction.EXPLAIN) }
-    var answer by remember { mutableStateOf("") }
+    var activeActionName by rememberSaveable(selectedText) { mutableStateOf(ProcessTextActivity.QuickAction.EXPLAIN.name) }
+    val activeAction = ProcessTextActivity.QuickAction.entries.firstOrNull { it.name == activeActionName }
+        ?: ProcessTextActivity.QuickAction.EXPLAIN
+    var answer by rememberSaveable(selectedText) { mutableStateOf("") }
     var streaming by remember { mutableStateOf(false) }
-    var errorText by remember { mutableStateOf<String?>(null) }
+    var errorText by rememberSaveable(selectedText) { mutableStateOf<String?>(null) }
     var runJob by remember { mutableStateOf<Job?>(null) }
+    var runSerial by remember { mutableIntStateOf(0) }
 
     fun runAction(action: ProcessTextActivity.QuickAction) {
-        activeAction = action
+        activeActionName = action.name
+        val mySerial = ++runSerial
         runJob?.cancel()
         answer = ""
         errorText = null
@@ -245,6 +232,7 @@ private fun ProcessTextCard(
                         messages = listOf(DirectTurnMessage(role = "user", text = prompt)),
                         maxTokens = 1024,
                     ).collect { ev ->
+                        if (mySerial != runSerial) return@collect
                         when (ev) {
                             is DirectStreamEvent.TextDelta -> {
                                 acc.append(ev.text)
@@ -260,6 +248,7 @@ private fun ProcessTextCard(
                     }
                     true
                 }
+                if (mySerial != runSerial) return@launch
                 if (res == null && profile.isLocalOllama) {
                     val acc = StringBuilder()
                     client.streamChat(
@@ -268,6 +257,7 @@ private fun ProcessTextCard(
                         messages = listOf(DirectTurnMessage(role = "user", text = prompt)),
                         maxTokens = 1024,
                     ).collect { ev ->
+                        if (mySerial != runSerial) return@collect
                         when (ev) {
                             is DirectStreamEvent.TextDelta -> {
                                 acc.append(ev.text)
@@ -288,132 +278,215 @@ private fun ProcessTextCard(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                streaming = false
-                errorText = com.dsh.core.model.SecretScrubber.scrub(e.message ?: context.getString(R.string.direct_offline))
+                if (mySerial == runSerial) {
+                    streaming = false
+                    errorText = com.dsh.core.model.SecretScrubber.scrub(e.message ?: context.getString(R.string.direct_offline))
+                }
             } finally {
-                streaming = false
+                if (mySerial == runSerial) {
+                    streaming = false
+                }
             }
         }
     }
 
     LaunchedEffect(selectedText) {
-        runAction(ProcessTextActivity.QuickAction.EXPLAIN)
+        if (answer.isBlank() && errorText == null) {
+            runAction(activeAction)
+        }
     }
 
+    val fontScale = LocalDensity.current.fontScale
     Box(
-        Modifier
-            .fillMaxSize()
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .clickable(onClick = onDismiss)
-            .padding(horizontal = 14.dp, vertical = 18.dp),
+        Modifier.fillMaxSize(),
         contentAlignment = Alignment.BottomCenter,
     ) {
-        Column(
+        Box(
             Modifier
-                .fillMaxWidth()
-                .clickable(enabled = false, onClick = {})
-                .clip(RoundedCornerShape(24.dp))
-                .background(c.s1)
-                .border(1.dp, c.line, RoundedCornerShape(24.dp))
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .fillMaxSize()
+                .clearAndSetSemantics { }
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss,
+                ),
+        )
+        BoxWithConstraints(
+            Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 14.dp, vertical = 18.dp),
+            contentAlignment = Alignment.BottomCenter,
         ) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier.size(28.dp).clip(RoundedCornerShape(9.dp)).background(c.accentSoft),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(DshGlyphs.Spark, null, tint = c.accent, modifier = Modifier.size(16.dp))
-                }
-                Text(
-                    text = stringResource(R.string.process_text_title),
-                    style = ckBody(16.sp, 20.sp, FontWeight.SemiBold),
-                    color = c.t1,
-                    modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (streaming) DshSpinner(size = 18.dp)
-                Box(
-                    Modifier.size(40.dp).clip(CircleShape).clickable(role = Role.Button, onClick = onDismiss),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(DshGlyphs.X, stringResource(R.string.action_back), tint = c.t2, modifier = Modifier.size(18.dp))
-                }
-            }
-
-            Text(
-                text = selectedText,
-                style = ckBody(12.5.sp, 17.sp),
-                color = c.t3,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(c.s2).padding(10.dp),
-            )
-
-            Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                ProcessTextActivity.QuickAction.entries.forEach { action ->
-                    DshFilterChip(
-                        label = stringResource(action.labelRes),
-                        selected = activeAction == action,
-                        onClick = { runAction(action) },
-                    )
-                }
-            }
-
-            Box(
+            val answerMaxHeight = minOf(260.dp, (maxHeight * 0.42f).coerceAtLeast(100.dp))
+            Column(
                 Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 72.dp, max = 260.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(c.bg)
-                    .border(1.dp, c.line, RoundedCornerShape(16.dp))
+                    .widthIn(max = 560.dp)
+                    .heightIn(max = maxHeight)
+                    .pointerInput(Unit) { detectTapGestures { } }
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(c.s1)
+                    .border(1.dp, c.line, RoundedCornerShape(24.dp))
                     .verticalScroll(rememberScrollState())
-                    .padding(12.dp),
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                when {
-                    errorText != null -> Text(errorText!!, style = ckBody(14.sp, 20.sp), color = c.danger)
-                    answer.isNotBlank() -> MarkdownMessageText(answer)
-                    streaming -> Text(stringResource(R.string.runtime_checking), style = ckBody(14.sp, 20.sp), color = c.t3)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier.size(28.dp).clip(RoundedCornerShape(9.dp)).background(c.accentSoft),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(DshGlyphs.Spark, null, tint = c.accent, modifier = Modifier.size(16.dp))
+                    }
+                    Text(
+                        text = stringResource(R.string.process_text_title),
+                        style = ckBody(16.sp, 20.sp, FontWeight.SemiBold),
+                        color = c.t1,
+                        modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (streaming) DshSpinner(size = 18.dp)
+                    Box(
+                        Modifier.size(40.dp).clip(CircleShape).clickable(role = Role.Button, onClick = onDismiss),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(DshGlyphs.X, stringResource(R.string.action_back), tint = c.t2, modifier = Modifier.size(18.dp))
+                    }
                 }
-            }
 
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (answer.isNotBlank()) {
-                    KBtn(
-                        text = stringResource(R.string.process_text_copy),
-                        onClick = { onCopy(answer) },
-                        kind = BtnKind.Ghost,
-                        height = 42.dp,
-                        radius = 14.dp,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                if (!readOnly && answer.isNotBlank()) {
-                    KBtn(
-                        text = stringResource(R.string.process_text_replace),
-                        onClick = { onReplace(answer) },
-                        kind = BtnKind.Ghost,
-                        height = 42.dp,
-                        radius = 14.dp,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                KBtn(
-                    text = stringResource(R.string.process_text_open_dsh),
-                    onClick = { onOpenInDsh(answer) },
-                    kind = BtnKind.Primary,
-                    height = 42.dp,
-                    radius = 14.dp,
-                    modifier = Modifier.weight(1.2f),
+                Text(
+                    text = selectedText,
+                    style = ckBody(12.5.sp, 17.sp),
+                    color = c.t3,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(c.s2).padding(10.dp),
                 )
+
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    ProcessTextActivity.QuickAction.entries.forEach { action ->
+                        DshFilterChip(
+                            label = stringResource(action.labelRes),
+                            selected = activeAction == action,
+                            onClick = { runAction(action) },
+                        )
+                    }
+                }
+
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 72.dp, max = answerMaxHeight)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(c.bg)
+                        .border(1.dp, c.line, RoundedCornerShape(16.dp))
+                        .verticalScroll(rememberScrollState())
+                        .padding(12.dp),
+                ) {
+                    when {
+                        errorText != null -> Text(errorText!!, style = ckBody(14.sp, 20.sp), color = c.danger)
+                        answer.isNotBlank() -> MarkdownMessageText(answer)
+                        streaming -> Text(
+                            stringResource(com.dsh.core.designsystem.R.string.ds_thinking),
+                            style = ckBody(14.sp, 20.sp),
+                            color = c.t3,
+                        )
+                    }
+                }
+
+                if (answer.isNotBlank() && !readOnly) {
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            KBtn(
+                                text = stringResource(R.string.process_text_copy),
+                                onClick = { onCopy(answer) },
+                                kind = BtnKind.Ghost,
+                                height = 44.dp,
+                                radius = 14.dp,
+                                fontSize = 13.5.sp,
+                                horizontal = 8.dp,
+                                modifier = Modifier.weight(1f),
+                            )
+                            KBtn(
+                                text = stringResource(R.string.process_text_replace),
+                                onClick = { onReplace(answer) },
+                                kind = BtnKind.Ghost,
+                                height = 44.dp,
+                                radius = 14.dp,
+                                fontSize = 13.5.sp,
+                                horizontal = 8.dp,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        KBtn(
+                            text = stringResource(R.string.process_text_open_dsh),
+                            onClick = { onOpenInDsh(answer) },
+                            kind = BtnKind.Primary,
+                            height = 44.dp,
+                            radius = 14.dp,
+                            fontSize = 14.sp,
+                            horizontal = 12.dp,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                } else if (answer.isNotBlank() && fontScale >= 1.2f) {
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        KBtn(
+                            text = stringResource(R.string.process_text_copy),
+                            onClick = { onCopy(answer) },
+                            kind = BtnKind.Ghost,
+                            height = 44.dp,
+                            radius = 14.dp,
+                            fontSize = 14.sp,
+                            horizontal = 10.dp,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        KBtn(
+                            text = stringResource(R.string.process_text_open_dsh),
+                            onClick = { onOpenInDsh(answer) },
+                            kind = BtnKind.Primary,
+                            height = 44.dp,
+                            radius = 14.dp,
+                            fontSize = 14.sp,
+                            horizontal = 10.dp,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                } else {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (answer.isNotBlank()) {
+                            KBtn(
+                                text = stringResource(R.string.process_text_copy),
+                                onClick = { onCopy(answer) },
+                                kind = BtnKind.Ghost,
+                                height = 44.dp,
+                                radius = 14.dp,
+                                fontSize = 13.5.sp,
+                                horizontal = 8.dp,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        KBtn(
+                            text = stringResource(R.string.process_text_open_dsh),
+                            onClick = { onOpenInDsh(answer) },
+                            kind = BtnKind.Primary,
+                            height = 44.dp,
+                            radius = 14.dp,
+                            fontSize = 13.5.sp,
+                            horizontal = 8.dp,
+                            modifier = Modifier.weight(1.25f),
+                        )
+                    }
+                }
             }
         }
     }

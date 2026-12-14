@@ -196,4 +196,40 @@ class CanvasStageTest {
         assertTrue(matrixLatex.contains("<munderover") || matrixLatex.contains("<munder"))
         assertTrue(matrixLatex.contains("<msubsup") || matrixLatex.contains("<msub"))
     }
+
+    @Test
+    fun `CanvasHtmlBuilder preserves HTML title, localizes Mermaid toolbar, and falls back empty sequenceDiagram`() {
+        val fragHtml = CanvasHtmlBuilder.buildDocument(
+            CanvasStage.StagedCanvas("00000000-0000-0000-0000-000000000012", "html", "<h1>Hi</h1>", "Demo <Preview>", false, 0L),
+        )
+        assertTrue(fragHtml.contains("<title>Demo &lt;Preview&gt;</title>"))
+
+        val fullHtmlNoTitle = CanvasHtmlBuilder.buildDocument(
+            CanvasStage.StagedCanvas("00000000-0000-0000-0000-000000000013", "html", "<!DOCTYPE html><html><head></head><body>ok</body></html>", "Chart", true, 0L),
+        )
+        assertTrue(fullHtmlNoTitle.contains("<title>Chart</title>"))
+
+        val fullHtmlWithTitle = CanvasHtmlBuilder.buildDocument(
+            CanvasStage.StagedCanvas("00000000-0000-0000-0000-000000000014", "html", "<!DOCTYPE html><html><head><title>Own</title></head><body>ok</body></html>", "Ignored", true, 0L),
+        )
+        assertTrue(fullHtmlWithTitle.contains("<title>Own</title>"))
+        assertFalse(fullHtmlWithTitle.contains("<title>Ignored</title>"))
+
+        val prevLang = com.dsh.core.model.Tr.language
+        try {
+            com.dsh.core.model.Tr.language = { "ru" }
+            val ruMermaid = CanvasHtmlBuilder.buildDocument(
+                CanvasStage.StagedCanvas("00000000-0000-0000-0000-000000000015", "mermaid", "sequenceDiagram\n%% empty", "Seq", false, 0L),
+            )
+            assertTrue(ruMermaid.contains("Исходник"))
+            assertTrue(ruMermaid.contains("Диаграмма"))
+            assertTrue(ruMermaid.contains("Уменьшить"))
+            assertTrue(ruMermaid.contains("Сбросить масштаб"))
+            assertTrue(ruMermaid.contains("Увеличить"))
+            assertTrue(ruMermaid.contains("aria-pressed=\"false\""))
+            assertTrue(ruMermaid.contains("actors.length === 0"))
+        } finally {
+            com.dsh.core.model.Tr.language = prevLang
+        }
+    }
 }

@@ -80,7 +80,12 @@ class WorkspaceFileDownloadTest {
         val link = File(root, "private-link.txt")
         Files.deleteIfExists(link.toPath())
         Files.createSymbolicLink(link.toPath(), privateFile.toPath())
-        for (source in listOf(privateFile, outside, link, root, File(root, "missing.txt"))) {
+        val otherProject = File(root, "other-project").apply { mkdirs() }
+        val otherSecret = File(otherProject, "secret.txt").apply { writeText("secret") }
+        val intraLink = File(File(root, "active-project").apply { mkdirs() }, "cross-link.txt")
+        Files.deleteIfExists(intraLink.toPath())
+        Files.createSymbolicLink(intraLink.toPath(), otherSecret.toPath())
+        for (source in listOf(privateFile, outside, link, intraLink, root, File(root, "missing.txt"))) {
             assertTrue(source.name, saveWorkspaceFile(context, source, uri).isFailure)
         }
         assertEquals(0, provider.opens)

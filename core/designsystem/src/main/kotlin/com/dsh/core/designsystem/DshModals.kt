@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -62,6 +63,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -93,7 +95,12 @@ object ScreenLockState {
  * Закрывают затемнение, смахивание вниз и «Назад» — с анимацией ухода.
  */
 @Composable
-private fun DshModalSheet(onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+private fun DshModalSheet(
+    onDismiss: () -> Unit,
+    paneTitle: String? = null,
+    closeLabel: String? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
     if (LocalScreenLocked.current || ScreenLockState.locked) return
     val c = Dsh.colors
     val scope = rememberCoroutineScope()
@@ -112,9 +119,10 @@ private fun DshModalSheet(onDismiss: () -> Unit, content: @Composable ColumnScop
                 progress.animateTo(0f, DshMotion.snappy())
                 currentOnDismiss()
                 // Даём композиции кадр на снятие листа; если onDismiss отказал в закрытии и лист
-                // остался на экране, возвращаем видимость и сбрасываем leaving = false.
+                // остался на экране, возвращаем видимость, сбрасываем смещение смахивания и leaving = false.
                 withFrameNanos { }
                 leaving = false
+                launch { drag.animateTo(0f, DshMotion.snappy()) }
                 progress.animateTo(1f, DshMotion.smooth())
             } finally {
                 leaving = false
@@ -130,6 +138,7 @@ private fun DshModalSheet(onDismiss: () -> Unit, content: @Composable ColumnScop
         BoxWithConstraints(
             Modifier
                 .fillMaxSize()
+                .then(if (paneTitle != null) Modifier.semantics { this.paneTitle = paneTitle } else Modifier)
                 .graphicsLayer { alpha = progress.value.coerceIn(0f, 1f) },
         ) {
             Box(
@@ -142,6 +151,7 @@ private fun DshModalSheet(onDismiss: () -> Unit, content: @Composable ColumnScop
             Column(
                 Modifier
                     .align(Alignment.BottomCenter)
+                    .statusBarsPadding()
                     .imePadding()
                     .navigationBarsPadding()
                     .padding(start = 8.dp, end = 8.dp, bottom = 8.dp)
@@ -158,7 +168,7 @@ private fun DshModalSheet(onDismiss: () -> Unit, content: @Composable ColumnScop
                     .verticalScroll(scrollState)
                     .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 18.dp),
             ) {
-                SheetGrabHandle(drag, { height }, ::close, scope, Modifier.padding(bottom = 4.dp))
+                SheetGrabHandle(drag, { height }, ::close, scope, Modifier.padding(bottom = 4.dp), closeLabel = closeLabel)
                 CompositionLocalProvider(LocalContentColor provides c.t1) { content() }
             }
         }
@@ -167,11 +177,11 @@ private fun DshModalSheet(onDismiss: () -> Unit, content: @Composable ColumnScop
 
 /** Лист для панелей плагинов (surface) — тот же системный лист. */
 @Composable
-fun DshSheetPanel(onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) = DshModalSheet(onDismiss, content)
+fun DshSheetPanel(onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) = DshModalSheet(onDismiss, content = content)
 
 /** Лист без готовых заголовка и кнопок — для окон со своей раскладкой. */
 @Composable
-fun DshHeadlessModal(onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) = DshModalSheet(onDismiss, content)
+fun DshHeadlessModal(onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) = DshModalSheet(onDismiss, content = content)
 
 /**
  * Окно приложения листом: заголовок `.sheet h3`, пояснение, содержимое и ряд кнопок на всю ширину.
@@ -189,8 +199,8 @@ fun DshDialog(
     footer: (@Composable RowScope.() -> Unit)? = null,
 ) {
     val c = Dsh.colors
-    DshModalSheet(onDismiss) {
-        Box(Modifier.semantics { paneTitle = title; contentDescription = closeLabel }) { DshSheetTitle(title) }
+    DshModalSheet(onDismiss, paneTitle = title, closeLabel = closeLabel) {
+        DshSheetTitle(title)
         if (description != null) {
             Text(
                 description,
@@ -250,6 +260,7 @@ fun DshDialogButton(
             color = ink,
             textAlign = TextAlign.Center,
             maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -273,7 +284,7 @@ fun DshTextInput(
         modifier.heightIn(min = 52.dp).clip(RoundedCornerShape(16.dp)).background(c.s2).padding(horizontal = 14.dp, vertical = 12.dp),
         contentAlignment = Alignment.CenterStart,
     ) {
-        if (value.isEmpty()) Text(placeholder, style = TextStyle(fontFamily = DshFonts.body, fontSize = 15.sp, lineHeight = 20.sp), color = c.t3, maxLines = 1)
+        if (value.isEmpty()) Text(placeholder, style = TextStyle(fontFamily = DshFonts.body, fontSize = 15.sp, lineHeight = 20.sp), color = c.t3, maxLines = 1, overflow = TextOverflow.Ellipsis)
         BasicTextField(
             value = value,
             onValueChange = onValueChange,

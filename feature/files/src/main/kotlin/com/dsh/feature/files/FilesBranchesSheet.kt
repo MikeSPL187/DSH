@@ -1,6 +1,7 @@
 package com.dsh.feature.files
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,19 +31,32 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dsh.core.designsystem.Dsh
+import com.dsh.core.designsystem.DshButton
+import com.dsh.core.designsystem.DshButtonKind
 import com.dsh.core.designsystem.DshFonts
 import com.dsh.core.designsystem.DshGlyphs
 import com.dsh.core.designsystem.DshSheetTitle
+import com.dsh.core.designsystem.DshSpinner
 import com.dsh.core.designsystem.kit.BtnKind
 import com.dsh.core.designsystem.kit.KBtn
 import com.dsh.core.model.runSuspendCatching
 import kotlinx.coroutines.launch
+
+private enum class BranchSheetOp { PULL, CHECKOUT, CREATE_BRANCH, CREATE_WORKTREE, REMOVE_WORKTREE }
+
+private sealed interface BranchesLoadState {
+    data object Loading : BranchesLoadState
+    data class Ready(val info: BranchesInfo) : BranchesLoadState
+    data object Empty : BranchesLoadState
+}
 
 /**
  * Лист «Ветки и Worktrees»: переключение локальных веток, создание ветки,
@@ -59,21 +73,30 @@ fun ColumnScope.BranchesAndWorktreesSheet(
     val scope = rememberCoroutineScope()
     val resources = LocalContext.current.resources
     var reloadTick by remember { mutableStateOf(0) }
-    val branches by produceState<BranchesInfo?>(null, git, reloadTick) {
-        value = runSuspendCatching { git.branches() }.getOrNull()
+    val branchesState by produceState<BranchesLoadState>(BranchesLoadState.Loading, git, reloadTick) {
+        val loaded = runSuspendCatching { git.branches() }.getOrNull()
+        value = if (loaded != null && loaded.branches.isNotEmpty()) BranchesLoadState.Ready(loaded) else BranchesLoadState.Empty
     }
-    val worktrees by produceState<List<WorktreeRow>>(emptyList(), git, reloadTick) {
+    val worktrees by produceState<List<WorktreeRow>?>(null, git, reloadTick) {
         value = runSuspendCatching { git.listWorktrees() }.getOrDefault(emptyList())
     }
     var newBranchName by remember { mutableStateOf("") }
     var newWorktreeName by remember { mutableStateOf("") }
-    var busy by remember { mutableStateOf(false) }
+    var activeOp by remember { mutableStateOf<BranchSheetOp?>(null) }
+    var pendingRemoveWorktreePath by remember { mutableStateOf<String?>(null) }
+    val busy = activeOp != null
 
     val pulledMsg = stringResource(R.string.fs_pull_updated)
     val upToDateMsg = stringResource(R.string.fs_pull_uptodate)
     val pullFailedMsg = stringResource(R.string.fs_pull_failed)
+    val checkoutFailedMsg = stringResource(R.string.fs_checkout_failed)
+    val branchCreateFailedMsg = stringResource(R.string.fs_branch_create_failed)
     val wtCreatedMsg = stringResource(R.string.fs_wt_created)
     val wtRemovedMsg = stringResource(R.string.fs_wt_removed)
+    val wtRemoveFailedMsg = stringResource(R.string.fs_wt_remove_failed)
+    val wtCreateFailedMsg = stringResource(R.string.fs_wt_create_failed)
+    val branchHint = stringResource(R.string.fs_branch_new_hint)
+    val wtHint = stringResource(R.string.fs_wt_new_hint)
 
     Column(
         Modifier.fillMaxWidth().imePadding(),
@@ -84,10 +107,13 @@ fun ColumnScope.BranchesAndWorktreesSheet(
         KBtn(
             stringResource(R.string.fs_pull_btn),
             {
-                busy = true
+                activeOp = BranchSheetOp.PULL
                 scope.launch {
-                    val res = runSuspendCatching { git.pull() }.getOrElse { Result.failure(it) }
-                    busy = false
+                    val res = try {
+                        runSuspendCatching { git.pull() }.getOrElse { Result.failure(it) }
+                    } finally {
+                        activeOp = null
+                    }
                     res.fold(
                         onSuccess = { updated ->
                             onToast(if (updated) pulledMsg else upToDateMsg)
@@ -104,7 +130,7 @@ fun ColumnScope.BranchesAndWorktreesSheet(
             height = 46.dp,
             radius = 14.dp,
             enabled = !busy,
-            busy = busy,
+            busy = activeOp == BranchSheetOp.PULL,
         )
 
         Text(
@@ -112,35 +138,60 @@ fun ColumnScope.BranchesAndWorktreesSheet(
             style = TextStyle(fontFamily = DshFonts.body, fontWeight = FontWeight.SemiBold, fontSize = 13.sp),
             color = c.t2,
         )
-        branches?.branches.orEmpty().forEach { br ->
-            val current = br == branches?.current
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 44.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(if (current) c.accentSoft else c.s2)
-                    .clickable(enabled = !current && !busy, role = Role.Button) {
-                        busy = true
-                        scope.launch {
-                            val res = runSuspendCatching { git.checkout(br) }.getOrElse { Result.failure(it) }
-                            busy = false
-                            if (res.isSuccess) {
-                                onToast(resources.getString(R.string.fs_branch_switched, br))
-                                reloadTick++
-                                onChanged()
-                            } else {
-                                onToast(res.exceptionOrNull()?.message ?: "checkout failed")
-                            }
-                        }
-                    }
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+        when (val bs = branchesState) {
+            BranchesLoadState.Loading -> Row(
+                Modifier.fillMaxWidth().padding(vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(DshGlyphs.Git, null, tint = if (current) c.accent else c.t2, modifier = Modifier.size(16.dp))
-                Text(br, style = TextStyle(fontFamily = DshFonts.mono, fontSize = 13.5.sp), color = if (current) c.accent else c.t1, modifier = Modifier.weight(1f))
-                if (current) Icon(DshGlyphs.Check, null, tint = c.accent, modifier = Modifier.size(16.dp))
+                DshSpinner(color = c.accent, size = 14.dp, stroke = 2.dp)
+                Text(stringResource(R.string.fs_branches_loading), style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.sp), color = c.t3)
+            }
+            BranchesLoadState.Empty -> Text(
+                stringResource(R.string.fs_branches_empty),
+                style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.sp),
+                color = c.t3,
+            )
+            is BranchesLoadState.Ready -> bs.info.branches.forEach { br ->
+                val current = br == bs.info.current
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 44.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (current) c.accentSoft else c.s2)
+                        .clickable(enabled = !current && !busy, role = Role.Button) {
+                            activeOp = BranchSheetOp.CHECKOUT
+                            scope.launch {
+                                val res = try {
+                                    runSuspendCatching { git.checkout(br) }.getOrElse { Result.failure(it) }
+                                } finally {
+                                    activeOp = null
+                                }
+                                if (res.isSuccess) {
+                                    onToast(resources.getString(R.string.fs_branch_switched, br))
+                                    reloadTick++
+                                    onChanged()
+                                } else {
+                                    onToast(res.exceptionOrNull()?.message?.ifBlank { null } ?: checkoutFailedMsg)
+                                }
+                            }
+                        }
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(DshGlyphs.Git, null, tint = if (current) c.accent else c.t2, modifier = Modifier.size(16.dp))
+                    Text(
+                        br,
+                        style = TextStyle(fontFamily = DshFonts.mono, fontSize = 13.5.sp),
+                        color = if (current) c.accent else c.t1,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (current) Icon(DshGlyphs.Check, null, tint = c.accent, modifier = Modifier.size(16.dp))
+                }
             }
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -154,7 +205,13 @@ fun ColumnScope.BranchesAndWorktreesSheet(
                 contentAlignment = Alignment.CenterStart,
             ) {
                 if (newBranchName.isEmpty()) {
-                    Text(stringResource(R.string.fs_branch_new_hint), style = TextStyle(fontFamily = DshFonts.mono, fontSize = 13.sp), color = c.t3)
+                    Text(
+                        branchHint,
+                        style = TextStyle(fontFamily = DshFonts.mono, fontSize = 13.sp),
+                        color = c.t3,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
                 BasicTextField(
                     value = newBranchName,
@@ -162,7 +219,7 @@ fun ColumnScope.BranchesAndWorktreesSheet(
                     singleLine = true,
                     textStyle = TextStyle(fontFamily = DshFonts.mono, fontSize = 13.sp, color = c.t1),
                     cursorBrush = SolidColor(c.accent),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = branchHint },
                 )
             }
             KBtn(
@@ -170,17 +227,20 @@ fun ColumnScope.BranchesAndWorktreesSheet(
                 {
                     val name = newBranchName.trim()
                     if (name.isEmpty()) return@KBtn
-                    busy = true
+                    activeOp = BranchSheetOp.CREATE_BRANCH
                     scope.launch {
-                        val res = runSuspendCatching { git.createBranch(name) }.getOrElse { Result.failure(it) }
-                        busy = false
+                        val res = try {
+                            runSuspendCatching { git.createBranch(name) }.getOrElse { Result.failure(it) }
+                        } finally {
+                            activeOp = null
+                        }
                         if (res.isSuccess) {
                             newBranchName = ""
                             onToast(resources.getString(R.string.fs_branch_switched, name))
                             reloadTick++
                             onChanged()
                         } else {
-                            onToast(res.exceptionOrNull()?.message ?: "branch failed")
+                            onToast(res.exceptionOrNull()?.message?.ifBlank { null } ?: branchCreateFailedMsg)
                         }
                     }
                 },
@@ -188,6 +248,7 @@ fun ColumnScope.BranchesAndWorktreesSheet(
                 height = 44.dp,
                 radius = 12.dp,
                 enabled = newBranchName.isNotBlank() && !busy,
+                busy = activeOp == BranchSheetOp.CREATE_BRANCH,
             )
         }
 
@@ -197,53 +258,113 @@ fun ColumnScope.BranchesAndWorktreesSheet(
             color = c.t2,
             modifier = Modifier.padding(top = 4.dp),
         )
-        if (worktrees.isEmpty()) {
-            Text(stringResource(R.string.fs_wt_empty), style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.sp), color = c.t3)
+        val loadedWorktrees = worktrees
+        if (loadedWorktrees == null) {
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                DshSpinner(color = c.accent, size = 14.dp, stroke = 2.dp)
+                Text(stringResource(R.string.fs_wt_loading), style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.sp), color = c.t3)
+            }
         } else {
-            worktrees.forEach { wt ->
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(c.s2)
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            wt.branch.ifBlank { wt.head.take(7) } + if (wt.main) " (main)" else "",
-                            style = TextStyle(fontFamily = DshFonts.mono, fontWeight = FontWeight.Medium, fontSize = 13.sp),
-                            color = c.t1,
-                        )
-                        Text(wt.path, style = TextStyle(fontFamily = DshFonts.mono, fontSize = 11.5.sp), color = c.t3, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            loadedWorktrees.forEach { wt ->
+                val wtLabel = wt.branch.ifBlank { wt.head.take(7) }
+                val confirmingRemove = pendingRemoveWorktreePath == wt.path
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(c.s2)
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                if (wt.main) stringResource(R.string.fs_wt_main_badge, wtLabel) else wtLabel,
+                                style = TextStyle(fontFamily = DshFonts.mono, fontWeight = FontWeight.Medium, fontSize = 13.sp),
+                                color = c.t1,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(wt.path, style = TextStyle(fontFamily = DshFonts.mono, fontSize = 11.5.sp), color = c.t3, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        if (!wt.main) {
+                            Box(
+                                Modifier
+                                    .size(40.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable(enabled = !busy, role = Role.Button) {
+                                        pendingRemoveWorktreePath = if (confirmingRemove) null else wt.path
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(DshGlyphs.Trash, stringResource(R.string.fs_wt_remove), tint = c.danger, modifier = Modifier.size(18.dp))
+                            }
+                        }
                     }
-                    if (!wt.main) {
-                        Box(
+                    if (!wt.main && confirmingRemove) {
+                        Column(
                             Modifier
-                                .size(40.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable(enabled = !busy, role = Role.Button) {
-                                    busy = true
-                                    scope.launch {
-                                        val res = runSuspendCatching { git.removeWorktree(wt.path) }.getOrElse { Result.failure(it) }
-                                        busy = false
-                                        if (res.isSuccess) {
-                                            onToast(wtRemovedMsg)
-                                            reloadTick++
-                                            onChanged()
-                                        } else {
-                                            onToast(res.exceptionOrNull()?.message ?: "remove failed")
-                                        }
-                                    }
-                                },
-                            contentAlignment = Alignment.Center,
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(c.dangerSoft)
+                                .border(1.dp, c.danger.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Icon(DshGlyphs.Trash, stringResource(R.string.fs_wt_remove), tint = c.danger, modifier = Modifier.size(18.dp))
+                            Text(
+                                stringResource(R.string.fs_wt_remove_confirm, wtLabel),
+                                style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.sp, lineHeight = 18.sp),
+                                color = c.danger,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                KBtn(
+                                    stringResource(R.string.fs_cancel),
+                                    { pendingRemoveWorktreePath = null },
+                                    Modifier.weight(1f),
+                                    kind = BtnKind.Ghost,
+                                    height = 40.dp,
+                                    radius = 10.dp,
+                                    fontSize = 13.sp,
+                                    enabled = !busy,
+                                )
+                                DshButton(
+                                    stringResource(R.string.fs_delete),
+                                    {
+                                        if (busy) return@DshButton
+                                        pendingRemoveWorktreePath = null
+                                        activeOp = BranchSheetOp.REMOVE_WORKTREE
+                                        scope.launch {
+                                            val res = try {
+                                                runSuspendCatching { git.removeWorktree(wt.path) }.getOrElse { Result.failure(it) }
+                                            } finally {
+                                                activeOp = null
+                                            }
+                                            if (res.isSuccess) {
+                                                onToast(wtRemovedMsg)
+                                                reloadTick++
+                                                onChanged()
+                                            } else {
+                                                onToast(res.exceptionOrNull()?.message?.ifBlank { null } ?: wtRemoveFailedMsg)
+                                            }
+                                        }
+                                    },
+                                    Modifier.weight(1.2f),
+                                    kind = DshButtonKind.Danger,
+                                    enabled = !busy,
+                                )
+                            }
                         }
                     }
                 }
+            }
+            if (loadedWorktrees.none { !it.main }) {
+                Text(stringResource(R.string.fs_wt_empty), style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.sp), color = c.t3)
             }
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -257,7 +378,13 @@ fun ColumnScope.BranchesAndWorktreesSheet(
                 contentAlignment = Alignment.CenterStart,
             ) {
                 if (newWorktreeName.isEmpty()) {
-                    Text(stringResource(R.string.fs_wt_new_hint), style = TextStyle(fontFamily = DshFonts.mono, fontSize = 13.sp), color = c.t3)
+                    Text(
+                        wtHint,
+                        style = TextStyle(fontFamily = DshFonts.mono, fontSize = 13.sp),
+                        color = c.t3,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
                 BasicTextField(
                     value = newWorktreeName,
@@ -265,7 +392,7 @@ fun ColumnScope.BranchesAndWorktreesSheet(
                     singleLine = true,
                     textStyle = TextStyle(fontFamily = DshFonts.mono, fontSize = 13.sp, color = c.t1),
                     cursorBrush = SolidColor(c.accent),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = wtHint },
                 )
             }
             KBtn(
@@ -273,17 +400,20 @@ fun ColumnScope.BranchesAndWorktreesSheet(
                 {
                     val name = newWorktreeName.trim()
                     if (name.isEmpty()) return@KBtn
-                    busy = true
+                    activeOp = BranchSheetOp.CREATE_WORKTREE
                     scope.launch {
-                        val res = runSuspendCatching { git.createWorktree(name) }.getOrElse { Result.failure(it) }
-                        busy = false
+                        val res = try {
+                            runSuspendCatching { git.createWorktree(name) }.getOrElse { Result.failure(it) }
+                        } finally {
+                            activeOp = null
+                        }
                         if (res.isSuccess) {
                             newWorktreeName = ""
                             onToast(wtCreatedMsg)
                             reloadTick++
                             onChanged()
                         } else {
-                            onToast(res.exceptionOrNull()?.message ?: "worktree failed")
+                            onToast(res.exceptionOrNull()?.message?.ifBlank { null } ?: wtCreateFailedMsg)
                         }
                     }
                 },
@@ -291,6 +421,7 @@ fun ColumnScope.BranchesAndWorktreesSheet(
                 height = 44.dp,
                 radius = 12.dp,
                 enabled = newWorktreeName.isNotBlank() && !busy,
+                busy = activeOp == BranchSheetOp.CREATE_WORKTREE,
             )
         }
 

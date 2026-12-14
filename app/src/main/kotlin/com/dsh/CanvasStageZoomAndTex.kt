@@ -1,5 +1,6 @@
 package com.dsh
 
+import com.dsh.core.model.Tr
 import com.dsh.feature.chat.TexUnicodeFallback
 
 /**
@@ -14,6 +15,7 @@ internal object CanvasStageZoomAndTex {
     fun buildMermaidDocument(rawMermaid: String, title: String, dark: Boolean): String {
         val encoded = CanvasHtmlBuilder.jsonJsString(rawMermaid)
         val safeTitle = CanvasHtmlBuilder.escapeHtml(title.ifBlank { "Mermaid" })
+        val rawSrc = Tr.t("Source", "Исходник")
         return """
             <!DOCTYPE html>
             <html>
@@ -27,23 +29,24 @@ internal object CanvasStageZoomAndTex {
                 body { display: flex; flex-direction: column; height: 100dvh; overflow: hidden; }
                 .bar { display: flex; gap: 8px; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--line); background: var(--s1); flex-wrap: wrap; }
                 .bar button { min-width: 40px; min-height: 40px; border: 1px solid var(--line); border-radius: 10px; background: var(--s2); color: var(--t1); font-size: 13px; font-weight: 600; padding: 0 12px; cursor: pointer; }
+                .bar button[aria-pressed="true"] { background: var(--accent); color: #fff; border-color: var(--accent); }
                 .bar .spacer { flex: 1; }
                 .stage { flex: 1; position: relative; overflow: hidden; touch-action: none; }
                 #viewport { width: 100%; height: 100%; transform-origin: 0 0; display: flex; align-items: flex-start; justify-content: center; padding: 20px; }
                 pre.src { display: none; margin: 16px; background: var(--s1); border: 1px solid var(--line); border-radius: 12px; padding: 14px; overflow: auto; max-height: calc(100dvh - 88px); font-size: 13px; line-height: 1.5; }
                 .show-src pre.src { display: block; }
                 .show-src .stage { overflow: auto; touch-action: auto; }
-                .show-src #viewport { display: none; }
+                .show-src #viewport, .show-src .zoom-btn { display: none; }
                 svg { display: block; overflow: visible; }
               </style>
             </head>
             <body>
               <div class="bar">
-                <button type="button" id="toggleSrc">Source</button>
+                <button type="button" id="toggleSrc" aria-pressed="false">${CanvasHtmlBuilder.escapeHtml(rawSrc)}</button>
                 <div class="spacer"></div>
-                <button type="button" id="zoomOut" aria-label="Zoom out">−</button>
-                <button type="button" id="zoomReset" aria-label="Reset zoom">100%</button>
-                <button type="button" id="zoomIn" aria-label="Zoom in">+</button>
+                <button type="button" id="zoomOut" class="zoom-btn" aria-label="${CanvasHtmlBuilder.escapeHtml(Tr.t("Zoom out", "Уменьшить"))}">−</button>
+                <button type="button" id="zoomReset" class="zoom-btn" aria-label="${CanvasHtmlBuilder.escapeHtml(Tr.t("Reset zoom", "Сбросить масштаб"))}">100%</button>
+                <button type="button" id="zoomIn" class="zoom-btn" aria-label="${CanvasHtmlBuilder.escapeHtml(Tr.t("Zoom in", "Увеличить"))}">+</button>
               </div>
               <div class="stage" id="stage">
                 <div id="viewport"><div id="diagram"></div></div>
@@ -53,7 +56,10 @@ internal object CanvasStageZoomAndTex {
                 (function() {
                   var src = $encoded;
                   document.getElementById('source').textContent = src;
-                  document.getElementById('toggleSrc').onclick = function() { document.body.classList.toggle('show-src'); };
+                  var toggleBtn = document.getElementById('toggleSrc'), zoomBtns = document.querySelectorAll('.zoom-btn');
+                  var lblSrc = ${CanvasHtmlBuilder.jsonJsString(rawSrc)}, lblDiag = ${CanvasHtmlBuilder.jsonJsString(Tr.t("Diagram", "Диаграмма"))};
+                  function syncSrc() { var on = document.body.classList.contains('show-src'); toggleBtn.setAttribute('aria-pressed', String(on)); toggleBtn.textContent = on ? lblDiag : lblSrc; for (var z = 0; z < zoomBtns.length; z++) zoomBtns[z].disabled = on; }
+                  toggleBtn.onclick = function() { document.body.classList.toggle('show-src'); syncSrc(); };
                   var scale = 1, panX = 0, panY = 0, MIN_Z = 0.25, MAX_Z = 4.0;
                   var vp = document.getElementById('viewport'), stage = document.getElementById('stage'), resetBtn = document.getElementById('zoomReset');
                   function clampZ(z) { return Math.min(MAX_Z, Math.max(MIN_Z, z)); }
@@ -132,6 +138,7 @@ internal object CanvasStageZoomAndTex {
                       var mm = lines[i].match(/^([A-Za-z0-9_.-]+)\s*(-+>+|--+>+)\s*([A-Za-z0-9_.-]+)\s*:\s*(.*)$/);
                       if (mm) { ensureActor(mm[1]); ensureActor(mm[3]); msgs.push({ from: mm[1], to: mm[3], dashed: mm[2].indexOf('--') === 0, label: mm[4] }); }
                     }
+                    if (actors.length === 0) { document.body.classList.add('show-src'); syncSrc(); return; }
                     var colW = 156, padX = 40, topY = 24, rowH = 52;
                     var w = Math.max(320, actors.length * colW + padX * 2), h = topY + 64 + Math.max(1, msgs.length) * rowH + 32;
                     var svg = el('svg', { viewBox: '0 0 ' + w + ' ' + h, width: w, height: h });
@@ -178,7 +185,7 @@ internal object CanvasStageZoomAndTex {
                       var memM = ln.match(/^([A-Za-z0-9_.-]+)\s*:\s*(.+)$/);
                       if (memM) { var mc = ensureCls(memM[1]); if (mc) addMember(mc, memM[2]); }
                     }
-                    if (clsOrder.length === 0) { document.body.classList.add('show-src'); return; }
+                    if (clsOrder.length === 0) { document.body.classList.add('show-src'); syncSrc(); return; }
                     var cols = Math.min(3, Math.max(1, Math.ceil(Math.sqrt(clsOrder.length))));
                     var cw = 200, gx = 64, gy = 56, padC = 32, cPos = {}, rowTops = [padC], rowHeights = [];
                     clsOrder.forEach(function(id, idx) {
@@ -252,7 +259,7 @@ internal object CanvasStageZoomAndTex {
                       var descM = sl.match(/^([A-Za-z0-9_.-]+)\s*:\s*(.+)$/);
                       if (descM) { ensureSt(descM[1]); stMap[descM[1]].desc.push(descM[2]); }
                     }
-                    if (stOrder.length === 0) { document.body.classList.add('show-src'); return; }
+                    if (stOrder.length === 0) { document.body.classList.add('show-src'); syncSrc(); return; }
                     var sPos = {}, curY = 28, centerX = 190;
                     stOrder.forEach(function(id, idx) {
                       var st = stMap[id];
@@ -302,7 +309,7 @@ internal object CanvasStageZoomAndTex {
                     var em = lines[j].match(/^(.+?)\s*(?:-->|==>|-.->|---)\s*(?:\|([^|]+)\|\s*)?(.+)$/);
                     if (em) { var a = parseNode(em[1]), b = parseNode(em[3]); if (a && b) edges.push({ from: a, to: b, label: (em[2] || '').trim() }); }
                   }
-                  if (nodeOrder.length === 0) { document.body.classList.add('show-src'); return; }
+                  if (nodeOrder.length === 0) { document.body.classList.add('show-src'); syncSrc(); return; }
                   var boxW = 160, boxH = 44, gapX = 56, gapY = 54, pad = 28, pos = {}, maxX = 320, maxY = 180;
                   nodeOrder.forEach(function(id, idx) {
                     pos[id] = isLR ? { x: pad + idx * (boxW + gapX), y: pad + (idx % 2) * 32 } : { x: pad + (idx % 2) * 36, y: pad + idx * (boxH + gapY) };

@@ -252,6 +252,14 @@ internal class FileEditor {
         cachedMatchText = text
         cachedMatchQuery = q
         cachedMatches = computed
+        normalizeCurrent(computed)
+    }
+
+    /** Привести [current] в допустимые границы `[0, matchesList.lastIndex]` (или `-1`, если совпадений нет). */
+    internal fun normalizeCurrent(matchesList: List<Int> = matches): Int {
+        val next = if (matchesList.isEmpty()) -1 else current.coerceIn(0, matchesList.lastIndex)
+        if (current != next) current = next
+        return next
     }
 
     val matches: List<Int>
@@ -283,7 +291,7 @@ internal class FileEditor {
         val m = matches
         if (m.isEmpty()) { current = -1; return }
         current = if (move == 0) m.indexOfFirst { it >= minOf(value.selection.start, value.selection.end) }.let { if (it < 0) 0 else it }
-        else ((if (current < 0) 0 else current) + move + m.size) % m.size
+        else (current.coerceIn(0, m.lastIndex) + move + m.size) % m.size
         val at = m[current]
         value = value.copy(selection = TextRange(at, at + query.length))
         seekVersion++

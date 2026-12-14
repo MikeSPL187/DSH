@@ -7,6 +7,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -46,26 +47,39 @@ fun DshTerminalRoute(
     onPrefilled: () -> Unit = {},
     workspacePath: String? = null,
 ) {
-    var createdSessionId by androidx.compose.runtime.saveable.rememberSaveable(hostId, sessionId) { mutableStateOf<String?>(null) }
+    var createdSessionId by remember(hostId, sessionId, workspacePath) {
+        mutableStateOf(if (sessionId == null) TerminalHub.standaloneSession(hostId, workspacePath) else null)
+    }
     val effectiveSessionId = sessionId ?: createdSessionId
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val appScope = (context.applicationContext as? DshApplication)?.applicationScope ?: scope
     val toast = rememberToast()
     val codeSize = LocalCodeFontSize.current
-    var fontSize by remember(codeSize) { mutableStateOf(codeSize - 0.5f) }
+    var fontSize by remember(codeSize) { mutableFloatStateOf(TerminalHub.fontSize(codeSize - 0.5f)) }
     var tabs by remember(hostId, effectiveSessionId) { mutableStateOf<List<TerminalInfo>>(emptyList()) }
     var shells by remember(hostId, effectiveSessionId) { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
     var activeId by remember(hostId, effectiveSessionId) { mutableStateOf(effectiveSessionId?.let { TerminalHub.active(hostId, it) }) }
     var loadSerial by remember { mutableIntStateOf(0) }
     var listFailed by remember(hostId, effectiveSessionId) { mutableStateOf(false) }
-    LaunchedEffect(hostId, sessionId, loadSerial) {
+    LaunchedEffect(hostId, sessionId, workspacePath, loadSerial) {
         if (sessionId == null && createdSessionId == null) {
-            val made = runSuspendCatching {
-                repository.createSession(hostId, context.getString(R.string.terminal_title), workspacePath).getOrNull()
-            }.getOrNull()
-            createdSessionId = made?.sessionId
-            if (made == null) listFailed = true else repository.watchSession(hostId, made.sessionId)
+            listFailed = false
+            val existing = TerminalHub.standaloneSession(hostId, workspacePath)
+            if (existing != null) {
+                createdSessionId = existing
+            } else {
+                val made = runSuspendCatching {
+                    repository.createSession(hostId, context.getString(R.string.terminal_title), workspacePath).getOrNull()
+                }.getOrNull()
+                if (made != null) {
+                    TerminalHub.setStandaloneSession(hostId, workspacePath, made.sessionId)
+                    createdSessionId = made.sessionId
+                    repository.watchSession(hostId, made.sessionId)
+                } else {
+                    listFailed = true
+                }
+            }
         }
     }
     val reopen = remember(hostId, effectiveSessionId) { mutableStateMapOf<String, Int>() }
@@ -161,30 +175,38 @@ fun DshTerminalRoute(
         onBack = onBack,
         onFont = {
             fontSize = if (fontSize >= 14f) 11.5f else fontSize + 1.25f
+            TerminalHub.setFontSize(fontSize)
             toast.show(context.getString(R.string.tm_font_toast, java.text.DecimalFormat("0.##").format(fontSize)))
         },
         onClear = { model?.clearLocal(false) },
         onSelectTab = { id -> activeId = id; sid?.let { TerminalHub.setActive(hostId, it, id) } },
         onAddTab = {
-            if (sid != null) scope.launch {
-                val id = "term-" + System.currentTimeMillis()
-                val made = runSuspendCatching {
-                    repository.terminals.createTerminal(hostId, sid, id, bashPath(), size.first, size.second)
-                }.getOrNull()
-                val listed = runSuspendCatching { repository.terminals.listTerminalsResult(hostId, sid) }.getOrNull()
-                if (listed is com.dsh.core.protocol.RemoteResult.Success) {
-                    tabs = listed.data
-                } else if (made != null && tabs.none { it.id == made.id }) {
-                    tabs = tabs + made
-                }
-                if (made != null) {
-                    activeId = made.id; TerminalHub.setActive(hostId, sid, made.id)
-                    toast.show(context.getString(R.string.tm_add_toast, made.shellName.ifBlank { "bash" }))
+            if (sid == null) {
+                toast.show(context.getString(R.string.tm_add_failed))
+            } else {
+                scope.launch {
+                    val id = "term-" + System.currentTimeMillis()
+                    val made = runSuspendCatching {
+                        repository.terminals.createTerminal(hostId, sid, id, bashPath(), size.first, size.second)
+                    }.getOrNull()
+                    val listed = runSuspendCatching { repository.terminals.listTerminalsResult(hostId, sid) }.getOrNull()
+                    if (listed is com.dsh.core.protocol.RemoteResult.Success) {
+                        tabs = listed.data
+                    } else if (made != null && tabs.none { it.id == made.id }) {
+                        tabs = tabs + made
+                    }
+                    if (made != null) {
+                        activeId = made.id; TerminalHub.setActive(hostId, sid, made.id)
+                        toast.show(context.getString(R.string.tm_add_toast, made.shellName.ifBlank { "bash" }))
+                    } else {
+                        toast.show(context.getString(R.string.tm_add_failed))
+                    }
                 }
             }
         },
         onCloseTab = { id ->
             if (sid != null) {
+                val closeFailedMsg = context.getString(R.string.tm_close_failed)
                 // Закрываем PTY сначала на Host и убираем вкладку только при подтверждении (DSH-070).
                 appScope.launch {
                     val res = runSuspendCatching { repository.terminals.closeTerminal(hostId, sid, id) }.getOrNull()
@@ -195,8 +217,7 @@ fun DshTerminalRoute(
                             loadSerial++
                         }
                     } else {
-                        val msg = com.dsh.core.model.Tr.t("Couldn't close terminal", "Не удалось закрыть терминал")
-                        withContext(Dispatchers.Main.immediate) { toast.show(msg) }
+                        withContext(Dispatchers.Main.immediate) { toast.show(closeFailedMsg) }
                     }
                 }
             }
@@ -205,7 +226,7 @@ fun DshTerminalRoute(
             val s = sid ?: return@TerminalScreen
             val a = active ?: return@TerminalScreen
             val m = model ?: return@TerminalScreen
-            if (!TerminalHub.isConnected(hostId, s, a.id)) return@TerminalScreen
+            if (!tabState.writable || m.live != null || !TerminalHub.isConnected(hostId, s, a.id)) return@TerminalScreen
             val cleaned = TermPaste.clean(rawCmd)
             val cmd = cleaned.trim()
             if (cmd.isEmpty()) return@TerminalScreen
@@ -214,7 +235,7 @@ fun DshTerminalRoute(
                     TermHistory.add(context, cleaned, scope = appScope, echoEnabled = m.echoEnabled)
                     m.clearLocal(true)
                 } else {
-                    toast.show(com.dsh.core.model.Tr.t("Command wasn't sent", "Команда не отправлена"))
+                    toast.show(context.getString(R.string.tm_send_failed))
                 }
                 return@TerminalScreen
             }
@@ -223,27 +244,30 @@ fun DshTerminalRoute(
                 TermHistory.add(context, cleaned, scope = appScope, echoEnabled = m.echoEnabled)
             } else {
                 m.rollbackSubmit(block)
-                toast.show(com.dsh.core.model.Tr.t("Command wasn't sent", "Команда не отправлена"))
+                toast.show(context.getString(R.string.tm_send_failed))
             }
         },
         onStdin = { text ->
             val s = sid ?: return@TerminalScreen
             val a = active ?: return@TerminalScreen
+            if (!tabState.writable) return@TerminalScreen
             if (TerminalHub.write(hostId, s, a.id, TermPaste.toPtyPayload(text))) {
                 model?.markStdinSubmitted()
             } else {
-                toast.show(com.dsh.core.model.Tr.t("Input wasn't sent", "Ввод не отправлен"))
+                toast.show(context.getString(R.string.tm_stdin_failed))
             }
         },
         onRaw = { raw ->
             val s = sid ?: return@TerminalScreen
             val a = active ?: return@TerminalScreen
+            if (!tabState.writable) return@TerminalScreen
             TerminalHub.write(hostId, s, a.id, raw)
         },
         onExplain = { b ->
             val e = Explain()
             b.explain = e
-            scope.launch { TermExplainer.explain(context, b, e) }
+            val appCtx = com.dsh.AppLanguage.wrap(context.applicationContext)
+            appScope.launch { TermExplainer.explain(appCtx, b, e) }
         },
         onCopy = { b ->
             val cm = context.getSystemService(ClipboardManager::class.java)

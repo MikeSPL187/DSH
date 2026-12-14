@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ds_back">Назад</string>
+    <string name="ds_clear">Очистить</string>
+    <string name="ds_citation">Источник %1$d</string>
+    <string name="ds_thinking">Думаю…</string>
+</resources>

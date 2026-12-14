@@ -49,6 +49,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -66,6 +67,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dsh.core.designsystem.Dsh
+import com.dsh.core.designsystem.DshDialogButton
 import com.dsh.core.designsystem.DshFonts
 import com.dsh.core.designsystem.DshGlyphs
 import com.dsh.core.designsystem.DshSheetTitle
@@ -197,6 +199,9 @@ internal fun FindBar(editor: FileEditor, matches: List<Int> = editor.matches) {
     val c = Dsh.colors
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val m = matches
+    LaunchedEffect(m, editor.findOpen) {
+        if (editor.findOpen) editor.normalizeCurrent(m)
+    }
     Column(Modifier.padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             FindField(
@@ -208,11 +213,12 @@ internal fun FindBar(editor: FileEditor, matches: List<Int> = editor.matches) {
                 stringResource(R.string.fe_find),
                 Modifier.weight(1f),
             )
+            val shownIdx = if (m.isEmpty()) 0 else editor.current.coerceIn(0, m.lastIndex) + 1
             Text(
                 when {
                     editor.query.isEmpty() -> ""
                     m.isEmpty() -> stringResource(R.string.fe_find_none)
-                    else -> stringResource(R.string.fe_find_n, editor.current + 1, m.size)
+                    else -> stringResource(R.string.fe_find_n, shownIdx, m.size)
                 },
                 style = TextStyle(fontFamily = DshFonts.body, fontSize = 12.5.sp), color = if (editor.query.isNotEmpty() && m.isEmpty()) c.danger else c.t3,
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.widthIn(min = 44.dp),
@@ -287,10 +293,12 @@ internal fun ColumnScope.EditDiscardSheet(onDrop: () -> Unit, onKeep: () -> Unit
         stringResource(R.string.fe_discard_hint), style = TextStyle(fontFamily = DshFonts.body, fontSize = 14.sp, lineHeight = 20.3.sp), color = Dsh.colors.t2,
         modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 16.dp),
     )
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        KBtn(stringResource(R.string.fe_drop), onDrop, Modifier.weight(1f), kind = BtnKind.Ghost, height = 52.dp, radius = 16.dp, fontSize = 16.sp, horizontal = 10.dp)
-        KBtn(stringResource(R.string.fe_save), onKeep, Modifier.weight(1.35f), kind = BtnKind.Primary, height = 52.dp, radius = 16.dp, fontSize = 16.sp)
-    }
+    SheetActionButtons(
+        secondaryLabel = stringResource(R.string.fe_drop),
+        onSecondary = onDrop,
+        primaryLabel = stringResource(R.string.fe_save),
+        onPrimary = onKeep,
+    )
 }
 
 /** Лист «Файл изменился» (`#sheet-feconflict`): «Открыть новый» / «Перезаписать». */
@@ -301,9 +309,31 @@ internal fun ColumnScope.EditConflictSheet(onReload: () -> Unit, onOverwrite: ()
         stringResource(R.string.fe_conflict_hint), style = TextStyle(fontFamily = DshFonts.body, fontSize = 14.sp, lineHeight = 20.3.sp), color = Dsh.colors.t2,
         modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 16.dp),
     )
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        KBtn(stringResource(R.string.fe_reload), onReload, Modifier.weight(1f), kind = BtnKind.Ghost, height = 52.dp, radius = 16.dp, fontSize = 16.sp, horizontal = 10.dp)
-        KBtn(stringResource(R.string.fe_overwrite), onOverwrite, Modifier.weight(1.35f), kind = BtnKind.Primary, height = 52.dp, radius = 16.dp, fontSize = 16.sp)
+    SheetActionButtons(
+        secondaryLabel = stringResource(R.string.fe_reload),
+        onSecondary = onReload,
+        primaryLabel = stringResource(R.string.fe_overwrite),
+        onPrimary = onOverwrite,
+    )
+}
+
+@Composable
+private fun SheetActionButtons(
+    secondaryLabel: String,
+    onSecondary: () -> Unit,
+    primaryLabel: String,
+    onPrimary: () -> Unit,
+) {
+    if (LocalDensity.current.fontScale >= 1.2f) {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            DshDialogButton(primaryLabel, primary = true, enabled = true, onClick = onPrimary, modifier = Modifier.fillMaxWidth())
+            DshDialogButton(secondaryLabel, primary = false, enabled = true, onClick = onSecondary, modifier = Modifier.fillMaxWidth())
+        }
+    } else {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            DshDialogButton(secondaryLabel, primary = false, enabled = true, onClick = onSecondary, modifier = Modifier.weight(1f))
+            DshDialogButton(primaryLabel, primary = true, enabled = true, onClick = onPrimary, modifier = Modifier.weight(1f))
+        }
     }
 }
 

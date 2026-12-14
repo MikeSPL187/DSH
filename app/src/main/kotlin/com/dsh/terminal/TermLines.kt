@@ -66,6 +66,7 @@ class TermLines(private val maxLines: Int = 3000) {
         const val MAX_COLS = 1024
     }
 
+    private val lock = Any()
     private var nextLineId = 1L
     private val text = ArrayDeque<StringBuilder>().apply { addLast(StringBuilder()) }
     private val tones = ArrayDeque<ToneRow>().apply { addLast(ToneRow()) }
@@ -73,40 +74,46 @@ class TermLines(private val maxLines: Int = 3000) {
     private val revisions = ArrayDeque<Int>().apply { addLast(0) }
     private var row = 0
     private var col = 0
-    var tone = Tone.Plain
+    private var _tone = Tone.Plain
+    var tone: Tone
+        get() = synchronized(lock) { _tone }
+        set(value) = synchronized(lock) { _tone = value }
     private var dim = false
 
     val lines: List<Pair<String, List<Tone>>>
-        get() = text.indices.map { text[it].toString() to tones[it].toToneList() }
+        get() = synchronized(lock) { text.indices.map { text[it].toString() to tones[it].toToneList() } }
 
-    internal fun lineSnapshots(): List<TermLineSnapshot> =
+    internal fun lineSnapshots(): List<TermLineSnapshot> = synchronized(lock) {
         text.indices.map { i -> TermLineSnapshot(ids[i], revisions[i], text[i].toString(), tones[i].toToneList()) }
+    }
 
-    fun isBlank(): Boolean = text.all { it.isBlank() }
+    fun isBlank(): Boolean = synchronized(lock) { text.all { it.isBlank() } }
 
-    val lineCount: Int get() = text.size
+    val lineCount: Int get() = synchronized(lock) { text.size }
 
     /** Суммарное число символов во всех строках блока (для байтового бюджета вкладки). */
-    val charCount: Int get() = text.sumOf { it.length + 1 }
+    val charCount: Int get() = synchronized(lock) { text.sumOf { it.length + 1 } }
 
     /** Последние [n] строк — без пересборки всего вывода на каждый кусок (H-3). */
-    fun tail(n: Int): List<Pair<String, List<Tone>>> =
+    fun tail(n: Int): List<Pair<String, List<Tone>>> = synchronized(lock) {
         (maxOf(0, text.size - n) until text.size).map { text[it].toString() to tones[it].toToneList() }
+    }
 
-    internal fun tailSnapshots(n: Int): List<TermLineSnapshot> =
+    internal fun tailSnapshots(n: Int): List<TermLineSnapshot> = synchronized(lock) {
         (maxOf(0, text.size - n) until text.size).map { i ->
             TermLineSnapshot(ids[i], revisions[i], text[i].toString(), tones[i].toToneList())
         }
+    }
 
     /** Последняя непустая строка: проход с конца, а не копия всех строк. */
-    fun lastNonBlank(): String? = text.lastOrNull { it.isNotBlank() }?.toString()
+    fun lastNonBlank(): String? = synchronized(lock) { text.lastOrNull { it.isNotBlank() }?.toString() }
 
     /** Текущая строка (где находится курсор), без завершающего перевода строки. */
-    internal fun currentLine(): String = text.getOrNull(row)?.toString().orEmpty()
+    internal fun currentLine(): String = synchronized(lock) { text.getOrNull(row)?.toString().orEmpty() }
 
-    fun plain(): String = text.joinToString("\n") { it.toString().trimEnd() }.trimEnd('\n', ' ')
+    fun plain(): String = synchronized(lock) { text.joinToString("\n") { it.toString().trimEnd() }.trimEnd('\n', ' ') }
 
-    fun clear() {
+    fun clear() = synchronized(lock) {
         text.clear()
         tones.clear()
         ids.clear()
@@ -142,13 +149,13 @@ class TermLines(private val maxLines: Int = 3000) {
         return c
     }
 
-    fun put(ch: Char) {
+    fun put(ch: Char) = synchronized(lock) {
         if (col >= MAX_COLS) { lf() }
         val line = text[row]
         val tl = tones[row]
         col = alignColOutOfSurrogate(line, col)
         while (line.length < col) { line.append(' '); tl.add(Tone.Plain) }
-        val t = if (dim && tone == Tone.Plain) Tone.Dim else tone
+        val t = if (dim && _tone == Tone.Plain) Tone.Dim else _tone
         if (col < line.length) {
             clearBrokenSurrogateAt(line, tl, col)
             line.setCharAt(col, ch)
@@ -162,13 +169,13 @@ class TermLines(private val maxLines: Int = 3000) {
     }
 
     /** Записать суррогатную пару UTF-16 целиком без разрыва на границе [MAX_COLS] (DSH-194). */
-    fun putCodePoint(high: Char, low: Char) {
+    fun putCodePoint(high: Char, low: Char) = synchronized(lock) {
         if (col + 2 > MAX_COLS) { lf() }
         val line = text[row]
         val tl = tones[row]
         col = alignColOutOfSurrogate(line, col)
         while (line.length < col) { line.append(' '); tl.add(Tone.Plain) }
-        val t = if (dim && tone == Tone.Plain) Tone.Dim else tone
+        val t = if (dim && _tone == Tone.Plain) Tone.Dim else _tone
         if (col < line.length) {
             clearBrokenSurrogateAt(line, tl, col)
             line.setCharAt(col, high)
@@ -189,9 +196,9 @@ class TermLines(private val maxLines: Int = 3000) {
         col += 2
     }
 
-    fun cr() { col = 0 }
+    fun cr() = synchronized(lock) { col = 0 }
 
-    fun lf() {
+    fun lf() = synchronized(lock) {
         row++
         if (row == text.size) {
             text.addLast(StringBuilder())
@@ -209,8 +216,8 @@ class TermLines(private val maxLines: Int = 3000) {
         }
     }
 
-    fun backspace() {
-        if (col <= 0) return
+    fun backspace() = synchronized(lock) {
+        if (col <= 0) return@synchronized
         val line = text[row]
         col--
         if (col > 0 && col < line.length && Character.isLowSurrogate(line[col]) && Character.isHighSurrogate(line[col - 1])) {
@@ -218,10 +225,10 @@ class TermLines(private val maxLines: Int = 3000) {
         }
     }
 
-    fun tab() { col = minOf((col / 8 + 1) * 8, MAX_COLS) }
+    fun tab() = synchronized(lock) { col = minOf((col / 8 + 1) * 8, MAX_COLS) }
 
     /** `CSI n K`: 0 — до конца строки, 1 — от начала до курсора, 2 — всю строку. */
-    fun eraseLine(mode: Int) {
+    fun eraseLine(mode: Int) = synchronized(lock) {
         val line = text[row]
         val tl = tones[row]
         when (mode) {
@@ -242,7 +249,7 @@ class TermLines(private val maxLines: Int = 3000) {
     }
 
     /** `CSI n J`: 2 и 3 очищают всё (команда `clear`), 0 — от курсора до конца, 1 — от начала до курсора (DSH-193). */
-    fun eraseDisplay(mode: Int) {
+    fun eraseDisplay(mode: Int) = synchronized(lock) {
         when {
             mode >= 2 -> clear()
             mode == 0 -> {
@@ -265,10 +272,10 @@ class TermLines(private val maxLines: Int = 3000) {
         }
     }
 
-    fun moveRow(d: Int) { row = (row + d).coerceIn(0, text.lastIndex) }
+    fun moveRow(d: Int) = synchronized(lock) { row = (row + d).coerceIn(0, text.lastIndex) }
 
     /** Перемещение курсора на [d] кодовых точек (не разрывает суррогатные пары UTF-16) (DSH-194). */
-    fun moveCol(d: Int) {
+    fun moveCol(d: Int) = synchronized(lock) {
         val line = text[row]
         if (d < 0) {
             var steps = -d
@@ -292,26 +299,26 @@ class TermLines(private val maxLines: Int = 3000) {
         }
     }
 
-    fun setCol(c: Int) {
+    fun setCol(c: Int) = synchronized(lock) {
         val target = c.coerceIn(0, MAX_COLS)
         col = alignColOutOfSurrogate(text[row], target)
     }
 
-    fun sgr(params: List<Int>) {
+    fun sgr(params: List<Int>) = synchronized(lock) {
         var i = 0
         val ps = params.ifEmpty { listOf(0) }
         while (i < ps.size) {
             when (val p = ps[i]) {
-                0 -> { tone = Tone.Plain; dim = false }
+                0 -> { _tone = Tone.Plain; dim = false }
                 2 -> dim = true
                 22 -> dim = false
-                30, 90 -> tone = Tone.Dim
-                31, 91 -> tone = Tone.Err
-                32, 92 -> tone = Tone.Ok
-                33, 93 -> tone = Tone.Warn
-                34, 94, 35, 95, 36, 96 -> tone = Tone.Pr
-                37, 97, 39 -> tone = Tone.Plain
-                38 -> { i += if (ps.getOrNull(i + 1) == 5) 2 else 4; tone = Tone.Plain }
+                30, 90 -> _tone = Tone.Dim
+                31, 91 -> _tone = Tone.Err
+                32, 92 -> _tone = Tone.Ok
+                33, 93 -> _tone = Tone.Warn
+                34, 94, 35, 95, 36, 96 -> _tone = Tone.Pr
+                37, 97, 39 -> _tone = Tone.Plain
+                38 -> { i += if (ps.getOrNull(i + 1) == 5) 2 else 4; _tone = Tone.Plain }
                 48 -> i += if (ps.getOrNull(i + 1) == 5) 2 else 4
                 else -> if (p in 40..49 || p in 100..107) Unit
             }

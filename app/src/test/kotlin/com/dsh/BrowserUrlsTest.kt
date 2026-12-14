@@ -127,4 +127,25 @@ class BrowserUrlsTest {
         assertEquals(text, text.withLinks(Color.Blue, null))
         assertEquals("", opened)
     }
+
+    @Test
+    fun `synthetic internal titles are filtered and DevTools deduplicates overlapping errors`() {
+        assertTrue(isSyntheticInternalTitle("https://dsh.canvas/artifact/00000000-0000-0000-0000-000000000001"))
+        assertTrue(isSyntheticInternalTitle("dsh.canvas/artifact/abc"))
+        assertTrue(isSyntheticInternalTitle("https://dsh.workspace/index.html"))
+        assertTrue(isSyntheticInternalTitle("about:blank"))
+        assertFalse(isSyntheticInternalTitle("My Dashboard"))
+
+        val dt = DevToolsState()
+        dt.record(DevToolsLevel.ERROR, "Uncaught TypeError: x is null", "https://ex/app.js", 12, timestamp = 1_000L)
+        dt.record(DevToolsLevel.ERROR, "TypeError: x is null", "https://ex/app.js", 12, timestamp = 1_100L)
+        assertEquals(1, dt.entries.size)
+        dt.record(DevToolsLevel.ERROR, "TypeError: y is undefined", "https://ex/app.js", 15, timestamp = 1_120L)
+        assertEquals(2, dt.entries.size)
+
+        val script = BrowserDevTools.bootstrapScript("nonce_ok")
+        assertFalse(script.contains("res.status >= 400"))
+        assertFalse(script.contains("xhr.status >= 400"))
+        assertTrue(script.contains("XHR network error"))
+    }
 }

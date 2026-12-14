@@ -21,7 +21,9 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -46,11 +48,13 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -101,7 +105,7 @@ fun DshSheetScaffold(
                 Modifier
                     .fillMaxSize()
                     .graphicsLayer { alpha = progress }
-                    .background(Color(0x57080814))
+                    .background(c.scrim)
                     .clearAndSetSemantics { }
                     .clickable(remember { MutableInteractionSource() }, indication = null, onClick = onDismiss),
             )
@@ -124,9 +128,11 @@ private fun BoxScope.SheetCard(progress: Float, maxHeight: androidx.compose.ui.u
     Column(
         Modifier
             .align(Alignment.BottomCenter)
+            .statusBarsPadding()
             .imePadding()
             .navigationBarsPadding()
             .padding(start = 8.dp, end = 8.dp, bottom = 8.dp)
+            .widthIn(max = 560.dp)
             .heightIn(max = maxHeight)
             .onSizeChanged { height = it.height }
             .graphicsLayer { translationY = (1f - progress) * (height * 1.05f) + drag.value }
@@ -151,7 +157,7 @@ fun DshSheetTitle(text: String) {
         text,
         style = TextStyle(fontFamily = DshFonts.display, fontWeight = FontWeight.SemiBold, fontSize = 19.sp, lineHeight = 24.sp),
         color = Dsh.colors.t1,
-        modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 2.dp, bottom = 14.dp),
+        modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 2.dp, bottom = 14.dp).semantics { heading() },
     )
 }
 
@@ -213,16 +219,17 @@ fun DshSourceTiles(items: List<Pair<ImageVector, String>>, onClick: (Int) -> Uni
             Column(
                 Modifier
                     .weight(1f)
-                    .height(64.dp)
+                    .heightIn(min = 64.dp)
                     .pressScale(interaction)
                     .clip(RoundedCornerShape(16.dp))
                     .background(c.s2)
-                    .clickable(interaction, ripple(), role = Role.Button) { onClick(i) },
+                    .clickable(interaction, ripple(), role = Role.Button) { onClick(i) }
+                    .padding(horizontal = 4.dp, vertical = 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterVertically),
             ) {
                 Icon(icon, contentDescription = null, tint = c.t1, modifier = Modifier.size(18.dp))
-                Text(label, style = TextStyle(fontFamily = DshFonts.body, fontSize = 12.5.sp), color = c.t2, maxLines = 1)
+                Text(label, style = TextStyle(fontFamily = DshFonts.body, fontSize = 12.5.sp), color = c.t2, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }

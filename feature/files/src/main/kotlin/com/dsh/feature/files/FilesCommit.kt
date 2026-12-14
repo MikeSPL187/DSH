@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -30,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.graphics.Color
@@ -39,6 +41,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -49,6 +52,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -100,6 +105,8 @@ internal fun ColumnScope.CommitSheetBody(
         known?.let { (n, e) -> name = n; email = e }
     }
     val whoFailed = stringResource(R.string.fs_cm_who_failed)
+    val aiFailedMsg = stringResource(R.string.fs_cm_ai_failed)
+    val commitFailedMsg = stringResource(R.string.fs_cm_failed)
     val askWho = known == null || editWho
     val activeFiles = if (stagedOnly) stagedFiles else info.changes
     val ready = message.isNotBlank() && name.isNotBlank() && plausibleEmail(email) && activeFiles.isNotEmpty() && !busy
@@ -119,7 +126,8 @@ internal fun ColumnScope.CommitSheetBody(
                     Modifier.weight(1f).height(40.dp).clip(RoundedCornerShape(10.dp))
                         .then(if (on) Modifier.shadow(1.dp, RoundedCornerShape(10.dp)).background(c.s1) else Modifier)
                         .clickable(role = Role.Tab) { stagedOnly = onlyStaged; error = null }
-                        .semantics { selected = on },
+                        .semantics { selected = on }
+                        .padding(horizontal = 6.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
@@ -127,6 +135,7 @@ internal fun ColumnScope.CommitSheetBody(
                         style = TextStyle(fontFamily = DshFonts.body, fontWeight = FontWeight.Medium, fontSize = 13.sp),
                         color = if (on) c.t1 else c.t2,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -153,7 +162,7 @@ internal fun ColumnScope.CommitSheetBody(
                                     error = null
                                 }
                             }
-                            .onFailure { onToast(it.message.orEmpty()) }
+                            .onFailure { onToast(it.message?.ifBlank { null } ?: aiFailedMsg) }
                         writing = false
                     }
                 }
@@ -226,7 +235,7 @@ internal fun ColumnScope.CommitSheetBody(
                     val res = runSuspendCatching {
                         if (stagedOnly) git.commitStaged(trimmed) else git.commit(trimmed)
                     }.getOrElse { Result.failure(it) }
-                    res.onSuccess { onCommitted(it, subject) }.onFailure { error = it.message }
+                    res.onSuccess { onCommitted(it, subject) }.onFailure { error = it.message?.ifBlank { null } ?: commitFailedMsg }
                     busy = false
                 }
             },
@@ -312,12 +321,21 @@ internal fun UnpushedCard(count: Int, subject: String, target: String?, pushing:
             if (onNewBranch != null && !pushing) {
                 val ink = androidx.compose.ui.graphics.lerp(c.t1, c.accent, 0.82f)
                 Row(
-                    Modifier.padding(top = 6.dp).fillMaxWidth().height(40.dp).clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button, onClick = onNewBranch),
+                    Modifier.padding(top = 6.dp).fillMaxWidth().heightIn(min = 40.dp).clip(RoundedCornerShape(12.dp))
+                        .clickable(role = Role.Button, onClick = onNewBranch)
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
                 ) {
                     Icon(DshGlyphs.xs("git"), null, tint = ink, modifier = Modifier.size(18.dp))
-                    Text(stringResource(R.string.fs_new_branch_pr), style = TextStyle(fontFamily = DshFonts.body, fontWeight = FontWeight.Medium, fontSize = 14.sp), color = ink, maxLines = 1)
+                    Text(
+                        stringResource(R.string.fs_new_branch_pr),
+                        style = TextStyle(fontFamily = DshFonts.body, fontWeight = FontWeight.Medium, fontSize = 14.sp, lineHeight = 18.sp),
+                        color = ink,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
             if (!signedIn) Text(
@@ -406,7 +424,13 @@ internal fun ColumnScope.BranchSheetBody(suggested: String, base: String, git: F
                     runSuspendCatching { git.moveToBranch(n) }
                         .getOrElse { Result.failure(it) }
                         .onSuccess { onMoved() }
-                        .onFailure { failure = if (it is BranchExistsException) exists else res.getString(R.string.fs_br_failed, it.message.orEmpty()) }
+                        .onFailure {
+                            failure = when {
+                                it is BranchExistsException -> exists
+                                !it.message.isNullOrBlank() -> res.getString(R.string.fs_br_failed, it.message!!)
+                                else -> res.getString(R.string.fs_br_failed_generic)
+                            }
+                        }
                     busy = false
                 }
             },
@@ -442,12 +466,16 @@ internal fun ColumnScope.PullSheetBody(
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var commits by remember { mutableStateOf<List<String>>(emptyList()) }
+    var commitsLoaded by remember(git, state.branch) { mutableStateOf(false) }
     val res = LocalContext.current.resources
+    val prAiFailedMsg = stringResource(R.string.fs_pr_ai_failed)
     fun persistDraft(t: String = title, b: String = body, d: Boolean = draft) {
         onDraftChange(PullDraft(state.branch, state.base, t, b, d))
     }
     LaunchedEffect(git, state.branch) {
+        commitsLoaded = false
         commits = runSuspendCatching { git.branchCommits() }.getOrDefault(emptyList())
+        commitsLoaded = true
         if (title.isEmpty()) {
             title = commits.firstOrNull()?.lineSequence()?.first()?.trim()
                 ?: state.branch.removePrefix("dsh/").replace('-', ' ').replaceFirstChar { it.uppercase() }
@@ -459,6 +487,7 @@ internal fun ColumnScope.PullSheetBody(
         PullProblem.NO_COMMITS to stringResource(R.string.fs_pr_no_commits, state.base),
         PullProblem.DRAFT_UNSUPPORTED to stringResource(R.string.fs_pr_draft_unsupported),
         PullProblem.NOT_GITHUB to stringResource(R.string.fs_pr_not_github),
+        PullProblem.BRANCH_CHANGED to stringResource(R.string.fs_pr_branch_changed),
     )
 
     DshSheetTitle(stringResource(R.string.fs_pr_title))
@@ -476,7 +505,7 @@ internal fun ColumnScope.PullSheetBody(
             description = stringResource(R.string.fs_pr_body_label), capitalize = true, enabled = !writing,
         )
     }
-    if (writeText != null) AiButton(stringResource(if (writing) R.string.fs_pr_writing else R.string.fs_pr_ai), enabled = !writing) {
+    if (writeText != null) AiButton(stringResource(if (writing) R.string.fs_pr_writing else R.string.fs_pr_ai), enabled = !writing && commitsLoaded && commits.isNotEmpty()) {
         val beforeGenerate = body
         writing = true
         scope.launch {
@@ -488,14 +517,15 @@ internal fun ColumnScope.PullSheetBody(
                         persistDraft(b = body)
                     }
                 }
-                .onFailure { onToast(it.message.orEmpty()) }
+                .onFailure { onToast(it.message?.ifBlank { null } ?: prAiFailedMsg) }
             writing = false
         }
     }
-    // `.pr-draft`: вся строка переключает.
+    // `.pr-draft`: вся строка переключает (единый узел Switch в TalkBack без дублирования).
     Row(
         Modifier.padding(top = 8.dp).fillMaxWidth().heightIn(min = 56.dp).clip(RoundedCornerShape(12.dp))
-            .clickable(role = Role.Switch) { draft = !draft; error = null; persistDraft(d = draft) }.padding(horizontal = 4.dp, vertical = 6.dp),
+            .toggleable(value = draft, role = Role.Switch) { next -> draft = next; error = null; persistDraft(d = next) }
+            .padding(horizontal = 4.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -503,7 +533,9 @@ internal fun ColumnScope.PullSheetBody(
             Text(stringResource(R.string.fs_pr_draft), style = TextStyle(fontFamily = DshFonts.body, fontSize = 15.sp, lineHeight = 19.5.sp), color = c.t1)
             Text(stringResource(R.string.fs_pr_draft_hint), style = TextStyle(fontFamily = DshFonts.body, fontSize = 12.5.sp, lineHeight = 17.5.sp), color = c.t3, modifier = Modifier.padding(top = 2.dp))
         }
-        com.dsh.core.designsystem.DshSwitch(draft, { draft = it; error = null; persistDraft(d = it) }, contentDescription = stringResource(R.string.fs_pr_draft))
+        Box(Modifier.clearAndSetSemantics { }.focusProperties { canFocus = false }) {
+            com.dsh.core.designsystem.DshSwitch(draft, { draft = it; error = null; persistDraft(d = it) }, contentDescription = null)
+        }
     }
     error?.let { Text(it, style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.sp, lineHeight = 18.sp), color = c.danger, modifier = Modifier.padding(start = 4.dp, top = 6.dp)) }
     Row(Modifier.padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -530,7 +562,7 @@ internal fun ColumnScope.PullSheetBody(
                                     onNeedLogin(p == PullProblem.AUTH)
                                 }
                                 PullProblem.EXISTS -> onExists()
-                                else -> error = texts[p] ?: res.getString(R.string.fs_pr_failed, e.message.orEmpty())
+                                else -> error = texts[p] ?: e.message?.ifBlank { null }?.let { res.getString(R.string.fs_pr_failed, it) } ?: res.getString(R.string.fs_pr_failed_generic)
                             }
                         }
                     busy = false
@@ -555,13 +587,14 @@ private fun BranchChip(name: String, modifier: Modifier = Modifier) {
 @Composable
 private fun AiButton(label: String, enabled: Boolean, onClick: () -> Unit) {
     val c = Dsh.colors
+    val ink = if (enabled) androidx.compose.ui.graphics.lerp(c.t1, c.accent, 0.82f) else c.t3
     Row(
-        Modifier.padding(top = 8.dp).height(40.dp).clip(RoundedCornerShape(12.dp)).background(c.accentSoft)
+        Modifier.padding(top = 8.dp).height(40.dp).clip(RoundedCornerShape(12.dp))
+            .background(if (enabled) c.accentSoft else c.s2)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick).padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        val ink = androidx.compose.ui.graphics.lerp(c.t1, c.accent, 0.82f)
         Icon(DshGlyphs.Spark, null, tint = ink, modifier = Modifier.size(18.dp))
         Text(label, style = TextStyle(fontFamily = DshFonts.body, fontWeight = FontWeight.Medium, fontSize = 14.sp), color = ink)
     }

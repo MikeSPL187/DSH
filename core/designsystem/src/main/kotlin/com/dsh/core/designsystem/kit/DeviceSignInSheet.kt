@@ -106,13 +106,13 @@ fun ColumnScope.DeviceSignInSheetBody(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             KBtn(
                 stringResource(R.string.ds_gh_copy), { code?.let { clipboard.setText(AnnotatedString(it.code)); onToast(copied) } },
-                Modifier.weight(1f), kind = BtnKind.Ghost, height = 52.dp, radius = 16.dp, fontSize = 16.sp, enabled = code != null, horizontal = 10.dp,
+                Modifier.weight(1f), kind = BtnKind.Ghost, height = 52.dp, radius = 16.dp, fontSize = 14.5.sp, enabled = code != null, horizontal = 8.dp,
             )
             KBtn(
                 stringResource(R.string.ds_gh_open), {
                     code?.let { clipboard.setText(AnnotatedString(it.code)); onToast(copied); runCatching { uri.openUri(it.url) } }
                 },
-                Modifier.weight(1.35f), kind = BtnKind.Primary, height = 52.dp, radius = 16.dp, fontSize = 16.sp, enabled = code != null, horizontal = 10.dp,
+                Modifier.weight(1.25f), kind = BtnKind.Primary, height = 52.dp, radius = 16.dp, fontSize = 14.5.sp, enabled = code != null, horizontal = 8.dp,
             )
         }
         Row(

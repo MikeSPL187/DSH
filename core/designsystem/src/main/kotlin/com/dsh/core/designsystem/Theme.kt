@@ -20,7 +20,7 @@ private fun materialScheme(c: DshColors) = if (c.isDark) {
         surfaceVariant = c.s2, onSurfaceVariant = c.t2, surfaceTint = Color.Transparent,
         surfaceContainerLowest = c.bg, surfaceContainerLow = c.s1, surfaceContainer = c.s1,
         surfaceContainerHigh = c.s2, surfaceContainerHighest = c.s3, surfaceBright = c.s2, surfaceDim = c.bg,
-        outline = c.t3, outlineVariant = c.s3, error = c.danger, onError = Color.White,
+        outline = c.t3, outlineVariant = c.s3, error = c.danger, onError = c.bg,
         errorContainer = c.dangerSoft, onErrorContainer = c.t1, inverseSurface = c.t1, inverseOnSurface = c.bg,
         inversePrimary = c.accent2, scrim = Color.Black,
     )

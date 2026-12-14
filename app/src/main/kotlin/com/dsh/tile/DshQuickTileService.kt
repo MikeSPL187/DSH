@@ -2,10 +2,12 @@ package com.dsh.tile
 
 import android.annotation.SuppressLint
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
+import com.dsh.AppLanguage
 import com.dsh.IncomingShare
 import com.dsh.MainActivity
 import com.dsh.R
@@ -15,6 +17,10 @@ import com.dsh.R
  * На Android 14+ (API 34) использует обязательную перегрузку с [PendingIntent].
  */
 class DshQuickTileService : TileService() {
+
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(AppLanguage.wrap(newBase))
+    }
 
     override fun onStartListening() {
         super.onStartListening()
@@ -30,21 +36,23 @@ class DshQuickTileService : TileService() {
 
     override fun onClick() {
         super.onClick()
-        val launchIntent = Intent(this, MainActivity::class.java).apply {
-            action = IncomingShare.ACTION_NEW_CHAT
-            putExtra(IncomingShare.EXTRA_INTERNAL_TOKEN, IncomingShare.internalToken(this@DshQuickTileService))
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            val pending = PendingIntent.getActivity(
-                this,
-                REQUEST_CODE_TILE,
-                launchIntent,
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-            )
-            startActivityAndCollapse(pending)
-        } else {
-            startActivityAndCollapseLegacy(launchIntent)
+        unlockAndRun {
+            val launchIntent = Intent(this, MainActivity::class.java).apply {
+                action = IncomingShare.ACTION_NEW_CHAT
+                putExtra(IncomingShare.EXTRA_INTERNAL_TOKEN, IncomingShare.internalToken(this@DshQuickTileService))
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                val pending = PendingIntent.getActivity(
+                    this,
+                    REQUEST_CODE_TILE,
+                    launchIntent,
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                )
+                startActivityAndCollapse(pending)
+            } else {
+                startActivityAndCollapseLegacy(launchIntent)
+            }
         }
     }
 

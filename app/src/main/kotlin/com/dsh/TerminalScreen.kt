@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -27,11 +29,13 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -44,6 +48,7 @@ import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -69,7 +74,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.password
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
@@ -156,6 +163,7 @@ fun TerminalScreen(
     /** Команда из блока кода чата: подставить в поле ввода (не запускать). */
     prefill: String? = null,
     onPrefilled: () -> Unit = {},
+    applyStatusBarPadding: Boolean = (onBack != null),
 ) {
     val c = Dsh.colors
     // Черновик, история recall, модификаторы Ctrl/Alt и pasteConfirm изолированы по вкладке activeId (DSH-190).
@@ -174,15 +182,26 @@ fun TerminalScreen(
     val ctrl = draft.ctrl
     val alt = draft.alt
     val pasteConfirm = draft.pasteConfirm
+    var lastPasteConfirm by remember { mutableStateOf<String?>(null) }
+    if (pasteConfirm != null) lastPasteConfirm = pasteConfirm
+    LaunchedEffect(pasteConfirm) {
+        if (pasteConfirm == null && lastPasteConfirm != null) {
+            delay(500)
+            lastPasteConfirm = null
+        }
+    }
     var tabMenu by remember { mutableStateOf<TermTab?>(null) }
+    var lastTabMenu by remember { mutableStateOf<TermTab?>(null) }
+    if (tabMenu != null) lastTabMenu = tabMenu
     val busy = model?.live != null
     val secretInput = model?.maskInput == true
     val canType = writable && status == TermStatus.Ready
+    val canRetry = canType && !busy
 
     fun setInput(t: String) { updateDraft { it.copy(input = TextFieldValue(t, TextRange(t.length))) } }
-    val prefillHint = androidx.compose.ui.res.stringResource(R.string.tm_prefilled)
-    androidx.compose.runtime.LaunchedEffect(prefill) {
-        if (prefill != null) { setInput(prefill.trimEnd('\n')); toast.show(prefillHint); onPrefilled() }
+    val prefillHint = stringResource(R.string.tm_prefilled)
+    LaunchedEffect(prefill, activeId) {
+        if (prefill != null && activeId != null) { setInput(prefill.trimEnd('\n')); toast.show(prefillHint); onPrefilled() }
     }
     fun recallBy(d: Int) {
         if (secretInput || history.isEmpty()) return
@@ -236,17 +255,20 @@ fun TerminalScreen(
                 .imePadding()
                 .dshHideBehindOverlay(pasteConfirm != null || tabMenu != null),
         ) {
-            SBar(
-                title = stringResource(R.string.tm_title),
-                subtitle = subtitle,
-                onBack = onBack,
-                backDescription = stringResource(R.string.action_back),
-                live = connected,
-            ) {
-                IconBtn(DshGlyphs.Text, stringResource(R.string.tm_font), onClick = onFont)
-                IconBtn(DshGlyphs.Trash, stringResource(R.string.tm_clear), onClick = onClear)
+            Box(if (applyStatusBarPadding) Modifier else Modifier.consumeWindowInsets(WindowInsets.statusBars)) {
+                SBar(
+                    title = stringResource(R.string.tm_title),
+                    subtitle = subtitle,
+                    onBack = onBack,
+                    backDescription = stringResource(R.string.action_back),
+                    live = connected,
+                ) {
+                    IconBtn(DshGlyphs.Text, stringResource(R.string.tm_font), onClick = onFont)
+                    IconBtn(DshGlyphs.Trash, stringResource(R.string.tm_clear), onClick = onClear)
+                }
             }
             // `.ttabs`
+            val closeTabLabel = stringResource(R.string.tm_tab_close)
             Row(
                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -257,7 +279,13 @@ fun TerminalScreen(
                     val fg by animateColorAsState(if (on) c.bg else c.t2, tween(250), label = "tabT")
                     Row(
                         Modifier.height(40.dp).clip(RoundedCornerShape(11.dp)).background(bg)
-                            .combinedClickable(onLongClick = { tabMenu = t }, onClick = { onSelectTab(t.id) })
+                            .semantics { selected = on }
+                            .combinedClickable(
+                                role = Role.Tab,
+                                onLongClickLabel = closeTabLabel,
+                                onLongClick = { tabMenu = t },
+                                onClick = { onSelectTab(t.id) },
+                            )
                             .padding(horizontal = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(7.dp),
@@ -267,14 +295,17 @@ fun TerminalScreen(
                     }
                 }
                 if (status != TermStatus.NoSession) {
+                    val canAddTab = status != TermStatus.Unavailable && status != TermStatus.Connecting
                     Box(
-                        Modifier.size(40.dp).clip(RoundedCornerShape(11.dp)).background(c.s2).clickable(role = Role.Button, onClick = onAddTab),
+                        Modifier.size(40.dp).clip(RoundedCornerShape(11.dp)).background(c.s2)
+                            .clickable(enabled = canAddTab, role = Role.Button, onClick = onAddTab)
+                            .alpha(if (canAddTab) 1f else 0.45f),
                         contentAlignment = Alignment.Center,
                     ) { Icon(DshGlyphs.Plus, stringResource(R.string.tm_add), tint = c.t1, modifier = Modifier.size(15.dp)) }
                 }
             }
             // `.tout`
-            TermOutput(model, status, fontSize, onExplain, onCopy, onRun = { setInput(it) }, onRetry = onRun, onRetryStatus = onRetryStatus, onResize = onResize, modifier = Modifier.weight(1f))
+            TermOutput(model, status, fontSize, canRetry, onExplain, onCopy, onRun = { setInput(it) }, onRetry = onRun, onRetryStatus = onRetryStatus, onResize = onResize, modifier = Modifier.weight(1f))
             // `.tdock`
             Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 10.dp)) {
                 if (!secretInput) {
@@ -282,10 +313,11 @@ fun TerminalScreen(
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         sugg.forEach { s ->
                             Box(
-                                Modifier.height(40.dp).clip(RoundedCornerShape(10.dp)).background(c.s1).border(1.dp, c.line, RoundedCornerShape(10.dp))
-                                    .clickable(enabled = canType) { setInput(s) }.padding(horizontal = 10.dp),
+                                Modifier.height(40.dp).widthIn(max = 220.dp).clip(RoundedCornerShape(10.dp)).background(c.s1).border(1.dp, c.line, RoundedCornerShape(10.dp))
+                                    .clickable(enabled = canType, role = Role.Button) { setInput(s) }.padding(horizontal = 10.dp)
+                                    .alpha(if (canType) 1f else 0.5f),
                                 contentAlignment = Alignment.Center,
-                            ) { Text(s, style = mono(12.sp, FontWeight.Normal), color = c.t2, maxLines = 1) }
+                            ) { Text(s, style = mono(12.sp, FontWeight.Normal), color = c.t2, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                         }
                     }
                 }
@@ -359,10 +391,10 @@ fun TerminalScreen(
                                 ?: if (busy) onRaw("\t") else Unit
                         }
                     }
-                    KeyCap("Ctrl", on = ctrl, enabled = canType) {
+                    KeyCap("Ctrl", on = ctrl, enabled = canType, toggleable = true) {
                         updateDraft { d -> val next = !d.ctrl; d.copy(ctrl = next, alt = if (next) false else d.alt) }
                     }
-                    KeyCap("Alt", on = alt, enabled = canType) {
+                    KeyCap("Alt", on = alt, enabled = canType, toggleable = true) {
                         updateDraft { d -> val next = !d.alt; d.copy(alt = next, ctrl = if (next) false else d.ctrl) }
                     }
                     KeyCap("↑", enabled = canType) { if (busy && (currentDraft().input.text.isEmpty() || secretInput)) onRaw("\u001b[A") else recallBy(1) }
@@ -377,9 +409,10 @@ fun TerminalScreen(
                 }
             }
         }
-        ToastHost(toast)
+        ToastHost(toast, Modifier.imePadding())
         KSheet(pasteConfirm != null, onDismiss = { updateDraft { it.copy(pasteConfirm = null) } }) {
-            val lines = remember(pasteConfirm) { pasteConfirm?.let(TermPaste::lines).orEmpty() }
+            val shownPaste = pasteConfirm ?: lastPasteConfirm
+            val lines = remember(shownPaste) { shownPaste?.let(TermPaste::lines).orEmpty() }
             SheetTitle(stringResource(R.string.tm_paste_title, lines.size))
             Text(stringResource(R.string.tm_paste_desc), style = body(14.5.sp, 21.sp), color = c.t2, modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 12.dp))
             val shown = lines.take(PASTE_PREVIEW_LINES)
@@ -401,19 +434,19 @@ fun TerminalScreen(
                 if (lines.size > shown.size) Text(stringResource(R.string.tm_paste_more, lines.size - shown.size), style = body(13.sp), color = c.termDim, modifier = Modifier.padding(top = 4.dp))
             }
             Row(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                KBtn(stringResource(R.string.tm_paste_cancel), onClick = { updateDraft { it.copy(pasteConfirm = null) } }, modifier = Modifier.weight(1f), height = 48.dp)
+                KBtn(stringResource(R.string.tm_paste_cancel), onClick = { updateDraft { it.copy(pasteConfirm = null) } }, modifier = Modifier.weight(1f), height = 48.dp, horizontal = 10.dp)
                 KBtn(stringResource(R.string.tm_paste_run), onClick = {
                     val t = currentDraft().pasteConfirm
                     updateDraft { it.copy(pasteConfirm = null) }
                     if (t != null) send(TermPaste.clean(t))
-                }, modifier = Modifier.weight(1f), kind = BtnKind.Primary, height = 48.dp)
+                }, modifier = Modifier.weight(1f), kind = BtnKind.Primary, height = 48.dp, horizontal = 10.dp)
             }
         }
         KSheet(tabMenu != null, onDismiss = { tabMenu = null }) {
-            val t = tabMenu
-            SheetTitle(t?.title.orEmpty())
+            val shownTab = tabMenu ?: lastTabMenu
+            SheetTitle(shownTab?.title.orEmpty())
             SheetList {
-                row { SheetItem(DshGlyphs.X, stringResource(R.string.tm_tab_close), stringResource(R.string.tm_tab_close_sub), iconTint = c.danger) { t?.let { onCloseTab(it.id) }; tabMenu = null } }
+                row { SheetItem(DshGlyphs.X, stringResource(R.string.tm_tab_close), stringResource(R.string.tm_tab_close_sub), iconTint = c.danger) { tabMenu?.let { onCloseTab(it.id) }; tabMenu = null } }
             }
         }
     }
@@ -425,6 +458,7 @@ private fun TermOutput(
     model: TermModel?,
     status: TermStatus,
     fontSize: Float,
+    canRetry: Boolean,
     onExplain: (TermBlock) -> Unit,
     onCopy: (TermBlock) -> Unit,
     onRun: (String) -> Unit,
@@ -436,24 +470,24 @@ private fun TermOutput(
     val c = Dsh.colors
     val shape = RoundedCornerShape(22.dp)
     val blocks = model?.blocks.orEmpty()
-    val list = rememberLazyListState()
+    val list = key(model?.id) { rememberLazyListState() }
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
     BoxWithConstraints(
         modifier.padding(horizontal = 10.dp).fillMaxWidth().clip(shape).background(c.termBg).border(1.dp, c.line, shape),
     ) {
         // Ширина окна в символах — оболочке, чтобы `ls` раскладывал колонки по экрану.
-        val charW = remember(fontSize) { measurer.measure("0000000000", mono(fontSize.sp, FontWeight.Normal)).size.width / 10f }
+        val charW = remember(fontSize, density) { measurer.measure("0000000000", mono(fontSize.sp, FontWeight.Normal)).size.width / 10f }
         val cols = with(density) { ((maxWidth - 28.dp).toPx() / charW).toInt().coerceIn(20, 300) }
         val rows = with(density) { (maxHeight.toPx() / (fontSize.sp.toPx() * 1.6f)).toInt().coerceIn(5, 200) }
         LaunchedEffect(cols, rows) { onResize(cols, rows) }
         // Новый вывод и открытая клавиатура — к низу, если читатель и так был внизу.
-        var atEnd by remember { mutableStateOf(true) }
+        var atEnd by remember(model?.id) { mutableStateOf(true) }
         LaunchedEffect(list) {
             snapshotFlow { list.isScrollInProgress to list.canScrollForward }.collect { (scrolling, more) -> if (scrolling) atEnd = !more }
         }
         val tail = blocks.lastOrNull()
-        LaunchedEffect(blocks.size, tail?.version, tail?.explain?.text, tail?.folded, maxHeight) {
+        LaunchedEffect(model?.id, blocks.size, tail?.version, tail?.explain?.text, tail?.explain?.error, tail?.explain?.fix, tail?.folded, maxHeight) {
             if (blocks.isEmpty() || !atEnd) return@LaunchedEffect
             list.scrollToItem(list.layoutInfo.totalItemsCount.coerceAtLeast(1) - 1, Int.MAX_VALUE / 2)
         }
@@ -462,7 +496,7 @@ private fun TermOutput(
         } else {
             LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(top = 4.dp, bottom = 8.dp)) {
                 items(blocks, key = { it.id }) { b ->
-                    BlockView(b, fontSize, onExplain, onCopy, onFix = onRun, onRetry = onRetry)
+                    BlockView(b, fontSize, canRetry, onExplain, onCopy, onFix = onRun, onRetry = onRetry)
                 }
                 if (status == TermStatus.Closed || status == TermStatus.Unavailable) item(key = "closed") {
                     Column(Modifier.fillMaxWidth().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -479,7 +513,7 @@ private fun TermOutput(
 @Composable
 private fun TermPlaceholder(status: TermStatus, onRetry: () -> Unit) {
     val c = Dsh.colors
-    Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
         if (status == TermStatus.Connecting) {
             Spinner(c.termPrompt, 18.dp)
             Spacer(Modifier.height(12.dp))
@@ -505,6 +539,7 @@ private fun TermPlaceholder(status: TermStatus, onRetry: () -> Unit) {
 private fun BlockView(
     b: TermBlock,
     fontSize: Float,
+    canRetry: Boolean,
     onExplain: (TermBlock) -> Unit,
     onCopy: (TermBlock) -> Unit,
     onFix: (String) -> Unit,
@@ -526,14 +561,18 @@ private fun BlockView(
             }
             .padding(start = 14.dp, end = 14.dp),
     ) {
+        val foldStateDesc = stringResource(if (b.folded) R.string.tm_block_collapsed else R.string.tm_block_expanded)
         Row(
-            Modifier.fillMaxWidth().heightIn(min = 40.dp).clickable(interactionSource = null, indication = null, role = Role.Button) { b.folded = !b.folded },
+            Modifier.fillMaxWidth().heightIn(min = 40.dp)
+                .semantics { stateDescription = foldStateDesc }
+                .clickable(interactionSource = null, indication = null, role = Role.Button) { b.folded = !b.folded },
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text("❯", style = mono(fs, FontWeight.Normal, lh), color = c.termPrompt)
             Text(b.cmd, style = mono(fs, FontWeight.Medium, lh), color = c.termText, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             BlockMeta(b)
+            if (b.folded) Icon(DshGlyphs.Chev, contentDescription = null, tint = c.termDim, modifier = Modifier.size(14.dp))
         }
         val openUrl = LocalOpenUrl.current
         val text = remember(b.version, c.isDark, openUrl) {
@@ -557,7 +596,7 @@ private fun BlockView(
                 androidx.compose.foundation.layout.FlowRow(Modifier.padding(top = 9.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (b.explain == null) Mini(DshGlyphs.Spark, stringResource(R.string.tm_explain), ai = true) { onExplain(b) }
                     Mini(DshGlyphs.Copy, stringResource(R.string.tm_copy), iconOnly = true) { onCopy(b) }
-                    Mini(DshGlyphs.Redo, stringResource(R.string.tm_retry)) { onRetry(b.cmd) }
+                    Mini(DshGlyphs.Redo, stringResource(R.string.tm_retry), enabled = canRetry) { onRetry(b.cmd) }
                 }
             }
             b.explain?.let { e ->

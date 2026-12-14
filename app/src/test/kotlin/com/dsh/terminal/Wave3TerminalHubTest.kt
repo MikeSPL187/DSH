@@ -281,4 +281,42 @@ class Wave3TerminalHubTest {
         assertTrue(TermHistory.shouldRecord("ssh -p 2222 user@host"))
         assertTrue(TermHistory.shouldRecord("echo 'disk-info'"))
     }
+
+    @Test
+    fun `terminal hub caches standalone session per workspace and clears on dropSession, and TermLines is thread-safe`() {
+        TerminalHub.setStandaloneSession("local-host", "/workspace/app", "s-term-1")
+        assertEquals("s-term-1", TerminalHub.standaloneSession("local-host", "/workspace/app"))
+        assertNull(TerminalHub.standaloneSession("local-host", "/workspace/other"))
+        TerminalHub.dropSession("local-host", "s-term-1")
+        assertNull(TerminalHub.standaloneSession("local-host", "/workspace/app"))
+
+        TerminalHub.setFontSize(13.75f)
+        assertEquals(13.75f, TerminalHub.fontSize(12.0f), 0.001f)
+
+        val lines = TermLines(maxLines = 64)
+        val failed = AtomicBoolean(false)
+        val writer = Thread {
+            runCatching {
+                for (i in 1..400) {
+                    "line-$i".forEach { lines.put(it) }
+                    lines.lf()
+                    if (i % 50 == 0) lines.eraseLine(0)
+                }
+            }.onFailure { failed.set(true) }
+        }
+        val reader = Thread {
+            runCatching {
+                repeat(400) {
+                    lines.plain()
+                    lines.lineSnapshots()
+                    lines.tailSnapshots(20)
+                }
+            }.onFailure { failed.set(true) }
+        }
+        writer.start()
+        reader.start()
+        writer.join(5_000)
+        reader.join(5_000)
+        assertFalse("Concurrent TermLines access must not throw", failed.get())
+    }
 }

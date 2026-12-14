@@ -3,9 +3,11 @@ package com.dsh.widget
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.widget.RemoteViews
+import com.dsh.AppLanguage
 import com.dsh.IncomingShare
 import com.dsh.MainActivity
 import com.dsh.R
@@ -27,8 +29,24 @@ class DshQuickWidgetProvider : AppWidgetProvider() {
     }
 
     companion object {
-        internal fun buildRemoteViews(context: Context): RemoteViews =
-            RemoteViews(context.packageName, R.layout.dsh_quick_widget).apply {
+        fun updateAll(context: Context) {
+            val manager = AppWidgetManager.getInstance(context) ?: return
+            val ids = manager.getAppWidgetIds(ComponentName(context, DshQuickWidgetProvider::class.java))
+            if (ids.isEmpty()) return
+            val views = buildRemoteViews(context)
+            for (widgetId in ids) {
+                manager.updateAppWidget(widgetId, views)
+            }
+        }
+
+        internal fun buildRemoteViews(context: Context): RemoteViews {
+            val localized = AppLanguage.wrap(context)
+            return RemoteViews(context.packageName, R.layout.dsh_quick_widget).apply {
+                setTextViewText(R.id.widget_label_new_chat, localized.getString(R.string.widget_new_chat))
+                setTextViewText(R.id.widget_label_voice, localized.getString(R.string.widget_voice))
+                setTextViewText(R.id.widget_label_camera, localized.getString(R.string.widget_camera))
+                setTextViewText(R.id.widget_label_incognito, localized.getString(R.string.widget_incognito))
+                setTextViewText(R.id.widget_label_code, localized.getString(R.string.widget_code))
                 setOnClickPendingIntent(
                     R.id.widget_btn_new_chat,
                     activityPendingIntent(context, IncomingShare.ACTION_NEW_CHAT, 6101),
@@ -50,6 +68,7 @@ class DshQuickWidgetProvider : AppWidgetProvider() {
                     activityPendingIntent(context, IncomingShare.ACTION_CODE, 6104),
                 )
             }
+        }
 
         internal fun activityPendingIntent(
             context: Context,

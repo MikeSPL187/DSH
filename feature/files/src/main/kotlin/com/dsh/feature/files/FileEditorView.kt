@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -35,12 +36,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -94,7 +97,7 @@ internal fun EditView(
             editor.loadAsync(file, root, expectedPath = relativePath, expectedGeneration = gen)
         }
     }
-    Column(Modifier.fillMaxSize().background(c.bg).imePadding().padding(start = 16.dp, end = 16.dp, top = 4.dp)) {
+    Column(Modifier.fillMaxSize().background(c.bg).imePadding().navigationBarsPadding().padding(start = 16.dp, end = 16.dp, top = 4.dp)) {
         val problem = editor.problem
         if (problem != null) {
             Text(
@@ -158,13 +161,14 @@ internal fun EditView(
                 .groupBy { (it.line - 1).coerceAtLeast(0) }
                 .mapValues { (_, list) -> list.minBy { it.severity.ordinal }.severity }
         }
-        val visualLook = remember(ext, c, activeQuery, activeMatches, editor.current, syntaxCache, diagnosticSpans) {
+        val safeCurrent = if (activeMatches.isEmpty()) -1 else editor.current.coerceIn(0, activeMatches.lastIndex)
+        val visualLook = remember(ext, c, activeQuery, activeMatches, safeCurrent, syntaxCache, diagnosticSpans) {
             EditorLook(
                 ext = ext,
                 colors = c,
                 query = activeQuery,
                 matches = activeMatches,
-                current = editor.current,
+                current = safeCurrent,
                 syntaxCache = syntaxCache,
                 diagnostics = diagnosticSpans,
             )
@@ -174,8 +178,13 @@ internal fun EditView(
         val col = cursorOffset - lineStarts.getOrElse(activeLineIdx) { 0 } + 1
         val line = activeLineIdx + 1
         val digits = remember(lineStarts.size) { lineStarts.size.toString().length.coerceAtLeast(2) }
-        val gutterWidth = (digits * 8 + 20).dp
         val gutterStyle = remember(c) { TextStyle(fontFamily = DshFonts.mono, fontSize = 13.5.sp, lineHeight = 21.sp) }
+        val density = LocalDensity.current
+        val gutterWidth = remember(digits, gutterStyle, density) {
+            with(density) {
+                textMeasurer.measure("9".repeat(digits), style = gutterStyle).size.width.toDp()
+            } + 20.dp
+        }
         val hasWordAtCursor = remember(textContent, cursorOffset) { wordRangeAt(textContent, cursorOffset) != null }
         val lspActiveForFile by produceState(false, codeIntel, relativePath) {
             value = if (codeIntel == null) false
@@ -233,6 +242,7 @@ internal fun EditView(
                     Modifier
                         .fillMaxHeight()
                         .width(gutterWidth)
+                        .clipToBounds()
                         .background(c.s2.copy(alpha = 0.45f))
                         .drawBehind {
                             val lr = layoutResult ?: return@drawBehind

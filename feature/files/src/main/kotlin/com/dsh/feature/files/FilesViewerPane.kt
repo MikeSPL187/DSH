@@ -47,6 +47,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -55,9 +56,11 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dsh.core.designsystem.DiffHighlight
@@ -75,6 +78,32 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
+/** Вычисляет ширину колонки номеров строк с учётом числа разрядов и `fontScale`, чтобы номера не переносились. */
+@Composable
+internal fun rememberLineNumberGutterWidth(
+    maxLineNumber: Int,
+    style: TextStyle,
+    endPadding: Dp,
+    startPadding: Dp = 8.dp,
+    minWidth: Dp = 38.dp,
+): Dp {
+    val digits = maxLineNumber.coerceAtLeast(1).toString().length.coerceAtLeast(2)
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    return remember(digits, style, density, endPadding, startPadding, minWidth) {
+        val sampleWidth = with(density) {
+            measurer.measure("9".repeat(digits), style = style).size.width.toDp()
+        }
+        (sampleWidth + startPadding + endPadding).coerceAtLeast(minWidth)
+    }
+}
+
+private sealed interface ImageLoadState {
+    data object Loading : ImageLoadState
+    data class Ready(val bitmap: android.graphics.Bitmap) : ImageLoadState
+    data object Failed : ImageLoadState
+}
+
 /** Просмотр файла: плашка изменений, «Спросить / В чат / Ещё», код с подсветкой. */
 @Composable
 internal fun DocView(
@@ -88,15 +117,16 @@ internal fun DocView(
     onMore: () -> Unit,
     markdown: (@Composable (String) -> Unit)?,
     onOpenInBrowser: ((File) -> Unit)?,
+    version: Int = 0,
 ) {
     val c = Dsh.colors
     val ext = f.name.substringAfterLast('.', "").lowercase()
     val kind = previewKindOf(f.name)
     if (kind == PreviewKind.PDF) {
-        PdfView(f) { DocHeader(change, onDiff, onAsk, onAttach, onMore) }
+        PdfView(f, version = version) { DocHeader(change, onDiff, onAsk, onAttach, onMore) }
         return
     }
-    val content by produceState<Pair<ViewText, Boolean>?>(null, f, root) {
+    val content by produceState<Pair<ViewText, Boolean>?>(null, f, root, version) {
         value = withContext(Dispatchers.IO) {
             when {
                 ext in ImageExt -> null
@@ -120,7 +150,7 @@ internal fun DocView(
             showCode,
         ) { showCode = it }
         when {
-            ext in ImageExt -> ImagePreview(f)
+            ext in ImageExt -> ImagePreview(f, version = version)
             data == null -> Unit
             data.lines.isEmpty() && !data.truncated && nonEmptyFile -> Empty(stringResource(R.string.fs_binary))
             previewable && !showCode && kind == PreviewKind.MARKDOWN -> Box(
@@ -171,8 +201,11 @@ private fun DocHeader(change: GitChange?, onDiff: () -> Unit, onAsk: () -> Unit,
             Text(
                 buildAnnotatedString {
                     append(stringResource(if (change.kind == ChangeKind.ADDED) R.string.fs_banner_new else R.string.fs_banner_mod))
-                    append(" · ")
-                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(stat(change)) }
+                    val summary = stat(change)
+                    if (summary.isNotEmpty()) {
+                        append(" · ")
+                        withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(summary) }
+                    }
                 },
                 style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.5.sp),
                 color = c.warn,
@@ -191,9 +224,9 @@ private fun DocHeader(change: GitChange?, onDiff: () -> Unit, onAsk: () -> Unit,
 
 /** PDF: шапка, строка «N страниц» (и «Сбросить», когда увеличено), страницы по требованию со сведением пальцев. */
 @Composable
-private fun PdfView(f: File, header: @Composable () -> Unit) {
+private fun PdfView(f: File, version: Int = 0, header: @Composable () -> Unit) {
     val c = Dsh.colors
-    val doc by produceState<Result<PdfDoc>?>(null, f) {
+    val doc by produceState<Result<PdfDoc>?>(null, f, version) {
         val opened = withContext(Dispatchers.IO) { PdfDoc.open(f) }
         value = opened?.let { Result.success(it) } ?: Result.failure(IllegalStateException("pdf"))
         awaitDispose { opened?.close() }
@@ -204,13 +237,42 @@ private fun PdfView(f: File, header: @Composable () -> Unit) {
         Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp)) {
             header()
             val d = doc?.getOrNull()
-            if (d != null) Row(Modifier.padding(start = 2.dp, end = 2.dp, bottom = 8.dp).fillMaxWidth().heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(pluralStringResource(R.plurals.fs_pdf_pages, d.pages, d.pages), style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.sp), color = c.t3, modifier = Modifier.weight(1f))
-                if (scale > 1.01f) Box(
-                    Modifier.height(40.dp).clip(RoundedCornerShape(12.dp)).background(c.s2).clickable(role = Role.Button) { scale = 1f; shift = 0f }.padding(horizontal = 12.dp),
-                    contentAlignment = Alignment.Center,
-                ) { Text(stringResource(R.string.fs_pdf_reset, (scale * 100).toInt()), style = TextStyle(fontFamily = DshFonts.body, fontWeight = FontWeight.Medium, fontSize = 13.sp), color = c.t1) }
-                else Text(stringResource(R.string.fs_pdf_hint), style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.sp), color = c.t3)
+            if (d != null) Row(
+                Modifier.padding(start = 2.dp, end = 2.dp, bottom = 8.dp).fillMaxWidth().heightIn(min = 40.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    pluralStringResource(R.plurals.fs_pdf_pages, d.pages, d.pages),
+                    style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.sp),
+                    color = c.t3,
+                    maxLines = 1,
+                )
+                if (scale > 1.01f) {
+                    Spacer(Modifier.weight(1f))
+                    Box(
+                        Modifier.height(40.dp).clip(RoundedCornerShape(12.dp)).background(c.s2).clickable(role = Role.Button) { scale = 1f; shift = 0f }.padding(horizontal = 12.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            stringResource(R.string.fs_pdf_reset, (scale * 100).toInt()),
+                            style = TextStyle(fontFamily = DshFonts.body, fontWeight = FontWeight.Medium, fontSize = 13.sp),
+                            color = c.t1,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                } else {
+                    Text(
+                        stringResource(R.string.fs_pdf_hint),
+                        style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.sp),
+                        color = c.t3,
+                        textAlign = TextAlign.End,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
             }
         }
         when (val r = doc) {
@@ -247,13 +309,14 @@ private fun RowScope.ActBtn(icon: ImageVector, label: String, primary: Boolean =
             .clip(RoundedCornerShape(13.dp))
             .background(if (primary) c.accent else c.s1)
             .then(if (primary) Modifier else Modifier.border(1.dp, c.line, RoundedCornerShape(13.dp)))
-            .clickable(interaction, ripple(), role = Role.Button, onClick = onClick),
+            .clickable(interaction, ripple(), role = Role.Button, onClick = onClick)
+            .padding(horizontal = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         val ink = if (primary) c.onAccent else c.t1
         Icon(icon, null, tint = ink, modifier = Modifier.size(15.dp))
-        Text(label, style = TextStyle(fontFamily = DshFonts.body, fontWeight = FontWeight.Medium, fontSize = 13.5.sp), color = ink, maxLines = 1)
+        Text(label, style = TextStyle(fontFamily = DshFonts.body, fontWeight = FontWeight.Medium, fontSize = 13.5.sp), color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -269,6 +332,7 @@ private fun stat(ch: GitChange): String = buildString {
 private fun CodeBlock(lines: List<String>, ext: String) {
     val c = Dsh.colors
     val style = Mono.copy(fontSize = 12.5.sp, lineHeight = 21.25.sp)
+    val gutterWidth = rememberLineNumberGutterWidth(lines.size, style, endPadding = 12.dp, startPadding = 8.dp, minWidth = 38.dp)
     val numbers = remember(lines) { (1..lines.size).joinToString("\n") }
     val text by produceState(AnnotatedString(lines.joinToString("\n")), lines, ext, c) {
         value = withContext(Dispatchers.Default) { highlight(lines, ext, c) }
@@ -281,7 +345,13 @@ private fun CodeBlock(lines: List<String>, ext: String) {
             .border(1.dp, c.line, RoundedCornerShape(16.dp))
             .padding(vertical = 8.dp),
     ) {
-        Text(numbers, style = style.copy(textAlign = TextAlign.End), color = c.t3.copy(alpha = 0.8f), modifier = Modifier.width(38.dp).padding(end = 12.dp))
+        Text(
+            numbers,
+            style = style.copy(textAlign = TextAlign.End),
+            color = c.t3.copy(alpha = 0.8f),
+            softWrap = false,
+            modifier = Modifier.width(gutterWidth).padding(start = 8.dp, end = 12.dp),
+        )
         Box(Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
             Text(text, style = style, color = c.termText, softWrap = false, modifier = Modifier.padding(end = 14.dp))
         }
@@ -289,10 +359,11 @@ private fun CodeBlock(lines: List<String>, ext: String) {
 }
 
 @Composable
-private fun ImagePreview(f: File) {
+private fun ImagePreview(f: File, version: Int = 0) {
     val c = Dsh.colors
-    val bitmap by produceState<android.graphics.Bitmap?>(null, f) {
-        value = withContext(Dispatchers.IO) {
+    val state by produceState<ImageLoadState>(ImageLoadState.Loading, f, version) {
+        value = ImageLoadState.Loading
+        val decoded = withContext(Dispatchers.IO) {
             runCatching {
                 val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 android.graphics.BitmapFactory.decodeFile(f.absolutePath, bounds)
@@ -302,10 +373,13 @@ private fun ImagePreview(f: File) {
                 android.graphics.BitmapFactory.decodeFile(f.absolutePath, opts)
             }.getOrNull()
         }
+        value = if (decoded != null) ImageLoadState.Ready(decoded) else ImageLoadState.Failed
     }
-    bitmap?.let {
-        Image(
-            it.asImageBitmap(),
+    when (val s = state) {
+        ImageLoadState.Loading -> Unit
+        ImageLoadState.Failed -> Empty(stringResource(R.string.fe_unreadable))
+        is ImageLoadState.Ready -> Image(
+            s.bitmap.asImageBitmap(),
             null,
             contentScale = ContentScale.FillWidth,
             modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).border(1.dp, c.line, RoundedCornerShape(16.dp)),
@@ -323,6 +397,7 @@ internal fun DiffView(
     root: File,
     onRevert: (GitChange) -> Unit,
     file: File? = null,
+    reverting: Boolean = false,
     onHunk: (Boolean) -> Unit = {},
     onEmpty: () -> Unit = {},
     history: (suspend () -> List<DiffRow>)? = null,
@@ -333,6 +408,10 @@ internal fun DiffView(
         value = runSuspendCatching { if (history != null) history() else git?.diff(path) }.getOrNull().orEmpty()
     }
     var reverted by remember(path) { mutableStateOf(false) }
+    var busy by remember(path) { mutableStateOf(false) }
+    var pendingRevertHunkIdx by remember(path, version) { mutableStateOf<Int?>(null) }
+    var pendingRevertFile by remember(path, version) { mutableStateOf(false) }
+    val actionsBusy = busy || reverting
     LaunchedEffect(rows) { if (reverted && rows?.isEmpty() == true) onEmpty() }
     val name = path.substringAfterLast('/')
     Column(Modifier.fillMaxSize().background(c.bg).verticalScroll(rememberScrollState()).padding(ViewPadding)) {
@@ -362,8 +441,20 @@ internal fun DiffView(
         }
         if (hunks.isNotEmpty()) {
             val style = Mono.copy(fontSize = 12.5.sp, lineHeight = 21.25.sp)
+            val maxLineNumber = remember(hunks) {
+                var max = 99
+                for (h in hunks) {
+                    for (r in h) {
+                        val ln = (r as? DiffRow.Line)?.number ?: continue
+                        if (ln > max) max = ln
+                    }
+                }
+                max
+            }
+            val gutterWidth = rememberLineNumberGutterWidth(maxLineNumber, style, endPadding = 12.dp, startPadding = 8.dp, minWidth = 38.dp)
             hunks.forEachIndexed { hi, hunk ->
                 val header = (hunk.first() as DiffRow.Hunk).text
+                val confirmingHunk = pendingRevertHunkIdx == hi
                 Row(
                     Modifier.padding(top = if (hi > 0) 14.dp else 0.dp, bottom = 6.dp).fillMaxWidth().heightIn(min = 44.dp).padding(start = 4.dp, end = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -381,30 +472,46 @@ internal fun DiffView(
                         color = c.t2,
                         modifier = Modifier.weight(1f),
                     )
-                    if (change?.kind == ChangeKind.MODIFIED && file != null) {
+                    if (change?.kind == ChangeKind.MODIFIED && !change.staged && file != null) {
                         KBtn(
                             stringResource(R.string.fs_hunk_revert),
-                            {
-                                scope.launch {
-                                    val ok = runSuspendCatching {
-                                        withContext(Dispatchers.IO) {
-                                            val doc = openForEdit(file, root).getOrNull() ?: return@withContext false
-                                            val next = revertHunk(doc.text, hunk) ?: return@withContext false
-                                            saveEdit(file, next, doc.crlf, doc.stamp, root = root, originalRaw = doc.originalRaw).getOrNull() is SaveResult.Saved
-                                        }
-                                    }.getOrDefault(false)
-                                    if (ok) reverted = true
-                                    onHunk(ok)
-                                }
-                            },
+                            { pendingRevertHunkIdx = if (confirmingHunk) null else hi },
                             kind = BtnKind.Ghost,
                             icon = DshGlyphs.Undo,
                             height = 40.dp,
                             radius = 12.dp,
                             fontSize = 13.5.sp,
                             horizontal = 12.dp,
+                            enabled = !actionsBusy,
                         )
                     }
+                }
+                if (confirmingHunk && change?.kind == ChangeKind.MODIFIED && !change.staged && file != null) {
+                    HunkRevertConfirmBanner(
+                        enabled = !actionsBusy,
+                        onCancel = { pendingRevertHunkIdx = null },
+                        onConfirm = {
+                            if (actionsBusy) return@HunkRevertConfirmBanner
+                            pendingRevertHunkIdx = null
+                            busy = true
+                            scope.launch {
+                                val ok = try {
+                                    runSuspendCatching {
+                                        withContext(Dispatchers.IO) {
+                                            val doc = openForEdit(file, root).getOrNull() ?: return@withContext false
+                                            val next = revertHunk(doc.text, hunk) ?: return@withContext false
+                                            saveEdit(file, next, doc.crlf, doc.stamp, root = root, originalRaw = doc.originalRaw).getOrNull() is SaveResult.Saved
+                                        }
+                                    }.getOrDefault(false)
+                                } finally {
+                                    busy = false
+                                }
+                                if (ok) reverted = true
+                                onHunk(ok)
+                            }
+                        },
+                    )
+                    Spacer(Modifier.height(6.dp))
                 }
                 val bodyRows = hunk.drop(1)
                 val pairedRanges by produceState<Map<Int, List<IntRange>>>(emptyMap(), bodyRows) {
@@ -435,16 +542,16 @@ internal fun DiffView(
                                         )
                                     }
                                     Row(Modifier.fillMaxWidth().background(bg).padding(end = 14.dp)) {
-                                        Text("${r.number}", style = style.copy(textAlign = TextAlign.End), color = c.t3.copy(alpha = 0.8f), modifier = Modifier.width(38.dp).padding(end = 12.dp))
+                                        Text("${r.number}", style = style.copy(textAlign = TextAlign.End), color = c.t3.copy(alpha = 0.8f), softWrap = false, maxLines = 1, modifier = Modifier.width(gutterWidth).padding(start = 8.dp, end = 12.dp))
                                         Text(annotated, style = style, softWrap = false)
                                     }
                                 }
                                 is DiffRow.NoNewline -> Row(Modifier.fillMaxWidth().padding(end = 14.dp)) {
-                                    Text("", style = style.copy(textAlign = TextAlign.End), color = c.t3.copy(alpha = 0.8f), modifier = Modifier.width(38.dp).padding(end = 12.dp))
+                                    Text("", style = style.copy(textAlign = TextAlign.End), color = c.t3.copy(alpha = 0.8f), softWrap = false, maxLines = 1, modifier = Modifier.width(gutterWidth).padding(start = 8.dp, end = 12.dp))
                                     Text("\\ No newline at end of file", style = style, color = c.t3, softWrap = false)
                                 }
                                 is DiffRow.Hunk -> Row(Modifier.fillMaxWidth().padding(end = 14.dp)) {
-                                    Text("", style = style.copy(textAlign = TextAlign.End), color = c.t3.copy(alpha = 0.8f), modifier = Modifier.width(38.dp).padding(end = 12.dp))
+                                    Text("", style = style.copy(textAlign = TextAlign.End), color = c.t3.copy(alpha = 0.8f), softWrap = false, maxLines = 1, modifier = Modifier.width(gutterWidth).padding(start = 8.dp, end = 12.dp))
                                     Text(r.text, style = style, color = c.t3, softWrap = false)
                                 }
                             }
@@ -459,11 +566,25 @@ internal fun DiffView(
         if (change != null && history == null) {
             DshButton(
                 stringResource(R.string.fs_revert),
-                { onRevert(change) },
+                { pendingRevertFile = !pendingRevertFile },
                 Modifier.padding(top = 14.dp).fillMaxWidth().height(48.dp),
                 kind = DshButtonKind.Ghost,
+                enabled = !actionsBusy,
                 icon = DshGlyphs.Undo,
             )
+            if (pendingRevertFile) {
+                Spacer(Modifier.height(6.dp))
+                FileRevertConfirmBanner(
+                    fileName = name,
+                    enabled = !actionsBusy,
+                    onCancel = { pendingRevertFile = false },
+                    onConfirm = {
+                        if (actionsBusy) return@FileRevertConfirmBanner
+                        pendingRevertFile = false
+                        onRevert(change)
+                    },
+                )
+            }
         }
         Spacer(Modifier.navigationBarsPadding())
     }

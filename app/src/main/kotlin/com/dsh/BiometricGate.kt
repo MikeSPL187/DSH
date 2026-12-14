@@ -2,15 +2,18 @@ package com.dsh
 
 import android.os.Build
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -23,14 +26,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.dsh.core.designsystem.Dsh
 import com.dsh.core.designsystem.DshGlyphs
+import com.dsh.core.designsystem.dshHideBehindOverlay
 import com.dsh.feature.settings.logic.DshUserPrefs
 import com.dsh.core.designsystem.kit.BtnKind
 import com.dsh.core.designsystem.kit.KBtn
@@ -131,10 +135,23 @@ object BiometricLock {
 
     var isAvailable by mutableStateOf(false)
         private set
+    @Volatile
     private var pausedAt = 0L
 
     /** Монотонный источник времени (устойчив к переводу системных часов); переопределяется в тестах. */
     internal var clockMs: () -> Long = { android.os.SystemClock.elapsedRealtime() }
+
+    /**
+     * Актуальное состояние блокировки с учётом таймаута фона [GRACE_MS], даже если
+     * `onResume()` ещё не вызывался (например, для действий из шторки уведомлений).
+     */
+    fun isLockedNow(): Boolean {
+        if (locked) return true
+        val paused = pausedAt
+        if (paused <= 0L) return false
+        val elapsed = clockMs() - paused
+        return elapsed < 0L || elapsed > GRACE_MS
+    }
 
     fun refreshAvailability(context: android.content.Context): Boolean =
         available(context).also { isAvailable = it }
@@ -150,8 +167,9 @@ object BiometricLock {
     fun onPause() { pausedAt = clockMs() }
 
     fun onResume() {
-        val elapsed = clockMs() - pausedAt
-        if (pausedAt > 0 && (elapsed < 0 || elapsed > GRACE_MS)) {
+        val paused = pausedAt
+        val elapsed = clockMs() - paused
+        if (paused > 0L && (elapsed < 0L || elapsed > GRACE_MS)) {
             locked = true
         }
     }
@@ -207,7 +225,7 @@ fun LockedContent(locked: Boolean, content: @Composable () -> Unit) {
         Box(
             if (locked) {
                 Modifier.fillMaxSize()
-                    .clearAndSetSemantics { }
+                    .dshHideBehindOverlay(true)
                     .onPreviewKeyEvent { true }
             } else Modifier.fillMaxSize(),
         ) { content() }
@@ -262,11 +280,14 @@ private fun authenticateWithBiometricPrompt(
 }
 
 @Composable
-fun BiometricGate() {
+fun BiometricGate(onBack: (() -> Unit)? = null) {
     if (!biometricGateActive()) return
     val context = LocalContext.current
-    // «Назад» под замком не закрывает листы под ним — DSH уходит в фон, как с экрана блокировки.
-    androidx.activity.compose.BackHandler { (context as? android.app.Activity)?.moveTaskToBack(true) }
+    // «Назад» под замком не закрывает листы под ним — DSH уходит в фон, как с экрана блокировки
+    // (или закрывает оверлей-активность, если передан [onBack]).
+    androidx.activity.compose.BackHandler {
+        if (onBack != null) onBack() else (context as? android.app.Activity)?.moveTaskToBack(true)
+    }
     var asking by remember { mutableStateOf(false) }
     val title = stringResource(R.string.bio_title)
     val sub = stringResource(R.string.bio_sub)
@@ -310,16 +331,27 @@ fun BiometricGate() {
     LaunchedEffect(Unit) { ask() }
     val c = Dsh.colors
     Box(
-        Modifier.fillMaxSize().background(c.bg).clickable(remember { MutableInteractionSource() }, indication = null) {},
+        Modifier
+            .fillMaxSize()
+            .background(c.bg)
+            .pointerInput(Unit) { detectTapGestures { } },
         contentAlignment = Alignment.Center,
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.padding(24.dp)) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+            modifier = Modifier
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(24.dp),
+        ) {
             Box(
                 Modifier.size(64.dp).clip(RoundedCornerShape(20.dp)).background(Brush.linearGradient(listOf(c.accent2, c.accent))),
                 contentAlignment = Alignment.Center,
-            ) { Icon(DshGlyphs.Lock, null, tint = Color.White, modifier = Modifier.size(28.dp)) }
-            Text(title, style = Dsh.type.title, color = c.t1)
-            Text(sub, style = Dsh.type.callout, color = c.t2)
+            ) { Icon(DshGlyphs.Lock, null, tint = c.onAccent, modifier = Modifier.size(28.dp)) }
+            Text(title, style = Dsh.type.title, color = c.t1, textAlign = TextAlign.Center)
+            Text(sub, style = Dsh.type.callout, color = c.t2, textAlign = TextAlign.Center)
             KBtn(stringResource(R.string.bio_unlock), { ask() }, kind = BtnKind.Primary, height = 50.dp, radius = 16.dp)
         }
     }

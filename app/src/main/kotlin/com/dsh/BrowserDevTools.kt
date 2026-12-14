@@ -11,6 +11,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -105,10 +107,30 @@ class DevToolsState {
         val cleanMsg = message.trim().take(BrowserDevTools.MAX_MESSAGE_CHARS)
         if (cleanMsg.isEmpty()) return
         val cleanSrc = source.trim().take(256)
+        val cleanLine = line.coerceAtLeast(0)
+        val normMsg = normalizeDedupMessage(cleanMsg)
+        for (i in _entries.lastIndex downTo maxOf(0, _entries.size - 8)) {
+            val prev = _entries[i]
+            if (kotlin.math.abs(timestamp - prev.timestamp) > DEDUP_WINDOW_MS) break
+            if (prev.level == level &&
+                normalizeDedupMessage(prev.message) == normMsg &&
+                (cleanSrc.isEmpty() || prev.source.isEmpty() || prev.source == cleanSrc) &&
+                (cleanLine == 0 || prev.line == 0 || prev.line == cleanLine)
+            ) {
+                return
+            }
+        }
         while (_entries.size >= BrowserDevTools.MAX_ENTRIES) {
             _entries.removeAt(0)
         }
-        _entries.add(DevToolsEntry(level, cleanMsg, cleanSrc, line.coerceAtLeast(0), timestamp))
+        _entries.add(DevToolsEntry(level, cleanMsg, cleanSrc, cleanLine, timestamp))
+    }
+
+    private fun normalizeDedupMessage(msg: String): String =
+        msg.removePrefix("Uncaught ").removePrefix("uncaught ").trim().lowercase()
+
+    companion object {
+        private const val DEDUP_WINDOW_MS = 1_000L
     }
 
     fun clear() {
@@ -283,9 +305,6 @@ object BrowserDevTools {
                     var method = (init && init.method) || (input && input.method) || 'GET';
                     var u = typeof input === 'string' ? input : (input && input.url ? input.url : '');
                     return origFetch.apply(this, arguments).then(function(res) {
-                      if (res && res.status >= 400) {
-                        sendEntry('NETWORK', method + ' ' + u + ' -> HTTP ' + res.status, u, 0);
-                      }
                       return res;
                     }, function(err) {
                       sendEntry('NETWORK', method + ' ' + u + ' -> ' + (err && err.message || String(err)), u, 0);
@@ -304,11 +323,6 @@ object BrowserDevTools {
                   XMLHttpRequest.prototype.send = function() {
                     var xhr = this;
                     var info = meta.get(xhr) || { m: 'XHR', u: '' };
-                    xhr.addEventListener('loadend', function() {
-                      if (xhr.status >= 400) {
-                        sendEntry('NETWORK', info.m + ' ' + info.u + ' -> HTTP ' + xhr.status, info.u, 0);
-                      }
-                    });
                     xhr.addEventListener('error', function() {
                       if (!xhr.status) {
                         sendEntry('NETWORK', info.m + ' ' + info.u + ' -> XHR network error', info.u, 0);
@@ -442,12 +456,18 @@ object BrowserDevTools {
 internal fun BrowserInspectHighlightOverlay(element: InspectedElement, modifier: Modifier = Modifier) {
     val accent = Dsh.colors.accent
     Canvas(modifier = modifier.fillMaxSize()) {
-        val scaleX = size.width / element.viewportWidth.coerceAtLeast(1f)
-        val scaleY = size.height / element.viewportHeight.coerceAtLeast(1f)
-        val left = (element.x * scaleX).coerceIn(0f, size.width)
-        val top = (element.y * scaleY).coerceIn(0f, size.height)
-        val w = (element.width * scaleX).coerceIn(4.dp.toPx(), (size.width - left).coerceAtLeast(4.dp.toPx()))
-        val h = (element.height * scaleY).coerceIn(4.dp.toPx(), (size.height - top).coerceAtLeast(4.dp.toPx()))
+        val scale = size.width / element.viewportWidth.coerceAtLeast(1f)
+        val rawLeft = element.x * scale
+        val rawTop = element.y * scale
+        val rawRight = (element.x + element.width) * scale
+        val rawBottom = (element.y + element.height) * scale
+        if (rawRight <= 0f || rawBottom <= 0f || rawLeft >= size.width || rawTop >= size.height) return@Canvas
+        val left = rawLeft.coerceIn(0f, size.width)
+        val top = rawTop.coerceIn(0f, size.height)
+        val minDim = 4.dp.toPx()
+        val w = (rawRight.coerceIn(left, size.width) - left).coerceAtLeast(minDim).coerceAtMost((size.width - left).coerceAtLeast(0f))
+        val h = (rawBottom.coerceIn(top, size.height) - top).coerceAtLeast(minDim).coerceAtMost((size.height - top).coerceAtLeast(0f))
+        if (w <= 0f || h <= 0f) return@Canvas
         val corner = CornerRadius(4.dp.toPx())
         drawRoundRect(color = accent.copy(alpha = 0.18f), topLeft = Offset(left, top), size = Size(w, h), cornerRadius = corner)
         drawRoundRect(color = accent, topLeft = Offset(left, top), size = Size(w, h), cornerRadius = corner, style = Stroke(width = 2.dp.toPx()))
@@ -492,6 +512,7 @@ internal fun DevToolsToolbarButton(active: Boolean, errorCount: Int, onClick: ()
 }
 
 /** Компактная панель `DevTools Mini` в нижней части экрана браузера. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun DevToolsMiniPanel(
     pageUrl: String,
@@ -503,9 +524,10 @@ internal fun DevToolsMiniPanel(
     val c = Dsh.colors
     val inspected = state.inspectedElement
     val entries = state.entries
+    val panelShape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)
     Column(
-        modifier = modifier.fillMaxWidth().heightIn(max = 260.dp).background(c.s1)
-            .border(1.dp, c.line, RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
+        modifier = modifier.fillMaxWidth().heightIn(max = 260.dp)
+            .clip(panelShape).background(c.s1).border(1.dp, c.line, panelShape)
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -517,7 +539,17 @@ internal fun DevToolsMiniPanel(
                 color = c.t1,
                 modifier = Modifier.weight(1f),
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
+            Box(Modifier.size(40.dp).clip(CircleShape).clickable(role = Role.Button, onClick = onClose), contentAlignment = Alignment.Center) {
+                Icon(DshGlyphs.X, contentDescription = stringResource(R.string.dt_close), tint = c.t2, modifier = Modifier.size(18.dp))
+            }
+        }
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
             KBtn(
                 text = stringResource(R.string.dt_clear),
                 onClick = { state.clear() },
@@ -539,9 +571,6 @@ internal fun DevToolsMiniPanel(
                     fontSize = 12.5.sp,
                     horizontal = 12.dp,
                 )
-            }
-            Box(Modifier.size(40.dp).clip(CircleShape).clickable(role = Role.Button, onClick = onClose), contentAlignment = Alignment.Center) {
-                Icon(DshGlyphs.X, contentDescription = stringResource(R.string.br_close), tint = c.t2, modifier = Modifier.size(18.dp))
             }
         }
 

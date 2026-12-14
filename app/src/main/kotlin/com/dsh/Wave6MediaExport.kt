@@ -57,8 +57,13 @@ object Wave6MediaExport {
                 if (written) {
                     values.clear()
                     values.put(MediaStore.Images.Media.IS_PENDING, 0)
-                    resolver.update(uri, values, null, null)
-                    true
+                    val updated = resolver.update(uri, values, null, null)
+                    if (updated <= 0) {
+                        runCatching { resolver.delete(uri, null, null) }
+                        false
+                    } else {
+                        true
+                    }
                 } else {
                     runCatching { resolver.delete(uri, null, null) }
                     false
@@ -98,9 +103,13 @@ object Wave6MediaExport {
         val stem = originalName?.substringBeforeLast('.')?.let(::safeAttachmentName)?.take(32) ?: "markup"
         val fileName = "${stem}_${UUID.randomUUID().toString().take(8)}.png"
         if (incognito) {
+            val existingIds = IncognitoStore.state.value.attachments.mapTo(HashSet()) { it.id }
             val ok = IncognitoStore.addRamAttachment(fileName, "image/png", pngBytes)
             if (!ok) return@withContext null
-            val id = IncognitoStore.state.value.attachments.lastOrNull()?.id ?: return@withContext null
+            val id = IncognitoStore.state.value.attachments
+                .lastOrNull { it.id !in existingIds && it.displayName == fileName && it.bytes.size == pngBytes.size }
+                ?.id
+                ?: return@withContext null
             return@withContext ChatAttachment(
                 displayName = fileName,
                 workspaceRelativePath = "ram://$id",
@@ -153,6 +162,7 @@ object Wave6MediaExport {
             return@withContext result.added to result.skipped
         }
         val imported = mutableListOf<ChatAttachment>()
+        val importedIds = mutableListOf<String>()
         val skipped = mutableListOf<String>()
         for (uri in uris) {
             if (!isStillValid()) break
@@ -179,21 +189,40 @@ object Wave6MediaExport {
             }.getOrNull()
             val safeName = safeAttachmentName(name)
             // Не пишем RAM-вложение обратно в IncognitoStore, если пользователь уже вышел из Инкогнито (DSH-060).
-            if (!isStillValid()) break
+            if (!isStillValid()) {
+                bytes?.fill(0)
+                break
+            }
+            val existingIds = IncognitoStore.state.value.attachments.mapTo(HashSet()) { it.id }
             if (bytes != null && IncognitoStore.addRamAttachment(safeName, "application/octet-stream", bytes)) {
-                val ramId = IncognitoStore.state.value.attachments.lastOrNull()?.id.orEmpty()
-                imported += ChatAttachment(
-                    displayName = safeName,
-                    workspaceRelativePath = "ram://$ramId",
-                    sizeBytes = bytes.size.toLong(),
-                    localPath = null,
-                    inMemoryBytes = bytes,
-                )
+                val ramId = IncognitoStore.state.value.attachments
+                    .lastOrNull { it.id !in existingIds && it.displayName == safeName && it.bytes.size == bytes.size }
+                    ?.id
+                if (ramId != null) {
+                    importedIds += ramId
+                    imported += ChatAttachment(
+                        displayName = safeName,
+                        workspaceRelativePath = "ram://$ramId",
+                        sizeBytes = bytes.size.toLong(),
+                        localPath = null,
+                        inMemoryBytes = bytes,
+                    )
+                } else {
+                    bytes.fill(0)
+                    skipped += safeName
+                }
             } else {
+                bytes?.fill(0)
                 skipped += safeName
             }
         }
         afterImport()
-        if (!isStillValid()) emptyList<ChatAttachment>() to emptyList() else imported to skipped
+        if (!isStillValid()) {
+            imported.forEach { it.inMemoryBytes?.fill(0) }
+            importedIds.forEach { IncognitoStore.removeRamAttachment(it) }
+            emptyList<ChatAttachment>() to emptyList()
+        } else {
+            imported to skipped
+        }
     }
 }

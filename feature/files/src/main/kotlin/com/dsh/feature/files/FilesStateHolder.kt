@@ -110,6 +110,9 @@ internal class FilesStateHolder(
     val editor = FileEditor()
     var pendingJumpTarget by mutableStateOf<Triple<String, Int, Int>?>(null)
     var pendingTabSwitch by mutableStateOf<Int?>(null)
+    var pendingOpenSearch by mutableStateOf(false)
+    var pendingOpenDiffReview by mutableStateOf(false)
+    var reverting by mutableStateOf(false)
     var outlineSymbols by mutableStateOf<List<OutlineSymbol>>(emptyList())
     var outlineBusy by mutableStateOf(false)
     var defBusy by mutableStateOf(false)
@@ -164,10 +167,16 @@ internal class FilesStateHolder(
         runner.launch { runSuspendCatching { codeIntel.closeDocument(leaving) } }
     }
 
+    fun clearPendingNavigation() {
+        pendingJumpTarget = null
+        pendingTabSwitch = null
+        pendingOpenSearch = false
+        pendingOpenDiffReview = false
+    }
+
     fun pop(codeIntel: FilesCodeIntel?, force: Boolean = false) {
         if (!force && stack.lastOrNull() is Entry.Edit && editor.dirty) {
-            pendingJumpTarget = null
-            pendingTabSwitch = null
+            clearPendingNavigation()
             sheet = Sheet.EditDiscard
             return
         }
@@ -229,7 +238,7 @@ internal class FilesStateHolder(
             return
         }
         if (!force && stack.lastOrNull() is Entry.Edit && editor.dirty) {
-            pendingTabSwitch = null
+            clearPendingNavigation()
             pendingJumpTarget = Triple(target.relativePath, target.line, target.col)
             sheet = Sheet.EditDiscard
             return
@@ -243,7 +252,7 @@ internal class FilesStateHolder(
 
     fun setTab(i: Int, codeIntel: FilesCodeIntel?, force: Boolean = false) {
         if (!force && stack.lastOrNull() is Entry.Edit && editor.dirty) {
-            pendingJumpTarget = null
+            clearPendingNavigation()
             pendingTabSwitch = i
             sheet = Sheet.EditDiscard
             return
@@ -255,6 +264,63 @@ internal class FilesStateHolder(
         tab = i
         forward = true
         stack = listOf(if (i == 0) Entry.Dir("") else Entry.Changes)
+    }
+
+    fun openSearch(codeIntel: FilesCodeIntel?, force: Boolean = false) {
+        if (stack.lastOrNull() == Entry.Search) return
+        if (!force && stack.lastOrNull() is Entry.Edit && editor.dirty) {
+            clearPendingNavigation()
+            pendingOpenSearch = true
+            sheet = Sheet.EditDiscard
+            return
+        }
+        if (stack.lastOrNull() is Entry.Edit) {
+            closeActiveDocument(codeIntel)
+            editor.close()
+        }
+        query = ""
+        push(Entry.Search)
+    }
+
+    fun openDiffReview(codeIntel: FilesCodeIntel?, force: Boolean = false) {
+        if (stack.lastOrNull() == Entry.DiffReview) return
+        if (!force && stack.lastOrNull() is Entry.Edit && editor.dirty) {
+            clearPendingNavigation()
+            pendingOpenDiffReview = true
+            sheet = Sheet.EditDiscard
+            return
+        }
+        setTab(1, codeIntel, force = true)
+        if (tab == 1 && stack.lastOrNull() != Entry.DiffReview) {
+            push(Entry.DiffReview)
+        }
+    }
+
+    fun applyPathChanged(oldPath: String, newPath: String?, codeIntel: FilesCodeIntel?) {
+        stack = stack.mapNotNull { entry ->
+            when (entry) {
+                is Entry.Dir -> if (entry.path.isEmpty()) entry else rewritePathOnChange(entry.path, oldPath, newPath)?.let { Entry.Dir(it) }
+                is Entry.Doc -> rewritePathOnChange(entry.path, oldPath, newPath)?.let { Entry.Doc(it) }
+                is Entry.Diff -> rewritePathOnChange(entry.path, oldPath, newPath)?.let { Entry.Diff(it) }
+                is Entry.Edit -> rewritePathOnChange(entry.path, oldPath, newPath)?.let { Entry.Edit(it) }
+                else -> entry
+            }
+        }.ifEmpty { listOf(Entry.Dir("")) }
+        val activeEditorPath = editor.path
+        if (activeEditorPath != null) {
+            val nextEditorPath = rewritePathOnChange(activeEditorPath, oldPath, newPath)
+            when {
+                nextEditorPath == null -> {
+                    closeActiveDocument(codeIntel)
+                    editor.close()
+                }
+                nextEditorPath != activeEditorPath -> {
+                    closeActiveDocument(codeIntel)
+                    editor.path = nextEditorPath
+                    openLspDocPath = nextEditorPath
+                }
+            }
+        }
     }
 
     fun saveEditor(force: Boolean = false, then: () -> Unit = {}) {
@@ -303,9 +369,12 @@ internal class FilesStateHolder(
     fun resolvePendingAfterDiscardOrSave(codeIntel: FilesCodeIntel?) {
         val nextTab = pendingTabSwitch
         val nextJump = pendingJumpTarget
-        pendingTabSwitch = null
-        pendingJumpTarget = null
+        val nextSearch = pendingOpenSearch
+        val nextDiffReview = pendingOpenDiffReview
+        clearPendingNavigation()
         when {
+            nextDiffReview -> openDiffReview(codeIntel, force = true)
+            nextSearch -> openSearch(codeIntel, force = true)
             nextTab != null -> setTab(nextTab, codeIntel, force = true)
             nextJump != null -> jumpToTarget(DefinitionTarget(nextJump.first, nextJump.second, nextJump.third), codeIntel, force = true)
             else -> pop(codeIntel, force = true)
@@ -345,5 +414,15 @@ internal class FilesStateHolder(
                 }
             pushing = false
         }
+    }
+}
+
+/** Обновить относительный путь при переименовании (`newPath != null`) или удалении (`newPath == null`) файла/папки. */
+internal fun rewritePathOnChange(path: String, oldPath: String, newPath: String?): String? {
+    if (oldPath.isEmpty()) return path
+    return when {
+        path == oldPath -> newPath
+        path.startsWith("$oldPath/") -> newPath?.let { "$it/${path.removePrefix("$oldPath/")}" }
+        else -> path
     }
 }

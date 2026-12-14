@@ -67,12 +67,14 @@ class WorkspaceOps(
         val ok = withContext(Dispatchers.IO) { inside(dir) && (dir.isDirectory || dir.mkdirs()) }
         if (!ok) fail(WorkspaceProblem.DISK)
         // Папку создал DSH — Host может сделать в ней git init для «Изменений»; чужую существующую — нет (G-38).
-        if (!existed) created.add(name)
+        if (!existed) withContext(Dispatchers.IO) { created.add(name) }
         if (!runSuspendCatching { host.create(dir.absolutePath) }.getOrDefault(false)) {
             // Откат созданной папки и её регистрации при отказе Host (DSH-025).
             if (!existed) {
-                withContext(Dispatchers.IO) { com.dsh.runtime.host.SafeFiles.deleteTree(dir) }
-                created.remove(name)
+                withContext(Dispatchers.IO) {
+                    com.dsh.runtime.host.SafeFiles.deleteTree(dir)
+                    created.remove(name)
+                }
             }
             fail(WorkspaceProblem.HOST_REJECTED)
         }
@@ -96,13 +98,13 @@ class WorkspaceOps(
             // Host не принял новое имя — вернуть папку и проверить успех отката (DSH-184).
             val rolledBack = withContext(Dispatchers.IO) { renamed.renameTo(target) }
             if (!rolledBack) {
-                created.rename(name, newName)
+                withContext(Dispatchers.IO) { created.rename(name, newName) }
                 runSuspendCatching { onRenamed(name, newName, target.absolutePath, renamed.absolutePath) }
                 throw WorkspaceOpException(WorkspaceProblem.HOST_REJECTED_ROLLBACK_FAILED, actualDiskName = newName)
             }
             fail(WorkspaceProblem.HOST_REJECTED)
         }
-        created.rename(name, newName)
+        withContext(Dispatchers.IO) { created.rename(name, newName) }
         runSuspendCatching { onRenamed(name, newName, target.absolutePath, renamed.absolutePath) }
         newName
     }
@@ -123,7 +125,7 @@ class WorkspaceOps(
             !target.exists()
         }
         if (!removed) fail(WorkspaceProblem.DISK)
-        created.remove(name)
+        withContext(Dispatchers.IO) { created.remove(name) }
     }
 
     /** Переименовать сессию; false — то же имя или пустое (ничего не делать), отказ Host — исключение. */

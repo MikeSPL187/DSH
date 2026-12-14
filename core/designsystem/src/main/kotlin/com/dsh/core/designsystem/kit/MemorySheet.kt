@@ -17,6 +17,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -58,9 +59,9 @@ fun ColumnScope.MemoryFactSheet(
     initialScope: Int = 0,
 ) {
     val c = Dsh.colors
-    var text by remember(initial) { mutableStateOf(initial.take(maxChars)) }
-    var scope by remember(initial, initialScope) { mutableStateOf(initialScope) }
-    var armed by remember(initial) { mutableStateOf(false) }
+    var text by rememberSaveable(initial) { mutableStateOf(initial.take(maxChars)) }
+    var scope by rememberSaveable(initial, initialScope) { mutableStateOf(initialScope) }
+    val arm = remember(initial) { ArmState() }.also { it.AutoDisarm() }
     val why = issue(text, scope)
     val canSave = why == null && (isNew || text.trim() != initial.trim() || scope != initialScope)
     SheetTitle(stringResource(if (isNew) R.string.ds_mem_new else R.string.ds_mem_fact))
@@ -79,7 +80,7 @@ fun ColumnScope.MemoryFactSheet(
             text, { text = it.take(maxChars) },
             textStyle = style, cursorBrush = SolidColor(c.accent),
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-            modifier = Modifier.fillMaxWidth().semantics { contentDescription = label },
+            modifier = Modifier.fillMaxWidth().heightIn(min = 88.dp).semantics { contentDescription = label },
         )
     }
     Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 8.dp, bottom = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -93,14 +94,24 @@ fun ColumnScope.MemoryFactSheet(
         Text("${text.length} / $maxChars", style = small(12.5.sp, 17.5.sp), color = c.t3)
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (onDelete == null) KBtn(stringResource(R.string.ds_mem_cancel), onCancel, Modifier.weight(1f), height = 52.dp, radius = 16.dp, fontSize = 16.sp, horizontal = 10.dp)
-        else KBtn(
-            stringResource(if (armed) R.string.ds_mem_delete_sure else R.string.ds_mem_delete), { if (armed) onDelete() else armed = true },
-            Modifier.weight(1f), ink = c.danger, height = 52.dp, radius = 16.dp, fontSize = 16.sp, horizontal = 10.dp,
-        )
-        KBtn(
-            stringResource(if (isNew) R.string.ds_mem_remember else R.string.ds_mem_save), { onSave(text, scope) },
-            Modifier.weight(1.35f), kind = BtnKind.Primary, height = 52.dp, radius = 16.dp, fontSize = 16.sp, enabled = canSave,
-        )
+        if (onDelete == null) {
+            KBtn(
+                stringResource(R.string.ds_mem_cancel), onCancel,
+                Modifier.weight(1f), height = 52.dp, radius = 16.dp, fontSize = 14.5.sp, horizontal = 8.dp,
+            )
+            KBtn(
+                stringResource(if (isNew) R.string.ds_mem_remember else R.string.ds_mem_save), { onSave(text, scope) },
+                Modifier.weight(1.35f), kind = BtnKind.Primary, height = 52.dp, radius = 16.dp, fontSize = 14.5.sp, enabled = canSave, horizontal = 8.dp,
+            )
+        } else {
+            KBtn(
+                stringResource(if (arm.armed) R.string.ds_mem_delete_sure else R.string.ds_mem_delete), { arm.tap(onDelete) },
+                Modifier.weight(1.15f), ink = c.danger, height = 52.dp, radius = 16.dp, fontSize = 14.5.sp, horizontal = 8.dp,
+            )
+            KBtn(
+                stringResource(if (isNew) R.string.ds_mem_remember else R.string.ds_mem_save), { onSave(text, scope) },
+                Modifier.weight(1f), kind = BtnKind.Primary, height = 52.dp, radius = 16.dp, fontSize = 14.5.sp, enabled = canSave, horizontal = 8.dp,
+            )
+        }
     }
 }

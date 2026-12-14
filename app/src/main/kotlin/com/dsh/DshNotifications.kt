@@ -20,30 +20,27 @@ object DshNotifications {
     fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val manager = context.getSystemService(NotificationManager::class.java) ?: return
-            if (manager.getNotificationChannel(CHANNEL_ID) == null) {
-                manager.createNotificationChannel(
-                    NotificationChannel(
-                        CHANNEL_ID,
-                        context.getString(R.string.notify_channel_name),
-                        NotificationManager.IMPORTANCE_DEFAULT,
-                    ).apply {
-                        description = context.getString(R.string.notify_channel_desc)
-                        lockscreenVisibility = android.app.Notification.VISIBILITY_PRIVATE
-                    },
-                )
-            }
-            if (manager.getNotificationChannel(CHANNEL_PROGRESS_ID) == null) {
-                manager.createNotificationChannel(
-                    NotificationChannel(
-                        CHANNEL_PROGRESS_ID,
-                        context.getString(R.string.notify_progress_channel_name),
-                        NotificationManager.IMPORTANCE_LOW,
-                    ).apply {
-                        description = context.getString(R.string.notify_progress_channel_desc)
-                        lockscreenVisibility = android.app.Notification.VISIBILITY_PRIVATE
-                    },
-                )
-            }
+            val localized = AppLanguage.wrap(context)
+            manager.createNotificationChannel(
+                NotificationChannel(
+                    CHANNEL_ID,
+                    localized.getString(R.string.notify_channel_name),
+                    NotificationManager.IMPORTANCE_DEFAULT,
+                ).apply {
+                    description = localized.getString(R.string.notify_channel_desc)
+                    lockscreenVisibility = android.app.Notification.VISIBILITY_PRIVATE
+                },
+            )
+            manager.createNotificationChannel(
+                NotificationChannel(
+                    CHANNEL_PROGRESS_ID,
+                    localized.getString(R.string.notify_progress_channel_name),
+                    NotificationManager.IMPORTANCE_LOW,
+                ).apply {
+                    description = localized.getString(R.string.notify_progress_channel_desc)
+                    lockscreenVisibility = android.app.Notification.VISIBILITY_PRIVATE
+                },
+            )
         }
     }
 
@@ -73,12 +70,15 @@ object DshNotifications {
             Intent(context, KeepAwakeReceiver::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
+        val body = context.getString(R.string.idle_warning_text)
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_notify_chat)
             .setContentTitle(context.getString(R.string.idle_warning_title))
-            .setContentText(context.getString(R.string.idle_warning_text))
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setAutoCancel(true)
+            .setContentIntent(mainLaunchIntent(context))
             .setTimeoutAfter(IDLE_WARNING_MS)
             .addAction(0, context.getString(R.string.idle_warning_keep), keep)
             .build()
@@ -124,10 +124,12 @@ object DshNotifications {
             else -> statusText.ifBlank { context.getString(R.string.notify_progress_running) }
         }
 
+        val trimmedBody = effectiveBody.take(240)
         val builder = NotificationCompat.Builder(context, CHANNEL_PROGRESS_ID)
             .setSmallIcon(android.R.drawable.stat_notify_sync)
             .setContentTitle(effectiveTitle.take(120))
-            .setContentText(effectiveBody.take(240))
+            .setContentText(trimmedBody)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(trimmedBody))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)

@@ -107,27 +107,23 @@ internal fun ChangesView(
                         icon = DshGlyphs.Git,
                     )
                 }
-                val ahead = unpushed?.takeIf { it.first > 0 }
-                val onBase = branchState != null && branchState.branch == branchState.base
-                if (ahead != null) UnpushedCard(ahead.first, ahead.second, target, pushing, signedIn, onPush, onNewBranch = if (onBase && target != null) ({ onNewBranch(ahead.second) }) else null)
-                else if (branchState != null && !onBase && branchState.onRemote) PullCard(branchState, { onCreatePull(branchState) }, onOpenPull)
             }
             else -> {
                 val plus = files.sumOf { it.added.coerceAtLeast(0) }
                 val minus = files.sumOf { it.deleted.coerceAtLeast(0) }
                 Column(Modifier.padding(top = 4.dp).fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(c.s1).border(1.dp, c.line, RoundedCornerShape(22.dp)).padding(16.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (info.branch.isNotEmpty()) {
                             Row(
-                                Modifier.height(26.dp).clip(RoundedCornerShape(8.dp)).background(c.s2).padding(horizontal = 9.dp),
+                                Modifier.weight(1f, fill = false).heightIn(min = 26.dp).clip(RoundedCornerShape(8.dp)).background(c.s2).padding(horizontal = 9.dp, vertical = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                             ) {
                                 Icon(DshGlyphs.xs("git"), null, tint = c.t1, modifier = Modifier.size(15.dp))
-                                Text(info.branch, style = Mono.copy(fontSize = 12.sp), color = c.t1, maxLines = 1)
+                                Text(info.branch, style = Mono.copy(fontSize = 12.sp), color = c.t1, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
-                        Text(stringResource(R.string.fs_uncommitted), style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.sp), color = c.t2)
+                        Text(stringResource(R.string.fs_uncommitted), style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.sp), color = c.t2, maxLines = 1)
                     }
                     Text(
                         buildAnnotatedString {
@@ -184,6 +180,15 @@ internal fun ChangesView(
                         )
                     }
                 }
+            }
+        }
+        if (info != null) {
+            val ahead = unpushed?.takeIf { it.first > 0 }
+            val onBase = branchState != null && branchState.branch == branchState.base
+            if (ahead != null) {
+                UnpushedCard(ahead.first, ahead.second, target, pushing, signedIn, onPush, onNewBranch = if (onBase && target != null) ({ onNewBranch(ahead.second) }) else null)
+            } else if (branchState != null && !onBase && branchState.onRemote) {
+                PullCard(branchState, { onCreatePull(branchState) }, onOpenPull)
             }
         }
         val commits = history.orEmpty()
@@ -261,17 +266,21 @@ private fun UnpushedTag() {
 internal fun LogView(git: FilesGit?, version: Int, onOpen: (CommitInfo) -> Unit) {
     val c = Dsh.colors
     val scope = rememberCoroutineScope()
-    val items = remember(version) { mutableStateListOf<CommitInfo>() }
-    var more by remember(version) { mutableStateOf(false) }
-    var loaded by remember(version) { mutableStateOf(false) }
-    var loading by remember(version) { mutableStateOf(false) }
+    val items = remember(git, version) { mutableStateListOf<CommitInfo>() }
+    var more by remember(git, version) { mutableStateOf(false) }
+    var loaded by remember(git, version) { mutableStateOf(false) }
+    var loading by remember(git, version) { mutableStateOf(false) }
     suspend fun page() {
+        if (loading) return
         loading = true
-        val next = runSuspendCatching { git?.log(items.size, HISTORY_PAGE) }.getOrNull().orEmpty()
+        val next = try {
+            runSuspendCatching { git?.log(items.size, HISTORY_PAGE) }.getOrNull().orEmpty()
+        } finally {
+            loading = false
+        }
         items += next
         more = next.size == HISTORY_PAGE
         loaded = true
-        loading = false
     }
     LaunchedEffect(git, version) { page() }
     Column(Modifier.fillMaxSize().background(c.bg).verticalScroll(rememberScrollState()).padding(ViewPadding)) {
@@ -285,6 +294,7 @@ internal fun LogView(git: FilesGit?, version: Int, onOpen: (CommitInfo) -> Unit)
                     { if (!loading) scope.launch { page() } },
                     Modifier.padding(top = 12.dp).fillMaxWidth().height(48.dp),
                     kind = DshButtonKind.Ghost,
+                    enabled = !loading,
                 )
             }
         }
@@ -292,13 +302,21 @@ internal fun LogView(git: FilesGit?, version: Int, onOpen: (CommitInfo) -> Unit)
     }
 }
 
+private sealed interface CommitFilesState {
+    data object Loading : CommitFilesState
+    data object Failed : CommitFilesState
+    data class Loaded(val files: List<CommitFile>) : CommitFilesState
+}
+
 /** Коммит (`.cv-head`): хэш и где он, тема, тело, автор и время, всего строк; «Спросить DSH»; файлы → разница. */
 @Composable
 internal fun CommitView(ci: CommitInfo, git: FilesGit?, branch: String, onFile: (CommitFile) -> Unit, onAsk: () -> Unit) {
     val c = Dsh.colors
-    val files by produceState<List<CommitFile>?>(null, ci.hash) {
-        value = runSuspendCatching { git?.commitFiles(ci.hash) }.getOrNull() ?: emptyList()
+    val filesState by produceState<CommitFilesState>(CommitFilesState.Loading, ci.hash, git) {
+        val loaded = runSuspendCatching { git?.commitFiles(ci.hash) }.getOrNull()
+        value = if (loaded == null) CommitFilesState.Failed else CommitFilesState.Loaded(loaded)
     }
+    val loadedFiles = (filesState as? CommitFilesState.Loaded)?.files.orEmpty()
     Column(Modifier.fillMaxSize().background(c.bg).verticalScroll(rememberScrollState()).padding(ViewPadding)) {
         Column(Modifier.padding(top = 4.dp).fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(c.s1).border(1.dp, c.line, RoundedCornerShape(22.dp)).padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -333,7 +351,7 @@ internal fun CommitView(ci: CommitInfo, git: FilesGit?, branch: String, onFile: 
                 color = c.t2,
                 modifier = Modifier.padding(top = 8.dp),
             )
-            val list = files.orEmpty()
+            val list = loadedFiles
             val plus = list.sumOf { it.added.coerceAtLeast(0) }
             val minus = list.sumOf { it.deleted.coerceAtLeast(0) }
             Text(
@@ -353,14 +371,15 @@ internal fun CommitView(ci: CommitInfo, git: FilesGit?, branch: String, onFile: 
             )
         }
         DshButton(stringResource(R.string.fs_commit_ask), onAsk, Modifier.padding(top = 14.dp).fillMaxWidth().height(48.dp), kind = DshButtonKind.Ghost, icon = DshGlyphs.Spark)
-        val list = files
-        when {
-            list == null -> Unit
-            list.isEmpty() -> Empty(stringResource(R.string.fs_commit_failed))
-            else -> {
-                Section(stringResource(R.string.fs_files), "${list.size}")
+        when (val st = filesState) {
+            CommitFilesState.Loading -> Unit
+            CommitFilesState.Failed -> Empty(stringResource(R.string.fs_commit_failed))
+            is CommitFilesState.Loaded -> if (st.files.isEmpty()) {
+                Empty(stringResource(R.string.fs_commit_no_files))
+            } else {
+                Section(stringResource(R.string.fs_files), "${st.files.size}")
                 Group {
-                    list.forEachIndexed { i, f ->
+                    st.files.forEachIndexed { i, f ->
                         FileRow(
                             name = f.path.substringAfterLast('/'),
                             meta = f.oldPath?.let { "$it → ${f.path}" } ?: f.path,

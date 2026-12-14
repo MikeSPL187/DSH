@@ -20,6 +20,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
@@ -97,11 +102,24 @@ fun SheetGrabHandle(
     onDismiss: () -> Unit,
     scope: CoroutineScope,
     modifier: Modifier = Modifier,
+    closeLabel: String? = null,
 ) {
+    val label = closeLabel?.takeIf { it.isNotBlank() }
     Box(
         modifier = modifier
             .fillMaxWidth()
             .height(24.dp)
+            .then(
+                if (label != null) {
+                    Modifier.semantics {
+                        contentDescription = label
+                        role = Role.Button
+                        onClick(label = label) { onDismiss(); true }
+                    }
+                } else {
+                    Modifier
+                },
+            )
             .draggable(
                 orientation = Orientation.Vertical,
                 state = rememberDraggableState { d ->

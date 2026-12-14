@@ -66,7 +66,7 @@ fun FilesScreen(
     onAsk: (File) -> Unit,
     onReview: (String) -> Unit,
     commitMessage: (suspend (GitInfo) -> Result<String>)?,
-    onShare: (File) -> Unit,
+    onShare: ((File) -> Unit)?,
     onImport: (File) -> Unit,
     onToast: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -88,11 +88,15 @@ fun FilesScreen(
     codeIntel: FilesCodeIntel? = null,
     /** Монотонный счётчик открытия экранного ревью диффа по всем файлам. */
     openDiffReviewTick: Int = 0,
+    onDiffReviewTickConsumed: () -> Unit = {},
     /** Монотонный счётчик открытия поиска по проекту. */
     openSearchTick: Int = 0,
+    onSearchTickConsumed: () -> Unit = {},
     /** Необязательная начальная папка внутри [root], которую нужно открыть сразу. */
     initialDir: File? = null,
     onInitialDirConsumed: () -> Unit = {},
+    /** Перехватывать системный Back в корне стека (для полноэкранного режима вне split-screen IDE). */
+    handleRootBack: Boolean = false,
 ) {
     val c = Dsh.colors
     val scope = rememberCoroutineScope()
@@ -103,23 +107,30 @@ fun FilesScreen(
 
     LaunchedEffect(initialDir, root) {
         val target = initialDir ?: return@LaunchedEffect
-        val rootPath = runCatching { root.canonicalPath }.getOrDefault(root.absolutePath)
-        val targetPath = runCatching { target.canonicalPath }.getOrDefault(target.absolutePath)
-        val rel = when {
-            targetPath == rootPath -> ""
-            targetPath.startsWith("$rootPath${File.separator}") ->
-                targetPath.removePrefix("$rootPath${File.separator}").replace('\\', '/')
-            else -> null
-        }
-        if (rel != null) {
-            state.tab = 0
-            state.sheet = null
-            state.stack = when {
-                rel.isEmpty() -> listOf(Entry.Dir(""))
+        val resolved = withContext(Dispatchers.IO) {
+            val rootPath = runCatching { root.canonicalPath }.getOrDefault(root.absolutePath)
+            val targetPath = runCatching { target.canonicalPath }.getOrDefault(target.absolutePath)
+            val rel = when {
+                targetPath == rootPath -> ""
+                targetPath.startsWith("$rootPath${File.separator}") ->
+                    targetPath.removePrefix("$rootPath${File.separator}").replace('\\', '/')
+                else -> null
+            } ?: return@withContext null
+            when {
+                rel.isEmpty() -> listOf<Entry>(Entry.Dir(""))
                 target.isDirectory -> listOf(Entry.Dir(""), Entry.Dir(rel))
                 target.isFile -> listOf(Entry.Dir(""), Entry.Doc(rel))
-                else -> state.stack
+                else -> null
             }
+        }
+        if (resolved != null) {
+            if (state.stack.lastOrNull() is Entry.Edit) {
+                state.closeActiveDocument(codeIntel)
+                state.editor.close()
+            }
+            state.tab = 0
+            state.sheet = null
+            state.stack = resolved
         }
         onInitialDirConsumed()
     }
@@ -127,21 +138,15 @@ fun FilesScreen(
     LaunchedEffect(openDiffReviewTick) {
         if (openDiffReviewTick > 0) {
             state.sheet = null
-            if (state.stack.lastOrNull() != Entry.DiffReview) {
-                state.setTab(1, codeIntel)
-                if (state.tab == 1 && state.stack.lastOrNull() != Entry.DiffReview) {
-                    state.push(Entry.DiffReview)
-                }
-            }
+            state.openDiffReview(codeIntel)
+            onDiffReviewTickConsumed()
         }
     }
     LaunchedEffect(openSearchTick) {
         if (openSearchTick > 0) {
             state.sheet = null
-            if (state.stack.lastOrNull() != Entry.Search) {
-                state.query = ""
-                state.push(Entry.Search)
-            }
+            state.openSearch(codeIntel)
+            onSearchTickConsumed()
         }
     }
 
@@ -199,7 +204,7 @@ fun FilesScreen(
         }
     }
     val currentDirCount = (currentDirState as? DirLoadState.Loaded)?.entries?.size
-    BackHandler(enabled = state.sheet == null && (state.stack.size > 1 || (top is Entry.Edit && state.editor.dirty))) {
+    BackHandler(enabled = state.sheet == null && (handleRootBack || state.stack.size > 1 || (top is Entry.Edit && state.editor.dirty))) {
         state.pop(codeIntel)
     }
 
@@ -292,18 +297,15 @@ fun FilesScreen(
                     onJumpOutline = { sym -> state.sheet = null; state.editor.jumpTo(sym.line, sym.col) },
                     onJumpDefinition = { target -> state.sheet = null; state.jumpToTarget(target, codeIntel) },
                     onPathChanged = { oldPath, newPath ->
-                        state.stack = state.stack.mapNotNull { entry ->
-                            when (entry) {
-                                is Entry.Doc -> if (entry.path == oldPath) newPath?.let { Entry.Doc(it) } else entry
-                                is Entry.Diff -> if (entry.path == oldPath) newPath?.let { Entry.Diff(it) } else entry
-                                else -> entry
-                            }
-                        }.ifEmpty { listOf(Entry.Dir("")) }
+                        state.applyPathChanged(oldPath, newPath, codeIntel)
                     },
                 )
             }
         },
-        onDismiss = { state.sheet = null },
+        onDismiss = {
+            if (state.sheet == Sheet.EditDiscard) state.clearPendingNavigation()
+            state.sheet = null
+        },
         modifier = modifier,
     ) {
         Column(Modifier.fillMaxSize().background(c.bg).statusBarsPadding()) {
@@ -350,7 +352,11 @@ fun FilesScreen(
             }
             Box(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp)) {
                 if (searching) {
-                    SearchField(state.query, { state.query = it }, onClose = { state.setTab(state.tab, codeIntel) })
+                    SearchField(
+                        state.query,
+                        { state.query = it },
+                        onClose = { if (state.stack.size > 1) state.pop(codeIntel) else state.setTab(state.tab, codeIntel) },
+                    )
                 } else {
                     Tabs(state.tab, changes.size) { nextTab -> state.setTab(nextTab, codeIntel) }
                 }
@@ -394,7 +400,7 @@ fun FilesScreen(
                     is Entry.Doc -> {
                         val docFile = state.file(e.path)
                         if (docFile != null) {
-                            DocView(docFile, root, e.path, changedPaths[e.path], onDiff = { state.push(Entry.Diff(e.path)) }, onAsk = { onAsk(docFile) }, onAttach = { onAttach(docFile) }, onMore = { state.sheet = Sheet.Actions(e.path, knownIsDirectory = false) }, markdown = markdown, onOpenInBrowser = onOpenInBrowser)
+                            DocView(docFile, root, e.path, changedPaths[e.path], onDiff = { state.push(Entry.Diff(e.path)) }, onAsk = { onAsk(docFile) }, onAttach = { onAttach(docFile) }, onMore = { state.sheet = Sheet.Actions(e.path, knownIsDirectory = false) }, markdown = markdown, onOpenInBrowser = onOpenInBrowser, version = version)
                         } else {
                             Empty(stringResource(R.string.fe_unreadable))
                         }
@@ -472,11 +478,18 @@ fun FilesScreen(
                         version = version,
                         root = root,
                         file = state.file(e.path),
+                        reverting = state.reverting,
                         onHunk = { ok -> onToast(if (ok) hunkReverted else hunkStale); state.refresh() },
                         onEmpty = { state.pop(codeIntel) },
                         onRevert = { ch ->
+                            if (state.reverting) return@DiffView
+                            state.reverting = true
                             scope.launch {
-                                val ok = runSuspendCatching { git?.revert(ch) ?: false }.getOrDefault(false)
+                                val ok = try {
+                                    runSuspendCatching { git?.revert(ch) ?: false }.getOrDefault(false)
+                                } finally {
+                                    state.reverting = false
+                                }
                                 if (ok) { onToast(revertedText); state.refresh(); state.pop(codeIntel) }
                                 else onToast(revertFailedText)
                             }

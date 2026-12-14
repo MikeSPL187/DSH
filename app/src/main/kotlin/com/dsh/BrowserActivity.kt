@@ -9,11 +9,15 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.view.WindowCompat
 import com.dsh.core.designsystem.Dsh
 import com.dsh.core.designsystem.DshTheme
 import com.dsh.feature.settings.HostTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
@@ -33,18 +37,20 @@ class BrowserActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        applyRecentsProtection(
-            this,
-            protectRecents || com.dsh.feature.settings.logic.DshUserPrefs.biometric,
-        )
+        applyRecentsProtection(this, protectRecents)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        @Suppress("DEPRECATION")
+        window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         AppLanguage.applySaved(this)
-        protectRecents = intent.getBooleanExtra(EXTRA_PROTECT_RECENTS, false) ||
+        protectRecents = if (intent.hasExtra(EXTRA_PROTECT_RECENTS)) {
+            intent.getBooleanExtra(EXTRA_PROTECT_RECENTS, false)
+        } else {
             com.dsh.feature.settings.logic.DshUserPrefs.biometric
+        }
         applyRecentsProtection(this, protectRecents)
 
         val url = intent.getStringExtra(EXTRA_URL)?.trim().orEmpty()
@@ -54,10 +60,17 @@ class BrowserActivity : ComponentActivity() {
         val canvasId = intent.getStringExtra(EXTRA_CANVAS_ID)
             ?.trim()
             ?.takeIf { CanvasStage.isValidId(it) }
+        val canvasKind = intent.getStringExtra(EXTRA_CANVAS_KIND)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.let(CanvasStage::normalizeKind)
         val blockedPorts = intent.getIntArrayExtra(EXTRA_BLOCKED_PORTS)
             ?.filter { it in 1..65535 }
             ?.toSet()
             .orEmpty()
+        val themePreference = intent.getStringExtra(EXTRA_THEME_PREFERENCE)
+            ?.takeIf { it == "dark" || it == "light" || it == "system" }
+            ?: HostTheme.preference
 
         val validWorkspaceTarget = workspaceRoot != null && url.startsWith(BrowserUrls.WORKSPACE_ORIGIN)
         val validCanvasTarget = canvasId != null && url == BrowserUrls.canvasUrl(canvasId)
@@ -66,25 +79,35 @@ class BrowserActivity : ComponentActivity() {
             return
         }
 
-        val staged = if (validCanvasTarget && canvasId != null) {
-            CanvasStage.load(cacheDir, canvasId)
-        } else {
-            null
-        }
-        val target = BrowserTarget(url = url, workspaceRoot = workspaceRoot, canvasId = canvasId)
+        val target = BrowserTarget(
+            url = url,
+            workspaceRoot = workspaceRoot,
+            canvasId = canvasId,
+            canvasKind = canvasKind,
+        )
         setContent {
-            val effectiveDark = when (HostTheme.preference) {
+            val effectiveDark = when (themePreference) {
                 "dark" -> true
                 "light" -> false
                 else -> isSystemInDarkTheme()
             }
+            val isSvgCanvas by produceState(
+                initialValue = canvasKind == "svg",
+                key1 = canvasId,
+                key2 = canvasKind,
+            ) {
+                value = when {
+                    canvasKind != null -> canvasKind == "svg"
+                    validCanvasTarget && canvasId != null -> withContext(Dispatchers.IO) {
+                        CanvasStage.load(cacheDir, canvasId)?.kind == "svg"
+                    }
+                    else -> false
+                }
+            }
             DshTheme(darkTheme = effectiveDark) {
                 val barBackground = Dsh.colors.bg.toArgb()
                 SideEffect {
-                    applyRecentsProtection(
-                        this@BrowserActivity,
-                        protectRecents || com.dsh.feature.settings.logic.DshUserPrefs.biometric,
-                    )
+                    applyRecentsProtection(this@BrowserActivity, protectRecents)
                     @Suppress("DEPRECATION")
                     window.statusBarColor = android.graphics.Color.TRANSPARENT
                     @Suppress("DEPRECATION")
@@ -100,7 +123,7 @@ class BrowserActivity : ComponentActivity() {
                     blockedPorts = blockedPorts,
                     onClose = { finish() },
                     isolatedProcess = true,
-                    skipDevToolsJs = (staged?.kind == "svg"),
+                    skipDevToolsJs = isSvgCanvas,
                     onSendToChat = { md ->
                         BrowserDevTools.sendToMainActivity(this@BrowserActivity, md)
                         finish()
@@ -114,21 +137,26 @@ class BrowserActivity : ComponentActivity() {
         const val EXTRA_URL = "dsh.browser.url"
         const val EXTRA_WORKSPACE_ROOT = "dsh.browser.workspaceRoot"
         const val EXTRA_CANVAS_ID = "dsh.browser.canvasId"
+        const val EXTRA_CANVAS_KIND = "dsh.browser.canvasKind"
         const val EXTRA_BLOCKED_PORTS = "dsh.browser.blockedPorts"
         const val EXTRA_PROTECT_RECENTS = "dsh.browser.protectRecents"
+        const val EXTRA_THEME_PREFERENCE = "dsh.browser.themePreference"
 
         fun launch(
             context: Context,
             target: BrowserTarget,
             blockedPorts: Set<Int>,
             protectRecents: Boolean = com.dsh.feature.settings.logic.DshUserPrefs.biometric,
+            themePreference: String = HostTheme.preference,
         ) {
             val intent = Intent(context, BrowserActivity::class.java).apply {
                 putExtra(EXTRA_URL, target.url)
                 target.workspaceRoot?.absolutePath?.let { putExtra(EXTRA_WORKSPACE_ROOT, it) }
                 target.canvasId?.let { putExtra(EXTRA_CANVAS_ID, it) }
+                target.canvasKind?.let { putExtra(EXTRA_CANVAS_KIND, it) }
                 putExtra(EXTRA_BLOCKED_PORTS, blockedPorts.filter { it in 1..65535 }.toIntArray())
                 putExtra(EXTRA_PROTECT_RECENTS, protectRecents)
+                putExtra(EXTRA_THEME_PREFERENCE, themePreference)
                 if (context !is android.app.Activity) {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }

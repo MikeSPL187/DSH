@@ -175,7 +175,7 @@ data class PullInfo(val number: Int, val url: String, val title: String, val dra
 data class BranchState(val branch: String, val base: String, val onRemote: Boolean, val pull: PullInfo?)
 
 /** Почему запрос на слияние не создан — у каждой причины своё объяснение. */
-enum class PullProblem { NEED_LOGIN, AUTH, NO_ACCESS, EXISTS, NO_COMMITS, DRAFT_UNSUPPORTED, NOT_GITHUB, OTHER }
+enum class PullProblem { NEED_LOGIN, AUTH, NO_ACCESS, EXISTS, NO_COMMITS, DRAFT_UNSUPPORTED, NOT_GITHUB, BRANCH_CHANGED, OTHER }
 
 /** Ветка с таким именем уже есть. */
 class BranchExistsException : Exception("branch exists")

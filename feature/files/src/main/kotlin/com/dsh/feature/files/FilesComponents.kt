@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -64,6 +65,7 @@ import com.dsh.core.designsystem.DshColors
 import com.dsh.core.designsystem.DshFonts
 import com.dsh.core.designsystem.DshGlyphs
 import com.dsh.core.designsystem.DshMotion
+import com.dsh.core.designsystem.dshHideBehindOverlay
 import com.dsh.core.designsystem.highlightCode
 import com.dsh.core.designsystem.pressScale
 import java.io.File
@@ -119,14 +121,17 @@ internal fun relativeTime(ms: Long): String {
 /** `.iconbtn` 44 dp; невидимая кнопка держит место, как `visibility: hidden`. */
 @Composable
 internal fun IconBtn(icon: ImageVector, label: String, visible: Boolean = true, size: Dp = 44.dp, tint: Color = Dsh.colors.t1, onClick: () -> Unit) {
+    if (!visible) {
+        Box(Modifier.size(size).dshHideBehindOverlay(true))
+        return
+    }
     val interaction = remember { MutableInteractionSource() }
     Box(
         Modifier
             .size(size)
-            .graphicsLayer { alpha = if (visible) 1f else 0f }
             .pressScale(interaction, 0.9f)
             .clip(CircleShape)
-            .clickable(interaction, ripple(), enabled = visible, role = Role.Button, onClick = onClick)
+            .clickable(interaction, ripple(), enabled = true, role = Role.Button, onClick = onClick)
             .semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
     ) {
@@ -152,17 +157,29 @@ internal fun Tabs(tab: Int, count: Int, onTab: (Int) -> Unit) {
             listOf(stringResource(R.string.fs_tab_files), stringResource(R.string.fs_tab_changes)).forEachIndexed { i, label ->
                 val on = i == tab
                 Row(
-                    Modifier.weight(1f).height(40.dp).clip(RoundedCornerShape(11.dp)).clickable(role = Role.Tab) { if (!on) onTab(i) },
+                    Modifier
+                        .weight(1f)
+                        .height(40.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .selectable(selected = on, role = Role.Tab) { if (!on) onTab(i) }
+                        .padding(horizontal = 8.dp),
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(label, style = TextStyle(fontFamily = DshFonts.body, fontSize = 14.sp, fontWeight = if (on) FontWeight.Medium else FontWeight.Normal), color = if (on) c.t1 else c.t2)
+                    Text(
+                        label,
+                        style = TextStyle(fontFamily = DshFonts.body, fontSize = 14.sp, fontWeight = if (on) FontWeight.Medium else FontWeight.Normal),
+                        color = if (on) c.t1 else c.t2,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
                     if (i == 1 && count > 0) {
                         Box(
                             Modifier.padding(start = 6.dp).heightIn(min = 20.dp).widthIn(min = 20.dp).clip(RoundedCornerShape(10.dp)).background(c.accent).padding(horizontal = 6.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text("$count", style = TextStyle(fontFamily = DshFonts.body, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold), color = c.onAccent)
+                            Text("$count", style = TextStyle(fontFamily = DshFonts.body, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold), color = c.onAccent, maxLines = 1)
                         }
                     }
                 }
@@ -176,6 +193,7 @@ internal fun Tabs(tab: Int, count: Int, onTab: (Int) -> Unit) {
 internal fun SearchField(query: String, onQuery: (String) -> Unit, onClose: () -> Unit) {
     val c = Dsh.colors
     val focus = remember { FocusRequester() }
+    val placeholder = stringResource(R.string.fs_search_ph)
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
     Row(
         Modifier.padding(top = 2.dp).fillMaxWidth().height(44.dp).clip(RoundedCornerShape(14.dp)).background(c.s2).padding(start = 12.dp, end = 2.dp),
@@ -185,14 +203,14 @@ internal fun SearchField(query: String, onQuery: (String) -> Unit, onClose: () -
         Icon(DshGlyphs.Search, null, tint = c.t3, modifier = Modifier.size(18.dp))
         Box(Modifier.weight(1f)) {
             val style = TextStyle(fontFamily = DshFonts.body, fontSize = 15.sp, color = c.t1)
-            if (query.isEmpty()) Text(stringResource(R.string.fs_search_ph), style = style.copy(color = c.t3), maxLines = 1)
+            if (query.isEmpty()) Text(placeholder, style = style.copy(color = c.t3), maxLines = 1, overflow = TextOverflow.Ellipsis)
             BasicTextField(
                 value = query,
                 onValueChange = { onQuery(it.replace("\r", "").replace("\n", "")) },
                 singleLine = true,
                 textStyle = style,
                 cursorBrush = SolidColor(c.accent),
-                modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                modifier = Modifier.fillMaxWidth().focusRequester(focus).semantics { contentDescription = placeholder },
             )
         }
         IconBtn(DshGlyphs.X, stringResource(R.string.fs_search_close), size = 40.dp, tint = c.t3, onClick = onClose)

@@ -104,12 +104,11 @@ internal fun saveZipFile(context: Context, sessionId: String, sourceFile: File):
 fun shareArchive(context: Context, result: Result<File>, chooserTitle: String, failedMessage: String) {
     val file = result.getOrNull()
     if (file == null || !file.isFile) {
-        val reason = result.exceptionOrNull()?.message
-        Toast.makeText(
-            context,
-            if (reason.isNullOrBlank()) failedMessage else "$failedMessage: $reason",
-            Toast.LENGTH_LONG,
-        ).show()
+        result.exceptionOrNull()?.let { err ->
+            val scrubbed = com.dsh.core.model.SecretScrubber.scrub(err.message.orEmpty())
+            android.util.Log.w("SessionExport", "shareArchive failed: ${err::class.java.simpleName}: $scrubbed")
+        }
+        Toast.makeText(context, failedMessage, Toast.LENGTH_LONG).show()
         return
     }
     val parent = file.parentFile

@@ -40,6 +40,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
@@ -109,7 +110,7 @@ internal fun HtmlStaticPreview(html: String) {
         Box(
             modifier = boxModifier
                 .background(c.s2)
-                .clickable {
+                .clickable(role = Role.Button) {
                     crashCount = 0
                     renderFailed = false
                     renderGeneration += 1
@@ -117,7 +118,7 @@ internal fun HtmlStaticPreview(html: String) {
             contentAlignment = Alignment.Center,
         ) {
             Text(
-                text = "HTML preview unavailable",
+                text = stringResource(R.string.fs_html_preview_unavailable),
                 style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.sp),
                 color = c.t2,
             )

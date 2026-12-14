@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -52,6 +53,39 @@ object TerminalHub {
     private val lock = Any()
     private val sessions = HashMap<String, TabSession>()
     private val lastActive = HashMap<String, String>()
+    private val standaloneSessions = HashMap<String, String>()
+    @Volatile
+    private var userFontSize: Float? = null
+
+    private fun standaloneKey(host: String, workspacePath: String?): String = "$host|${workspacePath.orEmpty()}"
+
+    fun standaloneSession(host: String, workspacePath: String?): String? = synchronized(lock) {
+        standaloneSessions[standaloneKey(host, workspacePath)]
+    }
+
+    fun setStandaloneSession(host: String, workspacePath: String?, sid: String) = synchronized(lock) {
+        standaloneSessions[standaloneKey(host, workspacePath)] = sid
+    }
+
+    fun fontSize(default: Float): Float = userFontSize ?: default
+
+    fun setFontSize(size: Float) {
+        userFontSize = size
+    }
+
+    private suspend fun <T> onMain(block: () -> T): T {
+        val hasMain = runCatching { android.os.Looper.getMainLooper() != null }.getOrDefault(false)
+        return if (hasMain) withContext(Dispatchers.Main.immediate) { block() } else block()
+    }
+
+    private fun runOnMainOrInline(block: () -> Unit) {
+        val looper = runCatching { android.os.Looper.getMainLooper() }.getOrNull()
+        if (looper == null || android.os.Looper.myLooper() == looper) {
+            block()
+        } else {
+            android.os.Handler(looper).post(block)
+        }
+    }
 
     private fun keyFor(host: String, sid: String, id: String): String = "$host/$sid/$id"
 
@@ -132,78 +166,86 @@ object TerminalHub {
                 val frameFlow = activeConn.typedFrames ?: activeConn.frames.mapNotNull(::parseRawTerminalFrame)
                 frameFlow.collect { frame ->
                     if (streamClosed) return@collect
-                    when (frame) {
-                        is TerminalFrame.Snapshot -> {
-                            flushVersionNow(session)
-                            val idle = looksIdle(frame.screen)
-                            frame.echo?.let { enabled ->
-                                session.model.echoEnabled = enabled
-                                if (!enabled) session.model.live?.hadMaskedInput = true
-                            }
-                            session.state.update { it.copy(writable = frame.writable, closed = frame.exited, failed = false) }
-                            // Загружаем начальный снимок экрана, учитывая exited и пустой экран новой/занятой вкладки (DSH-195).
-                            session.model.applySnapshot(frame.screen, idle = idle, exited = frame.exited)
-                            if (!session.model.setupSent && idle && !frame.exited) sendSetup()
-                        }
-                        is TerminalFrame.Output -> {
-                            val data = frame.data
-                            val initialPrompt = !session.model.setupSent && session.model.blocks.isEmpty() &&
-                                looksLikeShellPrompt(data) && TerminalHub.stripAnsi(data).lines().count { it.isNotBlank() } <= 1
-                            if (initialPrompt) {
-                                sendSetup()
-                            } else {
-                                session.model.feed(data, deferPublish = true)
-                                scheduleVersionPublish(appScope, session, serial)
-                                if (!session.model.setupSent && looksLikeShellPrompt(data)) {
-                                    flushVersionNow(session)
-                                    session.model.finishAttachedLiveBlock()
-                                    sendSetup()
+                    onMain {
+                        val current = synchronized(lock) { sessions[session.key] === session && session.attachSerial == serial }
+                        if (!current || streamClosed) return@onMain
+                        when (frame) {
+                            is TerminalFrame.Snapshot -> {
+                                flushVersionNow(session)
+                                val idle = looksIdle(frame.screen)
+                                frame.echo?.let { enabled ->
+                                    session.model.echoEnabled = enabled
+                                    if (!enabled) session.model.live?.hadMaskedInput = true
                                 }
+                                session.state.update { it.copy(writable = frame.writable, closed = frame.exited, failed = false) }
+                                // Загружаем начальный снимок экрана, учитывая exited и пустой экран новой/занятой вкладки (DSH-195).
+                                session.model.applySnapshot(frame.screen, idle = idle, exited = frame.exited)
+                                if (!session.model.setupSent && idle && !frame.exited) sendSetup()
                             }
-                            if (session.model.integrated) {
-                                synchronized(lock) {
-                                    if (session.attachSerial == serial) {
-                                        session.timeoutJob?.cancel()
-                                        session.timeoutJob = null
+                            is TerminalFrame.Output -> {
+                                val data = frame.data
+                                val initialPrompt = !session.model.setupSent && session.model.blocks.isEmpty() &&
+                                    looksLikeShellPrompt(data) && TerminalHub.stripAnsi(data).lines().count { it.isNotBlank() } <= 1
+                                if (initialPrompt) {
+                                    sendSetup()
+                                } else {
+                                    session.model.feed(data, deferPublish = true)
+                                    scheduleVersionPublish(appScope, session, serial)
+                                    if (!session.model.setupSent && looksLikeShellPrompt(data)) {
+                                        flushVersionNow(session)
+                                        session.model.finishAttachedLiveBlock()
+                                        sendSetup()
+                                    }
+                                }
+                                if (session.model.integrated) {
+                                    synchronized(lock) {
+                                        if (session.attachSerial == serial) {
+                                            session.timeoutJob?.cancel()
+                                            session.timeoutJob = null
+                                        }
                                     }
                                 }
                             }
-                        }
-                        is TerminalFrame.State -> {
-                            frame.echo?.let { enabled ->
-                                session.model.echoEnabled = enabled
-                                if (!enabled) session.model.live?.hadMaskedInput = true
+                            is TerminalFrame.State -> {
+                                frame.echo?.let { enabled ->
+                                    session.model.echoEnabled = enabled
+                                    if (!enabled) session.model.live?.hadMaskedInput = true
+                                }
+                                session.state.update { it.copy(writable = frame.writable, closed = if (frame.exited) true else it.closed) }
+                                if (frame.exited) {
+                                    flushVersionNow(session)
+                                    session.model.closed()
+                                }
                             }
-                            session.state.update { it.copy(writable = frame.writable, closed = if (frame.exited) true else it.closed) }
-                            if (frame.exited) {
+                            TerminalFrame.Closed -> {
+                                streamClosed = true
                                 flushVersionNow(session)
+                                session.state.update { it.copy(connected = false, closed = true) }
                                 session.model.closed()
+                                // Прерываем collect, чтобы освободить collectJob (DSH-068).
+                                throw TerminalStreamClosedSignal
                             }
+                            is TerminalFrame.Error -> session.state.update { it.copy(failed = true) }
                         }
-                        TerminalFrame.Closed -> {
-                            streamClosed = true
-                            flushVersionNow(session)
-                            session.state.update { it.copy(connected = false, closed = true) }
-                            session.model.closed()
-                            // Прерываем collect, чтобы освободить collectJob (DSH-068).
-                            throw TerminalStreamClosedSignal
-                        }
-                        is TerminalFrame.Error -> session.state.update { it.copy(failed = true) }
                     }
                 }
-                flushVersionNow(session)
-                val stillCurrent = synchronized(lock) { sessions[session.key] === session && session.attachSerial == serial }
-                if (stillCurrent) session.state.update { it.copy(connected = false) }
+                onMain {
+                    flushVersionNow(session)
+                    val stillCurrent = synchronized(lock) { sessions[session.key] === session && session.attachSerial == serial }
+                    if (stillCurrent) session.state.update { it.copy(connected = false) }
+                }
             } catch (_: TerminalStreamClosedSignal) {
                 // Штатный выход из collect по кадру closed (DSH-068).
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {
-                flushVersionNow(session)
-                val stillCurrent = synchronized(lock) { sessions[session.key] === session && session.attachSerial == serial }
-                if (stillCurrent) {
-                    session.state.update { it.copy(connected = false, failed = !it.closed) }
-                    session.model.closed()
+                onMain {
+                    flushVersionNow(session)
+                    val stillCurrent = synchronized(lock) { sessions[session.key] === session && session.attachSerial == serial }
+                    if (stillCurrent) {
+                        session.state.update { it.copy(connected = false, failed = !it.closed) }
+                        session.model.closed()
+                    }
                 }
             } finally {
                 runCatching { conn?.close() }
@@ -248,16 +290,18 @@ object TerminalHub {
                 val waitMs = (VERSION_COALESCE_MS - (now - session.lastPublishAtMs)).coerceAtLeast(1L)
                 session.publishJob = appScope.launch {
                     delay(waitMs)
-                    val active = synchronized(lock) {
-                        if (sessions[session.key] === session && session.attachSerial == serial) {
-                            session.publishJob = null
-                            session.lastPublishAtMs = System.currentTimeMillis()
-                            true
-                        } else {
-                            false
+                    onMain {
+                        val active = synchronized(lock) {
+                            if (sessions[session.key] === session && session.attachSerial == serial) {
+                                session.publishJob = null
+                                session.lastPublishAtMs = System.currentTimeMillis()
+                                true
+                            } else {
+                                false
+                            }
                         }
+                        if (active) session.model.flushPendingVersion()
                     }
-                    if (active) session.model.flushPendingVersion()
                 }
                 false
             }
@@ -277,11 +321,13 @@ object TerminalHub {
             if (session.timeoutJob?.isActive == true) return
             session.timeoutJob = appScope.launch {
                 delay(TermModel.SETUP_TIMEOUT_MS + 100L)
-                val active = synchronized(lock) {
-                    sessions[session.key] === session && session.attachSerial == serial
-                }
-                if (active) {
-                    session.model.checkSetupTimeout()
+                onMain {
+                    val active = synchronized(lock) {
+                        sessions[session.key] === session && session.attachSerial == serial
+                    }
+                    if (active) {
+                        session.model.checkSetupTimeout()
+                    }
                 }
             }
         }
@@ -317,13 +363,14 @@ object TerminalHub {
         removed.publishJob?.cancel()
         runCatching { removed.conn?.close() }
         removed.conn = null
-        removed.model.closed()
+        runOnMainOrInline { removed.model.closed() }
     }
 
     fun dropSession(host: String, sid: String) {
         val prefix = "$host/$sid/"
         val removed = synchronized(lock) {
             lastActive.remove("$host/$sid")
+            standaloneSessions.entries.removeAll { it.key.startsWith("$host|") && it.value == sid }
             val keys = sessions.keys.filter { it.startsWith(prefix) }
             keys.mapNotNull { key -> sessions.remove(key)?.also { it.attachSerial++ } }
         }
@@ -333,7 +380,7 @@ object TerminalHub {
             s.publishJob?.cancel()
             runCatching { s.conn?.close() }
             s.conn = null
-            s.model.closed()
+            runOnMainOrInline { s.model.closed() }
         }
     }
 

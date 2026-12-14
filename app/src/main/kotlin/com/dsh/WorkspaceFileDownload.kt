@@ -11,9 +11,12 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import com.dsh.core.model.WorkspacePathGuard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -30,11 +33,11 @@ internal fun workspaceFileDownloadIntent(file: File): Intent = Intent(Intent.ACT
 }
 
 private fun downloadableWorkspaceFile(context: Context, file: File): File {
-    val canonical = file.canonicalFile
-    require(canonical.toPath().startsWith(StorageAccess.workspaceRoot(context).canonicalFile.toPath()) && canonical.isFile) {
+    val root = StorageAccess.workspaceRoot(context)
+    require(WorkspacePathGuard.contains(root, file, allowRoot = false) && file.isFile) {
         "Not a workspace file"
     }
-    return canonical
+    return file.canonicalFile
 }
 
 /** Open the source before the destination; a missing/invalid source must not truncate output. */
@@ -51,8 +54,10 @@ internal fun saveWorkspaceFile(context: Context, file: File, destination: Uri): 
 internal fun rememberWorkspaceFileDownload(): (File) -> Unit {
     val context = LocalContext.current
     val app = context.applicationContext as DshApplication
+    val scope = rememberCoroutineScope()
     // The document picker can outlive the Activity; keep the selected source with its result.
     var pendingSource by rememberSaveable { mutableStateOf<String?>(null) }
+    var checking by remember { mutableStateOf(false) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val source = pendingSource?.let(::File)
         pendingSource = null
@@ -69,14 +74,27 @@ internal fun rememberWorkspaceFileDownload(): (File) -> Unit {
         }
     }
     return { file ->
-        if (pendingSource == null) {
-            runCatching {
-                downloadableWorkspaceFile(context, file)
-                pendingSource = file.absolutePath
-                launcher.launch(workspaceFileDownloadIntent(file))
-            }.onFailure {
-                pendingSource = null
-                Toast.makeText(context, context.getString(com.dsh.feature.files.R.string.fs_download_failed, file.name), Toast.LENGTH_LONG).show()
+        if (pendingSource == null && !checking) {
+            checking = true
+            scope.launch {
+                val valid = try {
+                    withContext(Dispatchers.IO) {
+                        runCatching { downloadableWorkspaceFile(context, file) }.getOrNull()
+                    }
+                } finally {
+                    checking = false
+                }
+                if (valid != null) {
+                    pendingSource = valid.absolutePath
+                    runCatching {
+                        launcher.launch(workspaceFileDownloadIntent(valid))
+                    }.onFailure {
+                        pendingSource = null
+                        Toast.makeText(context, context.getString(com.dsh.feature.files.R.string.fs_download_failed, file.name), Toast.LENGTH_LONG).show()
+                    }
+                } else {
+                    Toast.makeText(context, context.getString(com.dsh.feature.files.R.string.fs_download_failed, file.name), Toast.LENGTH_LONG).show()
+                }
             }
         }
     }

@@ -43,14 +43,28 @@ class NotificationActionReceiver : BroadcastReceiver() {
         val eventId = intent.getStringExtra(EXTRA_EVENT_ID)?.takeIf { it.isNotBlank() }
 
         val km = context.getSystemService(android.app.KeyguardManager::class.java)
-        val screenLocked = (DshUserPrefs.biometric && BiometricLock.locked) ||
+        val screenLocked = (DshUserPrefs.biometric && BiometricLock.isLockedNow()) ||
             (km != null && (km.isKeyguardLocked || km.isDeviceLocked))
 
         when (action) {
             ACTION_APPROVE -> {
                 if (eventId == null) return
-                // На заблокированном экране не разрешаем действия вслепую из уведомления.
-                if (screenLocked) return
+                // На заблокированном экране не разрешаем действия вслепую из уведомления —
+                // обновляем уведомление с подсказкой разблокировать DSH и убираем кнопки.
+                if (screenLocked) {
+                    val localized = AppLanguage.wrap(context)
+                    DshNotifications.showLiveProgress(
+                        context = localized,
+                        hostId = hostId,
+                        sessionId = sessionId,
+                        title = localized.getString(R.string.bio_title),
+                        statusText = localized.getString(R.string.notify_progress_locked_body),
+                        approvalEventId = eventId,
+                        screenLocked = true,
+                        activeRunning = false,
+                    )
+                    return
+                }
                 val pendingResult = goAsync()
                 app.applicationScope.launch {
                     try {
@@ -64,7 +78,20 @@ class NotificationActionReceiver : BroadcastReceiver() {
             }
 
             ACTION_STOP -> {
-                if (screenLocked) return
+                if (screenLocked) {
+                    val localized = AppLanguage.wrap(context)
+                    DshNotifications.showLiveProgress(
+                        context = localized,
+                        hostId = hostId,
+                        sessionId = sessionId,
+                        title = localized.getString(R.string.bio_title),
+                        statusText = localized.getString(R.string.notify_progress_locked_body),
+                        approvalEventId = eventId,
+                        screenLocked = true,
+                        activeRunning = eventId == null,
+                    )
+                    return
+                }
                 val pendingResult = goAsync()
                 app.applicationScope.launch {
                     try {

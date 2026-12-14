@@ -25,10 +25,10 @@
     <string name="tm_copied">Скопировано</string>
     <string name="tm_retry">Повторить</string>
     <string name="tm_explain_wait">Разбираю вывод…</string>
-    <string name="tm_explain_nokey">Нужен ключ DeepSeek — добавьте его в Настройках → Модели.</string>
-    <string name="tm_explain_badkey">Ключ DeepSeek не подходит — замените его в Настройках → Модели.</string>
-    <string name="tm_explain_balance">На балансе DeepSeek закончились средства.</string>
-    <string name="tm_explain_offline">Нет связи с DeepSeek. Проверьте сеть и повторите.</string>
+    <string name="tm_explain_nokey">Нужен API-ключ — добавьте его в Настройках → Модели.</string>
+    <string name="tm_explain_badkey">API-ключ отклонён — замените его в Настройках → Модели.</string>
+    <string name="tm_explain_balance">На балансе AI-провайдера закончились средства.</string>
+    <string name="tm_explain_offline">Нет связи с AI-провайдером. Проверьте сеть и повторите.</string>
     <string name="tm_explain_prompt">Ты помощник в терминале Linux на телефоне (приложение DSH). Пользователь выполнил команду, и она завершилась с ошибкой. Коротко, в 1–3 предложениях, объясни причину и что сделать. Без Markdown. Отвечай по-русски. Если одна команда исправит проблему, добавь последней строкой: FIX: &lt;команда&gt;.</string>
     <string name="tm_connecting">Подключение к Linux…</string>
     <string name="tm_sub_connecting">Подключение…</string>
@@ -51,4 +51,12 @@
     <string name="terminal_enable_description">Плагин терминала выключен. Включите его, чтобы открыть оболочку в проекте.</string>
     <string name="terminal_enable">Включить терминал</string>
     <string name="terminal_enable_failed">Не удалось включить терминал. Проверьте состояние Host и повторите.</string>
+    <string name="tm_add_failed">Не удалось создать вкладку</string>
+    <string name="tm_close_failed">Не удалось закрыть терминал</string>
+    <string name="tm_send_failed">Команда не отправлена</string>
+    <string name="tm_stdin_failed">Ввод не отправлен</string>
+    <string name="tm_block_collapsed">Свёрнуто</string>
+    <string name="tm_block_expanded">Развёрнуто</string>
+    <string name="br_renderer_crashed">Процесс рендеринга WebView аварийно завершился</string>
+    <string name="dt_close">Закрыть DevTools</string>
 </resources>

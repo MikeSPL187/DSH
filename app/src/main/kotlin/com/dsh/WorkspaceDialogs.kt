@@ -59,15 +59,20 @@ internal fun WorkspaceDialogs(
 
     runtimeUi.renameWorkspaceFolder?.let { folder ->
         val close = { runtimeUi.renameWorkspaceFolder = null }
+        val isDefault = folder.name == DEFAULT_WORKSPACE_DIR_NAME
+        val trimmedName = runtimeUi.renameWorkspaceName.trim()
         DshDialog(
             onDismiss = close,
             title = stringResource(R.string.workspace_rename_title),
             closeLabel = stringResource(R.string.action_close),
-            content = { DshTextInput(runtimeUi.renameWorkspaceName, { runtimeUi.renameWorkspaceName = it }, stringResource(R.string.workspace_name_placeholder)) },
+            description = if (isDefault) stringResource(R.string.workspace_err_default) else null,
+            content = if (!isDefault) {
+                { DshTextInput(runtimeUi.renameWorkspaceName, { runtimeUi.renameWorkspaceName = it }, stringResource(R.string.workspace_name_placeholder)) }
+            } else null,
             footer = {
-                DshDialogButton(stringResource(R.string.action_cancel), primary = false, enabled = true, onClick = close)
-                DshDialogButton(
-                    stringResource(R.string.action_save), primary = true, enabled = runtimeUi.renameWorkspaceName.isNotBlank(),
+                DshDialogButton(stringResource(if (isDefault) R.string.action_close else R.string.action_cancel), primary = false, enabled = true, onClick = close)
+                if (!isDefault) DshDialogButton(
+                    stringResource(R.string.action_save), primary = true, enabled = trimmedName.isNotEmpty() && trimmedName != folder.name,
                     onClick = {
                         val newName = runtimeUi.renameWorkspaceName
                         close()

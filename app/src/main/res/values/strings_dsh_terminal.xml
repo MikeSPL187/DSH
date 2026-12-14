@@ -25,10 +25,10 @@
     <string name="tm_copied">Copied</string>
     <string name="tm_retry">Retry</string>
     <string name="tm_explain_wait">Reading the output…</string>
-    <string name="tm_explain_nokey">A DeepSeek key is needed — add it in Settings → Models.</string>
-    <string name="tm_explain_badkey">The DeepSeek key was rejected — replace it in Settings → Models.</string>
-    <string name="tm_explain_balance">Your DeepSeek balance is empty.</string>
-    <string name="tm_explain_offline">Can\'t reach DeepSeek. Check the network and retry.</string>
+    <string name="tm_explain_nokey">An API key is needed — add it in Settings → Models.</string>
+    <string name="tm_explain_badkey">The API key was rejected — replace it in Settings → Models.</string>
+    <string name="tm_explain_balance">Your AI provider balance is empty.</string>
+    <string name="tm_explain_offline">Can\'t reach the AI provider. Check the network and retry.</string>
     <string name="tm_explain_prompt">You are a helper inside a Linux terminal on a phone (the DSH app). The user ran a command and it failed. In 1–3 short sentences explain why and what to do. No Markdown. Answer in English. If a single command fixes it, add a last line: FIX: &lt;command&gt;.</string>
     <string name="tm_connecting">Connecting to Linux…</string>
     <string name="tm_sub_connecting">Connecting…</string>
@@ -51,4 +51,12 @@ Start with help or ls.</string>
     <string name="terminal_enable_description">The terminal plugin is disabled. Enable it to open a shell in this project.</string>
     <string name="terminal_enable">Enable terminal</string>
     <string name="terminal_enable_failed">Could not enable the terminal. Check Host status and try again.</string>
+    <string name="tm_add_failed">Couldn\'t create tab</string>
+    <string name="tm_close_failed">Couldn\'t close terminal</string>
+    <string name="tm_send_failed">Command wasn\'t sent</string>
+    <string name="tm_stdin_failed">Input wasn\'t sent</string>
+    <string name="tm_block_collapsed">Collapsed</string>
+    <string name="tm_block_expanded">Expanded</string>
+    <string name="br_renderer_crashed">WebView renderer crashed</string>
+    <string name="dt_close">Close DevTools</string>
 </resources>

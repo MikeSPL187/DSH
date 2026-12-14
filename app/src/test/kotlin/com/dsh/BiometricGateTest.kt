@@ -54,6 +54,29 @@ class BiometricGateTest {
     }
 
     @Test
+    @Config(sdk = [34], application = Application::class)
+    fun isLockedNowEnforcesGraceTimeoutWithoutOnResume() {
+        var now = 10_000L
+        BiometricLock.clockMs = { now }
+        BiometricLock.locked = false
+
+        BiometricLock.onPause()
+        now = 69_999L
+        assertFalse(BiometricLock.isLockedNow())
+
+        // Без вызова onResume() по истечении GRACE_MS должно считаться заблокированным.
+        now = 70_001L
+        assertTrue(BiometricLock.isLockedNow())
+
+        // Отрицательный скачок часов без onResume() — fail-closed.
+        BiometricLock.unlock()
+        now = 50_000L
+        BiometricLock.onPause()
+        now = 49_999L
+        assertTrue(BiometricLock.isLockedNow())
+    }
+
+    @Test
     @Config(sdk = [30], application = Application::class)
     fun api30SetsAndClearsFlagSecureForRecentsProtection() {
         val controller = Robolectric.buildActivity(Activity::class.java).setup()

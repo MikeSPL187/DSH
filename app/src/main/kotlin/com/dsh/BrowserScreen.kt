@@ -14,22 +14,28 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -47,6 +53,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -65,6 +72,7 @@ import com.dsh.core.designsystem.DshIconButton
 import com.dsh.core.designsystem.DshTopBar
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 /** Что открыть во встроенном браузере: адрес, корень рабочей папки или staged-артефакт Live Canvas. */
@@ -72,6 +80,7 @@ data class BrowserTarget(
     val url: String,
     val workspaceRoot: File? = null,
     val canvasId: String? = null,
+    val canvasKind: String? = null,
 )
 
 /**
@@ -88,14 +97,17 @@ fun BrowserScreen(
     isolatedProcess: Boolean = true,
     skipDevToolsJs: Boolean = false,
     onSendToChat: ((String) -> Unit)? = null,
+    applyStatusBarPadding: Boolean = isolatedProcess,
 ) {
     val c = Dsh.colors
     val ctx = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val focus = LocalFocusManager.current
     val devTools = remember(target) { DevToolsState() }
-    val activePortRef = remember { AtomicReference<android.webkit.WebMessagePort?>(null) }
+    val activePortRef = remember(target) { AtomicReference<android.webkit.WebMessagePort?>(null) }
+    var portReady by remember(target) { mutableStateOf(false) }
     fun closeActivePort() {
+        portReady = false
         val port = activePortRef.getAndSet(null) ?: return
         runCatching { port.postMessage(android.webkit.WebMessage("""{"cmd":"teardown"}""")) }
         runCatching { port.close() }
@@ -103,14 +115,14 @@ fun BrowserScreen(
     var url by remember(target) { mutableStateOf(target.url) }
     var field by remember(target) { mutableStateOf(shownAddress(target.url)) }
     var title by remember(target) { mutableStateOf("") }
-    var progress by remember { mutableIntStateOf(0) }
-    var canBack by remember { mutableStateOf(false) }
-    var canForward by remember { mutableStateOf(false) }
-    var failed by remember { mutableStateOf<String?>(null) }
-    var refused by remember { mutableStateOf(false) }
-    var rendererCrashed by remember { mutableStateOf(false) }
-    var renderGeneration by remember { mutableIntStateOf(0) }
-    var webView by remember { mutableStateOf<WebView?>(null) }
+    var progress by remember(target) { mutableIntStateOf(0) }
+    var canBack by remember(target) { mutableStateOf(false) }
+    var canForward by remember(target) { mutableStateOf(false) }
+    var failed by remember(target) { mutableStateOf<String?>(null) }
+    var refused by remember(target) { mutableStateOf(false) }
+    var rendererCrashed by remember(target) { mutableStateOf(false) }
+    var renderGeneration by remember(target) { mutableIntStateOf(0) }
+    var webView by remember(target) { mutableStateOf<WebView?>(null) }
     val initialWorkspaceRoot = remember(target) {
         target.workspaceRoot?.takeIf { target.url.startsWith(BrowserUrls.WORKSPACE_ORIGIN) }
     }
@@ -120,7 +132,18 @@ fun BrowserScreen(
         target.canvasId?.takeIf { CanvasStage.isValidId(it) && target.url == BrowserUrls.canvasUrl(it) }
     }
     val canvasIdRef = remember(target) { AtomicReference(initialCanvasId) }
-    val isDarkCanvas = c.isDark
+    var detectedSvgCanvas by remember(target) {
+        mutableStateOf(target.canvasKind?.let(CanvasStage::normalizeKind) == "svg")
+    }
+    val loadedSvgCanvasRef = remember(target) { AtomicBoolean(detectedSvgCanvas) }
+    val skipDevToolsJsRef = remember { AtomicBoolean(skipDevToolsJs) }
+    val isDarkCanvasRef = remember { AtomicBoolean(c.isDark) }
+    val blockedPortsRef = remember { AtomicReference(blockedPorts) }
+    SideEffect {
+        skipDevToolsJsRef.set(skipDevToolsJs)
+        isDarkCanvasRef.set(c.isDark)
+        blockedPortsRef.set(blockedPorts)
+    }
 
     fun revokeWorkspaceAccess() {
         activeWorkspaceRoot = null
@@ -129,12 +152,18 @@ fun BrowserScreen(
 
     BackHandler {
         when {
+            devTools.inspectMode -> {
+                devTools.inspectMode = false
+                activePortRef.get()?.let { port ->
+                    runCatching { port.postMessage(android.webkit.WebMessage("""{"cmd":"inspect","on":false}""")) }
+                }
+            }
             devTools.panelOpen -> devTools.panelOpen = false
             webView?.canGoBack() == true -> webView?.goBack()
             else -> onClose()
         }
     }
-    DisposableEffect(Unit) {
+    DisposableEffect(target) {
         onDispose {
             closeActivePort()
             webView = null
@@ -172,24 +201,25 @@ fun BrowserScreen(
     val local = BrowserUrls.isLoopback(host)
     val workspace = host == BrowserUrls.WORKSPACE_HOST
     val canvasMode = initialCanvasId != null && host == BrowserUrls.CANVAS_HOST
-    Column(Modifier.fillMaxSize().background(c.bg)) {
-        DshTopBar(
-            title = stringResource(if (canvasMode) R.string.br_canvas_title else R.string.br_title),
-            subtitle = title.ifBlank {
-                when {
-                    canvasMode -> stringResource(R.string.br_sub_canvas)
-                    workspace -> stringResource(R.string.br_sub_workspace)
-                    local -> stringResource(R.string.br_sub_local)
-                    else -> host.orEmpty()
+    Column(Modifier.fillMaxSize().background(c.bg).imePadding()) {
+        Box(if (applyStatusBarPadding) Modifier else Modifier.consumeWindowInsets(WindowInsets.statusBars)) {
+            DshTopBar(
+                title = stringResource(if (canvasMode) R.string.br_canvas_title else R.string.br_title),
+                subtitle = title.ifBlank {
+                    when {
+                        canvasMode -> stringResource(R.string.br_sub_canvas)
+                        workspace -> stringResource(R.string.br_sub_workspace)
+                        local -> stringResource(R.string.br_sub_local)
+                        else -> host.orEmpty()
+                    }
+                },
+                onBack = onClose,
+                backDescription = stringResource(R.string.br_close),
+            ) {
+                // Внешний браузер видит и localhost (сервер в Linux DSH слушает сеть телефона); файлы рабочей папки и Canvas — нет.
+                if (!workspace && !canvasMode) DshIconButton(DshGlyphs.Share, stringResource(R.string.br_external), tint = c.t2) {
+                    runCatching { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))) }
                 }
-            },
-            onBack = onClose,
-            backDescription = stringResource(R.string.br_close),
-            modifier = Modifier.statusBarsPadding(),
-        ) {
-            // Внешний браузер видит и localhost (сервер в Linux DSH слушает сеть телефона); файлы рабочей папки и Canvas — нет.
-            if (!workspace && !canvasMode) DshIconButton(DshGlyphs.Share, stringResource(R.string.br_external), tint = c.t2) {
-                runCatching { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))) }
             }
         }
         if (!canvasMode) {
@@ -272,7 +302,7 @@ fun BrowserScreen(
                                         }
                                         // Другие схемы (intent:, file:, javascript:, market:), открытый HTTP вне localhost
                                         // и внутренние порты DSH (Host/Bridge/Proxy) не открываются.
-                                        if (!BrowserUrls.allowed(next, blockedPorts)) return true
+                                        if (!BrowserUrls.allowed(next, blockedPortsRef.get())) return true
                                         if (request.isForMainFrame) {
                                             revokeWorkspaceAccess()
                                         }
@@ -286,7 +316,10 @@ fun BrowserScreen(
                                             if (request.isForMainFrame && isCanvasUri(request.url) && BrowserUrls.parseCanvasId(request.url.encodedPath) == pinnedCanvasId) {
                                                 val staged = CanvasStage.load(context.cacheDir, pinnedCanvasId)
                                                     ?: return notFoundResponse()
-                                                val html = CanvasHtmlBuilder.buildDocument(staged, forceDark = isDarkCanvas)
+                                                val isSvg = staged.kind == "svg"
+                                                loadedSvgCanvasRef.set(isSvg)
+                                                view.post { detectedSvgCanvas = isSvg }
+                                                val html = CanvasHtmlBuilder.buildDocument(staged, forceDark = isDarkCanvasRef.get())
                                                 val bytes = html.toByteArray(Charsets.UTF_8)
                                                 return WebResourceResponse(
                                                     "text/html",
@@ -345,7 +378,7 @@ fun BrowserScreen(
                                         if (!request.isForMainFrame && workspaceRootRef.get() != null && isWorkspaceOriginHeader(request)) {
                                             return forbiddenResponse()
                                         }
-                                        if (!BrowserUrls.allowed(reqUrl, blockedPorts)) {
+                                        if (!BrowserUrls.allowed(reqUrl, blockedPortsRef.get())) {
                                             return forbiddenResponse()
                                         }
                                         return null
@@ -362,7 +395,7 @@ fun BrowserScreen(
 
                                     override fun onPageFinished(view: WebView, pageUrl: String) {
                                         closeActivePort()
-                                        val origin = if (!skipDevToolsJs) {
+                                        val origin = if (!skipDevToolsJsRef.get() && !loadedSvgCanvasRef.get()) {
                                             BrowserDevTools.trustedTargetOrigin(pageUrl)
                                         } else {
                                             null
@@ -390,9 +423,17 @@ fun BrowserScreen(
                                                                 android.webkit.WebMessage("dsh-devtools-init:$nonce", arrayOf(pagePort)),
                                                                 origin,
                                                             )
+                                                        }.onSuccess {
+                                                            portReady = true
+                                                            if (devTools.inspectMode) {
+                                                                runCatching {
+                                                                    hostPort.postMessage(android.webkit.WebMessage("""{"cmd":"inspect","on":true}"""))
+                                                                }
+                                                            }
                                                         }.onFailure {
                                                             runCatching { pagePort.close() }
                                                             if (activePortRef.compareAndSet(hostPort, null)) {
+                                                                portReady = false
                                                                 runCatching { hostPort.close() }
                                                             }
                                                         }
@@ -438,7 +479,7 @@ fun BrowserScreen(
                                         rendererCrashed = true
                                         webView = null
                                         progress = 0
-                                        failed = "WebView renderer crashed"
+                                        failed = ctx.getString(R.string.br_renderer_crashed)
                                         runCatching { (view?.parent as? android.view.ViewGroup)?.removeView(view) }
                                         runCatching { view?.destroy() }
                                         return true
@@ -446,7 +487,10 @@ fun BrowserScreen(
                                 }
                                 webChromeClient = object : android.webkit.WebChromeClient() {
                                     override fun onProgressChanged(view: WebView, newProgress: Int) { progress = newProgress }
-                                    override fun onReceivedTitle(view: WebView, t: String?) { title = t.orEmpty() }
+                                    override fun onReceivedTitle(view: WebView, t: String?) {
+                                        val clean = t?.trim().orEmpty()
+                                        title = if (isSyntheticInternalTitle(clean)) "" else clean
+                                    }
                                     override fun onConsoleMessage(consoleMessage: android.webkit.ConsoleMessage?): Boolean {
                                         val cm = consoleMessage ?: return false
                                         when (cm.messageLevel()) {
@@ -475,8 +519,10 @@ fun BrowserScreen(
                     )
                 }
             }
-            devTools.inspectedElement?.let { elem ->
-                BrowserInspectHighlightOverlay(element = elem)
+            if (devTools.panelOpen) {
+                devTools.inspectedElement?.let { elem ->
+                    BrowserInspectHighlightOverlay(element = elem)
+                }
             }
             if (devTools.inspectMode) {
                 Box(
@@ -495,19 +541,24 @@ fun BrowserScreen(
                 }
             }
             failed?.let { reason ->
+                val failedTarget = when {
+                    canvasMode -> stringResource(R.string.br_canvas_title)
+                    workspace -> stringResource(R.string.br_sub_workspace)
+                    else -> host.orEmpty()
+                }
                 Column(
-                    Modifier.fillMaxSize().background(c.bg).padding(24.dp),
+                    Modifier.fillMaxSize().background(c.bg).verticalScroll(rememberScrollState()).padding(24.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Icon(DshGlyphs.Alert, null, tint = c.warn, modifier = Modifier.size(28.dp))
                     Text(
-                        stringResource(if (local) R.string.br_failed_local else R.string.br_failed, host.orEmpty()),
+                        stringResource(if (local) R.string.br_failed_local else R.string.br_failed, failedTarget),
                         style = TextStyle(fontFamily = DshFonts.body, fontWeight = FontWeight.Medium, fontSize = 15.sp, lineHeight = 21.sp), color = c.t1, textAlign = TextAlign.Center,
                     )
                     if (reason.isNotBlank()) Text(reason, style = TextStyle(fontFamily = DshFonts.mono, fontSize = 12.sp), color = c.t3, textAlign = TextAlign.Center)
                     Box(
-                        Modifier.heightIn(min = 44.dp).clip(RoundedCornerShape(14.dp)).background(c.s2).clickable {
+                        Modifier.heightIn(min = 44.dp).clip(RoundedCornerShape(14.dp)).background(c.s2).clickable(role = Role.Button) {
                             failed = null
                             if (rendererCrashed) {
                                 rendererCrashed = false
@@ -529,19 +580,22 @@ fun BrowserScreen(
                 onClose = { devTools.panelOpen = false },
             )
         }
-        val canInspect = !skipDevToolsJs && BrowserDevTools.trustedTargetOriginString(url) != null
+        val canInspect = portReady && !skipDevToolsJs && !detectedSvgCanvas && BrowserDevTools.trustedTargetOriginString(url) != null
         Row(
             Modifier.fillMaxWidth().background(c.bg).drawBehind { drawRect(c.line, size = Size(size.width, 1.dp.toPx())) }
                 .navigationBarsPadding().padding(horizontal = 8.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.SpaceAround,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            DshIconButton(DshGlyphs.Left, stringResource(R.string.br_back), tint = c.t2, enabled = canBack) { webView?.goBack() }
-            DshIconButton(DshGlyphs.Right, stringResource(R.string.br_forward), tint = c.t2, enabled = canForward) { webView?.goForward() }
-            val copied = stringResource(R.string.br_copied)
-            DshIconButton(DshGlyphs.Copy, stringResource(R.string.br_copy), tint = c.t2) {
-                clipboard.setText(AnnotatedString(url))
-                android.widget.Toast.makeText(ctx, copied, android.widget.Toast.LENGTH_SHORT).show()
+            if (!canvasMode) {
+                DshIconButton(DshGlyphs.Left, stringResource(R.string.br_back), tint = c.t2, enabled = canBack) { webView?.goBack() }
+                DshIconButton(DshGlyphs.Right, stringResource(R.string.br_forward), tint = c.t2, enabled = canForward) { webView?.goForward() }
+                val copied = stringResource(R.string.br_copied)
+                DshIconButton(DshGlyphs.Copy, stringResource(R.string.br_copy), tint = c.t2) {
+                    val toCopy = if (workspace) shownAddress(url) else url
+                    clipboard.setText(AnnotatedString(toCopy))
+                    android.widget.Toast.makeText(ctx, copied, android.widget.Toast.LENGTH_SHORT).show()
+                }
             }
             DshIconButton(
                 icon = DshGlyphs.Eye,
@@ -581,6 +635,17 @@ internal fun shownAddress(url: String): String = when {
     }
     url.startsWith("http://") -> url.removePrefix("http://").removeSuffix("/")
     else -> url.removeSuffix("/")
+}
+
+internal fun isSyntheticInternalTitle(title: String): Boolean {
+    val t = title.trim().lowercase()
+    return t == "about:blank" ||
+        t == BrowserUrls.CANVAS_HOST ||
+        t == BrowserUrls.WORKSPACE_HOST ||
+        t.startsWith(BrowserUrls.CANVAS_ORIGIN) ||
+        t.startsWith(BrowserUrls.WORKSPACE_ORIGIN) ||
+        t.startsWith("${BrowserUrls.CANVAS_HOST}/") ||
+        t.startsWith("${BrowserUrls.WORKSPACE_HOST}/")
 }
 
 private fun isWorkspaceUri(uri: android.net.Uri): Boolean =

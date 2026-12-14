@@ -258,10 +258,10 @@ internal fun DirView(
                 )
             }
         }
-        if (entries.isEmpty()) {
-            if (dirState !is DirLoadState.Loading) {
-                item(key = "empty") { Empty(stringResource(R.string.fs_empty_dir), stringResource(R.string.fs_empty_dir_hint)) }
-            }
+        if (dirState is DirLoadState.Error) {
+            item(key = "error") { Empty(stringResource(R.string.fe_unreadable)) }
+        } else if (entries.isEmpty()) {
+            item(key = "empty") { Empty(stringResource(R.string.fs_empty_dir), stringResource(R.string.fs_empty_dir_hint)) }
         } else {
             itemsIndexed(entries, key = { _, entry -> entry.file.absolutePath }, contentType = { _, _ -> "file-row" }) { index, entry ->
                 val childCount by produceState<Int?>(null, entry, version) {
@@ -269,8 +269,10 @@ internal fun DirView(
                 }
                 val changedCount = dirChangeCounts[entry.relativePath] ?: 0
                 val meta = if (entry.directory) {
-                    childCount?.let { objects(it) }.orEmpty() +
-                        if (changedCount > 0) " · " + stringResource(R.string.fs_changed_in, changedCount) else ""
+                    listOfNotNull(
+                        childCount?.let { objects(it) },
+                        changedCount.takeIf { it > 0 }?.let { stringResource(R.string.fs_changed_in, it) },
+                    ).joinToString(" · ")
                 } else {
                     val context = LocalContext.current
                     "${android.text.format.Formatter.formatShortFileSize(context, entry.size)} · ${relativeTime(entry.modified)}"
@@ -389,6 +391,7 @@ private fun RecentCard(name: String, modified: Long, changed: Boolean, onClick: 
             style = TextStyle(fontFamily = DshFonts.body, fontSize = 12.sp),
             color = if (changed) c.accent else c.t3,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(top = 2.dp),
         )
     }

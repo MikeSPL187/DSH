@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -35,7 +36,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -44,7 +47,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -75,7 +81,7 @@ fun DshTopBar(
     modifier: Modifier = Modifier,
     subtitle: String? = null,
     onBack: (() -> Unit)? = null,
-    backDescription: String = "Назад",
+    backDescription: String = stringResource(R.string.ds_back),
     actions: @Composable RowScope.() -> Unit = {},
 ) = com.dsh.core.designsystem.kit.SBar(title, subtitle, onBack, modifier, backDescription, actions = actions)
 
@@ -261,24 +267,27 @@ fun DshSegmented(options: List<String>, selected: Int, onSelect: (Int) -> Unit, 
     ) {
         val w = maxWidth / count
         val x by animateDpAsState(w * clampedSelected, DshMotion.snappy(), label = "segment")
+        var rowHeightPx by remember { mutableIntStateOf(0) }
+        val indicatorHeight = if (rowHeightPx > 0) with(LocalDensity.current) { rowHeightPx.toDp() } else 40.dp
         Box(
             Modifier
                 .offset(x = x)
                 .width(w)
-                .height(40.dp)
+                .height(indicatorHeight)
                 .shadow(1.dp, RoundedCornerShape(11.dp))
                 .clip(RoundedCornerShape(11.dp))
                 .background(Dsh.colors.s1),
         )
-        Row(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth().selectableGroup().onSizeChanged { rowHeightPx = it.height }) {
             options.forEachIndexed { i, label ->
-                val on = i == selected
+                val on = i == clampedSelected
                 Box(
                     Modifier
                         .weight(1f)
-                        .height(40.dp)
+                        .heightIn(min = 40.dp)
                         .clip(RoundedCornerShape(11.dp))
-                        .selectable(selected = on, role = Role.RadioButton, onClick = { onSelect(i) }),
+                        .selectable(selected = on, role = Role.RadioButton, onClick = { onSelect(i) })
+                        .padding(horizontal = 6.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(

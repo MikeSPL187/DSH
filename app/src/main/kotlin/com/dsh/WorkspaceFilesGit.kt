@@ -121,10 +121,7 @@ internal class WorkspaceFilesGit(private val git: WorkspaceGit, private val proj
             (!expectedBase.isNullOrBlank() && liveBase != expectedBase)
         ) {
             return Result.failure(
-                com.dsh.feature.files.PullException(
-                    com.dsh.feature.files.PullProblem.OTHER,
-                    "Branch changed (${expectedHead ?: info.branch} -> ${expectedBase ?: liveBase} vs ${info.branch} -> $liveBase)",
-                )
+                com.dsh.feature.files.PullException(com.dsh.feature.files.PullProblem.BRANCH_CHANGED),
             )
         }
         return GitHubAccount.createPull(target.owner, target.repo, expectedHead ?: info.branch, expectedBase ?: liveBase, title, body, draft).fold(

@@ -41,6 +41,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -125,13 +127,17 @@ internal fun CommentsSummaryCard(
 @Composable
 internal fun FileDiffHeaderCard(
     change: GitChange,
+    stagedTab: Boolean,
     git: FilesGit?,
     busyPath: String?,
+    confirmingRevert: Boolean,
     onToggleStage: () -> Unit,
-    onRevertFile: () -> Unit,
+    onRequestRevert: () -> Unit,
+    onCancelRevert: () -> Unit,
+    onConfirmRevert: () -> Unit,
 ) {
     val c = Dsh.colors
-    Row(
+    Column(
         Modifier
             .fillMaxWidth()
             .padding(top = 12.dp)
@@ -139,10 +145,9 @@ internal fun FileDiffHeaderCard(
             .background(c.s1)
             .border(1.dp, c.line, RoundedCornerShape(16.dp))
             .padding(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Column(Modifier.weight(1f)) {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 change.path,
                 style = TextStyle(fontFamily = DshFonts.mono, fontWeight = FontWeight.SemiBold, fontSize = 13.sp),
@@ -155,30 +160,93 @@ internal fun FileDiffHeaderCard(
                     if (change.staged) " · ${stringResource(R.string.fs_staged_badge)}" else "",
                 style = TextStyle(fontFamily = DshFonts.mono, fontSize = 11.5.sp),
                 color = if (change.staged) c.ok else c.t3,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
         if (git != null) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                KBtn(
+                    stringResource(if (stagedTab) R.string.fs_unstage else R.string.fs_stage),
+                    onToggleStage,
+                    Modifier.weight(1f),
+                    kind = if (stagedTab) BtnKind.Ghost else BtnKind.Primary,
+                    height = 40.dp,
+                    radius = 12.dp,
+                    fontSize = 13.sp,
+                    horizontal = 12.dp,
+                    enabled = busyPath == null,
+                    busy = busyPath == change.path,
+                )
+                KBtn(
+                    stringResource(R.string.fs_hunk_revert),
+                    onRequestRevert,
+                    Modifier.weight(1f),
+                    kind = BtnKind.Ghost,
+                    ink = c.danger,
+                    height = 40.dp,
+                    radius = 12.dp,
+                    fontSize = 13.sp,
+                    horizontal = 10.dp,
+                    enabled = busyPath == null,
+                )
+            }
+            if (confirmingRevert) {
+                FileRevertConfirmBanner(
+                    fileName = change.path.substringAfterLast('/'),
+                    enabled = busyPath == null,
+                    onCancel = onCancelRevert,
+                    onConfirm = onConfirmRevert,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun FileRevertConfirmBanner(
+    fileName: String,
+    enabled: Boolean,
+    onCancel: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val c = Dsh.colors
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(c.dangerSoft)
+            .border(1.dp, c.danger.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            stringResource(R.string.fs_file_revert_confirm, fileName),
+            style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.sp, lineHeight = 18.sp),
+            color = c.danger,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             KBtn(
-                stringResource(if (change.staged) R.string.fs_unstage else R.string.fs_stage),
-                onToggleStage,
-                kind = if (change.staged) BtnKind.Ghost else BtnKind.Primary,
-                height = 40.dp,
-                radius = 12.dp,
-                fontSize = 13.sp,
-                horizontal = 12.dp,
-                enabled = busyPath == null,
-                busy = busyPath == change.path,
-            )
-            KBtn(
-                stringResource(R.string.fs_hunk_revert),
-                onRevertFile,
+                stringResource(R.string.fs_cancel),
+                onCancel,
+                Modifier.weight(1f),
                 kind = BtnKind.Ghost,
-                ink = c.danger,
                 height = 40.dp,
-                radius = 12.dp,
+                radius = 10.dp,
                 fontSize = 13.sp,
-                horizontal = 10.dp,
-                enabled = busyPath == null,
+                enabled = enabled,
+            )
+            DshButton(
+                stringResource(R.string.fs_file_revert_go),
+                onConfirm,
+                Modifier.weight(1.2f),
+                kind = DshButtonKind.Danger,
+                enabled = enabled,
             )
         }
     }
@@ -253,6 +321,7 @@ internal fun InlineDiffCommentEditor(
             style = TextStyle(fontFamily = DshFonts.mono, fontWeight = FontWeight.Medium, fontSize = 12.5.sp),
             color = c.accent,
         )
+        val hint = stringResource(R.string.fs_review_comment_hint)
         Box(
             Modifier
                 .fillMaxWidth()
@@ -263,7 +332,7 @@ internal fun InlineDiffCommentEditor(
         ) {
             if (draft.isEmpty()) {
                 Text(
-                    stringResource(R.string.fs_review_comment_hint),
+                    hint,
                     style = TextStyle(fontFamily = DshFonts.body, fontSize = 14.sp),
                     color = c.t3,
                 )
@@ -273,7 +342,7 @@ internal fun InlineDiffCommentEditor(
                 onValueChange = onDraftChange,
                 textStyle = TextStyle(fontFamily = DshFonts.body, fontSize = 14.sp, color = c.t1),
                 cursorBrush = SolidColor(c.accent),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().semantics { contentDescription = hint },
             )
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

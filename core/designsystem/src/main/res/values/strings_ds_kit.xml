@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ds_back">Back</string>
+    <string name="ds_clear">Clear</string>
+    <string name="ds_citation">Source %1$d</string>
+    <string name="ds_thinking">Thinking…</string>
+</resources>

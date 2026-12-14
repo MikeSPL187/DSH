@@ -32,7 +32,10 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
@@ -92,14 +95,23 @@ private fun duration(ms: Long): String {
 
 /** Кнопка `.mini`: 36, радиус 10, 12,5; `ai` — акцентная. */
 @Composable
-internal fun Mini(icon: ImageVector, text: String, ai: Boolean = false, iconOnly: Boolean = false, onClick: () -> Unit) {
+internal fun Mini(
+    icon: ImageVector,
+    text: String,
+    ai: Boolean = false,
+    iconOnly: Boolean = false,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
     val c = Dsh.colors
     val ia = remember { MutableInteractionSource() }
     val fg = if (ai) c.accent else c.t1
     Row(
         // `.mini.ic` — только значок 40 × 40 (подпись — для чтения с экрана): три кнопки в строку на 360.
         Modifier.height(40.dp).then(if (iconOnly) Modifier.size(40.dp) else Modifier).pressScale(ia, 0.96f).clip(RoundedCornerShape(10.dp)).background(if (ai) c.accentSoft else c.s2)
-            .clickable(ia, ripple(), role = Role.Button, onClick = onClick).then(if (iconOnly) Modifier.semantics { contentDescription = text } else Modifier.padding(horizontal = 10.dp)),
+            .clickable(ia, ripple(), enabled = enabled, role = Role.Button, onClick = onClick)
+            .then(if (iconOnly) Modifier.semantics { contentDescription = text } else Modifier.padding(horizontal = 10.dp))
+            .alpha(if (enabled) 1f else 0.45f),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = if (iconOnly) Arrangement.Center else Arrangement.spacedBy(5.dp),
     ) {
@@ -110,12 +122,28 @@ internal fun Mini(icon: ImageVector, text: String, ai: Boolean = false, iconOnly
 
 /** Клавиша `.keys button`: 42 × ≥46, радиус 11, моно 13; залипшая — акцентом. */
 @Composable
-internal fun KeyCap(label: String, on: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
+internal fun KeyCap(
+    label: String,
+    on: Boolean = false,
+    enabled: Boolean = true,
+    toggleable: Boolean = false,
+    onClick: () -> Unit,
+) {
     val c = Dsh.colors
     val ia = remember { MutableInteractionSource() }
     val bg by animateColorAsState(if (on) c.accent else c.s2, tween(200), label = "key")
     Box(
         Modifier.height(42.dp).widthIn(min = 46.dp).pressScale(ia, 0.9f).clip(RoundedCornerShape(11.dp)).background(bg)
+            .then(
+                if (toggleable) {
+                    Modifier.semantics {
+                        toggleableState = if (on) ToggleableState.On else ToggleableState.Off
+                        selected = on
+                    }
+                } else {
+                    Modifier
+                },
+            )
             .clickable(ia, ripple(), enabled = enabled, role = Role.Button, onClick = onClick).padding(horizontal = 10.dp)
             .alpha(if (enabled) 1f else 0.5f),
         contentAlignment = Alignment.Center,

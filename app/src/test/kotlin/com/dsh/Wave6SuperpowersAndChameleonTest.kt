@@ -115,9 +115,16 @@ class Wave6SuperpowersAndChameleonTest {
         val unlockedNotif = shadowOf(nm).getNotification(DshNotifications.PROGRESS_NOTIFICATION_ID)
         assertNotNull(unlockedNotif)
         assertEquals(2, unlockedNotif.actions.size)
+        assertNotNull(unlockedNotif.extras.getCharSequence(androidx.core.app.NotificationCompat.EXTRA_BIG_TEXT))
         val approveActionIntent = shadowOf(unlockedNotif.actions[0].actionIntent).savedIntent
         assertEquals(NotificationActionReceiver.ACTION_APPROVE, approveActionIntent.action)
         assertEquals(validNonce, approveActionIntent.getStringExtra(NotificationActionReceiver.EXTRA_NONCE))
+
+        // Неизвестное имя глифа безопасно деградирует к info вместо NoSuchElementException
+        assertEquals(
+            com.dsh.core.designsystem.DshGlyphs.Info,
+            com.dsh.core.designsystem.DshGlyphs.get("nonexistent_legacy_glyph"),
+        )
 
         DshNotifications.cancelProgress(ctx)
         assertNull(shadowOf(nm).getNotification(DshNotifications.PROGRESS_NOTIFICATION_ID))

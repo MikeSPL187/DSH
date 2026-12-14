@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Icon
@@ -29,7 +30,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -69,8 +69,12 @@ data class DiffLineComment(
 )
 
 /** Собрать структурированный промпт для агента из построчных комментариев Diff Review. */
-fun formatDiffReviewCommentsPrompt(comments: List<DiffLineComment>): String = buildString {
-    append("Please address these diff review comments:\n")
+fun formatDiffReviewCommentsPrompt(
+    comments: List<DiffLineComment>,
+    header: String = "Please address these diff review comments:",
+): String = buildString {
+    append(header.trimEnd())
+    append('\n')
     comments.forEachIndexed { idx, c ->
         append("${idx + 1}. `${c.path}:${c.lineNumber}`")
         if (c.codeLine.isNotBlank()) append(" (`${c.codeLine.trim().take(80)}`)")
@@ -87,6 +91,7 @@ private data class ProcessedHunk(
 )
 
 private data class ActiveCommentTarget(
+    val fileIndex: Int,
     val path: String,
     val hunkIndex: Int,
     val rowIndex: Int,
@@ -97,15 +102,16 @@ private data class ActiveCommentTarget(
 private sealed interface ReviewListItem {
     val key: String
 
-    data class FileHeader(val change: GitChange) : ReviewListItem {
-        override val key: String = "file:${change.path}"
+    data class FileHeader(val fileIndex: Int, val change: GitChange) : ReviewListItem {
+        override val key: String = "file:$fileIndex:${change.path}"
     }
 
-    data class HunkHeader(val change: GitChange, val hunk: ProcessedHunk) : ReviewListItem {
-        override val key: String = "hunk:${change.path}:${hunk.index}"
+    data class HunkHeader(val fileIndex: Int, val change: GitChange, val hunk: ProcessedHunk) : ReviewListItem {
+        override val key: String = "hunk:$fileIndex:${change.path}:${hunk.index}"
     }
 
     data class CodeRow(
+        val fileIndex: Int,
         val change: GitChange,
         val hunkIndex: Int,
         val rowIndex: Int,
@@ -114,7 +120,7 @@ private sealed interface ReviewListItem {
         val firstInHunk: Boolean,
         val lastInHunk: Boolean,
     ) : ReviewListItem {
-        override val key: String = "row:${change.path}:$hunkIndex:$rowIndex"
+        override val key: String = "row:$fileIndex:${change.path}:$hunkIndex:$rowIndex"
     }
 }
 
@@ -139,8 +145,10 @@ fun MultiFileDiffReviewScreen(
     val comments = remember { mutableStateListOf<DiffLineComment>() }
     var activeComment by remember { mutableStateOf<ActiveCommentTarget?>(null) }
     var commentDraft by remember { mutableStateOf("") }
-    var pendingRevertHunk by remember { mutableStateOf<Pair<String, Int>?>(null) }
-    val processedByPath = remember { mutableStateMapOf<String, List<ProcessedHunk>>() }
+    var pendingRevertHunk by remember { mutableStateOf<Triple<Int, String, Int>?>(null) }
+    var pendingRevertFile by remember { mutableStateOf<Pair<Int, String>?>(null) }
+    var processedState by remember { mutableStateOf<Pair<Boolean, Map<String, List<ProcessedHunk>>>>(false to emptyMap()) }
+    var loadingScope by remember { mutableStateOf(true) }
     var busyPath by remember { mutableStateOf<String?>(null) }
     // Разделение диффа на `index -> worktree` (Unstaged) и `HEAD -> index` (Staged) для точного stage/unstage ханков (DSH-031).
     var showStagedDiff by remember { mutableStateOf(false) }
@@ -149,11 +157,24 @@ fun MultiFileDiffReviewScreen(
     val hunkStaleMsg = stringResource(R.string.fs_hunk_stale)
     val stagedMsg = stringResource(R.string.fs_staged_toast)
     val unstagedMsg = stringResource(R.string.fs_unstaged_toast)
+    val stageFailedMsg = stringResource(R.string.fs_stage_failed)
+    val unstageFailedMsg = stringResource(R.string.fs_unstage_failed)
+    val revertedMsg = stringResource(R.string.fs_reverted)
     val revertFailedMsg = stringResource(R.string.fs_revert_failed)
+    val reviewPromptHeader = stringResource(R.string.fs_review_comments_prompt_header)
 
     LaunchedEffect(info.changes, version, git, showStagedDiff) {
-        processedByPath.clear()
+        activeComment = null
+        commentDraft = ""
+        pendingRevertHunk = null
+        pendingRevertFile = null
+        if (processedState.first != showStagedDiff) {
+            processedState = showStagedDiff to emptyMap()
+        }
+        loadingScope = true
+        val next = LinkedHashMap<String, List<ProcessedHunk>>()
         for (ch in info.changes) {
+            if (ch.path in next) continue
             val rows = runSuspendCatching {
                 if (showStagedDiff) git?.diffStaged(ch.path).orEmpty()
                 else git?.diffUnstaged(ch.path).orEmpty()
@@ -174,20 +195,30 @@ fun MultiFileDiffReviewScreen(
                         )
                     }
             }
-            processedByPath[ch.path] = hunks
+            next[ch.path] = hunks
         }
+        processedState = showStagedDiff to next
+        loadingScope = false
     }
 
-    val flatItems = remember(info.changes, processedByPath.toMap()) {
+    val processedByPath = if (processedState.first == showStagedDiff) processedState.second else emptyMap()
+    val flatItems = remember(info.changes, processedByPath, showStagedDiff) {
         buildList {
-            for (ch in info.changes) {
-                add(ReviewListItem.FileHeader(ch))
+            info.changes.forEachIndexed { fileIndex, ch ->
                 val hunks = processedByPath[ch.path].orEmpty()
+                val matchesScope = if (showStagedDiff) {
+                    ch.staged || hunks.isNotEmpty()
+                } else {
+                    !ch.staged || hunks.isNotEmpty()
+                }
+                if (!matchesScope) return@forEachIndexed
+                add(ReviewListItem.FileHeader(fileIndex, ch))
                 for (hunk in hunks) {
-                    add(ReviewListItem.HunkHeader(ch, hunk))
+                    add(ReviewListItem.HunkHeader(fileIndex, ch, hunk))
                     hunk.bodyRows.forEachIndexed { rowIdx, row ->
                         add(
                             ReviewListItem.CodeRow(
+                                fileIndex = fileIndex,
                                 change = ch,
                                 hunkIndex = hunk.index,
                                 rowIndex = rowIdx,
@@ -204,6 +235,21 @@ fun MultiFileDiffReviewScreen(
     }
 
     val monoStyle = remember { TextStyle(fontFamily = DshFonts.mono, fontSize = 12.sp, lineHeight = 20.sp) }
+    val maxLineNumber = remember(flatItems) {
+        var max = 99
+        for (item in flatItems) {
+            val ln = ((item as? ReviewListItem.CodeRow)?.row as? DiffRow.Line)?.number ?: continue
+            if (ln > max) max = ln
+        }
+        max
+    }
+    val lineNumWidth = rememberLineNumberGutterWidth(
+        maxLineNumber = maxLineNumber,
+        style = monoStyle,
+        endPadding = 10.dp,
+        startPadding = 6.dp,
+        minWidth = 42.dp,
+    )
 
     LazyColumn(
         modifier = modifier
@@ -222,7 +268,8 @@ fun MultiFileDiffReviewScreen(
                     Box(
                         Modifier.weight(1f).heightIn(min = 40.dp).clip(RoundedCornerShape(10.dp))
                             .then(if (active) Modifier.background(c.s1) else Modifier)
-                            .clickable(role = Role.Tab) { showStagedDiff = stagedMode },
+                            .selectable(selected = active, role = Role.Tab) { showStagedDiff = stagedMode }
+                            .padding(horizontal = 6.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
@@ -230,6 +277,7 @@ fun MultiFileDiffReviewScreen(
                             style = TextStyle(fontFamily = DshFonts.body, fontWeight = FontWeight.Medium, fontSize = 13.sp),
                             color = if (active) c.t1 else c.t2,
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
@@ -241,10 +289,20 @@ fun MultiFileDiffReviewScreen(
                     comments = comments,
                     onRemove = { idx -> comments.removeAt(idx) },
                     onSend = {
-                        val prompt = formatDiffReviewCommentsPrompt(comments.toList())
+                        val prompt = formatDiffReviewCommentsPrompt(comments.toList(), reviewPromptHeader)
                         comments.clear()
                         onSendComments(prompt)
                     },
+                )
+            }
+        }
+
+        if (!loadingScope && flatItems.isEmpty()) {
+            item(key = "empty-scope") {
+                Empty(
+                    stringResource(
+                        if (showStagedDiff) R.string.fs_diff_staged_empty else R.string.fs_diff_unstaged_empty,
+                    ),
                 )
             }
         }
@@ -253,31 +311,55 @@ fun MultiFileDiffReviewScreen(
             when (item) {
                 is ReviewListItem.FileHeader -> {
                     val ch = item.change
+                    val fileId = item.fileIndex to ch.path
+                    val confirmingFileRevert = pendingRevertFile == fileId
                     FileDiffHeaderCard(
                         change = ch,
+                        stagedTab = showStagedDiff,
                         git = git,
                         busyPath = busyPath,
+                        confirmingRevert = confirmingFileRevert,
                         onToggleStage = {
                             if (git == null || busyPath != null) return@FileDiffHeaderCard
+                            val unstaging = showStagedDiff
                             busyPath = ch.path
                             scope.launch {
-                                val ok = runSuspendCatching {
-                                    if (ch.staged) git.unstage(ch.path, ch.oldPath) else git.stage(ch.path)
-                                }.getOrDefault(false)
-                                busyPath = null
+                                val ok = try {
+                                    runSuspendCatching {
+                                        if (unstaging) git.unstage(ch.path, ch.oldPath) else git.stage(ch.path)
+                                    }.getOrDefault(false)
+                                } finally {
+                                    busyPath = null
+                                }
                                 if (ok) {
-                                    onToast(if (ch.staged) unstagedMsg else stagedMsg)
+                                    onToast(if (unstaging) unstagedMsg else stagedMsg)
                                     onRefresh()
+                                } else {
+                                    onToast(if (unstaging) unstageFailedMsg else stageFailedMsg)
                                 }
                             }
                         },
-                        onRevertFile = {
+                        onRequestRevert = {
                             if (git == null || busyPath != null) return@FileDiffHeaderCard
+                            pendingRevertFile = if (confirmingFileRevert) null else fileId
+                        },
+                        onCancelRevert = { pendingRevertFile = null },
+                        onConfirmRevert = {
+                            if (git == null || busyPath != null) return@FileDiffHeaderCard
+                            pendingRevertFile = null
                             busyPath = ch.path
                             scope.launch {
-                                val ok = runSuspendCatching { git.revert(ch) }.getOrDefault(false)
-                                busyPath = null
-                                if (ok) onRefresh() else onToast(revertFailedMsg)
+                                val ok = try {
+                                    runSuspendCatching { git.revert(ch) }.getOrDefault(false)
+                                } finally {
+                                    busyPath = null
+                                }
+                                if (ok) {
+                                    onToast(revertedMsg)
+                                    onRefresh()
+                                } else {
+                                    onToast(revertFailedMsg)
+                                }
                             }
                         },
                     )
@@ -286,40 +368,47 @@ fun MultiFileDiffReviewScreen(
                 is ReviewListItem.HunkHeader -> {
                     val ch = item.change
                     val hunk = item.hunk
-                    val hunkId = ch.path to hunk.index
+                    val hunkId = Triple(item.fileIndex, ch.path, hunk.index)
                     val confirming = pendingRevertHunk == hunkId
-                    Column(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp)) {
-                        Row(
-                            Modifier.fillMaxWidth().heightIn(min = 40.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                hunk.header,
-                                style = monoStyle,
-                                color = c.t3,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (git != null && ch.kind == ChangeKind.MODIFIED) {
+                    Column(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            hunk.header,
+                            style = monoStyle,
+                            color = c.t3,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+                        )
+                        if (git != null && ch.kind == ChangeKind.MODIFIED) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
                                 KBtn(
                                     stringResource(if (showStagedDiff) R.string.fs_unstage_hunk else R.string.fs_stage_hunk),
                                     {
                                         if (busyPath != null) return@KBtn
+                                        val unstaging = showStagedDiff
                                         busyPath = ch.path
                                         scope.launch {
-                                            val ok = runSuspendCatching {
-                                                if (showStagedDiff) git.unstageHunk(ch.path, hunk.raw)
-                                                else git.stageHunk(ch.path, hunk.raw)
-                                            }.getOrDefault(false)
-                                            busyPath = null
+                                            val ok = try {
+                                                runSuspendCatching {
+                                                    if (unstaging) git.unstageHunk(ch.path, hunk.raw)
+                                                    else git.stageHunk(ch.path, hunk.raw)
+                                                }.getOrDefault(false)
+                                            } finally {
+                                                busyPath = null
+                                            }
                                             if (ok) {
-                                                onToast(if (showStagedDiff) unstagedMsg else stagedMsg)
+                                                onToast(if (unstaging) unstagedMsg else stagedMsg)
                                                 onRefresh()
+                                            } else {
+                                                onToast(if (unstaging) unstageFailedMsg else stageFailedMsg)
                                             }
                                         }
                                     },
+                                    Modifier.weight(1f),
                                     kind = BtnKind.Ghost,
                                     height = 40.dp,
                                     radius = 10.dp,
@@ -331,6 +420,7 @@ fun MultiFileDiffReviewScreen(
                                     KBtn(
                                         stringResource(R.string.fs_hunk_revert),
                                         { pendingRevertHunk = if (confirming) null else hunkId },
+                                        Modifier.weight(1f),
                                         kind = BtnKind.Ghost,
                                         ink = c.danger,
                                         height = 40.dp,
@@ -372,7 +462,7 @@ fun MultiFileDiffReviewScreen(
 
                 is ReviewListItem.CodeRow -> {
                     val isCommented = activeComment?.let {
-                        it.path == item.change.path && it.hunkIndex == item.hunkIndex && it.rowIndex == item.rowIndex
+                        it.fileIndex == item.fileIndex && it.path == item.change.path && it.hunkIndex == item.hunkIndex && it.rowIndex == item.rowIndex
                     } == true
                     val shape = RoundedCornerShape(
                         topStart = if (item.firstInHunk) 12.dp else 0.dp,
@@ -428,6 +518,7 @@ fun MultiFileDiffReviewScreen(
                                             .background(bg)
                                             .clickable(role = Role.Button) {
                                                 activeComment = if (isCommented) null else ActiveCommentTarget(
+                                                    fileIndex = item.fileIndex,
                                                     path = item.change.path,
                                                     hunkIndex = item.hunkIndex,
                                                     rowIndex = item.rowIndex,
@@ -443,7 +534,9 @@ fun MultiFileDiffReviewScreen(
                                             "${r.number}",
                                             style = monoStyle.copy(textAlign = TextAlign.End),
                                             color = c.t3.copy(alpha = 0.8f),
-                                            modifier = Modifier.width(38.dp).padding(end = 10.dp),
+                                            softWrap = false,
+                                            maxLines = 1,
+                                            modifier = Modifier.width(lineNumWidth).padding(start = 6.dp, end = 10.dp),
                                         )
                                         Box(Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
                                             Text(annotated, style = monoStyle, softWrap = false)
@@ -455,7 +548,7 @@ fun MultiFileDiffReviewScreen(
                                     "\\ No newline at end of file",
                                     style = monoStyle,
                                     color = c.t3,
-                                    modifier = Modifier.padding(start = 46.dp, end = 12.dp),
+                                    modifier = Modifier.padding(start = lineNumWidth, end = 12.dp),
                                 )
 
                                 is DiffRow.Hunk -> Unit

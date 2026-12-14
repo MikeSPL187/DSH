@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -27,7 +28,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -36,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dsh.core.designsystem.Dsh
 import com.dsh.core.designsystem.DshMotion
+import com.dsh.core.designsystem.R
 import com.dsh.core.designsystem.pressScale
 
 /**
@@ -177,19 +181,43 @@ fun DshCitationBadge(
 ) {
     val c = Dsh.colors
     val ink = lerp(c.t1, c.accent, 0.82f)
-    val base = modifier
-        .then(if (onClick != null) Modifier.touchOverflow(40.dp) else Modifier)
-        .clip(RoundedCornerShape(8.dp))
-        .background(c.accentSoft)
-        .border(1.dp, c.accent.copy(alpha = 0.25f), RoundedCornerShape(8.dp))
-        .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
-        .padding(horizontal = 6.dp, vertical = 2.dp)
-    Box(modifier = base, contentAlignment = Alignment.Center) {
-        Text(
-            text = "[$index]",
-            style = small(11.5.sp, 14.sp, FontWeight.SemiBold),
-            color = ink,
-            maxLines = 1,
-        )
+    val badgeShape = RoundedCornerShape(8.dp)
+    val badge: @Composable (Modifier) -> Unit = { badgeModifier ->
+        Box(
+            modifier = badgeModifier
+                .clip(badgeShape)
+                .background(c.accentSoft)
+                .border(1.dp, c.accent.copy(alpha = 0.25f), badgeShape)
+                .padding(horizontal = 6.dp, vertical = 2.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = "[$index]",
+                style = small(11.5.sp, 14.sp, FontWeight.SemiBold),
+                color = ink,
+                maxLines = 1,
+            )
+        }
+    }
+    if (onClick != null) {
+        val label = stringResource(R.string.ds_citation, index)
+        Box(
+            modifier = modifier
+                .sizeIn(minWidth = 40.dp, minHeight = 40.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = ripple(),
+                    role = Role.Button,
+                    onClickLabel = label,
+                    onClick = onClick,
+                )
+                .semantics(mergeDescendants = true) { contentDescription = label },
+            contentAlignment = Alignment.Center,
+        ) {
+            badge(Modifier)
+        }
+    } else {
+        badge(modifier)
     }
 }

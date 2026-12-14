@@ -249,11 +249,11 @@ object CanvasHtmlBuilder {
 
     fun buildDocument(artifact: CanvasStage.StagedCanvas, forceDark: Boolean = artifact.dark): String =
         when (CanvasStage.normalizeKind(artifact.kind)) {
-            "html" -> buildHtmlDocument(artifact.code, forceDark)
+            "html" -> buildHtmlDocument(artifact.code, artifact.title, forceDark)
             "svg" -> buildSvgDocument(artifact.code, artifact.title, forceDark)
             "mermaid" -> CanvasStageZoomAndTex.buildMermaidDocument(artifact.code, artifact.title, forceDark)
             "latex" -> CanvasStageZoomAndTex.buildLatexDocument(artifact.code, artifact.title, forceDark)
-            else -> buildHtmlDocument(artifact.code, forceDark)
+            else -> buildHtmlDocument(artifact.code, artifact.title, forceDark)
         }
 
     internal fun themeCss(dark: Boolean): String {
@@ -286,38 +286,46 @@ object CanvasHtmlBuilder {
     private val HEAD_OPEN_REGEX = Regex("""<head\b[^>]*>""", RegexOption.IGNORE_CASE)
     private val HTML_OPEN_REGEX = Regex("""<html\b[^>]*>""", RegexOption.IGNORE_CASE)
     private val DOCTYPE_OPEN_REGEX = Regex("""<!DOCTYPE\b[^>]*>""", RegexOption.IGNORE_CASE)
+    private val TITLE_OPEN_REGEX = Regex("""<title\b""", RegexOption.IGNORE_CASE)
 
-    private fun buildHtmlDocument(code: String, dark: Boolean): String {
+    private fun buildHtmlDocument(code: String, title: String, dark: Boolean): String {
         val trimmed = code.trim()
         val hasHtmlRoot = trimmed.startsWith("<!DOCTYPE", ignoreCase = true) ||
             trimmed.startsWith("<html", ignoreCase = true)
         val colorSchemeMeta = "<meta name=\"color-scheme\" content=\"${if (dark) "dark light" else "light dark"}\">"
+        val safeTitleTag = title.trim().takeIf { it.isNotEmpty() }?.let { "<title>${escapeHtml(it)}</title>" }
         if (hasHtmlRoot) {
-            // Вставляем <meta name="color-scheme"> по <head\b[^>]*>, а при его отсутствии — после <html...> / <!DOCTYPE> (DSH-210).
+            val headInjection = if (safeTitleTag != null && !TITLE_OPEN_REGEX.containsMatchIn(trimmed)) {
+                "$colorSchemeMeta\n$safeTitleTag"
+            } else {
+                colorSchemeMeta
+            }
+            // Вставляем <meta name="color-scheme"> (и <title>, если его нет) по <head\b[^>]*>, а при его отсутствии — после <html...> / <!DOCTYPE> (DSH-210).
             val headMatch = HEAD_OPEN_REGEX.find(trimmed)
             if (headMatch != null) {
                 val at = headMatch.range.last + 1
-                return trimmed.substring(0, at) + "\n$colorSchemeMeta\n" + trimmed.substring(at)
+                return trimmed.substring(0, at) + "\n$headInjection\n" + trimmed.substring(at)
             }
             val htmlMatch = HTML_OPEN_REGEX.find(trimmed)
             if (htmlMatch != null) {
                 val at = htmlMatch.range.last + 1
-                return trimmed.substring(0, at) + "\n<head>$colorSchemeMeta</head>\n" + trimmed.substring(at)
+                return trimmed.substring(0, at) + "\n<head>$headInjection</head>\n" + trimmed.substring(at)
             }
             val docMatch = DOCTYPE_OPEN_REGEX.find(trimmed)
             if (docMatch != null) {
                 val at = docMatch.range.last + 1
-                return trimmed.substring(0, at) + "\n<head>$colorSchemeMeta</head>\n" + trimmed.substring(at)
+                return trimmed.substring(0, at) + "\n<head>$headInjection</head>\n" + trimmed.substring(at)
             }
-            return "<head>$colorSchemeMeta</head>\n$trimmed"
+            return "<head>$headInjection</head>\n$trimmed"
         }
+        val titleLine = if (safeTitleTag != null) "\n              $safeTitleTag" else ""
         return """
             <!DOCTYPE html>
             <html>
             <head>
               <meta charset="utf-8">
               <meta name="viewport" content="width=device-width, initial-scale=1">
-              $colorSchemeMeta
+              $colorSchemeMeta$titleLine
               <style>
                 ${themeCss(dark)}
                 body { padding: 16px; }
