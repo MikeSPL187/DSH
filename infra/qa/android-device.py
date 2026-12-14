@@ -585,22 +585,34 @@ def main():
         device.shell('settings put secure show_ime_with_hard_keyboard 1')
         device.adb('install', '-r', 'app/build/outputs/apk/debug/app-debug.apk', timeout=120)
         device.adb('install', '-r', 'app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk', timeout=120)
-        if args.ui_only:
+        def run_ui_layout_and_visual_audit(run_full_visual_sweep):
             try:
                 result = device.instrument('am instrument -w -r -e class com.dsh.ChatTextLayoutTest ' + PACKAGE + '.test/androidx.test.runner.AndroidJUnitRunner', 'text-layout-instrumentation.log', 300)
-                assert 'OK (3 tests)' in result, 'Text clipping / active reasoning regression failed'
+                assert 'OK (4 tests)' in result, 'Text clipping / active reasoning / home layout regression failed'
                 device.check('native-money-and-model-text-complete-at-320-360dp-font10-13')
                 device.check('native-composer-chips-wrap-and-permission-remains-clickable')
                 device.check('native-reasoning-shows-done-only-after-run-completion')
-                (args.output / 'source-revision.txt').write_text(subprocess.check_output(['git', 'rev-parse', 'HEAD']).decode())
+                device.check('native-empty-home-and-composer-no-overlap-no-split')
+                if run_full_visual_sweep:
+                    audit = device.instrument('am instrument -w -r -e class com.dsh.FullAppVisualAuditTest ' + PACKAGE + '.test/androidx.test.runner.AndroidJUnitRunner', 'full-visual-audit-instrumentation.log', 420)
+                    assert 'OK (4 tests)' in audit, 'Full-app visual audit sweep failed'
+                    device.check('native-full-app-visual-audit-all-screens')
             finally:
-                files = device.private('ls cache/qa-text-*.png', check=False).splitlines()
+                files = device.private('ls cache/qa-text-*.png cache/qa-audit-*.png', check=False).splitlines()
                 for file in files:
-                    if re.fullmatch(r'cache/qa-text-[A-Za-z0-9_.-]+\.png', file):
+                    if re.fullmatch(r'cache/qa-(?:text|audit)-[A-Za-z0-9_.-]+\.png', file):
                         (args.output / Path(file).name).write_bytes(device.adb('exec-out', 'run-as', PACKAGE, 'cat', file))
                 (args.output / 'text-layout.txt').write_text(device.private('cat cache/qa-text-layout.txt', check=False))
+                audit_report = device.private('cat cache/qa-audit-report.txt', check=False)
+                if audit_report:
+                    (args.output / 'full-visual-audit-report.txt').write_text(audit_report)
+
+        if args.ui_only:
+            run_ui_layout_and_visual_audit(run_full_visual_sweep=True)
+            (args.output / 'source-revision.txt').write_text(subprocess.check_output(['git', 'rev-parse', 'HEAD']).decode())
             return
         if not args.integration_only:
+            run_ui_layout_and_visual_audit(run_full_visual_sweep=(args.api == 35))
             result = device.instrument('am instrument -w -r -e class com.dsh.ReplaceKeyImeTest,com.dsh.OnboardingImeTest,com.dsh.NativeBackupTest ' + PACKAGE + '.test/androidx.test.runner.AndroidJUnitRunner', 'instrumentation.log', 180)
             for source, target in [('round4-ime-save.png', 'ime-save.png'), ('round4-ime-state.json', 'ime-state.json')]:
                 path = 'cache/' + source

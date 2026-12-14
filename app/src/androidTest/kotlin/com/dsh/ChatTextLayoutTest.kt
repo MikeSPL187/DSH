@@ -175,8 +175,8 @@ class ChatTextLayoutTest {
                             selectedModelId = "deepseek-flash",
                             selectedProviderId = "deepseek-official",
                             availableModels = listOf("DeepSeek-V4.1-Flash", "DeepSeek Chat"),
-                            wave6State = Wave6ChatState(
-                                mode = com.dsh.core.model.ChatMode.DIRECT,
+                            wave6State = ChatWave6State(
+                                chatMode = com.dsh.core.model.ChatMode.DIRECT,
                                 isCodingMode = false,
                             ),
                         )
