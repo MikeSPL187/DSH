@@ -170,6 +170,23 @@ internal fun MainAppHostPreGateEffects(
         }
     }
 
+    // Если после гибели процесса или перезапуска в журнале остались незавершённые/прерванные
+    // агентские запросы, сразу открываем их сессию, чтобы были видны частичный ответ и «Повторить».
+    LaunchedEffect(ui.activeHostId, savedPrompts, ui.chatMode) {
+        if (runtimeUi.didInitialResume || ui.selectedSessionId != null || ui.chatMode == com.dsh.core.model.ChatMode.INCOGNITO) {
+            return@LaunchedEffect
+        }
+        val pending = savedPrompts.lastOrNull { it.hostId == ui.activeHostId } ?: return@LaunchedEffect
+        ui.chatMode = com.dsh.core.model.ChatMode.AGENT
+        ui.escalatedToAgent = true
+        if (pending.sessionId != null) {
+            ui.selectedSessionId = pending.sessionId
+        } else {
+            ui.pendingChatId = pending.conversationId
+        }
+        runtimeUi.didInitialResume = true
+    }
+
     LaunchedEffect(sessions, liveSessionIds, ui.chatMode) {
         if (ui.chatMode != com.dsh.core.model.ChatMode.AGENT) return@LaunchedEffect
         val journal = application.chatRunJournal
