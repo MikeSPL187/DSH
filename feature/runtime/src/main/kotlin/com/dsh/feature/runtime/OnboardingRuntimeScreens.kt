@@ -67,6 +67,7 @@ import com.dsh.core.designsystem.DshFonts
 import com.dsh.core.designsystem.DshGlyphs
 import com.dsh.core.designsystem.DshMotion
 import com.dsh.core.designsystem.DshSwitch
+import com.dsh.core.designsystem.rememberAnimationsReduced
 
 /** Шаг 3: ход установки Linux, этапы и уведомление о готовности. */
 @Composable
@@ -364,8 +365,9 @@ fun HostStartScreen(
 ) {
     val c = Dsh.colors
     if (!failed) {
-        val p = remember { Animatable(0f) }
-        LaunchedEffect(Unit) { p.animateTo(1f, DshMotion.smooth()) }
+        val reduced = rememberAnimationsReduced()
+        val p = remember(reduced) { Animatable(if (reduced) 1f else 0f) }
+        LaunchedEffect(reduced) { if (!reduced) p.animateTo(1f, DshMotion.smooth()) }
         Column(
             modifier.fillMaxSize().background(c.bg).statusBarsPadding().navigationBarsPadding().padding(horizontal = 22.dp)
                 .graphicsLayer { alpha = p.value; scaleX = 0.96f + 0.04f * p.value; scaleY = 0.96f + 0.04f * p.value },

@@ -114,14 +114,38 @@ for (const outcome of ['allowed-once', 'rejected', 'unavailable', 'cancelled']) 
 test('read-only mode denies mutating tool without prompting approval', async () => {
   let guard, listener, asks = 0;
   const services = {
-    sandboxPolicy: { resolve: () => ({ mode: 'read-only' }) },
+    sandboxPolicy: { resolve: () => ({ mode: 'read-only', workspaceRoot: '/workspace' }) },
     approval: { request: async () => { asks++; return 'allowed-once'; } },
   };
   const ctx = { tools: { guard: fn => { guard = fn; } }, on: (_, fn) => { listener = fn; } };
   apply(ctx);
   const exec = { name: 'write', args: { path: 'a.txt' }, callId: 'c2', agent: { ctx: { get: name => services[name] }, session: {} } };
-  assert.match(guard(exec), /Read-only mode blocks/);
+  const guardReason = guard(exec);
+  assert.match(guardReason, /Read-only mode blocks/);
+  assert.match(guardReason, /sandbox|denied|not permitted/i);
   const decision = await listener(exec, async () => ({ kind: 'allow' }));
   assert.equal(asks, 0);
   assert.equal(decision.kind, 'deny');
+  assert.match(decision.reason, /sandbox|denied|not permitted/i);
+
+  // Real DSH-agent ToolExecution passes parsed args in `exec.arguments` and cwd in `session.header.cwd`.
+  const safeExec = {
+    name: 'bash',
+    arguments: { command: 'git status' },
+    callId: 'c3',
+    agent: { ctx: { get: name => services[name] }, session: { header: { cwd: '/workspace' } } },
+  };
+  assert.equal(guard(safeExec), undefined);
+  assert.equal((await listener(safeExec, async () => ({ kind: 'allow' }))).kind, 'allow');
+
+  const mutatingExec = {
+    name: 'bash',
+    arguments: { command: 'touch qa-readonly-probe.txt' },
+    callId: 'c4',
+    agent: { ctx: { get: name => services[name] }, session: { header: { cwd: '/workspace' } } },
+  };
+  const mutDecision = await listener(mutatingExec, async () => ({ kind: 'allow' }));
+  assert.equal(mutDecision.kind, 'deny');
+  assert.match(mutDecision.reason, /sandbox|denied|not permitted/i);
+  assert.equal(asks, 0);
 });

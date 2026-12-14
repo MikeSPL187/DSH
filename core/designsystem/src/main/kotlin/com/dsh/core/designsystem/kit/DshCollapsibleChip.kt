@@ -106,6 +106,7 @@ fun DshFilterChip(
     icon: ImageVector? = null,
     count: Int? = null,
     onLongClick: (() -> Unit)? = null,
+    horizontalPadding: androidx.compose.ui.unit.Dp = 12.dp,
 ) {
     val c = Dsh.colors
     val ia = remember { MutableInteractionSource() }
@@ -138,7 +139,7 @@ fun DshFilterChip(
             .border(1.dp, border, shape)
             .then(clickMod)
             .semantics { this.selected = selected }
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(horizontal = horizontalPadding, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {

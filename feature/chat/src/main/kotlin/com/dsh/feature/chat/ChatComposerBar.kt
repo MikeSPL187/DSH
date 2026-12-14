@@ -305,7 +305,7 @@ internal fun ChatComposerArea(
                         if (wave6State.isCodingMode) resolvedQuickChips
                         else resolvedQuickChips.filterNot { it.id in setOf("diff", "fix", "tests") }
                     }
-                    if (mention == null && !composerFocused) {
+                    if (mention == null && !composerFocused && !isThinking) {
                         QuickPromptChipsBar(
                             enabled = wave6State.quickPromptsEnabled,
                             chips = filteredQuickChips,

@@ -173,44 +173,7 @@ internal class RuntimePatchCoordinator(
     private fun prunePluginRows(
         text: String,
         protectedPatches: List<String>,
-    ): Pair<String, List<String>> {
-        val lines = text.lines().toMutableList()
-        val removed = mutableListOf<String>()
-        var index = 0
-        while (index + 2 < lines.size) {
-            if (lines[index] != "- insert:") {
-                index += 1
-                continue
-            }
-            val idLine = lines[index + 1]
-            val nameLine = lines[index + 2]
-            if (!idLine.startsWith("    - id: ") || !nameLine.startsWith("      name: ")) {
-                index += 1
-                continue
-            }
-            val following = lines.getOrNull(index + 3)
-            val standalone = following == null || following.isBlank() ||
-                following.startsWith("- ") || following.startsWith("#")
-            if (!standalone) {
-                index += 1
-                continue
-            }
-            val blockText = "${lines[index]}\n${lines[index + 1]}\n${lines[index + 2]}"
-            if (protectedPatches.any { it.contains(blockText) }) {
-                index += 3
-                continue
-            }
-            val packageName = nameLine.removePrefix("      name: ").trim().trim('"', '\'')
-            if (packageName.isEmpty() || packageName.startsWith("@deepseek-ai/")) {
-                index += 3
-                continue
-            }
-            removed += packageName
-            repeat(3) { if (index < lines.size) lines.removeAt(index) }
-            if (index < lines.size && lines[index].isBlank()) lines.removeAt(index)
-        }
-        return lines.joinToString("\n") to removed
-    }
+    ): Pair<String, List<String>> = pruneUnmanagedPluginRows(text, protectedPatches)
 
     private fun webAppPatchFile(): File = File(
         layout.rootfsDir,
@@ -259,83 +222,177 @@ internal class RuntimePatchCoordinator(
         text: String,
         protectedPatches: List<String> = emptyList(),
         dropBridgeRow: Boolean = false,
-    ): Pair<String, List<String>> {
-        val bridgeResult = if (dropBridgeRow) {
-            dropBridgeMountBlock(text.lines().toMutableList())
-        } else {
-            text.lines().toMutableList() to mutableListOf<String>()
-        }
-        val lines = bridgeResult.first
-        val dropped = bridgeResult.second
-        val keptNames = mutableSetOf<String>()
-        var index = 0
-        while (index + 2 < lines.size) {
-            if (lines[index] != "- insert:") {
-                index += 1
-                continue
-            }
-            val idLine = lines[index + 1]
-            val nameLine = lines[index + 2]
-            if (!idLine.startsWith("    - id: ") || !nameLine.startsWith("      name: ")) {
-                index += 1
-                continue
-            }
-            val following = lines.getOrNull(index + 3)
-            val standalone = following == null || following.isBlank() ||
-                following.startsWith("- ") || following.startsWith("#")
-            if (!standalone) {
-                index += 1
-                continue
-            }
-            val blockText = "${lines[index]}\n${lines[index + 1]}\n${lines[index + 2]}"
-            if (protectedPatches.any { it.contains(blockText) }) {
-                index += 3
-                continue
-            }
-            val name = nameLine.removePrefix("      name: ").trim().trim('"', '\'')
-            val duplicated = name.isNotEmpty() && name in keptNames
-            if (name.isNotEmpty() && !duplicated && pluginPackageInstalled(name)) {
-                keptNames += name
-                index += 3
-                continue
-            }
-            dropped += name.ifEmpty { idLine.removePrefix("    - id: ").trim().trim('"', '\'') }
-            repeat(3) { if (index < lines.size) lines.removeAt(index) }
-            if (index < lines.size && lines[index].isBlank()) lines.removeAt(index)
-        }
-        return lines.joinToString("\n") to dropped
-    }
+    ): Pair<String, List<String>> = dropUnmanagedDanglingRows(
+        text = text,
+        protectedPatches = protectedPatches,
+        dropBridgeRow = dropBridgeRow,
+        isInstalled = ::pluginPackageInstalled,
+    )
 
-    private fun dropBridgeMountBlock(
-        lines: MutableList<String>,
-    ): Pair<MutableList<String>, MutableList<String>> {
-        val dropped = mutableListOf<String>()
-        var index = 0
-        while (index < lines.size) {
-            if (lines[index] != "- insert:") {
-                index += 1
-                continue
-            }
-            var end = index + 1
-            while (end < lines.size &&
-                !lines[end].startsWith("- ") && !lines[end].startsWith("#")
-            ) {
-                end += 1
-            }
-            val block = lines.subList(index, end)
-            if (block.any { it.contains(BRIDGE_BUNDLE_ID) }) {
-                dropped += BridgePluginManifest.DEFAULT_PACKAGE
-                repeat(end - index) { lines.removeAt(index) }
-                if (index < lines.size && lines[index].isBlank()) lines.removeAt(index)
-                continue
-            }
-            index = end
-        }
-        return lines to dropped
-    }
-
-    private companion object {
+    internal companion object {
         const val TAG = "DshHostRuntime"
         const val BRIDGE_BUNDLE_ID = "id: dsh-mobile-bridge-plugin"
+
+        internal fun pruneUnmanagedPluginRows(
+            text: String,
+            protectedPatches: List<String>,
+        ): Pair<String, List<String>> {
+            val lines = text.lines().toMutableList()
+            val removed = mutableListOf<String>()
+            var insideManagedBlock = false
+            var index = 0
+            while (index < lines.size) {
+                val trimmed = lines[index].trim()
+                if (trimmed.startsWith("# begin-android-")) {
+                    insideManagedBlock = true
+                    index += 1
+                    continue
+                }
+                if (trimmed.startsWith("# end-android-")) {
+                    insideManagedBlock = false
+                    index += 1
+                    continue
+                }
+                if (insideManagedBlock || index + 2 >= lines.size) {
+                    index += 1
+                    continue
+                }
+                if (lines[index] != "- insert:") {
+                    index += 1
+                    continue
+                }
+                val idLine = lines[index + 1]
+                val nameLine = lines[index + 2]
+                if (!idLine.startsWith("    - id: ") || !nameLine.startsWith("      name: ")) {
+                    index += 1
+                    continue
+                }
+                val following = lines.getOrNull(index + 3)
+                val standalone = following == null || following.isBlank() ||
+                    following.startsWith("- ") || following.startsWith("#")
+                if (!standalone) {
+                    index += 1
+                    continue
+                }
+                val blockText = "${lines[index]}\n${lines[index + 1]}\n${lines[index + 2]}"
+                if (protectedPatches.any { it.contains(blockText) }) {
+                    index += 3
+                    continue
+                }
+                val packageName = nameLine.removePrefix("      name: ").trim().trim('"', '\'')
+                if (packageName.isEmpty() || packageName.startsWith("@deepseek-ai/") || packageName.startsWith("/root/.dsh/")) {
+                    index += 3
+                    continue
+                }
+                removed += packageName
+                repeat(3) { if (index < lines.size) lines.removeAt(index) }
+                if (index < lines.size && lines[index].isBlank()) lines.removeAt(index)
+            }
+            return lines.joinToString("\n") to removed
+        }
+
+        internal fun dropUnmanagedDanglingRows(
+            text: String,
+            protectedPatches: List<String> = emptyList(),
+            dropBridgeRow: Boolean = false,
+            isInstalled: (String) -> Boolean,
+        ): Pair<String, List<String>> {
+            val bridgeStripped = if (dropBridgeRow) {
+                WebAppPatchStore.removeAllOfKindFromText(text, WebAppPatchStore.KIND_BRIDGE)
+            } else {
+                text
+            }
+            val bridgeResult = if (dropBridgeRow) {
+                dropBridgeMountBlock(bridgeStripped.lines().toMutableList())
+            } else {
+                bridgeStripped.lines().toMutableList() to mutableListOf<String>()
+            }
+            val lines = bridgeResult.first
+            val dropped = bridgeResult.second
+            if (dropBridgeRow && bridgeStripped != text && BridgePluginManifest.DEFAULT_PACKAGE !in dropped) {
+                dropped += BridgePluginManifest.DEFAULT_PACKAGE
+            }
+            val keptNames = mutableSetOf<String>()
+            var insideManagedBlock = false
+            var index = 0
+            while (index < lines.size) {
+                val trimmed = lines[index].trim()
+                if (trimmed.startsWith("# begin-android-")) {
+                    insideManagedBlock = true
+                    index += 1
+                    continue
+                }
+                if (trimmed.startsWith("# end-android-")) {
+                    insideManagedBlock = false
+                    index += 1
+                    continue
+                }
+                if (insideManagedBlock || index + 2 >= lines.size) {
+                    index += 1
+                    continue
+                }
+                if (lines[index] != "- insert:") {
+                    index += 1
+                    continue
+                }
+                val idLine = lines[index + 1]
+                val nameLine = lines[index + 2]
+                if (!idLine.startsWith("    - id: ") || !nameLine.startsWith("      name: ")) {
+                    index += 1
+                    continue
+                }
+                val following = lines.getOrNull(index + 3)
+                val standalone = following == null || following.isBlank() ||
+                    following.startsWith("- ") || following.startsWith("#")
+                if (!standalone) {
+                    index += 1
+                    continue
+                }
+                val blockText = "${lines[index]}\n${lines[index + 1]}\n${lines[index + 2]}"
+                if (protectedPatches.any { it.contains(blockText) }) {
+                    index += 3
+                    continue
+                }
+                val name = nameLine.removePrefix("      name: ").trim().trim('"', '\'')
+                val duplicated = name.isNotEmpty() && name in keptNames
+                if (name.startsWith("/root/.dsh/") || (name.isNotEmpty() && !duplicated && isInstalled(name))) {
+                    keptNames += name
+                    index += 3
+                    continue
+                }
+                dropped += name.ifEmpty { idLine.removePrefix("    - id: ").trim().trim('"', '\'') }
+                repeat(3) { if (index < lines.size) lines.removeAt(index) }
+                if (index < lines.size && lines[index].isBlank()) lines.removeAt(index)
+            }
+            return lines.joinToString("\n") to dropped
+        }
+
+        private fun dropBridgeMountBlock(
+            lines: MutableList<String>,
+        ): Pair<MutableList<String>, MutableList<String>> {
+            val dropped = mutableListOf<String>()
+            var index = 0
+            while (index < lines.size) {
+                if (lines[index] != "- insert:") {
+                    index += 1
+                    continue
+                }
+                var end = index + 1
+                while (end < lines.size &&
+                    !lines[end].startsWith("- ") && !lines[end].startsWith("#")
+                ) {
+                    end += 1
+                }
+                val block = lines.subList(index, end)
+                if (block.any { it.contains(BRIDGE_BUNDLE_ID) }) {
+                    dropped += BridgePluginManifest.DEFAULT_PACKAGE
+                    repeat(end - index) { lines.removeAt(index) }
+                    if (index < lines.size && lines[index].isBlank()) lines.removeAt(index)
+                    continue
+                }
+                index = end
+            }
+            return lines to dropped
+        }
     }
 }

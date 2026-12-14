@@ -97,6 +97,7 @@ import com.dsh.core.designsystem.DshSwitch
 import com.dsh.core.designsystem.R
 import com.dsh.core.designsystem.dshHideBehindOverlay
 import com.dsh.core.designsystem.pressScale
+import com.dsh.core.designsystem.rememberAnimationsReduced
 import kotlinx.coroutines.delay
 
 /*
@@ -196,7 +197,7 @@ val LocalRise = compositionLocalOf { false }
 
 @Composable
 fun Modifier.rise(index: Int, step: Int = 35, start: Int = 40): Modifier {
-    if (!LocalRise.current) return this
+    if (!LocalRise.current || rememberAnimationsReduced()) return this
     val a = remember { Animatable(0f) }
     LaunchedEffect(Unit) {
         delay((start + index * step).toLong())

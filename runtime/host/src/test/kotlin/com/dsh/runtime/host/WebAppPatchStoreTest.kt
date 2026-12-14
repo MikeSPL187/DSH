@@ -81,4 +81,28 @@ class WebAppPatchStoreTest {
         assertFalse(afterRemove.contains("legacy-plugin"))
         assertTrue(afterRemove.contains("# begin-android-mcp: github"))
     }
+
+    @Test
+    fun managedConsentPolicyBlockSurvivesPruneAndDanglingSanitize() {
+        val patch = File(tmp.root, "cordis.patch.yml").apply { writeText("[]\n") }
+        WebAppPatchStore.upsertBlock(
+            patch,
+            WebAppPatchStore.KIND_CONSENT,
+            "android-consent-policy",
+            "- insert:\n    - id: android-consent-policy\n      name: /root/.dsh/android-consent-policy.mjs",
+        )
+        val withStale = patch.readText() + "\n- insert:\n    - id: stale-plugin\n      name: stale-plugin\n"
+        val (pruned, removed) = RuntimePatchCoordinator.pruneUnmanagedPluginRows(withStale, emptyList())
+        assertTrue("android-consent-policy must survive prune", pruned.contains("/root/.dsh/android-consent-policy.mjs"))
+        assertTrue("stale unmanaged plugin should be pruned", "stale-plugin" in removed)
+
+        val (sanitized, dropped) = RuntimePatchCoordinator.dropUnmanagedDanglingRows(
+            text = withStale,
+            protectedPatches = emptyList(),
+            dropBridgeRow = false,
+            isInstalled = { false },
+        )
+        assertTrue("android-consent-policy must survive sanitize", sanitized.contains("/root/.dsh/android-consent-policy.mjs"))
+        assertTrue("stale unmanaged plugin should be dropped", "stale-plugin" in dropped)
+    }
 }

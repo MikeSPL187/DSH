@@ -1,12 +1,15 @@
 package com.dsh.core.designsystem
 
+import android.provider.Settings
 import androidx.compose.animation.core.SpringSpec
 import androidx.compose.animation.core.spring
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -194,6 +197,20 @@ object DshMotion {
     fun <T> smooth(): SpringSpec<T> = spring(dampingRatio = 1f, stiffness = stiffness(0.45))
     fun <T> snappy(): SpringSpec<T> = spring(dampingRatio = 0.86f, stiffness = stiffness(0.32))
     fun <T> lively(): SpringSpec<T> = spring(dampingRatio = 0.72f, stiffness = stiffness(0.5))
+}
+
+/**
+ * Возвращает `true`, если в настройках Android отключены анимации (`ANIMATOR_DURATION_SCALE <= 0`) —
+ * например, включена опция доступности «Убрать анимации» или запущен UI-тест на эмуляторе.
+ */
+@Composable
+fun rememberAnimationsReduced(): Boolean {
+    val context = LocalContext.current
+    return remember(context) {
+        runCatching {
+            Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) <= 0f
+        }.getOrDefault(false)
+    }
 }
 
 /** Доступ к токенам: `Dsh.colors.accent`, `Dsh.type.body`. */

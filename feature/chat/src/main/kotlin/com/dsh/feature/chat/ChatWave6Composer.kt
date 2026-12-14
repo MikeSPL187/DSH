@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -143,12 +144,18 @@ fun ChatWave6ComposerStrip(
             }
         }
 
+        val modeScroll = rememberScrollState()
+        LaunchedEffect(state.chatMode) {
+            if (state.chatMode == ChatMode.AGENT && modeScroll.maxValue > 0) {
+                modeScroll.scrollTo(modeScroll.maxValue)
+            }
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
+                .horizontalScroll(modeScroll)
                 .padding(vertical = 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             DshFilterChip(
@@ -156,6 +163,7 @@ fun ChatWave6ComposerStrip(
                 selected = state.chatMode == ChatMode.DIRECT,
                 onClick = { actions.onSelectChatMode(ChatMode.DIRECT) },
                 icon = DshGlyphs.Msg,
+                horizontalPadding = 10.dp,
             )
             DshFilterChip(
                 label = stringResource(R.string.w6_mode_incognito),
@@ -165,12 +173,14 @@ fun ChatWave6ComposerStrip(
                     else actions.onSelectChatMode(ChatMode.INCOGNITO)
                 },
                 icon = DshGlyphs.Lock,
+                horizontalPadding = 10.dp,
             )
             DshFilterChip(
                 label = stringResource(R.string.w6_mode_agent),
                 selected = state.chatMode == ChatMode.AGENT || state.escalatingToAgent,
                 onClick = { actions.onSelectChatMode(ChatMode.AGENT) },
                 icon = DshGlyphs.Cpu,
+                horizontalPadding = 10.dp,
             )
             if (state.chatMode != ChatMode.AGENT) {
                 DshFilterChip(

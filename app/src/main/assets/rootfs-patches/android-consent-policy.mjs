@@ -325,26 +325,36 @@ export function needsConsent(tool, args, mode, options) {
 
 export function apply(ctx) {
   const allowed = new WeakSet();
-  const modeOf = exec => exec.agent?.ctx.get('sandboxPolicy')?.resolve({ session: exec.agent.session }).mode ?? 'read-only';
-  const cwdOf = exec => exec.agent?.session?.workdir ?? exec.agent?.session?.cwd ?? process.cwd();
+  const argsOf = exec => exec?.arguments ?? exec?.args;
+  const policyOf = exec => (exec?.agent?.ctx ?? ctx)?.get?.('sandboxPolicy')?.resolve?.({ session: exec?.agent?.session });
+  const modeOf = exec => policyOf(exec)?.mode ?? 'read-only';
+  const cwdOf = exec =>
+    exec?.agent?.session?.header?.cwd ??
+    exec?.agent?.session?.workdir ??
+    exec?.agent?.session?.cwd ??
+    policyOf(exec)?.workspaceRoot ??
+    process.cwd();
   ctx.tools.guard(exec => {
-    const action = policyAction(exec.name, exec.args, modeOf(exec), { cwd: cwdOf(exec) });
+    const action = policyAction(exec.name, argsOf(exec), modeOf(exec), { cwd: cwdOf(exec) });
     if (action === 'allow') return;
-    if (action === 'deny') return `${CONSENT} Read-only mode blocks ${exec.name} on Android.`;
+    if (action === 'deny') return `${CONSENT} Permission denied (sandbox): Read-only mode blocks ${exec.name} on Android.`;
     if (allowed.delete(exec)) return;
     return `${CONSENT} This operation may modify or delete files and needs your approval.`;
   });
   ctx.on('tools/pre-execute', async (exec, next) => {
     const decision = await next();
     if (decision.kind === 'deny' || decision.kind === 'cancel') return decision;
-    const action = policyAction(exec.name, exec.args, modeOf(exec), { cwd: cwdOf(exec) });
+    const args = argsOf(exec);
+    const action = policyAction(exec.name, args, modeOf(exec), { cwd: cwdOf(exec) });
     if (action === 'allow') return decision;
-    if (action === 'deny') return { kind: 'deny', reason: `${CONSENT} Read-only mode blocks ${exec.name} on Android.` };
-    const approval = exec.agent?.ctx.get('approval');
+    if (action === 'deny') {
+      return { kind: 'deny', reason: `${CONSENT} Permission denied (sandbox): Read-only mode blocks ${exec.name} on Android.` };
+    }
+    const approval = (exec?.agent?.ctx ?? ctx)?.get?.('approval');
     if (approval === undefined) return { kind: 'deny', reason: `${CONSENT} Approval is unavailable; the command did not run.` };
-    const reason = `${CONSENT} ${exec.name}: ${safeStringify(exec.args, 2048)}`;
+    const reason = `${CONSENT} ${exec.name}: ${safeStringify(args, 2048)}`;
     const outcome = await approval.request({
-      agent: exec.agent, toolName: exec.name, callId: exec.callId, signal: exec.signal, args: exec.args, reason,
+      agent: exec.agent, toolName: exec.name, callId: exec.callId, signal: exec.signal, args, reason,
       displayReason: {
         en: 'This action may change sensitive or project files. Allow this one execution?',
         ru: 'Действие может изменить чувствительные или проектные файлы. Разрешить один запуск?',

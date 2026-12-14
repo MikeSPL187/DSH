@@ -5,6 +5,7 @@ import json
 import os
 import re
 import subprocess
+import time
 from pathlib import Path
 from urllib.parse import quote, unquote, urlparse
 
@@ -54,8 +55,17 @@ def lookup(path):
 
 
 def fetch(path, destination):
-    with destination.open('wb') as output:
-        subprocess.run(['gh', 'api', '-H', 'Accept: application/octet-stream', path], stdout=output, check=True)
+    last_error = None
+    for attempt in range(1, 4):
+        try:
+            with destination.open('wb') as output:
+                subprocess.run(['gh', 'api', '-H', 'Accept: application/octet-stream', path], stdout=output, check=True)
+            return
+        except (OSError, subprocess.CalledProcessError) as exc:
+            last_error = exc
+            if attempt < 3:
+                time.sleep(attempt * 3)
+    raise last_error
 
 
 def main():

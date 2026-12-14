@@ -88,6 +88,7 @@ import com.dsh.core.designsystem.DshFonts
 import com.dsh.core.designsystem.DshGlyphs
 import com.dsh.core.designsystem.DshMotion
 import com.dsh.core.designsystem.pressScale
+import com.dsh.core.designsystem.rememberAnimationsReduced
 
 // Части главного экрана чата из прототипа: `.topbar`, `.home`, `.dock`, `.composer`.
 
@@ -194,8 +195,9 @@ data class ChatResume(val sessionId: String, val title: String, val step: Int? =
 /** Появление снизу с задержкой — каскад элементов главного экрана. */
 @Composable
 private fun Modifier.riseIn(index: Int): Modifier {
+    if (rememberAnimationsReduced()) return this
     val p = remember { Animatable(0f) }
-    LaunchedEffect(Unit) { kotlinx.coroutines.delay(40L + index * 45L); p.animateTo(1f, DshMotion.smooth()) }
+    LaunchedEffect(Unit) { kotlinx.coroutines.delay(index * 28L); p.animateTo(1f, DshMotion.smooth()) }
     return graphicsLayer { alpha = p.value; translationY = (1f - p.value) * 14.dp.toPx() }
 }
 

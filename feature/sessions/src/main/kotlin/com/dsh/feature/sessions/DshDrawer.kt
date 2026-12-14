@@ -84,6 +84,7 @@ import com.dsh.core.designsystem.DshHeadlessModal
 import com.dsh.core.designsystem.DshMotion
 import com.dsh.core.designsystem.kit.DshStagePill
 import com.dsh.core.designsystem.pressScale
+import com.dsh.core.designsystem.rememberAnimationsReduced
 import com.dsh.core.model.ChatFolderInfo
 import kotlinx.coroutines.delay
 import java.time.Instant
@@ -359,7 +360,7 @@ fun DshDrawerContent(
                 if (updateVersion != null) {
                     item(key = "update") { DLink(DshGlyphs.Down, stringResource(R.string.dw_update, updateVersion), null, Modifier.rise(baseRise, animateRows), accent = true, onClick = onUpdate) }
                 }
-                if (wave6.isCodingMode) {
+                if (wave6.isCodingMode || hostLive) {
                     item(key = "plugins") {
                         DLink(
                             DshGlyphs.Puzzle, stringResource(R.string.dw_plugins), pluginsOn.takeIf { it > 0 }?.toString(), Modifier.rise(baseRise + 1, animateRows),
@@ -478,11 +479,12 @@ fun DshDrawerContent(
 
 @Composable
 private fun Modifier.rise(index: Int, animate: Boolean = true): Modifier {
-    val shouldAnimate = remember { animate }
+    val reduced = rememberAnimationsReduced()
+    val shouldAnimate = remember(reduced) { animate && !reduced }
     if (!shouldAnimate) return this
     val p = remember { Animatable(0f) }
     val clamped = index.coerceIn(0, 12)
-    LaunchedEffect(Unit) { delay(30L + clamped * 18L); p.animateTo(1f, DshMotion.smooth()) }
+    LaunchedEffect(Unit) { delay(clamped * 16L); p.animateTo(1f, DshMotion.smooth()) }
     return graphicsLayer { alpha = p.value; translationX = -(1f - p.value) * 14.dp.toPx() }
 }
 

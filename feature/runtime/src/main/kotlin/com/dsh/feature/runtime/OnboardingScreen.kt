@@ -80,6 +80,7 @@ import com.dsh.core.designsystem.DshMotion
 import com.dsh.core.designsystem.DshSpinner
 import com.dsh.core.designsystem.dshHideBehindOverlay
 import com.dsh.core.designsystem.pressScale
+import com.dsh.core.designsystem.rememberAnimationsReduced
 import com.dsh.core.model.runSuspendCatching
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -549,9 +550,10 @@ private fun StepPage(step: Int, content: @Composable ColumnScope.() -> Unit) {
 /** Появление элемента шага: сдвиг на 24 dp по направлению и проявление, по очереди (60 + 35·k мс). */
 @Composable
 internal fun Modifier.enter(order: Int, dir: Int): Modifier {
+    if (rememberAnimationsReduced()) return this
     val p = remember { Animatable(0f) }
     LaunchedEffect(Unit) {
-        delay(60L + order * 35L)
+        delay(order * 28L)
         p.animateTo(1f, DshMotion.smooth())
     }
     val shift = with(LocalDensity.current) { 24.dp.toPx() } * dir

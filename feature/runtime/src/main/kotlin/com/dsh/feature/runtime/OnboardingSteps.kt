@@ -72,6 +72,7 @@ import com.dsh.core.designsystem.DshMotion
 import com.dsh.core.designsystem.ProtectedTextField
 import com.dsh.core.designsystem.dshHideBehindOverlay
 import com.dsh.core.designsystem.pressScale
+import com.dsh.core.designsystem.rememberAnimationsReduced
 import kotlinx.coroutines.delay
 
 /** Шаг 0: знак, название, назначение и три возможности. */
@@ -79,12 +80,19 @@ import kotlinx.coroutines.delay
 internal fun ColumnScope.Hero() {
     val c = Dsh.colors
     val density = LocalDensity.current
-    val mark = remember { Animatable(0f) }
-    LaunchedEffect(Unit) { delay(120); mark.animateTo(1f, DshMotion.lively()) }
+    val reduced = rememberAnimationsReduced()
+    val mark = remember(reduced) { Animatable(if (reduced) 1f else 0f) }
+    LaunchedEffect(reduced) {
+        if (!reduced) {
+            delay(40)
+            mark.animateTo(1f, DshMotion.lively())
+        }
+    }
     @Composable
     fun Modifier.rise(k: Int): Modifier {
+        if (reduced) return this
         val p = remember { Animatable(0f) }
-        LaunchedEffect(Unit) { delay(260L + k * 70L); p.animateTo(1f, DshMotion.smooth()) }
+        LaunchedEffect(Unit) { delay(80L + k * 45L); p.animateTo(1f, DshMotion.smooth()) }
         val dy = with(density) { 14.dp.toPx() }
         return graphicsLayer { alpha = p.value; translationY = (1f - p.value) * dy }
     }
