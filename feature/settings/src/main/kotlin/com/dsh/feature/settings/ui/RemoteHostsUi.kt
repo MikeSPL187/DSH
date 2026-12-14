@@ -117,14 +117,14 @@ internal fun RemoteHostsSection(
             )
         }
         ui.remotes.forEach { r ->
-            val sub = r.subtitle.ifBlank {
-                when (r.transport) {
-                    RemoteHostTransport.SSH -> "SSH · ${r.sshHost}"
-                    RemoteHostTransport.CLOUD -> stringResource(R.string.st_host_sub_cloud, r.fingerprint)
-                    RemoteHostTransport.GATEWAY_HTTPS -> "HTTPS · ${r.fingerprint}"
-                }
-            }
             row {
+                val sub = r.subtitle.ifBlank {
+                    when (r.transport) {
+                        RemoteHostTransport.SSH -> "SSH · ${r.sshHost}"
+                        RemoteHostTransport.CLOUD -> stringResource(R.string.st_host_sub_cloud, r.fingerprint)
+                        RemoteHostTransport.GATEWAY_HTTPS -> "HTTPS · ${r.fingerprint}"
+                    }
+                }
                 val statusLabel = when {
                     r.authRequired -> stringResource(R.string.st_host_auth_req)
                     r.active -> stringResource(R.string.st_host_active)
