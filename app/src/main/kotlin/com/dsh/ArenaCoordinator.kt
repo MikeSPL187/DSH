@@ -4,6 +4,7 @@ import android.content.Context
 import com.dsh.core.data.DshRepository
 import com.dsh.core.data.StreamingTextBuffer
 import com.dsh.core.data.createBranchMessage
+import com.dsh.core.data.getAllSessionMessagesOnce
 import com.dsh.core.data.getResolvedBranchMessages
 import com.dsh.core.data.observeActiveBranchByParent
 import com.dsh.core.data.saveDirectMessages
