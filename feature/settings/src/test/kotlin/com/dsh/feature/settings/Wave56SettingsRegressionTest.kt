@@ -51,10 +51,10 @@ class Wave56SettingsRegressionTest {
         val raw = """
             {
               "result": {
-                "providers": [
-                  {"id":"google","name":"Google Gemini","models":["gemini-2.5-pro"],"declared":false,"apiKeyRef":"GOOGLE_API_KEY","settingsNamespace":"llm-pi-ai","settingsPath":["providers","google"]},
-                  {"id":"custom-api","name":"Custom","models":["m1"],"declared":true,"apiKeyRef":"CUSTOM_API_API_KEY","settingsNamespace":"llm-pi-ai","settingsPath":["providers","custom-api"]},
-                  {"id":"deepseek-official","name":"DeepSeek","models":["deepseek-flash"],"declared":false,"settingsNamespace":"deepseek-official","settingsPath":["providers","deepseek"]}
+                "value": [
+                  {"provider":"google","displayName":"Google Gemini","declared":false,"settingsNs":"llm-pi-ai","settingsPath":["providers","google"]},
+                  {"provider":"custom-api","displayName":"Custom","declared":true,"settingsNs":"llm-pi-ai","settingsPath":["providers","custom-api"]},
+                  {"provider":"deepseek-official","displayName":"DeepSeek","declared":false,"settingsNs":"llm-deepseek","settingsPath":[]}
                 ]
               }
             }
