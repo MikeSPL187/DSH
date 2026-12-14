@@ -106,6 +106,16 @@ internal fun HostDataSync(
             runtimeUi.localHostBound = false
             return@LaunchedEffect
         }
+        val baseUrl = application.defaultClient.currentBaseUrl()
+        if (baseUrl.endsWith(":1")) {
+            android.util.Log.w("DSH", "Host not bound yet, skip remote streams: $baseUrl")
+            runtimeUi.localHostBound = false
+            return@LaunchedEffect
+        }
+        // Сразу публикуем привязку локального Host и открываем поток событий, не заставляя UI/шторку ждать 4с hydrateAccount.
+        runtimeUi.localHostBound = true
+        // Дальше состояние аккаунта приходит по account/watch.
+        repository.subscribeRemoteEvents(hostId)
         repository.refreshSessions(hostId)
         modelProviders.refresh(hostId)
         // Пробрасываем локально сохранённые API-ключи (Direct-онбординг / Настройки) в локальный Host.
@@ -120,14 +130,6 @@ internal fun HostDataSync(
         runtimeUi.pluginsHydrated = true
         repository.tasks.refreshAutomationTasks(hostId)
         repository.tasks.refreshTeamTasks(hostId)
-        val baseUrl = application.defaultClient.currentBaseUrl()
-        if (baseUrl.endsWith(":1")) {
-            android.util.Log.w("DSH", "Host not bound yet, skip remote streams: $baseUrl")
-            return@LaunchedEffect
-        }
-        runtimeUi.localHostBound = true
-        // Дальше состояние аккаунта приходит по account/watch.
-        repository.subscribeRemoteEvents(hostId)
         repository.hostSettings.syncHostLocale(hostId)
         // Отложенная синхронизация секретов MCP (`credentialEnv` / токены) и проектных пресетов `.dsh/agents/<id>.md`
         // выполняется ТОЛЬКО для локального Host, чтобы локальные ключи телефона никогда не уходили на удалённый сервер.

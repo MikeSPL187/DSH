@@ -337,7 +337,7 @@ export function apply(ctx) {
   ctx.tools.guard(exec => {
     const action = policyAction(exec.name, argsOf(exec), modeOf(exec), { cwd: cwdOf(exec) });
     if (action === 'allow') return;
-    if (action === 'deny') return `${CONSENT} Permission denied (sandbox): Read-only mode blocks ${exec.name} on Android.`;
+    if (action === 'deny') return `Permission denied (sandbox): Read-only mode blocks ${exec.name} on Android.`;
     if (allowed.delete(exec)) return;
     return `${CONSENT} This operation may modify or delete files and needs your approval.`;
   });
@@ -348,7 +348,7 @@ export function apply(ctx) {
     const action = policyAction(exec.name, args, modeOf(exec), { cwd: cwdOf(exec) });
     if (action === 'allow') return decision;
     if (action === 'deny') {
-      return { kind: 'deny', reason: `${CONSENT} Permission denied (sandbox): Read-only mode blocks ${exec.name} on Android.` };
+      return { kind: 'deny', reason: `Permission denied (sandbox): Read-only mode blocks ${exec.name} on Android.` };
     }
     const approval = (exec?.agent?.ctx ?? ctx)?.get?.('approval');
     if (approval === undefined) return { kind: 'deny', reason: `${CONSENT} Approval is unavailable; the command did not run.` };

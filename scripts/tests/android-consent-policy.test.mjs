@@ -123,10 +123,12 @@ test('read-only mode denies mutating tool without prompting approval', async () 
   const guardReason = guard(exec);
   assert.match(guardReason, /Read-only mode blocks/);
   assert.match(guardReason, /sandbox|denied|not permitted/i);
+  assert.doesNotMatch(guardReason, /android-consent-required/);
   const decision = await listener(exec, async () => ({ kind: 'allow' }));
   assert.equal(asks, 0);
   assert.equal(decision.kind, 'deny');
   assert.match(decision.reason, /sandbox|denied|not permitted/i);
+  assert.doesNotMatch(decision.reason, /android-consent-required/);
 
   // Real DSH-agent ToolExecution passes parsed args in `exec.arguments` and cwd in `session.header.cwd`.
   const safeExec = {
@@ -147,5 +149,6 @@ test('read-only mode denies mutating tool without prompting approval', async () 
   const mutDecision = await listener(mutatingExec, async () => ({ kind: 'allow' }));
   assert.equal(mutDecision.kind, 'deny');
   assert.match(mutDecision.reason, /sandbox|denied|not permitted/i);
+  assert.doesNotMatch(mutDecision.reason, /android-consent-required/);
   assert.equal(asks, 0);
 });
