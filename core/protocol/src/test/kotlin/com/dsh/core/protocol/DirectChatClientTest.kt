@@ -3,6 +3,10 @@ package com.dsh.core.protocol
 import com.dsh.core.model.QuotedReply
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -269,9 +273,11 @@ class DirectChatClientTest {
             ).toList()
             assertTrue(events.any { it is DirectStreamEvent.TextDelta && it.text == "OK" })
             val payload = server.takeRequest().body.readUtf8()
-            val messages = org.json.JSONObject(payload).getJSONArray("messages")
-            assertEquals("Consecutive user turns must be merged into one user turn", 1, messages.length())
-            val merged = messages.getJSONObject(0).getString("content")
+            val root = Json.parseToJsonElement(payload).jsonObject
+            val messages = root.getValue("messages").jsonArray
+            val userMessages = messages.filter { it.jsonObject["role"]?.jsonPrimitive?.content == "user" }
+            assertEquals("Consecutive user turns must be merged into one user turn", 1, userMessages.size)
+            val merged = userMessages[0].jsonObject.getValue("content").jsonPrimitive.content
             assertTrue(merged.contains("First question"))
             assertTrue(merged.contains("Follow-up after failed reply"))
         } finally {

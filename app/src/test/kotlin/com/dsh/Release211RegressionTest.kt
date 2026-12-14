@@ -19,6 +19,7 @@ import com.dsh.core.model.HostDescriptor
 import com.dsh.core.model.MessageBlock
 import com.dsh.core.model.MessageRole
 import com.dsh.core.model.ModelCatalogInfo
+import com.dsh.core.model.visibleText
 import com.dsh.core.protocol.DeepResearchOrchestrator
 import com.dsh.core.protocol.DirectChatClient
 import com.dsh.core.protocol.DirectLlmProfile
@@ -214,15 +215,15 @@ class Release211RegressionTest {
         assertEquals("Plain visible prompt", msg.content)
         assertFalse("ChatMessage.content must not contain raw JSON envelope", msg.content.trimStart().startsWith("{"))
 
-        IncognitoStore.setArenaState(
+        IncognitoStore.updateArena(
             ArenaComparisonState(
                 prompt = "Compare models",
-                slotA = ArenaSlotState(providerId = "p1", modelId = "m1", displayName = "M1"),
-                slotB = ArenaSlotState(providerId = "p2", modelId = "m2", displayName = "M2"),
+                slotA = ArenaSlotState(slotId = "A", modelLabel = "M1", providerId = "p1", modelId = "m1"),
+                slotB = ArenaSlotState(slotId = "B", modelLabel = "M2", providerId = "p2", modelId = "m2"),
             ),
         )
-        IncognitoStore.updateArenaAtomic { cur -> cur.copy(slotA = cur.slotA.copy(text = "Alpha")) }
-        IncognitoStore.updateArenaAtomic { cur -> cur.copy(slotB = cur.slotB.copy(reasoning = "Thinking B", text = "Beta")) }
+        IncognitoStore.updateArenaAtomic { cur -> cur?.copy(slotA = cur.slotA.copy(text = "Alpha")) }
+        IncognitoStore.updateArenaAtomic { cur -> cur?.copy(slotB = cur.slotB.copy(reasoning = "Thinking B", text = "Beta")) }
         val arena = IncognitoStore.state.value.arenaState
         assertNotNull(arena)
         assertEquals("Alpha", arena!!.slotA.text)
