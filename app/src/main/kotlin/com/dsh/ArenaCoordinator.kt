@@ -202,7 +202,7 @@ class ArenaCoordinator(
             )
             IncognitoStore.updateArena(null)
         } else {
-            val existingAll = com.dsh.core.data.getAllSessionMessagesOnce(repository, DIRECT_HOST_ID, sid)
+            val existingAll = repository.getAllSessionMessagesOnce(DIRECT_HOST_ID, sid)
             val baseSeq = (existingAll.maxOfOrNull { it.seq } ?: 0L) + 1L
             val nowMs = System.currentTimeMillis()
             val otherId = "arena_other_${UUID.randomUUID()}"
@@ -414,7 +414,7 @@ class ArenaCoordinator(
         if (isIncognito) {
             return IncognitoStore.appendMessage(role = MessageRole.USER, text = text, parentMessageId = parentId)
         }
-        val all = com.dsh.core.data.getAllSessionMessagesOnce(repository, DIRECT_HOST_ID, sessionId)
+        val all = repository.getAllSessionMessagesOnce(DIRECT_HOST_ID, sessionId)
         val nextSeq = (all.maxOfOrNull { it.seq } ?: history.maxOfOrNull { it.seq } ?: 0L) + 1L
         val msg = ChatMessage(
             hostId = DIRECT_HOST_ID,
