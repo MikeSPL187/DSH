@@ -24,12 +24,14 @@ class DuplexVoiceController(
     private val onLevel: (Float) -> Unit = {},
     private val onUtteranceReady: (ByteArray) -> Unit = {},
     private val vad: VoiceVad = VoiceVad(),
+    private val onError: () -> Unit = {},
 ) : DefaultLifecycleObserver {
 
     /** Динамический лимит байтов одной фразы в байтах PCM16, обновляется из `SpeechCatalog` (DSH-136). */
     @Volatile
     var maxUtterancePcmBytes: Long = 16_000L * 2L * MAX_UTTERANCE_SECONDS
 
+    private val lock = Any()
     private val running = AtomicBoolean(false)
     @Volatile
     private var recorder: AudioRecord? = null
@@ -39,8 +41,17 @@ class DuplexVoiceController(
     val isActive: Boolean get() = running.get()
 
     @SuppressLint("MissingPermission")
-    fun start(): Boolean {
+    fun start(): Boolean = synchronized(lock) {
         if (!running.compareAndSet(false, true)) return true
+        val staleAudio = recorder
+        val staleWorker = worker
+        recorder = null
+        worker = null
+        if (staleAudio != null) {
+            runCatching { staleAudio.stop() }
+            runCatching { staleWorker?.join(150) }
+            runCatching { staleAudio.release() }
+        }
         val minBuf = AudioRecord.getMinBufferSize(
             vad.sampleRate,
             AudioFormat.CHANNEL_IN_MONO,
@@ -80,14 +91,46 @@ class DuplexVoiceController(
         worker = Thread({
             val frame = ByteArray(vad.frameBytes)
             val utterancePcm = ByteArrayOutputStream()
+            var consecutiveZeroReads = 0
+            fun failRecorder() {
+                val shouldNotify = running.getAndSet(false)
+                val owned = synchronized(lock) {
+                    if (recorder === audio) {
+                        recorder = null
+                        worker = null
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (owned) {
+                    runCatching { audio.stop() }
+                    runCatching { audio.release() }
+                }
+                runCatching { onBargeInStopTts() }
+                vad.reset()
+                onLevel(0f)
+                if (shouldNotify) {
+                    runCatching { onError() }
+                }
+            }
             while (running.get()) {
                 val maxUtteranceBytes = maxUtterancePcmBytes.coerceIn(vad.frameBytes.toLong() * 5L, Int.MAX_VALUE.toLong()).toInt()
                 val read = runCatching { audio.read(frame, 0, frame.size) }.getOrDefault(-1)
                 if (read < 0) {
-                    running.set(false)
+                    failRecorder()
                     break
                 }
-                if (read == 0) continue
+                if (read == 0) {
+                    consecutiveZeroReads++
+                    if (consecutiveZeroReads >= MAX_CONSECUTIVE_ZERO_READS) {
+                        failRecorder()
+                        break
+                    }
+                    runCatching { Thread.sleep(ZERO_READ_BACKOFF_MS) }
+                    continue
+                }
+                consecutiveZeroReads = 0
                 val ttsNow = isTtsSpeaking()
                 val decision = safeProcessPcm16(vad, frame, read, ttsPlaying = ttsNow)
                 onLevel((decision.rms * 4.0).coerceIn(0.0, 1.0).toFloat())
@@ -114,40 +157,59 @@ class DuplexVoiceController(
             priority = Thread.MAX_PRIORITY
             start()
         }
-        return true
+        true
+    }
+
+    /**
+     * Неблокирующе переводит контроллер в остановленное состояние и возвращает задачу
+     * освобождения `AudioRecord` / `join(worker)` для выполнения на фоновом потоке.
+     */
+    internal fun detachForTeardown(): (() -> Unit)? {
+        val audio: AudioRecord?
+        val t: Thread?
+        synchronized(lock) {
+            running.set(false)
+            audio = recorder
+            recorder = null
+            t = worker
+            worker = null
+        }
+        runCatching { onBargeInStopTts() }
+        vad.reset()
+        onLevel(0f)
+        if (audio == null && t == null) return null
+        return {
+            try {
+                if (audio != null) {
+                    runCatching { audio.stop() }
+                }
+                runCatching { t?.join(250) }
+            } finally {
+                if (audio != null) {
+                    runCatching { audio.release() }
+                }
+            }
+        }
     }
 
     /** Жёсткая остановка записи, освобождение `AudioRecord`, остановка TTS и сброс VAD. */
     fun teardown() {
-        running.set(false)
-        val audio = recorder
-        recorder = null
-        val t = worker
-        worker = null
-        try {
-            // Сначала останавливаем AudioRecord, чтобы разблокировать audio.read() в рабочем потоке,
-            // затем дожидаемся завершения потока и гарантированно вызываем audio.release() в finally.
-            if (audio != null) {
-                runCatching { audio.stop() }
-            }
-            runCatching { t?.join(250) }
-        } finally {
-            if (audio != null) {
-                runCatching { audio.release() }
-            }
-            runCatching { onBargeInStopTts() }
-            vad.reset()
-            onLevel(0f)
-        }
+        detachForTeardown()?.invoke()
     }
 
-    /** Обязательный teardown микрофона и TTS при уходе экрана/приложения в `ON_STOP`. */
+    /** Обязательный teardown микрофона и TTS при уходе экрана/приложения в `ON_STOP` без блокировки Main Thread. */
     override fun onStop(owner: LifecycleOwner) {
-        teardown()
+        val cleanup = detachForTeardown() ?: return
+        Thread(cleanup, "dsh-duplex-teardown").apply {
+            isDaemon = true
+            start()
+        }
     }
 
     companion object {
         private const val MAX_UTTERANCE_SECONDS = 60
+        private const val ZERO_READ_BACKOFF_MS = 5L
+        private const val MAX_CONSECUTIVE_ZERO_READS = 200
 
         /**
          * Безопасная обёртка над [VoiceVad.processPcm16]: проверяет `length >= 0` (защита от

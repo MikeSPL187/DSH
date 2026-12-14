@@ -10,6 +10,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
@@ -27,6 +28,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
@@ -43,6 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -101,7 +104,6 @@ fun ModernChatScreen(
     sessionId: String? = null,
     onLoadOlder: () -> Unit = {},
     hostCommands: List<HostCommandInfo> = emptyList(),
-    onHostCommand: (String) -> Unit = {},
     skills: List<SkillInfo> = emptyList(),
     onRefreshSkills: () -> Unit = {},
     loadSkills: suspend () -> List<SkillInfo> = { emptyList() },
@@ -128,10 +130,6 @@ fun ModernChatScreen(
     onPickAttachments: () -> Unit = {},
     planMode: Boolean = false,
     onPlanModeChange: (Boolean) -> Unit = {},
-    workspaceNames: List<String> = emptyList(),
-    onWorkspaceSelected: (String) -> Unit = {},
-    onAddWorkspace: () -> Unit = {},
-    onWorkspaceClick: () -> Unit = {},
     onAnswerUserQuestion: (callId: String, questionId: String, selected: String) -> Unit = { _, _, _ -> },
     selectedModel: String = "",
     selectedModelId: String = "",
@@ -150,11 +148,11 @@ fun ModernChatScreen(
     onDismissBtw: () -> Unit = {},
     onAgentPresetSelected: (String) -> Unit = {},
     onPermissionSelected: (PermissionPreset) -> Unit = {},
+    permissionSyncTick: Int = 0,
     reasoningLevel: ReasoningLevel = ReasoningLevel.FAST,
     reasoningOptions: List<ReasoningOption> = emptyList(),
     selectedReasoningId: String = "",
     effortLabelOverride: String? = null,
-    onReasoningLevelChange: (ReasoningLevel) -> Unit = {},
     onReasoningSelected: (ReasoningOption) -> Unit = {},
     stats: ComposerStats = ComposerStats(),
     translateReasoning: (suspend (String) -> Result<String>)? = null,
@@ -210,7 +208,6 @@ fun ModernChatScreen(
 
     val persistedDraftKey = if (wave6State.isIncognito) null else SessionDraftStore.keyFor(hostId, sessionId, pendingChatId)
     val draftKey = persistedDraftKey ?: "incognito:$hostId:${sessionId ?: pendingChatId}"
-    var rememberText by remember { mutableStateOf(if (initialSheet == "remember") messages.firstOrNull { it.role == MessageRole.USER }?.visibleText() else null) }
     // В режиме Инкогнито черновик хранится только в RAM (без rememberSaveable Bundle на диске).
     var persistedInput by rememberSaveable(draftKey, stateSaver = DraftValueSaver) {
         mutableStateOf(persistedDraftKey?.let { SessionDraftStore.get(it) } ?: TextFieldValue(""))
@@ -238,7 +235,7 @@ fun ModernChatScreen(
         if (voiceTranscript != null) onVoiceTranscriptConsumed()
     }
 
-    var currentPermission by remember(selectedPermission) { mutableStateOf(selectedPermission) }
+    var currentPermission by remember(selectedPermission, permissionSyncTick) { mutableStateOf(selectedPermission) }
     val sheets = remember(initialSheet) { ChatSheetHolder(initialSheet, messages) }
     val reader = rememberSpeechReader()
     val sheetSkills = remember { mutableStateOf(skills) }
@@ -292,7 +289,14 @@ fun ModernChatScreen(
             .lastOrNull { it.message.role == MessageRole.ASSISTANT }?.message?.messageId
             ?.takeIf { lastWork >= 0 && (chatRows[lastWork] as ChatRow.Work).done }
     }
-    NativeHost.modelSelectHandler = onNativeModelSelect
+    DisposableEffect(onNativeModelSelect) {
+        NativeHost.modelSelectHandler = onNativeModelSelect
+        onDispose {
+            if (NativeHost.modelSelectHandler === onNativeModelSelect) {
+                NativeHost.modelSelectHandler = null
+            }
+        }
+    }
 
     val searchMatches = remember(messages, wave6State.searchOpen, wave6State.searchQuery) {
         if (wave6State.searchOpen) findChatSearchMatchMessageIds(messages, wave6State.searchQuery) else emptyList()
@@ -315,10 +319,10 @@ fun ModernChatScreen(
     val mention = remember(inputValue.text, inputValue.selection, wave6State.isCodingMode) {
         if (wave6State.isCodingMode) mentionAt(inputValue.text, inputValue.selection.end) else null
     }
-    var mentionUi by remember { mutableStateOf<MentionUi>(MentionUi.Loading) }
+    var mentionUi by remember(hostId, sessionId, workspaceName) { mutableStateOf<MentionUi>(MentionUi.Loading) }
     var mentionRetry by remember { mutableIntStateOf(0) }
     var composerFocusTick by remember { mutableIntStateOf(0) }
-    LaunchedEffect(mention?.query, mention?.quoted, mentionRetry) {
+    LaunchedEffect(mention?.query, mention?.quoted, mentionRetry, hostId, sessionId, workspaceName) {
         val q = mention ?: return@LaunchedEffect
         if (mentionUi !is MentionUi.Ready) mentionUi = MentionUi.Loading
         delay(120)
@@ -328,7 +332,7 @@ fun ModernChatScreen(
 
     fun send() {
         if (!canSend) return
-        val attachmentBlock = if (wave6State.isCodingMode) {
+        val attachmentBlock = if (wave6State.chatMode == com.dsh.core.model.ChatMode.AGENT) {
             attachments.filterNot { it.isImageAttachment() }
                 .joinToString(" ") { it.asMessageReference() }
                 .let { block -> if (block.isBlank()) "" else block + "\n\n" }
@@ -352,10 +356,13 @@ fun ModernChatScreen(
     val density = LocalDensity.current
     val statusTop = with(density) { WindowInsets.statusBars.getTop(this).toDp() }
     val (net, onRetryNet) = rememberChatNetState(online, hostDenied)
-    val netShift by animateDpAsState(if (net != null) 60.dp else 0.dp, DshMotion.smooth(), label = "net")
-    val searchShift = if (wave6State.searchOpen) 56.dp else 0.dp
-    val threadTop = maxOf(112.dp, statusTop + 70.dp) + netShift + searchShift +
-        if (subagentView != null) (if (net != null) 86.dp else 64.dp) else 0.dp
+    var topBannersHeightPx by remember { mutableIntStateOf(0) }
+    val bannerExtra by animateDpAsState(
+        targetValue = if (topBannersHeightPx > 0) with(density) { topBannersHeightPx.toDp() } + 8.dp else 0.dp,
+        animationSpec = DshMotion.smooth(),
+        label = "banner",
+    )
+    val threadTop = maxOf(112.dp, statusTop + 70.dp) + bannerExtra
     var composerTop by remember { mutableIntStateOf(0) }
     val bottomInset = maxOf(WindowInsets.ime.getBottom(density), WindowInsets.navigationBars.getBottom(density))
     val threadBottom = 16.dp
@@ -418,6 +425,7 @@ fun ModernChatScreen(
         availableModels = availableModels,
         selectedModel = selectedModel,
         selectedModelId = selectedModelId,
+        selectedProviderId = selectedProviderId,
         wave6Actions = wave6Actions,
         onJumpToMessage = { targetId ->
             val idx = findRowIndexForMessage(chatRows, targetId)
@@ -442,7 +450,9 @@ fun ModernChatScreen(
             Column(Modifier.fillMaxSize().dshHideBehindOverlay(dangerOverlayOpen)) {
                 Box(Modifier.weight(1f).fillMaxWidth().testTag("chat-content-pane")) {
                     OfficialSlot(slot = NativeSlot.CONVERSATION_VIEW, arrangement = SlotArrangement.BLOCK) {}
-                    if (messages.isEmpty() && wave6State.arenaState == null && wave6State.deepResearchProgress == null) {
+                    val hasActiveDeepResearch = wave6State.deepResearchProgress != null &&
+                        wave6State.deepResearchProgress.phase != com.dsh.core.model.DeepResearchPhase.IDLE
+                    if (messages.isEmpty() && wave6State.arenaState == null && !hasActiveDeepResearch) {
                         ChatEmptyState(
                             isSending = isSending,
                             homeScroll = homeScroll,
@@ -456,6 +466,8 @@ fun ModernChatScreen(
                                 composerFocused = true
                                 composerFocusTick++
                             },
+                            isCodingMode = wave6State.isCodingMode,
+                            isIncognito = wave6State.isIncognito,
                         )
                     } else {
                         ChatMessageList(
@@ -524,36 +536,44 @@ fun ModernChatScreen(
                             ChatContextChip(stats.contextPercent) { sheets.contextOpen = true }
                         } else null,
                     )
-                    if (subagentView != null) {
-                        SubagentBand(subagentView, onSubagentBack, Modifier.padding(top = statusTop + 64.dp + netShift + if (net != null) 22.dp else 0.dp))
-                    }
-                    if (wave6State.searchOpen) {
-                        ChatSearchBar(
-                            query = wave6State.searchQuery,
-                            onQueryChange = wave6Actions.onSearchQueryChange,
-                            matchIndex = searchMatchIdx,
-                            totalMatches = searchMatches.size,
-                            onPrevMatch = {
-                                if (searchMatches.isNotEmpty()) {
-                                    searchMatchIdx = if (searchMatchIdx <= 0) searchMatches.lastIndex else searchMatchIdx - 1
-                                }
-                            },
-                            onNextMatch = {
-                                if (searchMatches.isNotEmpty()) {
-                                    searchMatchIdx = (searchMatchIdx + 1) % searchMatches.size
-                                }
-                            },
-                            onClose = wave6Actions.onToggleSearch,
-                            modifier = Modifier.padding(top = statusTop + 64.dp + netShift, start = 12.dp, end = 12.dp),
-                        )
-                    }
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = net != null,
-                        enter = fadeIn(DshMotion.lively()) + slideInVertically(DshMotion.lively()) { -it / 2 },
-                        exit = fadeOut(DshMotion.smooth()) + slideOutVertically(DshMotion.smooth()) { -it / 3 },
-                        modifier = Modifier.padding(top = statusTop + 64.dp, start = 12.dp, end = 12.dp),
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = statusTop + 64.dp)
+                            .onSizeChanged { topBannersHeightPx = it.height },
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        NetBar(net ?: NetState.Back, onRetry = { if (net == NetState.HostDenied) onRestartHost() else onRetryNet() })
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = net != null,
+                            enter = fadeIn(DshMotion.lively()) + slideInVertically(DshMotion.lively()) { -it / 2 },
+                            exit = fadeOut(DshMotion.smooth()) + slideOutVertically(DshMotion.smooth()) { -it / 3 },
+                            modifier = Modifier.padding(horizontal = 12.dp),
+                        ) {
+                            NetBar(net ?: NetState.Back, onRetry = { if (net == NetState.HostDenied) onRestartHost() else onRetryNet() })
+                        }
+                        if (subagentView != null) {
+                            SubagentBand(subagentView, onSubagentBack)
+                        }
+                        if (wave6State.searchOpen) {
+                            ChatSearchBar(
+                                query = wave6State.searchQuery,
+                                onQueryChange = wave6Actions.onSearchQueryChange,
+                                matchIndex = searchMatchIdx,
+                                totalMatches = searchMatches.size,
+                                onPrevMatch = {
+                                    if (searchMatches.isNotEmpty()) {
+                                        searchMatchIdx = if (searchMatchIdx <= 0) searchMatches.lastIndex else searchMatchIdx - 1
+                                    }
+                                },
+                                onNextMatch = {
+                                    if (searchMatches.isNotEmpty()) {
+                                        searchMatchIdx = (searchMatchIdx + 1) % searchMatches.size
+                                    }
+                                },
+                                onClose = wave6Actions.onToggleSearch,
+                                modifier = Modifier.padding(horizontal = 12.dp),
+                            )
+                        }
                     }
                 }
 

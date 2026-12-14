@@ -1,17 +1,21 @@
 package com.dsh
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -24,7 +28,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -62,29 +70,58 @@ internal fun RootfsUpdateBanner(
     available: String,
     onUpdate: () -> Unit,
     onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val c = com.dsh.core.designsystem.Dsh.colors
-    Row(
-        modifier = Modifier
-            .padding(horizontal = 12.dp, vertical = 4.dp)
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(c.accentSoft)
-            .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onUpdate)
-            .padding(start = 12.dp, top = 6.dp, bottom = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Icon(com.dsh.core.designsystem.DshGlyphs.Down, null, tint = c.accent, modifier = Modifier.size(18.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(stringResource(R.string.runtime_update_available), style = com.dsh.feature.chat.ckBody(14.sp, 18.sp, androidx.compose.ui.text.font.FontWeight.Medium), color = c.t1)
-            Text("$installed → $available", style = com.dsh.feature.chat.ckBody(12.5.sp, 16.sp), color = c.t2)
+    val versionLine = when {
+        installed.isNotBlank() && available.isNotBlank() -> "$installed → $available"
+        available.isNotBlank() -> available
+        installed.isNotBlank() -> installed
+        else -> ""
+    }
+    Box(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .padding(horizontal = 12.dp, vertical = 4.dp)
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(c.accentSoft)
+                .clickable(role = Role.Button, onClick = onUpdate)
+                .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(com.dsh.core.designsystem.DshGlyphs.Down, null, tint = c.accent, modifier = Modifier.size(18.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    stringResource(R.string.runtime_update_available),
+                    style = com.dsh.feature.chat.ckBody(14.sp, 18.sp, FontWeight.Medium),
+                    color = c.t1,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (versionLine.isNotEmpty()) {
+                    Text(
+                        versionLine,
+                        style = com.dsh.feature.chat.ckBody(12.5.sp, 16.sp),
+                        color = c.t2,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Text(
+                stringResource(R.string.action_update),
+                style = com.dsh.feature.chat.ckBody(14.sp, 18.sp, FontWeight.SemiBold),
+                color = c.accent,
+                maxLines = 1,
+                softWrap = false,
+            )
+            Box(
+                Modifier.size(40.dp).clip(CircleShape).clickable(role = Role.Button, onClick = onDismiss),
+                contentAlignment = Alignment.Center,
+            ) { Icon(com.dsh.core.designsystem.DshGlyphs.X, stringResource(R.string.dismiss_reminder), tint = c.t2, modifier = Modifier.size(18.dp)) }
         }
-        Text(stringResource(R.string.action_update), style = com.dsh.feature.chat.ckBody(14.sp, 18.sp, androidx.compose.ui.text.font.FontWeight.SemiBold), color = c.accent)
-        Box(
-            Modifier.size(40.dp).clip(CircleShape).clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onDismiss),
-            contentAlignment = Alignment.Center,
-        ) { Icon(com.dsh.core.designsystem.DshGlyphs.X, stringResource(R.string.dismiss_reminder), tint = c.t2, modifier = Modifier.size(18.dp)) }
     }
 }
 @Composable
@@ -125,14 +162,19 @@ fun ModernTopAppBar(
     incognitoActive: Boolean = false,
     /** Заполненность контекста сессии; null — неизвестна или не сессия. */
     context: com.dsh.feature.chat.ChatContextChip? = null,
+    /** Дополнительный слот нативного плагина в шапке (внутри RowScope перед «Новой сессией»). */
+    trailingSlot: (@Composable RowScope.() -> Unit)? = null,
     onMenuClick: () -> Unit
 ) {
     val c = com.dsh.core.designsystem.Dsh.colors
     var teamPanelOpen by remember { mutableStateOf(false) }
     var jobsPanelOpen by remember { mutableStateOf(false) }
+    var overflowOpen by remember { mutableStateOf(false) }
     val teamMemberCount = agentTeam?.members?.size ?: 0
     val teamRunning = agentTeam?.members?.any { it.phase == "active" || it.phase == "provisioning" } == true
-    Box(modifier = Modifier.fillMaxWidth()) {
+    val hasCodingOverflow = onToggleRightPane != null || inspectorEnabled || teamEnabled
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val narrow = maxWidth < 420.dp
         com.dsh.feature.chat.ChatTopBar(
             title = title,
             workspace = workspace,
@@ -166,23 +208,25 @@ fun ModernTopAppBar(
                     onClick = onOutlineChat,
                 )
             }
-            if (onToggleRightPane != null) {
-                com.dsh.feature.chat.ChatIconBtn(
-                    com.dsh.core.designsystem.DshGlyphs.Puzzle, stringResource(R.string.plugin_panes_title),
-                    onClick = onToggleRightPane,
-                )
+            if (!narrow) {
+                if (onToggleRightPane != null) {
+                    com.dsh.feature.chat.ChatIconBtn(
+                        com.dsh.core.designsystem.DshGlyphs.Puzzle, stringResource(R.string.plugin_panes_title),
+                        onClick = onToggleRightPane,
+                    )
+                }
+                if (inspectorEnabled) {
+                    com.dsh.feature.chat.ChatIconBtn(com.dsh.core.designsystem.DshGlyphs.Bug, stringResource(R.string.session_diagnostics), onClick = onOpenInspector)
+                }
+                if (teamEnabled) {
+                    AgentTeamPluginUi.HeaderAction(
+                        memberCount = teamMemberCount,
+                        running = teamRunning,
+                        onClick = { teamPanelOpen = !teamPanelOpen },
+                    )
+                }
             }
-            if (inspectorEnabled) {
-                com.dsh.feature.chat.ChatIconBtn(com.dsh.core.designsystem.DshGlyphs.Bug, stringResource(R.string.session_diagnostics), onClick = onOpenInspector)
-            }
-            if (teamEnabled) {
-                AgentTeamPluginUi.HeaderAction(
-                    memberCount = teamMemberCount,
-                    running = teamRunning,
-                    onClick = { teamPanelOpen = !teamPanelOpen },
-                )
-            }
-            // Фоновые задачи сессии (job/list): число и точка «идёт».
+            // Фоновые задачи сессии (job/list): компактный индикатор со счётчиком и полным описанием для TalkBack.
             if (hostJobs.isNotEmpty()) {
                 val liveCount = hostJobs.count { it.status == "running" || it.status == "stopping" }
                 val label = if (liveCount > 0) {
@@ -190,20 +234,79 @@ fun ModernTopAppBar(
                 } else {
                     pluralStringResource(R.plurals.header_jobs_idle, hostJobs.size, hostJobs.size)
                 }
+                val badgeCount = if (liveCount > 0) liveCount else hostJobs.size
                 Box(
-                    Modifier.height(44.dp).clip(CircleShape).clickable { jobsPanelOpen = !jobsPanelOpen },
+                    Modifier
+                        .heightIn(min = 44.dp)
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button) { jobsPanelOpen = !jobsPanelOpen }
+                        .semantics { contentDescription = label },
                     contentAlignment = Alignment.Center,
                 ) {
                     Row(
-                        Modifier.height(32.dp).clip(CircleShape).background(c.s2).padding(horizontal = 10.dp),
+                        Modifier
+                            .heightIn(min = 32.dp)
+                            .clip(CircleShape)
+                            .background(c.s2)
+                            .padding(horizontal = 9.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
-                        if (liveCount > 0) Box(Modifier.size(6.dp).clip(CircleShape).background(c.accent))
-                        Text(label, style = com.dsh.feature.chat.ckBody(12.5.sp), color = c.t1, maxLines = 1)
+                        Box(Modifier.size(6.dp).clip(CircleShape).background(if (liveCount > 0) c.accent else c.t3))
+                        Text(
+                            badgeCount.toString(),
+                            style = com.dsh.feature.chat.ckBody(12.5.sp, 16.sp, FontWeight.Medium),
+                            color = c.t1,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
                     }
                 }
             }
+            if (narrow && hasCodingOverflow) {
+                Box {
+                    com.dsh.feature.chat.ChatIconBtn(
+                        com.dsh.core.designsystem.DshGlyphs.More,
+                        stringResource(R.string.action_more),
+                        tint = if (teamRunning) c.accent else c.t1,
+                        onClick = { overflowOpen = true },
+                    )
+                    DropdownMenu(
+                        expanded = overflowOpen,
+                        onDismissRequest = { overflowOpen = false },
+                        containerColor = c.s1,
+                        shape = RoundedCornerShape(16.dp),
+                    ) {
+                        if (teamEnabled) {
+                            val teamLabel = if (teamMemberCount > 1) {
+                                stringResource(R.string.header_agents_count, teamMemberCount)
+                            } else {
+                                stringResource(R.string.official_agent_team_title)
+                            }
+                            DropdownMenuItem(
+                                text = { Text(teamLabel, style = com.dsh.core.designsystem.Dsh.type.body, color = c.t1) },
+                                leadingIcon = { Icon(AgentTeamPluginUi.usersIcon, null, tint = if (teamRunning) c.accent else c.t2, modifier = Modifier.size(18.dp)) },
+                                onClick = { overflowOpen = false; teamPanelOpen = true },
+                            )
+                        }
+                        if (onToggleRightPane != null) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.plugin_panes_title), style = com.dsh.core.designsystem.Dsh.type.body, color = c.t1) },
+                                leadingIcon = { Icon(com.dsh.core.designsystem.DshGlyphs.Puzzle, null, tint = c.t2, modifier = Modifier.size(18.dp)) },
+                                onClick = { overflowOpen = false; onToggleRightPane() },
+                            )
+                        }
+                        if (inspectorEnabled) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.session_diagnostics), style = com.dsh.core.designsystem.Dsh.type.body, color = c.t1) },
+                                leadingIcon = { Icon(com.dsh.core.designsystem.DshGlyphs.Bug, null, tint = c.t2, modifier = Modifier.size(18.dp)) },
+                                onClick = { overflowOpen = false; onOpenInspector() },
+                            )
+                        }
+                    }
+                }
+            }
+            trailingSlot?.invoke(this)
         }
         // Команда агента — системный лист.
         if (teamPanelOpen) {

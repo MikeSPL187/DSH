@@ -2,6 +2,10 @@ package com.dsh
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import com.dsh.runtime.host.HostRuntimeManager
@@ -29,6 +33,7 @@ internal fun StartupGate(
     scope: CoroutineScope,
 ): Boolean {
     val context = LocalContext.current
+    var rootfsReinstalling by remember { mutableStateOf(false) }
     /**
      * Подсказка при запуске — только если образ **обязательно** нужно переустановить.
      *
@@ -68,8 +73,12 @@ internal fun StartupGate(
                     enabled = true,
                     onClick = {
                         runtimeUi.showRootfsUpdatePrompt = false
+                        runtimeUi.rootfsUpdateAvailable = false
                         runtimeUi.forceRootfsInstall = true
                         runtimeUi.rootfsReady = false
+                        runtimeUi.hostProgressReady = false
+                        StartupGateMemory.passed = false
+                        rootfsReinstalling = true
                         scope.launch {
                             com.dsh.core.model.runSuspendCatching { runtimeManager.stop() }
                             runtimeUi.rootfsInstallAttempt += 1
@@ -98,8 +107,10 @@ internal fun StartupGate(
         // переустановке и с подтверждением; отстающие плагины запуск не держат (обновляются в настройках).
         val installedVersion = runtimeManager.installedRootfsVersion()
         val availableVersion = runtimeManager.availableRootfsVersion()
-        val rootfsFilesPresent = java.io.File(context.filesDir, "rootfs/etc/os-release").isFile ||
-            java.io.File(context.filesDir, "rootfs/usr/bin/env").isFile
+        val rootfsFilesPresent = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            java.io.File(context.filesDir, "rootfs/etc/os-release").isFile ||
+                java.io.File(context.filesDir, "rootfs/usr/bin/env").isFile
+        }
         val kind = com.dsh.core.model.runSuspendCatching { runtimeManager.rootfsUpdateKind() }
             .getOrDefault(com.dsh.runtime.host.RootfsUpdateKind.NONE)
         if (!runtimeUi.forceRootfsInstall && rootfsFilesPresent &&
@@ -124,7 +135,10 @@ internal fun StartupGate(
         result.exceptionOrNull()?.let { error ->
             runtimeUi.rootfsSetupError = error.message ?: context.getString(R.string.rootfs_install_failed)
         }
-        if (result.isSuccess) runtimeUi.rootfsReady = true
+        if (result.isSuccess) {
+            runtimeUi.rootfsReady = true
+            rootfsReinstalling = false
+        }
     }
 
     // Локальный Host — только когда нужен Linux/Агент и rootfs готов.
@@ -141,7 +155,7 @@ internal fun StartupGate(
         }
     }
 
-    if (!requiresLinux) {
+    if (!requiresLinux && !runtimeUi.forceRootfsInstall && !rootfsReinstalling) {
         return true
     }
 
@@ -151,6 +165,7 @@ internal fun StartupGate(
     }
 
     val returnToDirectChat: () -> Unit = {
+        rootfsReinstalling = false
         runtimeUi.forceRootfsInstall = false
         ui.chatMode = com.dsh.core.model.ChatMode.DIRECT
         ui.escalatedToAgent = false
@@ -162,7 +177,10 @@ internal fun StartupGate(
         val install = rememberFriendlyLinuxInstall(runtimeUi)
         com.dsh.feature.runtime.LinuxSetupScreen(
             install = install,
-            onRetry = { runtimeUi.rootfsInstallAttempt++ },
+            onRetry = {
+                if (rootfsReinstalling) runtimeUi.forceRootfsInstall = true
+                runtimeUi.rootfsInstallAttempt++
+            },
             onCopyReport = if (install.hostFailed) {
                 {
                     scope.launch {

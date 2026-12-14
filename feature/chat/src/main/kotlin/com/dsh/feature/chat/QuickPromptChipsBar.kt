@@ -8,6 +8,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -124,6 +126,26 @@ fun QuickPromptChipsBar(
     val pillShape = RoundedCornerShape(13.dp)
 
     if (!enabled) {
+        Row(
+            modifier = modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(pillShape)
+                    .background(c.s2)
+                    .border(1.dp, c.line, pillShape)
+                    .clickable(role = Role.Button, onClick = onOpenCustomize)
+                    .semantics { contentDescription = customizeDesc },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(DshGlyphs.Sliders, contentDescription = null, tint = c.t2, modifier = Modifier.size(17.dp))
+            }
+        }
         return
     }
 
@@ -173,6 +195,7 @@ fun QuickPromptChipsBar(
 }
 
 /** Модальный лист настройки быстрых промптов: вкл/выкл панели, редактирование, добавление (до 12), удаление и сброс. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun QuickPromptChipsDialog(
     enabled: Boolean,
@@ -229,10 +252,10 @@ fun QuickPromptChipsDialog(
             }
         }
 
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             KBtn(
                 text = stringResource(R.string.qp_add),
@@ -326,6 +349,7 @@ private fun QuickPromptEditCard(
             DshSwitch(
                 checked = chip.enabled,
                 onCheckedChange = { onUpdate(chip.copy(enabled = it)) },
+                contentDescription = chip.label.ifBlank { labelHint },
             )
             Box(
                 modifier = Modifier
@@ -338,7 +362,7 @@ private fun QuickPromptEditCard(
                 contentAlignment = Alignment.CenterStart,
             ) {
                 if (chip.label.isEmpty()) {
-                    Text(labelHint, style = ckBody(14.sp, 18.sp), color = c.t3, maxLines = 1)
+                    Text(labelHint, style = ckBody(14.sp, 18.sp), color = c.t3, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 BasicTextField(
                     value = chip.label,
@@ -371,7 +395,7 @@ private fun QuickPromptEditCard(
             contentAlignment = Alignment.CenterStart,
         ) {
             if (chip.prompt.isEmpty()) {
-                Text(promptHint, style = ckBody(13.5.sp, 18.sp), color = c.t3, maxLines = 1)
+                Text(promptHint, style = ckBody(13.5.sp, 18.sp), color = c.t3, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             BasicTextField(
                 value = chip.prompt,

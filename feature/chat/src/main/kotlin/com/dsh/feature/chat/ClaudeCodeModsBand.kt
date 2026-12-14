@@ -6,8 +6,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -16,6 +19,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
@@ -24,6 +28,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dsh.core.data.BandNode
 import com.dsh.core.data.ClaudeCodeBandSnapshot
+import com.dsh.core.designsystem.Dsh
 import com.dsh.core.designsystem.LocalDshPanelColors
 
 /**
@@ -67,6 +72,7 @@ object ClaudeCodeModsPluginUi {
 }
 
 /** Нарисовать узел (рекурсивно). */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun NodeView(
     node: BandNode,
@@ -91,12 +97,14 @@ private fun NodeView(
         is BandNode.Box -> {
             val gap = if (node.gap > 0) node.gap.dp else 6.dp
             if (node.row) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
+                FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(gap),
+                    verticalArrangement = Arrangement.spacedBy(gap),
                 ) {
                     node.children.forEach { child ->
-                        NodeView(child, generation, pressing, onPress)
+                        Box(Modifier.align(Alignment.CenterVertically)) {
+                            NodeView(child, generation, pressing, onPress)
+                        }
                     }
                 }
             } else {
@@ -113,27 +121,35 @@ private fun NodeView(
             val enabled = !node.disabled && !pressing && !actionId.isNullOrBlank()
             Box(
                 modifier = Modifier
+                    .heightIn(min = 40.dp)
                     .clip(RoundedCornerShape(8.dp))
                     .background(
                         if (enabled) colors.buttonPrimaryFill else colors.bgModulePlatform,
                     )
                     .border(0.5.dp, colors.borderL2, RoundedCornerShape(8.dp))
-                    .clickable(enabled = enabled) {
+                    .clickable(enabled = enabled, role = Role.Button) {
                         if (actionId != null) onPress(generation, actionId)
                     }
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                contentAlignment = Alignment.Center,
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                     Text(
                         text = node.label,
                         color = if (enabled) colors.labelPrimaryForeground else colors.labelTertiary,
                         fontSize = 11.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     node.hotkey?.let { hotkey ->
                         Text(
                             text = "[$hotkey]",
                             color = if (enabled) colors.labelPrimaryForeground.copy(alpha = 0.8f) else colors.labelTertiary,
                             fontSize = 10.5.sp,
+                            maxLines = 1,
                         )
                     }
                 }
@@ -142,20 +158,22 @@ private fun NodeView(
     }
 }
 
-/** `data-color` → цвет; без него — основной цвет текста. */
+/** `data-color` → цвет с учётом светлой/тёмной темы; без него — основной цвет текста. */
 @Composable
-private fun colorOrLabel(name: String?): Color =
-    name?.let { candidate ->
+private fun colorOrLabel(name: String?): Color {
+    val dsh = Dsh.colors
+    return name?.lowercase()?.let { candidate ->
         when (candidate) {
-            "yellow" -> Color(0xFFB58900)
-            "red" -> Color(0xFFDC322F)
-            "green" -> Color(0xFF859900)
-            "cyan" -> Color(0xFF2AA198)
-            "blue" -> Color(0xFF268BD2)
-            "magenta" -> Color(0xFFD33682)
-            "gray", "grey" -> Color(0xFF93A1A1)
-            "white" -> Color(0xFFFDF6E3)
-            "black" -> Color(0xFF002B36)
+            "yellow" -> dsh.warn
+            "red" -> dsh.danger
+            "green" -> dsh.ok
+            "cyan" -> if (dsh.isDark) Color(0xFF4FD1C5) else Color(0xFF0E7490)
+            "blue" -> dsh.accent
+            "magenta" -> if (dsh.isDark) Color(0xFFF472B6) else Color(0xFFBE185D)
+            "gray", "grey" -> dsh.t3
+            "white" -> if (dsh.isDark) Color(0xFFFDF6E3) else dsh.t1
+            "black" -> if (dsh.isDark) dsh.t1 else Color(0xFF002B36)
             else -> null
         }
     } ?: LocalDshPanelColors.current.labelPrimary
+}

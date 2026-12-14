@@ -75,13 +75,13 @@ class DuplexSpeechReader(private val context: Context) : DefaultLifecycleObserve
                             }
                             @Deprecated("API < 21")
                             override fun onError(utteranceId: String?) {
-                                handleUtteranceFinished(utteranceId)
+                                handleUtteranceAborted(utteranceId)
                             }
                             override fun onError(utteranceId: String?, errorCode: Int) {
-                                handleUtteranceFinished(utteranceId)
+                                handleUtteranceAborted(utteranceId)
                             }
                             override fun onStop(utteranceId: String?, interrupted: Boolean) {
-                                handleUtteranceFinished(utteranceId)
+                                handleUtteranceAborted(utteranceId)
                             }
                         })
                         val queued = pendingParts
@@ -106,6 +106,16 @@ class DuplexSpeechReader(private val context: Context) : DefaultLifecycleObserve
     internal fun handleUtteranceFinished(utteranceId: String?) {
         if (utteranceId == null) return
         if (activeLastUtteranceId.compareAndSet(utteranceId, null)) {
+            speakingFlag.set(false)
+            notifySpeakingMain(false)
+        }
+    }
+
+    internal fun handleUtteranceAborted(utteranceId: String?) {
+        if (utteranceId == null) return
+        val expectedLast = activeLastUtteranceId.get() ?: return
+        val prefix = expectedLast.substringBeforeLast('-') + "-"
+        if (utteranceId.startsWith(prefix) && activeLastUtteranceId.compareAndSet(expectedLast, null)) {
             speakingFlag.set(false)
             notifySpeakingMain(false)
         }

@@ -1,6 +1,7 @@
 package com.dsh
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -10,6 +11,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
 import com.dsh.core.protocol.optString
@@ -76,6 +78,19 @@ internal fun FirstRunOnboarding(
         mutableStateOf(java.util.Locale.getDefault().language.takeIf { it in setOf("ru", "en") } ?: "en")
     }
     var usesPrivateWorkspace by remember { mutableStateOf(false) }
+    var sharedGranted by remember { mutableStateOf(StorageAccess.sharedAccessGranted(context)) }
+    DisposableEffect(lifecycle, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                sharedGranted = StorageAccess.sharedAccessGranted(context)
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(ui.hasAllFilesAccess) {
+        sharedGranted = StorageAccess.sharedAccessGranted(context)
+    }
     LaunchedEffect(Unit) {
         val (savedLang, isPrivate) = withContext(Dispatchers.IO) {
             val lang = AppLanguage.selection(context).takeIf { it != "system" }
@@ -158,10 +173,8 @@ internal fun FirstRunOnboarding(
                     }
                     OnboardingKeyDraft.clear()
                 }
-                if (skipLinux) {
-                    runtimeUi.forceRootfsInstall = false
-                    runtimeUi.requiresLinuxForOnboarding = false
-                }
+                runtimeUi.forceRootfsInstall = false
+                runtimeUi.requiresLinuxForOnboarding = false
                 onboardingPreferences.markCompleted()
                 ui.chatMode = if (skipLinux) com.dsh.core.model.ChatMode.DIRECT else com.dsh.core.model.ChatMode.AGENT
                 ui.escalatedToAgent = !skipLinux
@@ -180,7 +193,7 @@ internal fun FirstRunOnboarding(
     OnboardingScreen(
         onRestoreBackup = if (backup != null) ({ restoreLauncher.launch(arrayOf("application/zip", "application/octet-stream")) }) else null,
         install = install,
-        sharedAccessGranted = ui.hasAllFilesAccess && !usesPrivateWorkspace,
+        sharedAccessGranted = sharedGranted,
         checkKey = { provider, baseUrl, key -> checkApiKey(provider, baseUrl, key) },
         onWhereKey = {
             runCatching {
@@ -191,14 +204,29 @@ internal fun FirstRunOnboarding(
             }
         },
         onChoosePrivate = {
-            if (!usesPrivateWorkspace) {
-                usesPrivateWorkspace = true
-                scope.launch(Dispatchers.IO) {
-                    StorageAccess.choosePrivateWorkspace(context)
-                    withContext(Dispatchers.Main) { onWorkspaceChosen() }
+            scope.launch {
+                if (!usesPrivateWorkspace) {
+                    withContext(Dispatchers.IO) {
+                        StorageAccess.choosePrivateWorkspace(context)
+                    }
+                    usesPrivateWorkspace = true
+                    onWorkspaceChosen()
+                }
+                ui.hasAllFilesAccess = true
+            }
+        },
+        onChooseShared = {
+            if (usesPrivateWorkspace) {
+                scope.launch {
+                    withContext(Dispatchers.IO) {
+                        StorageAccess.chooseSharedWorkspace(context)
+                    }
+                    usesPrivateWorkspace = false
+                    onWorkspaceChosen()
+                    sharedGranted = StorageAccess.sharedAccessGranted(context)
+                    ui.hasAllFilesAccess = StorageAccess.hasAccess(context)
                 }
             }
-            ui.hasAllFilesAccess = true
         },
         onRequestShared = openAllFilesSettings,
         onRetryInstall = {
@@ -234,7 +262,6 @@ internal fun FirstRunOnboarding(
         onEnterLinuxStep = {
             runtimeUi.requiresLinuxForOnboarding = true
             ui.chatMode = com.dsh.core.model.ChatMode.AGENT
-            runtimeUi.forceRootfsInstall = true
         },
     )
     com.dsh.core.designsystem.kit.ToastHost(toast)
@@ -430,10 +457,12 @@ internal suspend fun checkApiKey(provider: OnboardingProvider, baseUrl: String, 
                         !response.isSuccessful -> if (response.code >= 500) KeyCheck.Offline else KeyCheck.Bad
                         else -> {
                             val body = readBoundedResponseText(response.body, MAX_KEY_CHECK_BODY_BYTES)
-                                ?: return@withContext KeyCheck.Bad
+                                ?: return@withContext KeyCheck.Ok()
                             when (provider) {
                                 OnboardingProvider.DEEPSEEK -> KeyCheck.Ok(balance = parseBalance(body))
-                                OnboardingProvider.CUSTOM -> KeyCheck.Ok(models = parseModels(body))
+                                OnboardingProvider.CUSTOM -> KeyCheck.Ok(
+                                    models = if (isGemini) catalogModels("google", body) else parseModels(body),
+                                )
                             }
                         }
                     }
@@ -508,31 +537,67 @@ private suspend fun applyKey(
     context: android.content.Context,
 ) {
     modelProviders.refresh(hostId)
-    val provider = when (key.provider) {
-        OnboardingProvider.DEEPSEEK -> modelProviders.deepSeek(dshRepository.plugins.officialSettingsNamespaces())
-        OnboardingProvider.CUSTOM -> com.dsh.feature.settings.ModelProviderUi(
-            id = "custom-api",
-            name = "custom-api",
+    val officialNamespaces = dshRepository.plugins.officialSettingsNamespaces()
+    val existing = modelProviders.list(officialNamespaces)
+    val cleanBase = key.baseUrl.trim().trimEnd('/')
+    val isOllama = key.provider == OnboardingProvider.CUSTOM && com.dsh.feature.runtime.isLocalOllamaBaseUrl(cleanBase)
+    val parsedHost = runCatching { java.net.URI(cleanBase).host?.lowercase(java.util.Locale.ROOT).orEmpty() }.getOrDefault("")
+    val knownId = when {
+        key.provider == OnboardingProvider.DEEPSEEK -> "deepseek"
+        isOllama -> "ollama-local"
+        parsedHost == "api.deepseek.com" -> "deepseek"
+        parsedHost == "api.anthropic.com" || parsedHost.endsWith(".anthropic.com") -> "anthropic"
+        parsedHost == "generativelanguage.googleapis.com" -> "google"
+        parsedHost == "api.openai.com" -> "openai"
+        parsedHost == "openrouter.ai" || parsedHost.endsWith(".openrouter.ai") -> "openrouter"
+        else -> null
+    }
+    val matchedCatalog = when (knownId) {
+        "deepseek" -> modelProviders.deepSeek(officialNamespaces)
+        "anthropic", "google", "openai", "openrouter" -> existing.firstOrNull { it.id == knownId }
+        else -> null
+    }
+    val normalizedOllamaUrl = if (cleanBase.endsWith("/v1")) cleanBase else "$cleanBase/v1"
+    val effectiveBaseUrl = when {
+        key.provider == OnboardingProvider.DEEPSEEK -> ""
+        isOllama -> normalizedOllamaUrl
+        matchedCatalog != null -> ""
+        else -> cleanBase
+    }
+    val effectiveKey = if (isOllama) key.key.ifBlank { "ollama" } else key.key
+    val effectiveModels = if (matchedCatalog != null) emptyList() else key.models
+    fun customProviderUi(id: String, name: String, keyRef: String, url: String) =
+        com.dsh.feature.settings.ModelProviderUi(
+            id = id,
+            name = name,
             models = key.models,
-            keyRef = "CUSTOM_API_API_KEY",
+            keyRef = keyRef,
             keyConfigured = false,
             settingsNs = "llm-pi-ai",
-            settingsPath = listOf("providers", "custom-api"),
-            baseUrl = key.baseUrl,
+            settingsPath = listOf("providers", id),
+            baseUrl = url,
             declared = false,
             configured = false,
         )
+    val provider = when {
+        matchedCatalog != null -> matchedCatalog
+        key.provider == OnboardingProvider.DEEPSEEK -> null
+        isOllama -> customProviderUi("ollama-local", "Ollama", "OLLAMA_API_KEY", normalizedOllamaUrl)
+        knownId == "anthropic" -> customProviderUi("anthropic", "Anthropic", "ANTHROPIC_API_KEY", cleanBase)
+        knownId == "google" -> customProviderUi("google", "Google Gemini", "GOOGLE_API_KEY", cleanBase)
+        knownId == "openai" -> customProviderUi("openai", "OpenAI", "OPENAI_API_KEY", cleanBase)
+        knownId == "openrouter" -> customProviderUi("openrouter", "OpenRouter", "OPENROUTER_API_KEY", cleanBase)
+        else -> customProviderUi("custom-api", "Custom API", "CUSTOM_API_API_KEY", cleanBase)
     }
     if (provider == null) {
         android.widget.Toast.makeText(context, context.getString(R.string.onboarding_key_failed), android.widget.Toast.LENGTH_LONG).show()
         return
     }
-    val baseUrl = if (key.provider == OnboardingProvider.CUSTOM) key.baseUrl else ""
-    if (!modelProviders.save(hostId, provider, key.key, baseUrl, key.models)) {
+    if (!modelProviders.save(hostId, provider, effectiveKey, effectiveBaseUrl, effectiveModels)) {
         android.widget.Toast.makeText(context, context.getString(R.string.onboarding_key_failed), android.widget.Toast.LENGTH_LONG).show()
         return
     }
-    if (key.provider == OnboardingProvider.DEEPSEEK) oauthManager.signInWithApiKey(key.key)
+    applyKeyDirectOnly(key, oauthManager)
 }
 
 /** Сохранение ключа/Ollama напрямую в Keystore/Prefs без ожидания запуска Linux Host (0 мс Direct Chat). */
@@ -552,17 +617,20 @@ internal fun applyKeyDirectOnly(
                 val normalized = if (cleanBase.endsWith("/v1")) cleanBase else "$cleanBase/v1"
                 com.dsh.feature.settings.logic.DshUserPrefs.ollamaBaseUrl = normalized
                 com.dsh.feature.settings.logic.DshUserPrefs.ollamaEnabled = true
+                if (key.models.isNotEmpty()) {
+                    com.dsh.feature.settings.logic.DshUserPrefs.ollamaModels = key.models.joinToString(",")
+                }
                 com.dsh.feature.settings.logic.ApiKeyVault.save("OLLAMA_API_KEY", key.key.ifBlank { "ollama" })
                 return
             }
             if (key.key.isBlank() || com.dsh.feature.settings.logic.ProviderCatalog.isSubscriptionToken(key.key)) return
-            val lower = cleanBase.lowercase()
+            val host = runCatching { java.net.URI(cleanBase).host?.lowercase(java.util.Locale.ROOT).orEmpty() }.getOrDefault("")
             val ref = when {
-                "api.deepseek.com" in lower -> DEEPSEEK_VAULT_REF
-                "api.openai.com" in lower -> "OPENAI_API_KEY"
-                "api.anthropic.com" in lower -> "ANTHROPIC_API_KEY"
-                "generativelanguage.googleapis.com" in lower -> "GOOGLE_API_KEY"
-                "openrouter.ai" in lower -> "OPENROUTER_API_KEY"
+                host == "api.deepseek.com" -> DEEPSEEK_VAULT_REF
+                host == "api.openai.com" -> "OPENAI_API_KEY"
+                host == "api.anthropic.com" || host.endsWith(".anthropic.com") -> "ANTHROPIC_API_KEY"
+                host == "generativelanguage.googleapis.com" -> "GOOGLE_API_KEY"
+                host == "openrouter.ai" || host.endsWith(".openrouter.ai") -> "OPENROUTER_API_KEY"
                 else -> {
                     com.dsh.feature.settings.logic.DshUserPrefs.customDirectBaseUrl = cleanBase
                     com.dsh.feature.settings.logic.DshUserPrefs.customDirectModels = key.models.joinToString(",")

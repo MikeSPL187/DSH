@@ -63,66 +63,166 @@ class ChatSender(
         }
     }
 
-    fun send(text: String, model: ModelChoice) {
+    /** Снимок цели отправки, захваченный синхронно до асинхронного развёртывания `@`-упоминаний. */
+    data class SendSnapshot(
+        val hostId: String,
+        val sessionId: String?,
+        val pendingChatId: String,
+        val workspace: String,
+        val workspaceName: String,
+        val attachments: List<ChatAttachment>,
+        val quote: com.dsh.core.model.QuotedReply?,
+        val planMode: Boolean,
+        val pendingPermissionPreset: String?,
+    )
+
+    fun send(text: String, model: ModelChoice, snapshot: SendSnapshot? = null) {
         // Слэш-команда идёт в commands/execute; захватываем (hostId, sessionId, workspace) синхронно до launch (DSH-058).
         val commandLine = text.trim()
-        val commandHost = ui.activeHostId
-        val commandSession = ui.selectedSessionId
-        val commandWorkspace = workspaceRoot().absolutePath
-        val commandWorkspaceName = runtimeUi.activeWorkspaceName
-        if (commandLine.startsWith("/") && commandSession != null) {
-            // Вложения уже в тексте команды (@путь); картинки команде не передать — сказать, а не
-            // оставлять их в поле: иначе они молча ушли бы со следующим сообщением.
-            if (attachments.any { imageTypeOf(it.displayName) != null }) toast(context.getString(R.string.cmd_images_skipped))
-            attachments.clear()
-            scope.launch {
-                when (val outcome = repository.commands.executeHostCommandOutcome(commandHost, commandSession, commandLine)) {
-                    is com.dsh.core.data.CommandExecuteOutcome.Executed -> {
-                        toast(outcome.result.text ?: outcome.result.kind)
-                        repository.refreshSessionStats(commandHost, commandSession)
-                    }
-                    is com.dsh.core.data.CommandExecuteOutcome.TransportError -> {
-                        // При транспортной ошибке НЕ отправляем команду как обычное сообщение в другой чат (DSH-058).
-                        toast(friendlySendError(outcome.message), long = true)
-                    }
-                    is com.dsh.core.data.CommandExecuteOutcome.UnknownCommand -> {
-                        dispatch(
-                            SavedPrompt(
-                                text = commandLine,
-                                prompt = commandLine,
-                                images = emptyList(),
-                                model = model,
-                                hostId = commandHost,
-                                sessionId = commandSession,
-                                workspace = commandWorkspace,
-                                workspaceName = commandWorkspaceName,
-                            ),
-                            useExplicitTarget = true,
-                        )
-                    }
-                }
+        val commandHost = snapshot?.hostId ?: ui.activeHostId
+        val commandSession = if (snapshot != null) snapshot.sessionId else ui.selectedSessionId
+        val commandPendingChatId = snapshot?.pendingChatId ?: ui.pendingChatId
+        val commandWorkspace = snapshot?.workspace?.ifBlank { workspaceRoot().absolutePath } ?: workspaceRoot().absolutePath
+        val commandWorkspaceName = snapshot?.workspaceName?.ifBlank { runtimeUi.activeWorkspaceName } ?: runtimeUi.activeWorkspaceName
+        val effectiveAttachments = snapshot?.attachments ?: attachments.toList()
+        if (commandLine.startsWith("/")) {
+            val slashToken = commandLine.substringBefore(' ').substringBefore('\n').lowercase()
+            if (commandSession != null) {
+                // Вложения уже в тексте команды (@путь); картинки команде не передать — сказать, а не
+                // оставлять их в поле: иначе они молча ушли бы со следующим сообщением.
+                if (effectiveAttachments.any { imageTypeOf(it.displayName) != null }) toast(context.getString(R.string.cmd_images_skipped))
+                if (snapshot == null) attachments.clear()
+                executeSlashCommand(
+                    commandHost = commandHost,
+                    commandSession = commandSession,
+                    commandLine = commandLine,
+                    model = model,
+                    commandWorkspace = commandWorkspace,
+                    commandWorkspaceName = commandWorkspaceName,
+                    conversationId = commandPendingChatId,
+                )
+                return
             }
-            return
+            val knownHostCommands = repository.commands.hostCommandsFlow.value
+                .map { "/" + it.name.trimStart('/').lowercase() }
+                .toSet()
+            val sessionOnlyCommands = SESSION_ONLY_SLASH_COMMANDS + (knownHostCommands - "/goal")
+            if (slashToken in sessionOnlyCommands) {
+                if (snapshot == null) attachments.clear()
+                toast(context.getString(com.dsh.feature.chat.R.string.cmd_requires_session))
+                return
+            }
+            if (slashToken == "/goal") {
+                val goalArg = commandLine.substringAfter(' ', "").trim()
+                if (goalArg.isBlank()) {
+                    toast(context.getString(com.dsh.feature.chat.R.string.cmd_goal_hint))
+                    return
+                }
+                if (effectiveAttachments.any { imageTypeOf(it.displayName) != null }) toast(context.getString(R.string.cmd_images_skipped))
+                if (snapshot == null) attachments.clear()
+                val presetForNew = if (snapshot != null) snapshot.pendingPermissionPreset else ui.pendingPermissionPreset
+                scope.launch {
+                    val created = repository.createSession(
+                        commandHost,
+                        sessionTitle(goalArg),
+                        "/workspace/$commandWorkspaceName",
+                        (ui.pendingAgentPreset ?: ui.currentAppSettings.transcriptView).takeIf { it.isNotBlank() },
+                    )
+                    val newSid = created.getOrNull()?.sessionId
+                    if (newSid == null || !com.dsh.core.model.WorkspacePathGuard.isSafeSegment(newSid)) {
+                        toast(context.getString(R.string.session_create_failed), long = true)
+                        return@launch
+                    }
+                    ui.bindPendingSession(commandPendingChatId, newSid)
+                    repository.selectModel(commandHost, newSid, model.modelId, model.providerId, model.reasoningEffort)
+                    val perm = presetForNew ?: com.dsh.feature.settings.HostPermissionPreset.current?.takeIf { it.isNotBlank() } ?: DEFAULT_PERMISSION_PRESET
+                    if (repository.selectPermissionPreset(commandHost, newSid, perm) && ui.pendingPermissionPreset == perm) {
+                        ui.pendingPermissionPreset = null
+                    }
+                    executeSlashCommand(
+                        commandHost = commandHost,
+                        commandSession = newSid,
+                        commandLine = commandLine,
+                        model = model,
+                        commandWorkspace = commandWorkspace,
+                        commandWorkspaceName = commandWorkspaceName,
+                        conversationId = commandPendingChatId,
+                    )
+                }
+                return
+            }
         }
-        val activeQuote = ui.activeDirectQuote
-        val quotedText = if (activeQuote != null) {
-            ui.activeDirectQuote = null
-            val excerpt = activeQuote.excerpt.trim().lineSequence().joinToString("\n") { "> $it" }
-            val header = activeQuote.authorLabel.takeIf { it.isNotBlank() }?.let { "> [$it]\n" } ?: ""
-            "$header$excerpt\n\n$text"
-        } else {
-            text
-        }
-        val prompt = if (runtimeUi.chatPlanMode) context.getString(R.string.plan_prompt_prefix) + quotedText else quotedText
+        val activeQuote = if (snapshot != null) snapshot.quote else ui.activeDirectQuote.also { if (it != null) ui.activeDirectQuote = null }
+        val quotedText = formatQuotedPrompt(text, activeQuote)
+        val isPlanMode = snapshot?.planMode ?: runtimeUi.chatPlanMode
+        val prompt = if (isPlanMode) context.getString(R.string.plan_prompt_prefix) + quotedText else quotedText
         // Картинки уходят частью image внутри prompt (base64) — модель с
         // поддержкой изображений видит их; остальные файлы — ссылкой @.
         // Разрешение относительных путей через File.isFile вынесено в deliver() на Dispatchers.IO.
-        val images = attachments.mapNotNull { attachment ->
+        val images = effectiveAttachments.mapNotNull { attachment ->
             val mediaType = imageTypeOf(attachment.displayName) ?: return@mapNotNull null
             SavedImage(attachment.workspaceRelativePath, mediaType, attachment.displayName, attachment.localPath.orEmpty())
         }
-        attachments.clear()
-        dispatch(SavedPrompt(quotedText, prompt, images, model, ui.pendingPermissionPreset.takeIf { ui.selectedSessionId == null }))
+        if (snapshot == null) attachments.clear()
+        val pendingPerm = if (snapshot != null) {
+            snapshot.pendingPermissionPreset.takeIf { commandSession == null }
+        } else {
+            ui.pendingPermissionPreset.takeIf { ui.selectedSessionId == null }
+        }
+        dispatch(
+            SavedPrompt(
+                text = quotedText,
+                prompt = prompt,
+                images = images,
+                model = model,
+                permission = pendingPerm,
+                hostId = commandHost,
+                sessionId = commandSession,
+                workspace = commandWorkspace,
+                workspaceName = commandWorkspaceName,
+                conversationId = if (snapshot != null) commandPendingChatId else "",
+            ),
+            useExplicitTarget = snapshot != null,
+        )
+    }
+
+    private fun executeSlashCommand(
+        commandHost: String,
+        commandSession: String,
+        commandLine: String,
+        model: ModelChoice,
+        commandWorkspace: String,
+        commandWorkspaceName: String,
+        conversationId: String,
+    ) {
+        scope.launch {
+            when (val outcome = repository.commands.executeHostCommandOutcome(commandHost, commandSession, commandLine)) {
+                is com.dsh.core.data.CommandExecuteOutcome.Executed -> {
+                    toast(outcome.result.text ?: outcome.result.kind)
+                    repository.refreshSessionStats(commandHost, commandSession)
+                }
+                is com.dsh.core.data.CommandExecuteOutcome.TransportError -> {
+                    // При транспортной ошибке НЕ отправляем команду как обычное сообщение в другой чат (DSH-058).
+                    toast(friendlySendError(outcome.message), long = true)
+                }
+                is com.dsh.core.data.CommandExecuteOutcome.UnknownCommand -> {
+                    dispatch(
+                        SavedPrompt(
+                            text = commandLine,
+                            prompt = commandLine,
+                            images = emptyList(),
+                            model = model,
+                            hostId = commandHost,
+                            sessionId = commandSession,
+                            workspace = commandWorkspace,
+                            workspaceName = commandWorkspaceName,
+                            conversationId = conversationId,
+                        ),
+                        useExplicitTarget = true,
+                    )
+                }
+            }
+        }
     }
 
     /** «Повторить» у неотправленного сообщения. */
@@ -372,6 +472,7 @@ class ChatSender(
     }
 }
 
+private val SESSION_ONLY_SLASH_COMMANDS = setOf("/compact", "/feedback", "/export")
 private const val SNAPSHOT_WAIT_MS = 2_000L
 private const val HOST_RESTART_WAIT_MS = 10_000L
 private const val DELIVER_QUEUE_WAIT_MS = 60_000L

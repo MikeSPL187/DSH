@@ -32,6 +32,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.SpanStyle
@@ -74,7 +75,14 @@ fun ChangedFilesCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(stringResource(R.string.ck_changes), style = ckBody(14.5.sp, 18.sp, FontWeight.Medium), color = c.t1, modifier = Modifier.weight(1f))
+            Text(
+                stringResource(R.string.ck_changes),
+                style = ckBody(14.5.sp, 18.sp, FontWeight.Medium),
+                color = c.t1,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
             Stat(summary.added, summary.deleted)
             if (onOpenDiffReview != null) {
                 Row(
@@ -93,6 +101,7 @@ fun ChangedFilesCard(
                         style = ckBody(12.5.sp, 16.sp, FontWeight.Medium),
                         color = c.accent,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -100,7 +109,7 @@ fun ChangedFilesCard(
         rows.forEachIndexed { i, file ->
             val index = summary.files.indexOf(file).takeIf { it >= 0 } ?: i
             Row(
-                Modifier.fillMaxWidth().topLine().clickable(role = Role.Button) { onOpenDiff(index) }.padding(horizontal = 14.dp, vertical = 10.dp),
+                Modifier.fillMaxWidth().heightIn(min = 44.dp).topLine().clickable(role = Role.Button) { onOpenDiff(index) }.padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -200,7 +209,8 @@ fun ColumnScope.ChangeDiffBody(title: String, diff: ChangesDiffInfo?, loading: B
             Text(title, style = ckMono(12.sp, 20.4.sp), color = c.t2, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
         }
         BoxWithConstraints(Modifier.fillMaxWidth().heightIn(max = 460.dp)) {
-            val contentWidth = maxOf(maxWidth, (longestLineChars * 7.6f + 24f).dp.coerceAtMost(4000.dp))
+            val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+            val contentWidth = maxOf(maxWidth, (longestLineChars * 7.6f * fontScale + 24f).dp.coerceAtMost(5000.dp))
             Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
                 LazyColumn(Modifier.width(contentWidth).heightIn(max = 460.dp)) {
                     itemsIndexed(renderRows, key = { index, _ -> index }) { _, row ->

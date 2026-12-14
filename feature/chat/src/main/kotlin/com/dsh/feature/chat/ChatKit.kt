@@ -213,6 +213,8 @@ fun ChatHome(
     onCard: (String) -> Unit,
     modifier: Modifier = Modifier,
     hour: Int = remember { java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY) },
+    isCodingMode: Boolean = true,
+    isIncognito: Boolean = false,
 ) {
     val c = Dsh.colors
     val greet = stringResource(
@@ -234,14 +236,19 @@ fun ChatHome(
                     .clip(shape)
                     .background(Brush.linearGradient(listOf(c.accent2, c.accent), start = Offset.Zero, end = Offset(42f * 3, 42f * 3 * 1.4f))),
                 contentAlignment = Alignment.Center,
-            ) { Icon(DshGlyphs.Dsh, null, tint = Color.White, modifier = Modifier.size(22.dp)) }
+            ) { Icon(DshGlyphs.Dsh, null, tint = c.onAccent, modifier = Modifier.size(22.dp)) }
             Column {
                 Text(
                     if (name.isNullOrBlank()) greet else stringResource(R.string.ck_greet_name, greet, name),
                     style = ckDisplay(21.sp, 25.2.sp).copy(letterSpacing = (-0.015).em), color = c.t1,
                     maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
-                Text(stringResource(R.string.chat_greet_sub), style = ckBody(15.sp, 19.5.sp), color = c.t2, modifier = Modifier.padding(top = 3.dp))
+                val subRes = when {
+                    isIncognito -> R.string.chat_greet_sub_incognito
+                    !isCodingMode -> R.string.chat_greet_sub_direct
+                    else -> R.string.chat_greet_sub
+                }
+                Text(stringResource(subRes), style = ckBody(15.sp, 19.5.sp), color = c.t2, modifier = Modifier.padding(top = 3.dp))
             }
         }
         if (resume != null) {
@@ -275,12 +282,26 @@ fun ChatHome(
             modifier = Modifier.riseIn(i++),
         )
         Spacer(Modifier.height(6.dp))
-        val cards = listOf(
-            Triple(DshGlyphs.Book, R.string.chat_card_explore, R.string.chat_card_explore_sub) to R.string.chat_card_explore_prompt,
-            Triple(DshGlyphs.Bug, R.string.chat_card_fix, R.string.chat_card_fix_sub) to R.string.chat_card_fix_prompt,
-            Triple(DshGlyphs.Code, R.string.chat_card_script, R.string.chat_card_script_sub) to R.string.chat_card_script_prompt,
-            Triple(DshGlyphs.Flow, R.string.chat_card_auto, R.string.chat_card_auto_sub) to R.string.chat_card_auto_prompt,
-        )
+        val cards = when {
+            isCodingMode -> listOf(
+                Triple(DshGlyphs.Book, R.string.chat_card_explore, R.string.chat_card_explore_sub) to R.string.chat_card_explore_prompt,
+                Triple(DshGlyphs.Bug, R.string.chat_card_fix, R.string.chat_card_fix_sub) to R.string.chat_card_fix_prompt,
+                Triple(DshGlyphs.Code, R.string.chat_card_script, R.string.chat_card_script_sub) to R.string.chat_card_script_prompt,
+                Triple(DshGlyphs.Flow, R.string.chat_card_auto, R.string.chat_card_auto_sub) to R.string.chat_card_auto_prompt,
+            )
+            isIncognito -> listOf(
+                Triple(DshGlyphs.Book, R.string.chat_card_direct_explain, R.string.chat_card_direct_explain_sub) to R.string.chat_card_direct_explain_prompt,
+                Triple(DshGlyphs.Pencil, R.string.chat_card_direct_write, R.string.chat_card_direct_write_sub) to R.string.chat_card_direct_write_prompt,
+                Triple(DshGlyphs.Spark, R.string.chat_card_direct_plan, R.string.chat_card_direct_plan_sub) to R.string.chat_card_direct_plan_prompt,
+                Triple(DshGlyphs.Text, R.string.chat_card_incognito_summarize, R.string.chat_card_incognito_summarize_sub) to R.string.chat_card_incognito_summarize_prompt,
+            )
+            else -> listOf(
+                Triple(DshGlyphs.Book, R.string.chat_card_direct_explain, R.string.chat_card_direct_explain_sub) to R.string.chat_card_direct_explain_prompt,
+                Triple(DshGlyphs.Pencil, R.string.chat_card_direct_write, R.string.chat_card_direct_write_sub) to R.string.chat_card_direct_write_prompt,
+                Triple(DshGlyphs.Spark, R.string.chat_card_direct_plan, R.string.chat_card_direct_plan_sub) to R.string.chat_card_direct_plan_prompt,
+                Triple(DshGlyphs.Flow, R.string.chat_card_auto, R.string.chat_card_direct_auto_sub) to R.string.chat_card_direct_auto_prompt,
+            )
+        }
         cards.chunked(2).forEachIndexed { r, pair ->
             if (r > 0) Spacer(Modifier.height(10.dp))
             Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -349,7 +370,9 @@ fun ChatDock(
     val c = Dsh.colors
     Row(
         modifier.floatShadow(CircleShape, c.isDark).clip(CircleShape).background(c.glass.compositeOn(c.bg))
-            .border(1.dp, c.glassLine, CircleShape).padding(5.dp),
+            .border(1.dp, c.glassLine, CircleShape)
+            .horizontalScroll(rememberScrollState())
+            .padding(5.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         DockBtn(DshGlyphs.Folder, stringResource(R.string.ck_files), compact, filesBadge.takeIf { it > 0 }, onFiles)
@@ -389,8 +412,15 @@ private fun DockBtn(icon: ImageVector, label: String, compact: Boolean, badge: I
         ) {
             Icon(icon, null, tint = c.t2, modifier = Modifier.size(18.dp))
             if (show > 0.01f) Text(
-                label, style = ckBody(13.5.sp, 17.sp, FontWeight.Medium), color = c.t2, maxLines = 1, softWrap = false,
-                modifier = Modifier.widthIn(max = (90 * show).dp).graphicsLayer { alpha = show },
+                label,
+                style = ckBody(13.5.sp, 17.sp, FontWeight.Medium),
+                color = c.t2,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .widthIn(max = if (show < 0.99f) (120 * show).dp else 140.dp)
+                    .graphicsLayer { alpha = show },
             )
             if (badge != null && !compact) Badge(badge)
         }

@@ -97,6 +97,8 @@ fun FilesScreen(
     onInitialDirConsumed: () -> Unit = {},
     /** Перехватывать системный Back в корне стека (для полноэкранного режима вне split-screen IDE). */
     handleRootBack: Boolean = false,
+    /** Показывать кнопку «Назад» в корне стека (false внутри split-screen IDE). */
+    showRootBack: Boolean = true,
 ) {
     val c = Dsh.colors
     val scope = rememberCoroutineScope()
@@ -315,8 +317,13 @@ fun FilesScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                IconBtn(DshGlyphs.Left, stringResource(R.string.fs_back)) {
-                    if (searching && state.stack.size <= 1) state.setTab(state.tab, codeIntel) else state.pop(codeIntel)
+                val showBack = showRootBack || state.stack.size > 1 || searching
+                if (showBack) {
+                    IconBtn(DshGlyphs.Left, stringResource(R.string.fs_back)) {
+                        if (searching && state.stack.size <= 1) state.setTab(state.tab, codeIntel) else state.pop(codeIntel)
+                    }
+                } else {
+                    Spacer(Modifier.width(8.dp))
                 }
                 Column(Modifier.weight(1f).padding(start = 2.dp)) {
                     Text(title, style = TextStyle(fontFamily = DshFonts.display, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, lineHeight = 19.sp), color = c.t1, maxLines = 1, overflow = TextOverflow.Ellipsis)

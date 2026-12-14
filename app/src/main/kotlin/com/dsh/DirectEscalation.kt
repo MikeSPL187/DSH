@@ -10,12 +10,16 @@ import com.dsh.core.model.DIRECT_HOST_ID
 import com.dsh.core.model.HostDescriptor
 import com.dsh.core.model.MessageRole
 import com.dsh.core.model.SecretScrubber
+import com.dsh.core.model.Tr
 import com.dsh.core.model.runSuspendCatching
 import com.dsh.core.model.visibleText
 import com.dsh.runtime.host.HostRuntimeManager
 import com.dsh.runtime.host.RuntimePhase
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -33,6 +37,7 @@ object DirectEscalation {
     data class EscalationOutcome(
         val createdSessionId: String?,
         val scrubbedContext: String,
+        val rootfsInstallRequired: Boolean = false,
     )
 
     internal fun buildScrubbedContext(messages: List<ChatMessage>): String {
@@ -54,6 +59,8 @@ object DirectEscalation {
     }
 
     private val escalating = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val _isEscalating = MutableStateFlow(false)
+    val isEscalatingFlow: StateFlow<Boolean> = _isEscalating.asStateFlow()
 
     suspend fun escalate(
         ui: AppUiState,
@@ -62,13 +69,24 @@ object DirectEscalation {
         runtimeManager: HostRuntimeManager,
         workspaceRoot: File,
         directHostId: String = ui.activeHostId,
+        onIncognitoCleared: () -> Unit = {},
     ): EscalationOutcome {
         if (!escalating.compareAndSet(false, true)) {
             return EscalationOutcome(createdSessionId = null, scrubbedContext = "")
         }
+        _isEscalating.value = true
         try {
-            return escalateInternal(ui, runtimeUi, repository, runtimeManager, workspaceRoot, directHostId)
+            return escalateInternal(
+                ui = ui,
+                runtimeUi = runtimeUi,
+                repository = repository,
+                runtimeManager = runtimeManager,
+                workspaceRoot = workspaceRoot,
+                directHostId = directHostId,
+                onIncognitoCleared = onIncognitoCleared,
+            )
         } finally {
+            _isEscalating.value = false
             escalating.set(false)
         }
     }
@@ -80,6 +98,7 @@ object DirectEscalation {
         runtimeManager: HostRuntimeManager,
         workspaceRoot: File,
         directHostId: String,
+        onIncognitoCleared: () -> Unit,
     ): EscalationOutcome {
         val wasIncognito = ui.chatMode == ChatMode.INCOGNITO
         val sourceMessages: List<ChatMessage> = if (wasIncognito) {
@@ -101,7 +120,7 @@ object DirectEscalation {
             ?.visibleText()
             ?.let(::sessionTitle)
             ?.takeIf { it.isNotBlank() }
-            ?: "Agent session"
+            ?: Tr.t("Agent session", "Сессия агента")
 
         val targetHostId = directHostId
             .takeIf { it != DIRECT_HOST_ID && it != com.dsh.core.model.INCOGNITO_HOST_ID }
@@ -124,10 +143,12 @@ object DirectEscalation {
                 runtimeUi.forceRootfsInstall = true
                 if (wasIncognito) {
                     IncognitoStore.clear()
+                    withContext(Dispatchers.Main.immediate) { onIncognitoCleared() }
                 }
                 return EscalationOutcome(
                     createdSessionId = null,
                     scrubbedContext = scrubbedContext,
+                    rootfsInstallRequired = true,
                 )
             }
             withContext(Dispatchers.IO) {
@@ -167,6 +188,7 @@ object DirectEscalation {
 
         if (wasIncognito) {
             IncognitoStore.clear()
+            withContext(Dispatchers.Main.immediate) { onIncognitoCleared() }
         }
 
         return EscalationOutcome(

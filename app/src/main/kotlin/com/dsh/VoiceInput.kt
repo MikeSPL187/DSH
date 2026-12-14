@@ -18,6 +18,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicLong
@@ -67,6 +70,9 @@ class VoiceInput internal constructor(
     @Volatile
     internal var maxAudioBytes: Long = 4L * 1024 * 1024
 
+    internal val isDuplexBackendAvailable: Boolean
+        get() = !useDirectFallback()
+
     internal val duplexController: DuplexVoiceController = DuplexVoiceController(
         isTtsSpeaking = { speechReader.isSpeaking },
         onBargeInStopTts = { speechReader.stop() },
@@ -77,6 +83,7 @@ class VoiceInput internal constructor(
             val targetChat = capturedChatKey
             postMain { submitWavForTranscription(wav, gen, targetHost, targetChat, fromDuplex = true) }
         },
+        onError = { postMain { onDuplexError() } },
     )
 
     init {
@@ -126,6 +133,35 @@ class VoiceInput internal constructor(
         }
     }
 
+    private fun onDuplexError() {
+        if (!runtimeUi.voiceDuplexActive && !runtimeUi.voiceBusy) return
+        sessionGen.incrementAndGet()
+        transcribeJob?.cancel()
+        transcribeJob = null
+        speechReader.stop()
+        runtimeUi.voiceDuplexActive = false
+        runtimeUi.voiceDuplexSpeaking = false
+        runtimeUi.duplexVoiceUtterance = null
+        runtimeUi.voiceRecording = false
+        runtimeUi.voiceBusy = false
+        runtimeUi.voiceLevel = 0f
+        runtimeUi.voiceError = context.getString(R.string.voice_device_unsupported)
+    }
+
+    private fun runCleanupOffMain(vararg tasks: (() -> Unit)?) {
+        val nonNull = tasks.filterNotNull()
+        if (nonNull.isEmpty()) return
+        val runner = { nonNull.forEach { task -> runCatching(task) } }
+        if (scope.isActive) {
+            scope.launch(Dispatchers.IO + NonCancellable) { runner() }
+        } else {
+            Thread(runner, "dsh-voice-cleanup").apply {
+                isDaemon = true
+                start()
+            }
+        }
+    }
+
     private fun postMain(block: () -> Unit) {
         val handler = mainHandler
         if (handler != null && Looper.myLooper() != Looper.getMainLooper()) {
@@ -148,11 +184,16 @@ class VoiceInput internal constructor(
 
     fun stopDuplex() {
         pendingDuplexStart = false
-        duplexController.teardown()
+        sessionGen.incrementAndGet()
+        transcribeJob?.cancel()
+        transcribeJob = null
+        runCleanupOffMain(duplexController.detachForTeardown())
+        speechReader.stop()
         runtimeUi.voiceDuplexActive = false
         runtimeUi.voiceDuplexSpeaking = false
         runtimeUi.duplexVoiceUtterance = null
         runtimeUi.voiceRecording = false
+        runtimeUi.voiceBusy = false
         runtimeUi.voiceLevel = 0f
     }
 
@@ -210,6 +251,8 @@ class VoiceInput internal constructor(
                 onTranscript = { txt ->
                     postMain {
                         if (sessionGen.get() == gen) {
+                            transcribeJob?.cancel()
+                            transcribeJob = null
                             runtimeUi.voiceRecording = false
                             runtimeUi.voiceBusy = false
                             runtimeUi.voiceLevel = 0f
@@ -225,6 +268,8 @@ class VoiceInput internal constructor(
                 onFailure = { err ->
                     postMain {
                         if (sessionGen.get() == gen) {
+                            transcribeJob?.cancel()
+                            transcribeJob = null
                             runtimeUi.voiceRecording = false
                             runtimeUi.voiceBusy = false
                             runtimeUi.voiceLevel = 0f
@@ -247,22 +292,30 @@ class VoiceInput internal constructor(
 
     internal fun beginDuplex() {
         pendingDuplexStart = false
+        if (useDirectFallback()) {
+            runtimeUi.voiceDuplexActive = false
+            runtimeUi.voiceRecording = false
+            runtimeUi.voiceBusy = false
+            runtimeUi.voiceError = context.getString(R.string.voice_service_unavailable)
+            return
+        }
         sessionGen.incrementAndGet()
         capturedHostId = hostId()
         capturedChatKey = activeChatKey()
         transcribeJob?.cancel()
         transcribeJob = null
+        directRecognizer.abort()
         recorder.cancel()
+        runtimeUi.voiceRecording = false
         runtimeUi.voiceBusy = false
         runtimeUi.voiceError = null
         runtimeUi.duplexVoiceUtterance = null
         runtimeUi.voiceSeconds = 0
-        val effectivePcm = minOf(maxAudioBytes - 44L, maxSeconds.toLong() * 32_000L).coerceAtLeast(1L)
+        val effectivePcm = computeEffectiveVoiceLimits(maxSeconds, maxAudioBytes).effectivePcmBytes
         duplexController.maxUtterancePcmBytes = effectivePcm
         refreshLimits(capturedHostId)
         val started = duplexController.start()
         runtimeUi.voiceDuplexActive = started
-        runtimeUi.voiceRecording = started
         if (!started) runtimeUi.voiceError = context.getString(R.string.voice_device_unsupported)
     }
 
@@ -277,10 +330,21 @@ class VoiceInput internal constructor(
             return
         }
         if (directRecognizer.isActive) {
+            val gen = sessionGen.get()
             runtimeUi.voiceRecording = false
             runtimeUi.voiceLevel = 0f
             runtimeUi.voiceBusy = true
             directRecognizer.finishListening()
+            transcribeJob?.cancel()
+            transcribeJob = scope.launch {
+                delay(DIRECT_STOP_WATCHDOG_MS)
+                if (sessionGen.get() == gen && runtimeUi.voiceBusy) {
+                    sessionGen.incrementAndGet()
+                    directRecognizer.abort()
+                    runtimeUi.voiceBusy = false
+                    runtimeUi.voiceError = context.getString(R.string.voice_no_speech)
+                }
+            }
             return
         }
         if (!runtimeUi.voiceRecording || runtimeUi.voiceBusy) return
@@ -377,8 +441,10 @@ class VoiceInput internal constructor(
                 } else {
                     // Не вставляем запоздавшую расшифровку в черновик другого чата/хоста (DSH-137).
                     if (activeChatKey() != targetChat) return
-                    if (fromDuplex && runtimeUi.voiceDuplexActive) {
-                        runtimeUi.duplexVoiceUtterance = text
+                    if (fromDuplex) {
+                        if (runtimeUi.voiceDuplexActive) {
+                            runtimeUi.duplexVoiceUtterance = text
+                        }
                     } else {
                         runtimeUi.voiceTranscriptTarget = targetChat
                         runtimeUi.voiceTranscript = text
@@ -399,8 +465,7 @@ class VoiceInput internal constructor(
         transcribeJob?.cancel()
         transcribeJob = null
         directRecognizer.abort()
-        recorder.cancel()
-        duplexController.teardown()
+        runCleanupOffMain(recorder.detachForCancel(), duplexController.detachForTeardown())
         speechReader.stop()
         runtimeUi.voiceRecording = false
         runtimeUi.voiceDuplexActive = false
@@ -419,6 +484,10 @@ class VoiceInput internal constructor(
         recorder.onMaxBytesReached = null
         speechReader.onSpeakingChanged = null
         speechReader.shutdown()
+    }
+
+    private companion object {
+        const val DIRECT_STOP_WATCHDOG_MS = 5_000L
     }
 }
 

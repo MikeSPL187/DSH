@@ -54,9 +54,10 @@ object DshGlyphs {
 
     /** Символ [name] (как `i-name` в прототипе) с толщиной линии [stroke]. */
     fun get(name: String, stroke: Float = 1.75f): ImageVector = synchronized(cache) {
-        cache.getOrPut("$name@$stroke") {
-            val b = ImageVector.Builder(name = "dsh-$name", defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f)
-            for (p in parts.getValue(name)) {
+        val resolved = if (parts.containsKey(name)) name else "info"
+        cache.getOrPut("$resolved@$stroke") {
+            val b = ImageVector.Builder(name = "dsh-$resolved", defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f)
+            for (p in parts.getValue(resolved)) {
                 b.addPath(
                     pathData = addPathNodes(p.d),
                     fill = if (p.fill) SolidColor(Color.Black) else null,

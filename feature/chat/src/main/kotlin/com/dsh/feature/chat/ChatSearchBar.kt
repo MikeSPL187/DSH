@@ -13,12 +13,18 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
@@ -26,6 +32,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dsh.core.designsystem.Dsh
@@ -66,6 +74,8 @@ fun ChatSearchBar(
     val c = Dsh.colors
     val shape = RoundedCornerShape(20.dp)
     val placeholder = stringResource(R.string.w6_search_placeholder)
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { focusRequester.requestFocus() } }
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -86,7 +96,7 @@ fun ChatSearchBar(
             contentAlignment = Alignment.CenterStart,
         ) {
             if (query.isEmpty()) {
-                Text(placeholder, style = ckBody(14.5.sp, 19.sp), color = c.t3, maxLines = 1)
+                Text(placeholder, style = ckBody(14.5.sp, 19.sp), color = c.t3, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             BasicTextField(
                 value = query,
@@ -94,8 +104,11 @@ fun ChatSearchBar(
                 singleLine = true,
                 textStyle = ckBody(14.5.sp, 19.sp).copy(color = c.t1),
                 cursorBrush = SolidColor(c.accent),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { if (totalMatches > 0) onNextMatch() }),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .focusRequester(focusRequester)
                     .semantics { contentDescription = placeholder },
             )
         }
@@ -105,6 +118,8 @@ fun ChatSearchBar(
                 text = counter,
                 style = ckBody(12.sp, 16.sp, FontWeight.Medium),
                 color = c.t3,
+                maxLines = 1,
+                softWrap = false,
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
         }

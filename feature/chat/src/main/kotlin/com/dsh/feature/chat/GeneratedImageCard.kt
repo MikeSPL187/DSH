@@ -14,11 +14,15 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -61,10 +65,18 @@ fun GeneratedImageCard(
     var bitmap by remember(artifact.id, artifact.localPath, artifact.inMemoryPngBase64) {
         mutableStateOf<ImageBitmap?>(null)
     }
-    LaunchedEffect(artifact.id, artifact.localPath, artifact.inMemoryPngBase64) {
+    var decodeFinished by remember(artifact.id, artifact.localPath, artifact.inMemoryPngBase64) {
+        mutableStateOf(false)
+    }
+    var retryTick by remember(artifact.id, artifact.localPath, artifact.inMemoryPngBase64) {
+        mutableIntStateOf(0)
+    }
+    LaunchedEffect(artifact.id, artifact.localPath, artifact.inMemoryPngBase64, retryTick) {
+        decodeFinished = false
         bitmap = withContext(Dispatchers.IO) {
             decodeGeneratedImage(artifact)
         }
+        decodeFinished = true
     }
 
     Column(
@@ -89,7 +101,7 @@ fun GeneratedImageCard(
                     .clip(RoundedCornerShape(14.dp))
                     .background(c.s2),
             )
-        } else {
+        } else if (!decodeFinished) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -99,6 +111,34 @@ fun GeneratedImageCard(
                 contentAlignment = Alignment.Center,
             ) {
                 DshSpinner(c.accent, size = 22.dp)
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 160.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(c.s2)
+                    .padding(16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
+            ) {
+                Icon(DshGlyphs.Alert, contentDescription = null, tint = c.t3, modifier = Modifier.size(22.dp))
+                Text(
+                    text = stringResource(R.string.w6_gen_img_load_failed),
+                    style = ckBody(13.sp, 18.sp),
+                    color = c.t3,
+                )
+                KBtn(
+                    text = stringResource(R.string.w6_gen_img_retry),
+                    onClick = { retryTick += 1 },
+                    kind = BtnKind.Ghost,
+                    icon = DshGlyphs.Redo,
+                    height = 40.dp,
+                    radius = 12.dp,
+                    fontSize = 13.sp,
+                    horizontal = 12.dp,
+                )
             }
         }
 
@@ -122,6 +162,8 @@ fun GeneratedImageCard(
                         style = ckBody(11.5.sp, 15.sp, FontWeight.Medium),
                         color = c.t3,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 140.dp),
                     )
                 }
             }

@@ -10,8 +10,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -256,9 +258,9 @@ fun MarkdownMessageText(
                     verticalAlignment = Alignment.Top,
                 ) {
                     val lh = with(LocalDensity.current) { bodyTextStyle().lineHeight.toDp() }
-                    Box(Modifier.width(18.dp).height(lh), contentAlignment = Alignment.Center) {
+                    Box(Modifier.widthIn(min = 20.dp).heightIn(min = lh), contentAlignment = Alignment.Center) {
                         if (block.checked != null) ChecklistBox(block.checked)
-                        else Text(block.marker, style = bodyTextStyle(), color = c.t3)
+                        else Text(block.marker, style = bodyTextStyle(), color = c.t3, softWrap = false, maxLines = 1)
                     }
                     Text(
                         text = inlineMarkdown(block.text, color, citations, onCitationClick),

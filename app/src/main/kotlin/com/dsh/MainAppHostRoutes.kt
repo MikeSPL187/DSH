@@ -1,25 +1,21 @@
 package com.dsh
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateList
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
 import com.dsh.core.bridge.BridgePluginCatalogData
 import com.dsh.core.bridge.BridgePluginCatalogSource
 import com.dsh.core.data.DefaultSettingsRepository
@@ -164,14 +160,52 @@ internal fun MainAppHostChatTopBar(
     onToggleRightPane: () -> Unit,
     onOpenDrawer: () -> Unit,
     onStopDirect: () -> Unit = {},
+    hasApiKey: Boolean = false,
     scope: CoroutineScope,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val codingMode = ui.effectiveCodingMode
-    val activeDirectModelLabel = remember(DirectProfileResolver.currentActiveModelId, ui.chatMode) {
-        val mid = DirectProfileResolver.currentActiveModelId
-        DirectProfileResolver.availableDirectModels().firstOrNull { it.modelId == mid }?.displayName
-            ?: DirectProfileResolver.availableDirectModels().firstOrNull()?.displayName
+    val modelPrefs = remember(context) { context.getSharedPreferences("dsh_model_prefs", Context.MODE_PRIVATE) }
+    var modelPrefsTick by remember { mutableIntStateOf(0) }
+    DisposableEffect(modelPrefs) {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == "last_model_id" || key == "last_model_name" || key == "last_model_provider" || key == "last_model_host_id") {
+                modelPrefsTick += 1
+            }
+        }
+        modelPrefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { modelPrefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    val activeDirectModelLabel = remember(
+        modelPrefsTick,
+        DirectProfileResolver.currentActiveModelId,
+        ui.chatMode,
+        ui.activePage,
+        ui.selectedSessionId,
+        ui.pendingChatId,
+        ui.currentAppSettings.defaultModel,
+        hasApiKey,
+        com.dsh.feature.settings.logic.DshUserPrefs.ollamaEnabled,
+        com.dsh.feature.settings.logic.DshUserPrefs.ollamaModels,
+        com.dsh.feature.settings.logic.DshUserPrefs.lmStudioEnabled,
+        com.dsh.feature.settings.logic.DshUserPrefs.lmStudioModels,
+        com.dsh.feature.settings.logic.DshUserPrefs.customDirectBaseUrl,
+        com.dsh.feature.settings.logic.DshUserPrefs.customDirectModels,
+    ) {
+        val prefsHost = modelPrefs.getString("last_model_host_id", null).orEmpty()
+        val prefsModelId = modelPrefs.getString("last_model_id", null)?.takeIf { it.isNotBlank() }
+        val prefsModelName = modelPrefs.getString("last_model_name", null)?.takeIf { it.isNotBlank() }
+        val mid = if (prefsHost == ui.effectiveChatHostId && prefsModelId != null) {
+            prefsModelId
+        } else {
+            DirectProfileResolver.currentActiveModelId?.takeIf { it.isNotBlank() } ?: prefsModelId
+        }
+        val available = DirectProfileResolver.availableDirectModels()
+        val matched = mid?.let { id -> available.firstOrNull { it.modelId.equals(id, ignoreCase = true) }?.displayName }
+        matched
+            ?: prefsModelName?.takeIf { prefsHost == ui.effectiveChatHostId && (mid == null || prefsModelId.equals(mid, ignoreCase = true)) }
+            ?: mid
+            ?: available.firstOrNull()?.displayName
     }
     val headerTitle = when {
         !hasActiveMessages -> ""
@@ -184,8 +218,7 @@ internal fun MainAppHostChatTopBar(
     }
     val headerWorkspace = when {
         codingMode -> workspaceLabel
-        ui.chatMode == com.dsh.core.model.ChatMode.INCOGNITO ->
-            activeDirectModelLabel ?: stringResource(com.dsh.feature.chat.R.string.w6_mode_direct)
+        ui.chatMode == com.dsh.core.model.ChatMode.INCOGNITO -> activeDirectModelLabel ?: ""
         else -> activeDirectModelLabel ?: stringResource(com.dsh.feature.chat.R.string.w6_mode_direct)
     }
     val isLocalOrSshHost = ui.activeHostId == HostDescriptor.Local().id || ui.activeHostId.startsWith("ssh_")
@@ -195,75 +228,65 @@ internal fun MainAppHostChatTopBar(
         } else {
             !runtimeUi.hostAuthFailed
         }
-    } else false
-    Box(modifier = Modifier.fillMaxWidth()) {
-        ModernTopAppBar(
-            workspace = headerWorkspace,
-            live = hostLiveNow,
-            scrolled = scrolled,
-            context = if (codingMode) contextChip else null,
-            onNew = {
-                onStopDirect()
-                if (ui.chatMode == com.dsh.core.model.ChatMode.INCOGNITO) {
-                    IncognitoStore.clear()
-                    ui.chatMode = com.dsh.core.model.ChatMode.DIRECT
-                }
-                ui.selectedSessionId = null
-                ui.activeDirectQuote = null
-                ui.activePage = ActivePage.CHAT
-            },
-            title = headerTitle,
-            onToggleRightPane = if (codingMode && hasRightPaneEntries) onToggleRightPane else null,
-            onToggleIncognito = null,
-            incognitoActive = ui.chatMode == com.dsh.core.model.ChatMode.INCOGNITO,
-            onSearchChat = {
-                val next = !ui.chatSearchOpen
-                ui.chatSearchOpen = next
-                if (!next) ui.chatSearchQuery = ""
-            },
-            searchActive = ui.chatSearchOpen,
-            onOutlineChat = if (hasActiveMessages) ({ ui.chatOutlineOpenTick += 1 }) else null,
-            teamTasks = if (codingMode) teamTasks else emptyList(),
-            hostJobs = if (codingMode) hostJobs else emptyList(),
-            onKillJob = { job ->
-                val sid = job.owner?.takeIf { it.isNotBlank() } ?: ui.selectedSessionId.orEmpty()
-                scope.launch {
-                    val result = dshRepository.tasks.killJobResult(ui.activeHostId, sid, job.id)
-                    if (result is com.dsh.core.protocol.RemoteResult.Failure) {
-                        val msg = com.dsh.core.model.Tr.t(
-                            "Couldn't stop task: ${result.message}",
-                            "Не удалось остановить задачу: ${result.message}",
-                        )
-                        android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_LONG).show()
-                    }
-                }
-            },
-            onOpenJobOutput = { job -> runtimeUi.jobOutputTarget = job },
-            inspectorEnabled = codingMode && sessionInspectorEnabled,
-            onOpenInspector = { ui.sessionInspectorOpen = true },
-            agentTeam = agentTeam,
-            agentTeamLoading = runtimeUi.agentTeamLoading,
-            teamEnabled = codingMode && agentTeamEnabled,
-            currentSessionId = ui.selectedSessionId,
-            onOpenMember = { memberSessionId ->
-                ui.chatMode = com.dsh.core.model.ChatMode.AGENT
-                ui.escalatedToAgent = true
-                ui.selectedSessionId = memberSessionId
-                ui.activePage = ActivePage.CHAT
-                scope.launch { dshRepository.tasks.refreshAgentTeam(ui.activeHostId, memberSessionId) }
-            },
-            onMenuClick = onOpenDrawer,
-        )
-        if (codingMode) {
-            OfficialSlot(
-                slot = com.deepseek.dsh.plugin.nativesdk.slots.NativeSlot.SESSION_HEADER_CORNER,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .statusBarsPadding()
-                    .padding(top = 8.dp, end = 12.dp),
-            ) {}
-        }
+    } else {
+        activeDirectModelLabel != null
     }
+    ModernTopAppBar(
+        workspace = headerWorkspace,
+        live = hostLiveNow,
+        scrolled = scrolled,
+        context = if (codingMode) contextChip else null,
+        onNew = {
+            onStopDirect()
+            if (ui.chatMode == com.dsh.core.model.ChatMode.INCOGNITO) {
+                IncognitoStore.clear()
+                ui.chatMode = com.dsh.core.model.ChatMode.DIRECT
+            }
+            ui.selectedSessionId = null
+            ui.activeDirectQuote = null
+            ui.activePage = ActivePage.CHAT
+        },
+        title = headerTitle,
+        onToggleRightPane = if (codingMode && hasRightPaneEntries) onToggleRightPane else null,
+        onToggleIncognito = null,
+        incognitoActive = ui.chatMode == com.dsh.core.model.ChatMode.INCOGNITO,
+        onSearchChat = if (hasActiveMessages || ui.chatSearchOpen) ({
+            val next = !ui.chatSearchOpen
+            ui.chatSearchOpen = next
+            if (!next) ui.chatSearchQuery = ""
+        }) else null,
+        searchActive = ui.chatSearchOpen,
+        onOutlineChat = if (hasActiveMessages) ({ ui.chatOutlineOpenTick += 1 }) else null,
+        teamTasks = if (codingMode) teamTasks else emptyList(),
+        hostJobs = if (codingMode) hostJobs else emptyList(),
+        onKillJob = { job ->
+            val sid = job.owner?.takeIf { it.isNotBlank() } ?: ui.selectedSessionId.orEmpty()
+            scope.launch {
+                val result = dshRepository.tasks.killJobResult(ui.activeHostId, sid, job.id)
+                if (result is com.dsh.core.protocol.RemoteResult.Failure) {
+                    Toast.makeText(context, context.getString(R.string.job_stop_failed, result.message), Toast.LENGTH_LONG).show()
+                }
+            }
+        },
+        onOpenJobOutput = { job -> runtimeUi.jobOutputTarget = job },
+        inspectorEnabled = codingMode && sessionInspectorEnabled,
+        onOpenInspector = { ui.sessionInspectorOpen = true },
+        agentTeam = agentTeam,
+        agentTeamLoading = runtimeUi.agentTeamLoading,
+        teamEnabled = codingMode && agentTeamEnabled,
+        currentSessionId = ui.selectedSessionId,
+        onOpenMember = { memberSessionId ->
+            ui.chatMode = com.dsh.core.model.ChatMode.AGENT
+            ui.escalatedToAgent = true
+            ui.selectedSessionId = memberSessionId
+            ui.activePage = ActivePage.CHAT
+            scope.launch { dshRepository.tasks.refreshAgentTeam(ui.activeHostId, memberSessionId) }
+        },
+        trailingSlot = if (codingMode) ({
+            OfficialSlot(slot = com.deepseek.dsh.plugin.nativesdk.slots.NativeSlot.SESSION_HEADER_CORNER) {}
+        }) else null,
+        onMenuClick = onOpenDrawer,
+    )
 }
 
 /** Содержимое страницы «Файлы» (вынесено из [MainAppHost]). */
@@ -283,7 +306,7 @@ internal fun MainAppHostFilesContent(
         activeWorkspaceFolderPath,
         enabled = ui.activePage == ActivePage.FILES || (ui.ideSplitActive && ui.ideRightTab == IdeRightTab.FILES),
     ) { runtimeUi.filesRevision += 1 }
-    val projectDir = File(activeWorkspaceFolderPath)
+    val projectDir = remember(activeWorkspaceFolderPath) { File(activeWorkspaceFolderPath) }
     var importTargetDir by remember(projectDir) { mutableStateOf(projectDir) }
     val filesImportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments(),
@@ -305,15 +328,26 @@ internal fun MainAppHostFilesContent(
         }
     }
 
-    val requestedDir = ui.filesDir.takeIf {
-        it.exists() && it.absolutePath != activeWorkspace.absolutePath && it.absolutePath != projectDir.absolutePath
+    val resolvedFilesRoot by produceState(
+        initialValue = Triple<File, File?, Boolean>(projectDir, null, true),
+        ui.filesDir, activeWorkspace, projectDir,
+    ) {
+        value = withContext(Dispatchers.IO) {
+            val candidate = ui.filesDir.takeIf {
+                it.exists() && it.absolutePath != activeWorkspace.absolutePath && it.absolutePath != projectDir.absolutePath
+            }
+            val insideProject = candidate != null && runCatching {
+                val rp = projectDir.canonicalPath
+                val tp = candidate.canonicalPath
+                tp == rp || tp.startsWith("$rp${File.separator}")
+            }.getOrDefault(false)
+            val effective = if (candidate != null && !insideProject && candidate.isDirectory) candidate else projectDir
+            val insideWorkspace = effective == projectDir ||
+                com.dsh.core.model.WorkspacePathGuard.contains(activeWorkspace, effective, allowRoot = true)
+            Triple(effective, candidate?.takeIf { insideProject }, insideWorkspace)
+        }
     }
-    val requestedInsideProject = requestedDir != null && runCatching {
-        val rp = projectDir.canonicalPath
-        val tp = requestedDir.canonicalPath
-        tp == rp || tp.startsWith("$rp${File.separator}")
-    }.getOrDefault(false)
-    val effectiveRoot = if (requestedDir != null && !requestedInsideProject && requestedDir.isDirectory) requestedDir else projectDir
+    val (effectiveRoot, initialProjectDir, effectiveRootInsideWorkspace) = resolvedFilesRoot
     val effectiveLabel = if (effectiveRoot != projectDir) effectiveRoot.name else workspaceLabel
     val filesGit = remember(activeWorkspace, runtimeUi.activeWorkspaceName, activeWorkspaceFolderPath) {
         WorkspaceFilesGit(WorkspaceGit(layout, activeWorkspace), runtimeUi.activeWorkspaceName, File(activeWorkspaceFolderPath))
@@ -390,10 +424,10 @@ internal fun MainAppHostFilesContent(
             runtimeUi.voiceTranscript = text
             ui.activePage = ActivePage.CHAT
         },
-        onShare = { f ->
+        onShare = if (effectiveRootInsideWorkspace) ({ f ->
             if (!shareWorkspaceFile(context, f)) Toast.makeText(context, context.getString(R.string.share_failed), Toast.LENGTH_LONG).show()
-        },
-        onDownload = downloadWorkspaceFile,
+        }) else null,
+        onDownload = if (effectiveRootInsideWorkspace) downloadWorkspaceFile else null,
         search = filesSearch,
         codeIntel = filesCodeIntel,
         onImport = { dir ->
@@ -406,9 +440,13 @@ internal fun MainAppHostFilesContent(
             BrowserUrls.workspaceUrl(effectiveRoot, f)?.let { url -> ui.browser = BrowserTarget(url, effectiveRoot) }
         },
         openDiffReviewTick = ui.filesOpenDiffReviewTick,
+        onDiffReviewTickConsumed = { ui.filesOpenDiffReviewTick = 0 },
         openSearchTick = ui.filesOpenSearchTick,
-        initialDir = requestedDir?.takeIf { requestedInsideProject },
+        onSearchTickConsumed = { ui.filesOpenSearchTick = 0 },
+        initialDir = initialProjectDir,
         onInitialDirConsumed = { ui.filesDir = activeWorkspace },
+        handleRootBack = ui.activePage == ActivePage.FILES && !ui.ideSplitActive,
+        showRootBack = !(ui.ideSplitActive && effectiveRoot == projectDir),
     )
 }
 
@@ -518,7 +556,7 @@ internal fun MainAppHostPageSwitch(
             },
             terminalContent = {
                 if (terminalSupported) terminalRoute(!ui.ideSplitActive) else TerminalUnavailableScreen(
-                    onBack = { ui.activePage = ActivePage.CHAT },
+                    onBack = if (!ui.ideSplitActive) ({ ui.activePage = ActivePage.CHAT }) else null,
                     onEnable = { bundleToggle.toggle("@deepseek-ai/dsh-experimental-terminal-bundle", true) },
                 )
             },

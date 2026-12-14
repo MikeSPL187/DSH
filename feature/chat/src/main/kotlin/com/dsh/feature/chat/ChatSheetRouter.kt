@@ -260,6 +260,8 @@ internal fun resolveChatSheet(
                         if (err == null) {
                             sheets.rememberText = null
                             android.widget.Toast.makeText(ctx, saved, android.widget.Toast.LENGTH_SHORT).show()
+                        } else {
+                            android.widget.Toast.makeText(ctx, memoryIssueMessage(ctx, err), android.widget.Toast.LENGTH_LONG).show()
                         }
                     }
                 },

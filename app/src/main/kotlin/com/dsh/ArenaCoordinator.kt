@@ -57,6 +57,7 @@ class ArenaCoordinator(
         { prov, model -> DirectProfileResolver.resolveProfile(prov, model) },
 ) {
     val directArenaStateFlow = MutableStateFlow<ArenaComparisonState?>(null)
+    val directArenaSessionIdFlow = MutableStateFlow<String?>(null)
 
     @Volatile
     private var arenaJob: Job? = null
@@ -75,6 +76,7 @@ class ArenaCoordinator(
         publishArenaState(activeIsIncognito, null)
         IncognitoStore.updateArena(null)
         directArenaStateFlow.value = null
+        directArenaSessionIdFlow.value = null
     }
 
     fun startComparison(
@@ -85,6 +87,7 @@ class ArenaCoordinator(
         secondaryProviderId: String,
         secondaryModelId: String,
         secondaryLabel: String,
+        reuseExistingAnchor: Boolean = false,
     ) {
         arenaJob?.cancel()
         arenaJob = scope.launch {
@@ -96,6 +99,7 @@ class ArenaCoordinator(
                 secondaryProviderId = secondaryProviderId,
                 secondaryModelId = secondaryModelId,
                 secondaryLabel = secondaryLabel,
+                reuseExistingAnchor = reuseExistingAnchor,
             )
         }
     }
@@ -108,6 +112,7 @@ class ArenaCoordinator(
         secondaryProviderId: String,
         secondaryModelId: String,
         secondaryLabel: String,
+        reuseExistingAnchor: Boolean = false,
     ) {
         val cleanPrompt = prompt.trim()
         if (cleanPrompt.isEmpty()) return
@@ -119,16 +124,36 @@ class ArenaCoordinator(
         val resolvedB = profileResolver(secondaryProviderId, secondaryModelId)
 
         val history = loadHistory(isIncognito)
-        val parentBefore = history.lastOrNull()?.messageId
         val sessionId = ensureSessionId(isIncognito, cleanPrompt)
         activeSessionId = sessionId
+        if (!isIncognito) directArenaSessionIdFlow.value = sessionId
 
-        val userMsg = saveUserAnchor(isIncognito, sessionId, cleanPrompt, parentBefore, history)
+        val existingAnchor = run {
+            val activeId = activeUserAnchorId
+            when {
+                activeId != null -> history.lastOrNull {
+                    it.messageId == activeId && it.role == MessageRole.USER && it.visibleText().trim() == cleanPrompt
+                }
+                reuseExistingAnchor -> history.lastOrNull {
+                    it.role == MessageRole.USER && it.visibleText().trim() == cleanPrompt
+                }
+                else -> null
+            }
+        }
+        val userMsg = existingAnchor ?: saveUserAnchor(
+            isIncognito = isIncognito,
+            sessionId = sessionId,
+            text = cleanPrompt,
+            parentId = history.lastOrNull()?.messageId,
+            history = history,
+        )
         activeUserAnchorId = userMsg.messageId
 
         val slotA = ArenaSlotState(
             slotId = "A",
-            modelLabel = primaryLabel?.takeIf { it.isNotBlank() } ?: resolvedA?.first?.displayName ?: primaryModelId.orEmpty().ifBlank { "Model A" },
+            modelLabel = primaryLabel?.takeIf { it.isNotBlank() }
+                ?: resolvedA?.first?.displayName
+                ?: primaryModelId.orEmpty().ifBlank { context.getString(R.string.direct_arena_model_a) },
             providerId = resolvedA?.first?.providerId ?: primaryProviderId.orEmpty(),
             modelId = resolvedA?.first?.modelId ?: primaryModelId.orEmpty(),
             streaming = resolvedA != null,
@@ -147,7 +172,12 @@ class ArenaCoordinator(
 
         publishArenaState(isIncognito, ArenaComparisonState(prompt = cleanPrompt, slotA = slotA, slotB = slotB))
 
-        val turns = history.takeLast(12).mapNotNull { m ->
+        val priorHistory = if (existingAnchor != null) {
+            history.takeWhile { it.messageId != existingAnchor.messageId }
+        } else {
+            history
+        }
+        val turns = priorHistory.takeLast(12).mapNotNull { m ->
             val t = m.visibleText().trim()
             if (t.isEmpty()) null else DirectTurnMessage(role = if (m.role == MessageRole.USER) "user" else "assistant", text = t)
         } + DirectTurnMessage(role = "user", text = cleanPrompt)
@@ -183,6 +213,12 @@ class ArenaCoordinator(
         val otherHasContent = other.text.isNotBlank() || other.error != null
 
         if (isIncognito) {
+            val incAll = IncognitoStore.state.value.messages
+            val effectiveParents = BranchTreeResolver.effectiveParentMap(incAll)
+            val priorSiblings = incAll.filter { msg ->
+                msg.role == MessageRole.ASSISTANT && (effectiveParents[msg.messageId] ?: msg.parentMessageId) == parentId
+            }
+            val baseBranchIdx = (priorSiblings.maxOfOrNull { it.branchIndex } ?: -1) + 1
             if (otherHasContent) {
                 val otherBlocks = buildSlotBlocks(other)
                 IncognitoStore.appendMessage(
@@ -190,7 +226,7 @@ class ArenaCoordinator(
                     text = MessageBlocksCodec.visibleText(otherBlocks),
                     blocks = otherBlocks,
                     parentMessageId = parentId,
-                    branchIndex = 0,
+                    branchIndex = baseBranchIdx,
                 )
             }
             IncognitoStore.appendMessage(
@@ -198,11 +234,16 @@ class ArenaCoordinator(
                 text = MessageBlocksCodec.visibleText(winnerBlocks),
                 blocks = winnerBlocks,
                 parentMessageId = parentId,
-                branchIndex = if (otherHasContent) 1 else 0,
+                branchIndex = if (otherHasContent) baseBranchIdx + 1 else baseBranchIdx,
             )
             IncognitoStore.updateArena(null)
         } else {
             val existingAll = repository.getAllSessionMessagesOnce(DIRECT_HOST_ID, sid)
+            val effectiveParents = BranchTreeResolver.effectiveParentMap(existingAll)
+            val priorSiblings = existingAll.filter { msg ->
+                msg.role == MessageRole.ASSISTANT && (effectiveParents[msg.messageId] ?: msg.parentMessageId) == parentId
+            }
+            val baseBranchIdx = (priorSiblings.maxOfOrNull { it.branchIndex } ?: -1) + 1
             val baseSeq = (existingAll.maxOfOrNull { it.seq } ?: 0L) + 1L
             val nowMs = System.currentTimeMillis()
             val otherId = "arena_other_${UUID.randomUUID()}"
@@ -218,7 +259,7 @@ class ArenaCoordinator(
                     createdAt = nowMs,
                     blocks = otherBlocks,
                     parentMessageId = parentId,
-                    branchIndex = 0,
+                    branchIndex = baseBranchIdx,
                 )
                 repository.saveDirectMessages(listOf(otherMsg))
             }
@@ -232,15 +273,18 @@ class ArenaCoordinator(
                 createdAt = nowMs + 1L,
                 blocks = winnerBlocks,
                 parentMessageId = parentId,
-                branchIndex = if (otherHasContent) 1 else 0,
+                branchIndex = if (otherHasContent) baseBranchIdx + 1 else baseBranchIdx,
             )
+            val previousSiblingIds = priorSiblings.map { it.messageId } + if (otherHasContent) listOf(otherId) else emptyList()
             repository.createBranchMessage(
                 message = winnerMsg,
-                previousSiblingIds = if (otherHasContent) listOf(otherId) else emptyList(),
+                previousSiblingIds = previousSiblingIds,
             )
             directArenaStateFlow.value = null
+            directArenaSessionIdFlow.value = null
         }
         activeUserAnchorId = null
+        activeSessionId = null
     }
 
     private suspend fun streamSlot(
@@ -298,7 +342,7 @@ class ArenaCoordinator(
                         }
                         is DirectStreamEvent.Completed -> Unit
                         is DirectStreamEvent.Failed -> {
-                            failure = SecretScrubber.scrub(ev.message.ifBlank { "HTTP ${ev.httpCode}" })
+                            failure = friendlyFailureMessage(ev)
                         }
                     }
                 }
@@ -337,6 +381,13 @@ class ArenaCoordinator(
                 elapsedMs = System.currentTimeMillis() - startMs,
             )
         }
+    }
+
+    private fun friendlyFailureMessage(ev: DirectStreamEvent.Failed): String = when (ev.httpCode) {
+        401, 403 -> context.getString(R.string.direct_bad_key)
+        402 -> context.getString(R.string.direct_no_balance)
+        0 -> SecretScrubber.scrub(ev.message.ifBlank { context.getString(R.string.direct_offline) })
+        else -> SecretScrubber.scrub(ev.message.ifBlank { context.getString(R.string.direct_http_error, ev.httpCode) })
     }
 
     private fun updateSlot(

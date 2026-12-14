@@ -325,4 +325,36 @@
     <string name="vr_started">Variant %1$d started · files restored</string>
     <string name="vr_kept">Kept variant %1$d · files and conversation</string>
     <string name="vr_failed">Couldn’t switch the variant</string>
+    <string name="markdown_math">math</string>
+    <string name="chat_share_failed">Couldn\'t open share menu</string>
+    <string name="cmd_requires_session">Start a conversation before running this command</string>
+    <plurals name="mention_diff_files">
+        <item quantity="one">%d file</item>
+        <item quantity="other">%d files</item>
+    </plurals>
+    <plurals name="mention_term_commands">
+        <item quantity="one">%d command</item>
+        <item quantity="other">%d commands</item>
+    </plurals>
+    <plurals name="mention_problems_errors">
+        <item quantity="one">%d error</item>
+        <item quantity="other">%d errors</item>
+    </plurals>
+    <string name="mention_symbol_line">%1$s · line %2$d</string>
+    <string name="chat_greet_sub_direct">Ask a question, write, or brainstorm</string>
+    <string name="chat_greet_sub_incognito">Private session · nothing is saved to disk</string>
+    <string name="chat_card_direct_explain">Explain a topic</string>
+    <string name="chat_card_direct_explain_sub">Clear breakdown with examples</string>
+    <string name="chat_card_direct_explain_prompt">"Explain clearly with examples: "</string>
+    <string name="chat_card_direct_write">Write &amp; polish</string>
+    <string name="chat_card_direct_write_sub">Emails, posts, or summaries</string>
+    <string name="chat_card_direct_write_prompt">"Help me write and polish: "</string>
+    <string name="chat_card_direct_plan">Make a plan</string>
+    <string name="chat_card_direct_plan_sub">Ideas, pros &amp; cons, next steps</string>
+    <string name="chat_card_direct_plan_prompt">"Help me brainstorm and make a plan for: "</string>
+    <string name="chat_card_direct_auto_sub">Reminders &amp; regular briefs</string>
+    <string name="chat_card_direct_auto_prompt">"Help me plan a daily morning brief for: "</string>
+    <string name="chat_card_incognito_summarize">Summarize text</string>
+    <string name="chat_card_incognito_summarize_sub">Key takeaways without history</string>
+    <string name="chat_card_incognito_summarize_prompt">"Summarize the key points of this text:\n\n"</string>
 </resources>

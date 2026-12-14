@@ -232,4 +232,39 @@ class ChatSenderQueueTest {
         } finally { scope.cancel() }
     }
 
+    @Test fun sessionOnlySlashCommandsDoNotCreateSessionWhenNoSessionExists() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<DshApplication>()
+        val client = Proxy.newProxyInstance(DshClientProtocol::class.java.classLoader, arrayOf(DshClientProtocol::class.java)) { _, method, _ ->
+            error("Session-only slash command must not call ${method.name} when sessionId == null")
+        } as DshClientProtocol
+        val dao = Proxy.newProxyInstance(DshDao::class.java.classLoader, arrayOf(DshDao::class.java)) { _, _, _ -> Unit } as DshDao
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val ui = AppUiState(AppSettings(), app.filesDir, true)
+            val sender = ChatSender(app, scope, DshRepository(dao, client, scope), ui, AppRuntimeUiState(false, 0f to ""), app.runtimeManager, mutableStateListOf(), { app.filesDir })
+            sender.send("/compact", ModelChoice("m", "p"))
+            sender.send("/feedback great", ModelChoice("m", "p"))
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            assertTrue(app.chatRunJournal.records.value.none { it.text.startsWith("/compact") || it.text.startsWith("/feedback") })
+        } finally { scope.cancel() }
+    }
+
+    @Test fun lastUsedModelSkipsDiskForIncognitoAndIsolatesPerHostId() {
+        val app = ApplicationProvider.getApplicationContext<DshApplication>()
+        val prefs = app.getSharedPreferences("dsh_model_prefs", android.content.Context.MODE_PRIVATE)
+        prefs.edit().clear().commit()
+        val store = LastUsedModel(app)
+        store.setSelection("deepseek-official", "deepseek-chat", "DeepSeek Chat", host = "local-host")
+        store.setSelection("openai", "gpt-4o", "GPT-4o", host = DIRECT_HOST_ID)
+        store.setSelection("anthropic", "claude-secret", "Claude Secret", host = INCOGNITO_HOST_ID)
+        store.setEffort("claude-secret", "high", host = INCOGNITO_HOST_ID)
+
+        assertEquals("deepseek-chat", store.selectionFor("local-host")?.modelId)
+        assertEquals("gpt-4o", store.selectionFor(DIRECT_HOST_ID)?.modelId)
+        assertEquals("claude-secret", store.selectionFor(INCOGNITO_HOST_ID)?.modelId)
+        assertEquals("high", store.effortFor("claude-secret", host = INCOGNITO_HOST_ID))
+        assertFalse("Incognito must never write hostId to disk", prefs.all.values.any { it.toString().contains(INCOGNITO_HOST_ID) })
+        assertFalse("Incognito must never write model to disk", prefs.all.values.any { it.toString().contains("claude-secret") })
+    }
+
 }

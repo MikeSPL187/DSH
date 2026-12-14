@@ -24,6 +24,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -178,9 +179,11 @@ fun androidx.compose.foundation.layout.ColumnScope.TrajectoryBody() {
             val open = expandedSeq == row.seq
             Column(
                 Modifier.fillMaxWidth()
+                    .heightIn(min = 44.dp)
                     .then(if (i > 0) Modifier.drawBehind { drawRect(c.line, size = androidx.compose.ui.geometry.Size(size.width, 1.dp.toPx())) } else Modifier)
-                    .clickable { expandedSeq = if (open) null else row.seq }
+                    .clickable(role = Role.Button) { expandedSeq = if (open) null else row.seq }
                     .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.Center,
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(row.seq.toString(), style = ckMono(11.5.sp, 15.sp), color = c.t3)

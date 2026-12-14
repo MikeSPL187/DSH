@@ -77,4 +77,6 @@
     <string name="ob_err_space">Not enough free space: Linux needs about 1.5 GB.</string>
     <string name="ob_err_generic">Something went wrong while installing. Tap “Retry”.</string>
     <string name="ob_err_host">Linux is installed but didn\'t start. Tap Retry; if it doesn\'t help, copy the report.</string>
+    <string name="ob_key_subscription">Subscription tokens cannot be used as API keys — please create an API key</string>
+    <string name="ob_lang_desc">Language: %1$s</string>
 </resources>

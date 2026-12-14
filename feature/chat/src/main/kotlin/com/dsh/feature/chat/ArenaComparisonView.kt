@@ -16,6 +16,7 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.rememberCoroutineScope
@@ -37,7 +38,6 @@ import com.dsh.core.designsystem.DshSpinner
 import com.dsh.core.designsystem.kit.BtnKind
 import com.dsh.core.designsystem.kit.DshStagePill
 import com.dsh.core.designsystem.kit.KBtn
-import com.dsh.core.designsystem.kit.Tone
 import com.dsh.core.model.ArenaComparisonState
 import com.dsh.core.model.ArenaSlotState
 
@@ -122,6 +122,7 @@ fun ArenaComparisonView(
                         state = pagerState,
                         modifier = Modifier.fillMaxWidth(),
                         pageSpacing = 12.dp,
+                        verticalAlignment = Alignment.Top,
                     ) { page ->
                         val activeSlot = if (page == 0) state.slotA else state.slotB
                         ArenaSlotCard(
@@ -190,13 +191,32 @@ private fun ArenaSlotCard(
                 DshSpinner(c.accent, size = 14.dp, stroke = 1.75.dp)
             }
             if (slot.elapsedMs > 0L) {
-                val secs = String.format(java.util.Locale.getDefault(), "%.1fs", slot.elapsedMs / 1000.0)
-                Text(secs, style = ckMono(12.sp, 15.sp), color = c.t3)
+                val formatted = String.format(java.util.Locale.getDefault(), "%.1f", slot.elapsedMs / 1000.0)
+                Text(stringResource(R.string.w6_arena_elapsed_s, formatted), style = ckMono(12.sp, 15.sp), color = c.t3)
             }
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(c.line))
         if (slot.error != null && slot.text.isBlank()) {
-            DshStagePill(text = slot.error.orEmpty(), icon = DshGlyphs.Alert, tone = Tone.Red)
+            val errShape = RoundedCornerShape(12.dp)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(errShape)
+                    .background(c.dangerSoft)
+                    .border(1.dp, c.danger.copy(alpha = 0.35f), errShape)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(DshGlyphs.Alert, contentDescription = null, tint = c.danger, modifier = Modifier.padding(top = 2.dp).size(16.dp))
+                Text(
+                    text = slot.error.orEmpty(),
+                    style = ckBody(13.sp, 18.sp),
+                    color = c.danger,
+                    softWrap = true,
+                    modifier = Modifier.weight(1f),
+                )
+            }
         } else if (slot.text.isBlank() && slot.reasoning.isNotBlank()) {
             ReasoningStep(text = slot.reasoning, translate = null)
         } else if (slot.text.isBlank()) {

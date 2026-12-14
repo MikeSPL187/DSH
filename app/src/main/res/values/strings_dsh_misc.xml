@@ -40,4 +40,13 @@
     <string name="btw_bad_key">API key was rejected by provider</string>
     <string name="btw_no_balance">Insufficient provider balance</string>
     <string name="btw_offline">Couldn’t reach Host or fallback provider</string>
+    <string name="br_canvas_save_failed">Couldn\'t save canvas preview</string>
+    <string name="plan_review_send_failed">Failed to send response</string>
+    <string name="ide_canvas_go">Open</string>
+    <string name="ide_palette_cat_chat">Chat</string>
+    <string name="ide_palette_cat_workspace">Workspace</string>
+    <string name="ide_palette_cat_app">App</string>
+    <string name="ide_palette_cat_direct">Direct</string>
+    <string name="ide_palette_cat_agent">Agent</string>
+    <string name="ide_palette_empty">No matches</string>
 </resources>

@@ -312,6 +312,7 @@ internal fun ChatMessageList(
                                         )
                                     }
                                     val copied = stringResource(R.string.ck_copied)
+                                    val shareFailed = stringResource(R.string.chat_share_failed)
                                     val bookmarked = m.messageId in wave6State.bookmarkedMessageIds || normalizedId in wave6State.bookmarkedMessageIds
                                     AnswerActions(
                                         onCopy = {
@@ -327,12 +328,22 @@ internal fun ChatMessageList(
                                             }
                                         },
                                         onShare = {
-                                            val send = android.content.Intent(android.content.Intent.ACTION_SEND)
-                                                .setType("text/plain")
-                                                .putExtra(android.content.Intent.EXTRA_TEXT, answer)
-                                            localContext.startActivity(
-                                                android.content.Intent.createChooser(send, null).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
-                                            )
+                                            val shareResult = if (services !== ChatServices.None) {
+                                                val title = answer.lineSequence().firstOrNull { it.isNotBlank() }?.trim()?.take(60) ?: "DSH"
+                                                runCatching { services.shareText(title, answer, "message.md") }
+                                            } else {
+                                                val send = android.content.Intent(android.content.Intent.ACTION_SEND)
+                                                    .setType("text/plain")
+                                                    .putExtra(android.content.Intent.EXTRA_TEXT, answer.take(MAX_INLINE_SHARE_CHARS))
+                                                runCatching {
+                                                    localContext.startActivity(
+                                                        android.content.Intent.createChooser(send, null).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
+                                                    )
+                                                }
+                                            }
+                                            shareResult.onFailure {
+                                                android.widget.Toast.makeText(localContext, shareFailed, android.widget.Toast.LENGTH_SHORT).show()
+                                            }
                                         },
                                     ) {
                                         if (!wave6State.isIncognito && answer.isNotBlank()) {
@@ -438,6 +449,8 @@ internal fun ChatMessageList(
     }
     }
 }
+
+private const val MAX_INLINE_SHARE_CHARS = 100_000
 
 /** Листовой компонент стриминга ответа: рекомпозирует только сам себя при 16 мс снимках. */
 @Composable

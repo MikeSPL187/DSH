@@ -2,7 +2,6 @@ package com.dsh.feature.chat
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,8 +10,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -28,14 +25,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.TextUnitType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Popup
-import androidx.compose.ui.window.PopupProperties
 import com.dsh.core.designsystem.Dsh
 import com.dsh.core.designsystem.DshGlyphs
+import com.dsh.core.designsystem.DshHeadlessModal
+import com.dsh.core.designsystem.DshSheetTitle
 import com.dsh.core.model.MessageFeedbackInfo
 import com.dsh.core.protocol.parseHostJson
 import kotlinx.serialization.json.Json
@@ -152,38 +151,33 @@ internal fun MessageFeedbackActions(
     }
     if (noteOpen) {
         var draft by remember(current?.note) { mutableStateOf(current?.note.orEmpty()) }
-        Popup(onDismissRequest = { noteOpen = false }, properties = PopupProperties(focusable = true)) {
-            Column(
-                Modifier
-                    .widthIn(max = 320.dp)
-                    .floatShadow(RoundedCornerShape(18.dp), c.isDark)
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(c.s1)
-                    .border(1.dp, c.line, RoundedCornerShape(18.dp))
-                    .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+        val noteHint = stringResource(R.string.feedback_note_hint)
+        DshHeadlessModal(onDismiss = { noteOpen = false }) {
+            DshSheetTitle(stringResource(R.string.feedback_note_title))
+            BasicTextField(
+                draft,
+                { draft = it },
+                textStyle = ckBody(15.sp, 20.sp).copy(color = c.t1),
+                cursorBrush = SolidColor(c.accent),
+                minLines = 2,
+                maxLines = 5,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(c.s2)
+                    .padding(12.dp)
+                    .semantics { contentDescription = noteHint },
+                decorationBox = { inner ->
+                    if (draft.isEmpty()) Text(noteHint, style = ckBody(15.sp, 20.sp), color = c.t3)
+                    inner()
+                },
+            )
+            Row(
+                Modifier.fillMaxWidth().padding(top = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
             ) {
-                Text(
-                    stringResource(R.string.feedback_note_title),
-                    style = ckBody(14.5.sp, 18.sp, androidx.compose.ui.text.font.FontWeight.Medium),
-                    color = c.t1,
-                )
-                BasicTextField(
-                    draft,
-                    { draft = it },
-                    textStyle = ckBody(15.sp, 20.sp).copy(color = c.t1),
-                    cursorBrush = SolidColor(c.accent),
-                    minLines = 2,
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(c.s2).padding(10.dp),
-                    decorationBox = { inner ->
-                        if (draft.isEmpty()) Text(stringResource(R.string.feedback_note_hint), style = ckBody(15.sp, 20.sp), color = c.t3)
-                        inner()
-                    },
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SmallAction(stringResource(R.string.queue_cancel)) { noteOpen = false }
-                    SmallAction(stringResource(R.string.queue_save), accent = true) { noteOpen = false; onNote(draft.trim()) }
-                }
+                SmallAction(stringResource(R.string.queue_cancel)) { noteOpen = false }
+                SmallAction(stringResource(R.string.queue_save), accent = true) { noteOpen = false; onNote(draft.trim()) }
             }
         }
     }

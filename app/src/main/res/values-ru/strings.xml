@@ -256,11 +256,13 @@
     <string name="shortcut_terminal">Терминал</string>
     <string name="shortcut_files">Файлы</string>
     <string name="share_label">Спросить DSH</string>
-    <plurals name="share_skipped"><item quantity="one">%d файл не добавлен: больше 100 МБ или не читается</item><item quantity="few">%d файла не добавлены: больше 100 МБ или не читаются</item><item quantity="many">%d файлов не добавлены: больше 100 МБ или не читаются</item><item quantity="other">%d файла не добавлены: больше 100 МБ или не читаются</item></plurals>
+    <plurals name="share_skipped"><item quantity="one">%d файл не добавлен: больше 250 МБ или не читается</item><item quantity="few">%d файла не добавлены: больше 250 МБ или не читаются</item><item quantity="many">%d файлов не добавлены: больше 250 МБ или не читаются</item><item quantity="other">%d файла не добавлены: больше 250 МБ или не читаются</item></plurals>
     <string name="send_attachment_missing">Вложение больше недоступно. Восстановите файл перед повторной отправкой.</string>
     <string name="send_image_too_large">Изображение слишком большое для отправки. Уменьшите файл и повторите.</string>
     <string name="send_image_invalid">Не удалось прочитать прикреплённое изображение. Выберите другой файл.</string>
     <string name="subagent_images_as_path">Изображения переданы субагенту как ссылки на файлы в рабочей папке</string>
     <string name="subagent_images_remote_unsupported">Отправка изображений субагентам на удалённом Host не поддерживается</string>
     <string name="host_switch_failed">Не удалось переключить Host</string>
+    <string name="action_more">Ещё</string>
+    <string name="job_stop_failed">Не удалось остановить задачу: %1$s</string>
 </resources>

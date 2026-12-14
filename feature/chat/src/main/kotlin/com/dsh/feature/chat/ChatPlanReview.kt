@@ -7,6 +7,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -95,6 +97,7 @@ data class PlanReviewInfo(
  * внизу «Доработать» (поле замечаний, «Отправить») и «Выполнить план». «Назад» не отвечает Host:
  * план остаётся ждать решения, в ленте — карточка «Проверить».
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PlanReviewScreen(
     review: PlanReviewInfo,
@@ -156,7 +159,11 @@ fun PlanReviewScreen(
                 Text(stringResource(R.string.plan_review_lead), style = ckBody(15.sp, 22.5.sp), color = c.t2)
                 val steps = review.steps
                 val files = review.files
-                if (steps > 0 || files > 0) Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (steps > 0 || files > 0) FlowRow(
+                    Modifier.padding(top = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     if (steps > 0) MetaPill(DshGlyphs.Tasks, pluralStringResource(R.plurals.plan_review_steps, steps, steps))
                     if (files > 0) MetaPill(DshGlyphs.File, pluralStringResource(R.plurals.plan_review_files, files, files))
                 }
@@ -188,10 +195,12 @@ fun PlanReviewScreen(
                 Btn(
                     stringResource(if (feedback) R.string.action_cancel else R.string.plan_review_more),
                     BtnStyle.Ghost, Modifier.weight(1f), height = 52.dp, radius = 16.dp, fontSize = 16f,
+                    enabled = !busy,
                 ) { feedback = !feedback }
                 Btn(
                     stringResource(if (feedback) R.string.plan_review_send else R.string.plan_review_go),
                     BtnStyle.Primary, Modifier.weight(1.35f), height = 52.dp, radius = 16.dp, fontSize = 16f,
+                    enabled = !busy, busy = busy,
                 ) {
                     if (busy) return@Btn
                     if (feedback) {
@@ -213,12 +222,12 @@ fun PlanReviewScreen(
 private fun MetaPill(icon: ImageVector, text: String) {
     val c = Dsh.colors
     Row(
-        Modifier.height(26.dp).clip(CircleShape).background(c.s2).padding(horizontal = 10.dp),
+        Modifier.heightIn(min = 26.dp).clip(CircleShape).background(c.s2).padding(horizontal = 10.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         Icon(icon, null, tint = c.t2, modifier = Modifier.size(13.dp))
-        Text(text, style = ckBody(12.5.sp, 16.sp), color = c.t2, maxLines = 1)
+        Text(text, style = ckBody(12.5.sp, 16.sp), color = c.t2, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 

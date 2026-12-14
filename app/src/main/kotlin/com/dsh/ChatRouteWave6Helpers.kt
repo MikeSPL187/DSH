@@ -30,6 +30,7 @@ internal fun launchBtwSideThread(
     return scope.launch {
         val acc = StringBuilder()
         var rpcSucceeded = false
+        var rpcError: String? = null
         var activeSource = "session/btw"
         val buffer = StreamingTextBuffer(this)
         val publisher = launch {
@@ -57,7 +58,9 @@ internal fun launchBtwSideThread(
                             is com.dsh.core.protocol.SessionBtwChunk.Done -> {
                                 rpcSucceeded = acc.isNotEmpty()
                             }
-                            is com.dsh.core.protocol.SessionBtwChunk.Error -> Unit
+                            is com.dsh.core.protocol.SessionBtwChunk.Error -> {
+                                rpcError = chunk.message.takeIf { it.isNotBlank() } ?: context.getString(R.string.btw_offline)
+                            }
                             is com.dsh.core.protocol.SessionBtwChunk.Reasoning -> Unit
                         }
                     }
@@ -71,6 +74,7 @@ internal fun launchBtwSideThread(
                         prompt = question,
                         answer = acc.toString(),
                         streaming = false,
+                        error = rpcError,
                         source = "session/btw",
                     ),
                 )

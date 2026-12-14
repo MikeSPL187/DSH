@@ -10,6 +10,8 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import com.dsh.core.data.DshRepository
+import com.dsh.core.designsystem.LocalScreenLocked
+import com.dsh.core.designsystem.ScreenLockState
 import com.dsh.core.protocol.ForwardedWaterfall
 import com.dsh.core.model.ChatMode
 import com.dsh.core.model.HostDescriptor
@@ -156,11 +158,12 @@ internal fun AppWave6PreGateEffects(
     todos: List<TodoEntryInfo> = emptyList(),
     activeToolName: String? = null,
 ) {
+    val screenLocked = LocalScreenLocked.current || ScreenLockState.locked
     val incomingQueue by IncomingShare.pendingQueue.collectAsState()
     val incomingSingle by IncomingShare.pending.collectAsState()
     val incoming = incomingQueue.firstOrNull() ?: incomingSingle
-    LaunchedEffect(incoming, runtimeUi.showOnboarding) {
-        if (runtimeUi.showOnboarding) return@LaunchedEffect
+    LaunchedEffect(incoming, runtimeUi.showOnboarding, screenLocked) {
+        if (runtimeUi.showOnboarding || screenLocked) return@LaunchedEffect
         val inc = incoming ?: return@LaunchedEffect
         when (inc.target) {
             Incoming.Target.VOICE -> {
@@ -235,7 +238,7 @@ internal fun AppWave6PreGateEffects(
         ui.isCodingWorkspace = detected
     }
 
-    val biometricLocked = DshUserPrefs.biometric && BiometricLock.locked
+    val biometricLocked = DshUserPrefs.biometric && BiometricLock.isLockedNow()
     val notifAskEnabled = DshUserPrefs.notifAsk
     LaunchedEffect(
         ui.currentAppSettings.notificationsEnabled,
@@ -304,8 +307,9 @@ internal fun AppWave6PostGateEffects(
     importAttachments: (List<Uri>, () -> Unit) -> Unit,
     onLaunchCamera: (() -> Unit)? = null,
 ) {
-    LaunchedEffect(ui.pendingVoiceRecord, ui.activePage, voiceEnabled) {
-        if (!ui.pendingVoiceRecord || ui.activePage != ActivePage.CHAT) return@LaunchedEffect
+    val screenLocked = LocalScreenLocked.current || ScreenLockState.locked
+    LaunchedEffect(ui.pendingVoiceRecord, ui.activePage, voiceEnabled, screenLocked) {
+        if (screenLocked || !ui.pendingVoiceRecord || ui.activePage != ActivePage.CHAT) return@LaunchedEffect
         ui.pendingVoiceRecord = false
         if (voiceEnabled) {
             voice.start()
@@ -314,8 +318,8 @@ internal fun AppWave6PostGateEffects(
         }
     }
 
-    LaunchedEffect(ui.pendingCameraCapture, ui.activePage, onLaunchCamera) {
-        if (!ui.pendingCameraCapture || ui.activePage != ActivePage.CHAT) return@LaunchedEffect
+    LaunchedEffect(ui.pendingCameraCapture, ui.activePage, onLaunchCamera, screenLocked) {
+        if (screenLocked || !ui.pendingCameraCapture || ui.activePage != ActivePage.CHAT) return@LaunchedEffect
         ui.pendingCameraCapture = false
         val launch = onLaunchCamera
         if (launch != null) {
@@ -332,8 +336,8 @@ internal fun AppWave6PostGateEffects(
         if (queued.isNotEmpty()) queued
         else listOfNotNull(incomingSingle?.takeIf { it.target == Incoming.Target.NEW_CHAT && (it.files.isNotEmpty() || it.skipped.isNotEmpty()) })
     }
-    LaunchedEffect(fileShareBatch) {
-        if (fileShareBatch.isEmpty()) return@LaunchedEffect
+    LaunchedEffect(fileShareBatch, screenLocked) {
+        if (screenLocked || fileShareBatch.isEmpty()) return@LaunchedEffect
         // Склеиваем одновременные NEW_CHAT элементы в один пакет, не вращая pendingChatId посреди импорта (DSH-060, DSH-139).
         fileShareBatch.forEach { IncomingShare.consume(it) }
         if (ui.selectedSessionId != null) ui.selectedSessionId = null

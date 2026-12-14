@@ -37,6 +37,8 @@
     <string name="w6_arena_waiting">Ожидание ответа…</string>
     <string name="w6_arena_pick_model">Выберите 2-ю модель для Arena</string>
     <string name="w6_arena_change_model">Сменить 2-ю модель</string>
+    <string name="w6_arena_elapsed_s">%1$s с</string>
+    <string name="w6_arena_primary_tag">%1$s · Модель A</string>
 
     <string name="w6_markup_title">Разметка</string>
     <string name="w6_markup_cancel">Отмена</string>
@@ -47,11 +49,31 @@
     <string name="w6_markup_tool_rect">Рамка</string>
     <string name="w6_markup_loading">Загрузка изображения…</string>
     <string name="w6_markup_exporting">Сохранение…</string>
+    <string name="w6_markup_load_failed">Не удалось загрузить изображение</string>
+    <string name="w6_markup_export_failed">Не удалось экспортировать изображение</string>
+    <string name="w6_markup_retry">Повторить</string>
+    <string name="w6_markup_color_red">Красный</string>
+    <string name="w6_markup_color_amber">Янтарный</string>
+    <string name="w6_markup_color_emerald">Зелёный</string>
+    <string name="w6_markup_color_blue">Синий</string>
+    <string name="w6_markup_color_white">Белый</string>
+    <string name="w6_markup_color_ink">Чёрный</string>
+    <string name="w6_markup_width_thin">Тонкая линия</string>
+    <string name="w6_markup_width_medium">Средняя линия</string>
+    <string name="w6_markup_width_thick">Толстая линия</string>
 
     <string name="w6_table_tab_table">Таблица</string>
     <string name="w6_table_tab_chart">График</string>
     <string name="w6_table_filter">Фильтр строк</string>
-    <string name="w6_table_rows_count">%1$d строк</string>
+    <string name="w6_table_filter_clear">Очистить фильтр</string>
+    <plurals name="w6_table_rows_count">
+        <item quantity="one">%1$d строка</item>
+        <item quantity="few">%1$d строки</item>
+        <item quantity="many">%1$d строк</item>
+        <item quantity="other">%1$d строк</item>
+    </plurals>
+    <string name="w6_table_stat_unique">%1$s: %2$d уник.</string>
+    <string name="w6_table_empty_filter">Подходящих строк не найдено</string>
     <string name="w6_table_truncated">Показаны первые %1$d из %2$d строк</string>
     <string name="w6_table_needs_linux">Установите или запустите Linux для полного анализа Python и PDF</string>
     <string name="w6_table_install_linux">Установить / Запустить Linux</string>
@@ -65,6 +87,8 @@
     <string name="w6_gen_img_edit_title">Изменить картинку</string>
     <string name="w6_gen_img_prompt_hint">Опишите, что нарисовать или изменить</string>
     <string name="w6_gen_img_create">Создать</string>
+    <string name="w6_gen_img_apply">Применить</string>
+    <string name="w6_gen_img_load_failed">Изображение недоступно</string>
 
     <string name="w6_mode_direct">Общение</string>
     <string name="w6_mode_incognito">Инкогнито</string>
@@ -76,8 +100,11 @@
     <string name="w6_incognito_clear">Очистить и закрыть</string>
     <string name="w6_incognito_banner">Инкогнито · только в памяти, на диск не пишется</string>
     <string name="w6_escalate_agent">Продолжить с Агентом / Открыть в Linux</string>
+    <string name="w6_escalating_agent">Запуск Linux-агента…</string>
     <string name="w6_att_markup">Разметить</string>
+    <string name="w6_att_markup_named">Разметить %1$s</string>
     <string name="w6_att_analyze">Анализ</string>
+    <string name="w6_att_analyze_named">Анализ %1$s</string>
     <string name="w6_cmd_search_chat">Поиск по чату</string>
     <string name="w6_cmd_outline">Оглавление вопросов</string>
     <string name="w6_cmd_gen_image">Создать картинку</string>
@@ -127,4 +154,15 @@
     <string name="qp_def_tests_prompt">Напиши модульные тесты с покрытием граничных случаев для:</string>
     <string name="qp_def_summary_label">Кратко</string>
     <string name="qp_def_summary_prompt">Кратко выдели ключевые моменты:</string>
+
+    <string name="ck_diff_collapse">Свернуть изменения</string>
+    <plurals name="ck_diff_expand_more">
+        <item quantity="one">Показать ещё %1$d строку</item>
+        <item quantity="few">Показать ещё %1$d строки</item>
+        <item quantity="many">Показать ещё %1$d строк</item>
+        <item quantity="other">Показать ещё %1$d строк</item>
+    </plurals>
+    <string name="mem_err_save_failed">Не удалось сохранить в память</string>
+    <string name="mem_err_too_long">Факт слишком длинный</string>
+    <string name="vr_list_empty">Вариантов пока нет</string>
 </resources>

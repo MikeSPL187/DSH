@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -65,6 +66,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
@@ -75,6 +78,7 @@ import com.dsh.core.designsystem.DshFonts
 import com.dsh.core.designsystem.DshGlyphs
 import com.dsh.core.designsystem.DshMotion
 import com.dsh.core.designsystem.DshSpinner
+import com.dsh.core.designsystem.dshHideBehindOverlay
 import com.dsh.core.designsystem.pressScale
 import com.dsh.core.model.runSuspendCatching
 import kotlinx.coroutines.currentCoroutineContext
@@ -176,6 +180,7 @@ fun OnboardingScreen(
     onCopyReport: (() -> Unit)? = null,
     onSkipLinux: ((OnboardingKey?) -> Unit)? = null,
     onEnterLinuxStep: (() -> Unit)? = null,
+    onChooseShared: (() -> Unit)? = null,
 ) {
     val c = Dsh.colors
     var step by rememberSaveable { mutableStateOf(0) }
@@ -266,6 +271,7 @@ fun OnboardingScreen(
     LaunchedEffect(sharedAccessGranted, waitingShared) {
         if (waitingShared && sharedAccessGranted && step == 2) {
             waitingShared = false
+            onChooseShared?.invoke()
             go(3)
         }
     }
@@ -285,7 +291,7 @@ fun OnboardingScreen(
             onPrimary = {
                 when {
                     !shared -> { onChoosePrivate(); go(3) }
-                    sharedAccessGranted -> go(3)
+                    sharedAccessGranted -> { onChooseShared?.invoke(); go(3) }
                     else -> { waitingShared = true; onRequestShared() }
                 }
             }
@@ -364,7 +370,11 @@ fun OnboardingScreen(
                         OnboardingKeyDraft.clear()
                         onSkipLinux(saved)
                     }
-                    step == 1 -> { key = ""; go(2) }
+                    step == 1 -> {
+                        key = ""
+                        OnboardingKeyDraft.clear()
+                        go(2)
+                    }
                     (step == 2 || (step == 3 && !install.done)) && onSkipLinux != null -> {
                         val saved = currentOnboardingKeyOrNull()
                         OnboardingKeyDraft.clear()
@@ -393,6 +403,7 @@ private fun TopBar(step: Int, language: String, onLanguage: (String) -> Unit, on
             Modifier
                 .size(44.dp)
                 .graphicsLayer { alpha = backAlpha }
+                .dshHideBehindOverlay(step == 0)
                 .pressScale(backInteraction, 0.9f)
                 .clip(CircleShape)
                 .clickable(backInteraction, ripple(), enabled = step > 0, role = Role.Button, onClick = onBack)
@@ -430,18 +441,26 @@ private fun LanguagePill(language: String, onLanguage: (String) -> Unit) {
     val c = Dsh.colors
     var open by remember { mutableStateOf(false) }
     val name = Languages.firstOrNull { it.first == language }?.second ?: Languages.first().second
+    val langDesc = stringResource(R.string.ob_lang_desc, name)
     Box(Modifier.padding(end = 6.dp)) {
         Row(
             Modifier
-                .height(40.dp)
+                .heightIn(min = 40.dp)
                 .clip(CircleShape)
                 .background(c.s2)
                 .clickable(role = Role.Button) { open = true }
-                .padding(horizontal = 12.dp),
+                .semantics { contentDescription = langDesc }
+                .padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Text(name, style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.5.sp), color = c.t2)
+            Text(
+                name,
+                style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.5.sp),
+                color = c.t2,
+                maxLines = 1,
+                softWrap = false,
+            )
             Icon(DshGlyphs.xs("chev"), contentDescription = null, tint = c.t2, modifier = Modifier.size(15.dp))
         }
         DropdownMenu(
@@ -491,17 +510,26 @@ internal fun Bottom(primaryText: String, primaryEnabled: Boolean, onPrimary: () 
             Modifier
                 .padding(top = 4.dp)
                 .fillMaxWidth()
-                .height(44.dp)
+                .heightIn(min = 44.dp)
                 .graphicsLayer { alpha = altAlpha }
+                .dshHideBehindOverlay(altText == null)
                 .clip(RoundedCornerShape(12.dp))
                 .clickable(enabled = altText != null, role = Role.Button) {
                     focus.clearFocus(force = true)
                     keyboard?.hide()
                     onAlt()
-                },
+                }
+                .padding(horizontal = 8.dp, vertical = 6.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Text(lastAlt, style = TextStyle(fontFamily = DshFonts.body, fontWeight = FontWeight.Medium, fontSize = 14.5.sp), color = c.t2)
+            Text(
+                lastAlt,
+                style = TextStyle(fontFamily = DshFonts.body, fontWeight = FontWeight.Medium, fontSize = 14.5.sp),
+                color = c.t2,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

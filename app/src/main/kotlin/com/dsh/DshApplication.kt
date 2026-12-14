@@ -423,7 +423,7 @@ class DshApplication : Application() {
         }
         HostRuntimeHolder.isUiVisible = { UserActivity.isForeground }
         HostRuntimeHolder.isUiInteractive = {
-            UserActivity.isForeground && (!com.dsh.feature.settings.logic.DshUserPrefs.biometric || !BiometricLock.locked)
+            UserActivity.isForeground && (!com.dsh.feature.settings.logic.DshUserPrefs.biometric || !BiometricLock.isLockedNow())
         }
         HostRuntimeHolder.onBeforeHostStart = {
             val loaded = remoteHostRegistry.load()
@@ -435,6 +435,8 @@ class DshApplication : Application() {
             }
         }
         HostRuntimeHolder.onAfterHostStop = {
+            localHostPort = 0
+            localHostToken = null
             com.dsh.core.model.runSuspendCatching { sshPortForwarder.stopAll() }
             sshKeyManager.wipeAllMaterializedKeys()
             runCatching {

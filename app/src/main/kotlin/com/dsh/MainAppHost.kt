@@ -1,22 +1,24 @@
 package com.dsh
 
 import android.content.Context
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
-import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -115,16 +117,8 @@ fun MainAppHost(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { storageAccessTick += 1 }
     val openAllFilesSettings: () -> Unit = {
-        if (StorageAccess.usesAllFilesSettings) {
-            runCatching {
-                context.startActivity(
-                    Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:" + context.packageName))
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                )
-            }
-        } else {
-            legacyStoragePermissionLauncher.launch(StorageAccess.legacyPermissions)
-        }
+        if (StorageAccess.usesAllFilesSettings) StorageAccess.openAllFilesSettings(context)
+        else legacyStoragePermissionLauncher.launch(StorageAccess.legacyPermissions)
     }
 
     val ui = rememberAppUiState(
@@ -416,10 +410,6 @@ fun MainAppHost(
         activeWorkspace = activeWorkspace, sessions = sessions, messages = messages,
         pendingApprovalWaterfalls = pendingApprovalWaterfalls, scope = scope,
     )
-    MainAppHostApprovalOverlays(
-        context = context, ui = ui, dshRepository = dshRepository, sessions = sessions,
-        bannerWaterfall = resolvedApprovals.bannerWaterfall, pendingQuestions = pendingQuestions, scope = scope,
-    )
     runtimeUi.jobOutputTarget?.let { job ->
         JobOutputDialog(
             job = job, output = runtimeUi.jobOutputText, statusLine = runtimeUi.jobOutputStatus,
@@ -496,9 +486,13 @@ fun MainAppHost(
                     CanvasStage.stageResult(context.cacheDir, artifact.kind, artifact.code, artifact.title, isDarkTheme)
                 }
                 when (result) {
-                    is CanvasStage.StageResult.Success -> ui.browser = BrowserTarget(url = BrowserUrls.canvasUrl(result.artifact.id), canvasId = result.artifact.id)
+                    is CanvasStage.StageResult.Success -> ui.browser = BrowserTarget(
+                        url = BrowserUrls.canvasUrl(result.artifact.id),
+                        canvasId = result.artifact.id,
+                        canvasKind = result.artifact.kind,
+                    )
                     CanvasStage.StageResult.TooLarge -> Toast.makeText(context, context.getString(R.string.br_canvas_too_large), Toast.LENGTH_SHORT).show()
-                    is CanvasStage.StageResult.IoError -> Toast.makeText(context, com.dsh.core.model.Tr.t("Couldn't save canvas preview", "Не удалось сохранить предпросмотр Canvas"), Toast.LENGTH_SHORT).show()
+                    is CanvasStage.StageResult.IoError -> Toast.makeText(context, context.getString(R.string.br_canvas_save_failed), Toast.LENGTH_SHORT).show()
                 }
             }
         }
@@ -523,7 +517,11 @@ fun MainAppHost(
                 .filter { it in 1..65535 }.toSet()
         }
         if (ui.commandPaletteOpen) {
-            IdeCommandPaletteDialog(ui = ui, sessions = sessions, directSessions = directSessions, terminalSupported = terminalSupported, onDismiss = { ui.commandPaletteOpen = false })
+            IdeCommandPaletteDialog(
+                ui = ui, sessions = sessions, directSessions = directSessions, terminalSupported = terminalSupported,
+                onDismiss = { ui.commandPaletteOpen = false },
+                onStopDirect = { directCoordinator.stopStreaming(); arenaCoordinator.cancel() },
+            )
         }
         val switchHost: (String, (() -> Unit)?) -> Unit = { targetHostId, after ->
             scope.launch {
@@ -542,7 +540,7 @@ fun MainAppHost(
         IdeHardwareShortcutsBox(ui = ui, rightPaneFocused = ideRightPaneFocused, terminalSupported = terminalSupported) {
             DshSheetScaffold(
                 sheet = drawerUi.sheet, onDismiss = { drawerUi.sheet = null },
-                modifier = Modifier.dshHideBehindOverlay(activePlanOverlay || ui.sessionInspectorOpen),
+                modifier = Modifier.dshHideBehindOverlay(activePlanOverlay || ui.sessionInspectorOpen || ui.pluginUiOpen != null),
             ) {
                 DshPushDrawer(
                     state = drawerState,
@@ -564,10 +562,14 @@ fun MainAppHost(
                             onSwitchHost = { id -> switchHost(id, null) },
                             onSwitchHostThen = { id, after -> switchHost(id, after) },
                             onManageHosts = { ui.settingsInitialSection = StPage.HostAdd; ui.activePage = ActivePage.SETTINGS },
+                            onStopDirect = { directCoordinator.stopStreaming(); arenaCoordinator.cancel() },
+                            accountSignedIn = accountState.isSignedIn,
+                            accountHasApiKey = accountState.hasApiKey,
                         )
                     },
                 ) {
                     BackHandler(enabled = ui.activePage != ActivePage.CHAT) {
+                        if (ui.activePage == ActivePage.FILES) ui.filesDir = activeWorkspace
                         if (ui.activePage == ActivePage.PLUGINS) ui.closePlugins() else ui.activePage = ActivePage.CHAT
                     }
                     LaunchedEffect(Unit) {
@@ -596,12 +598,15 @@ fun MainAppHost(
                             sessionInspectorEnabled = sessionInspectorEnabled, hasRightPaneEntries = rightPanePluginTabs.isNotEmpty() || rightPaneGuideEntries.isNotEmpty(),
                             workspaceLabel = workspaceLabelOf(runtimeUi.activeWorkspaceName), scrolled = scrolled, contextChip = contextChip,
                             onToggleRightPane = { pluginPanesOpen = true }, onOpenDrawer = { scope.launch { drawerState.open() } },
-                            onStopDirect = { directCoordinator.stopStreaming(); arenaCoordinator.cancel() }, scope = scope,
+                            onStopDirect = { directCoordinator.stopStreaming(); arenaCoordinator.cancel() },
+                            hasApiKey = accountState.hasApiKey, scope = scope,
                         )
                     }
                     val chatPage = ui.activePage == ActivePage.CHAT
                     val pageHasOwnHeader = chatPage || ui.activePage == ActivePage.SETTINGS || ui.activePage == ActivePage.FILES ||
                         ui.activePage == ActivePage.PLUGINS || ui.activePage == ActivePage.AUTOMATION || ui.activePage == ActivePage.TERMINAL
+                    val showRootfsBanner = runtimeUi.rootfsUpdateAvailable && !runtimeUi.rootfsUpdateBannerDismissed &&
+                        !runtimeUi.forceRootfsInstall && runtimeUi.rootfsReady == true
                     Scaffold(
                         contentWindowInsets = WindowInsets(0, 0, 0, 0),
                         topBar = {
@@ -620,15 +625,21 @@ fun MainAppHost(
                                 .then(if (chatPage) Modifier else Modifier.navigationBarsPadding()),
                         ) {
                             Column(modifier = Modifier.fillMaxSize()) {
-                                if (runtimeUi.rootfsUpdateAvailable && !runtimeUi.rootfsUpdateBannerDismissed) {
+                                if (showRootfsBanner) {
                                     RootfsUpdateBanner(
                                         installed = runtimeUi.installedRootfsVersion.orEmpty(),
                                         available = runtimeUi.availableRootfsVersion.orEmpty(),
                                         onUpdate = { runtimeUi.showRootfsUpdatePrompt = true },
                                         onDismiss = { runtimeUi.rootfsUpdateBannerDismissed = true },
+                                        modifier = Modifier.background(Dsh.colors.bg)
+                                            .then(if (pageHasOwnHeader) Modifier.statusBarsPadding() else Modifier),
                                     )
                                 }
-                                Box(modifier = Modifier.weight(1f)) {
+                                Box(
+                                    modifier = Modifier.weight(1f).then(
+                                        if (showRootfsBanner && pageHasOwnHeader) Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier,
+                                    ),
+                                ) {
                                     pageState.SaveableStateProvider(ui.activePage.name) {
                                             MainAppHostPageSwitch(
                                             context = context, ui = ui, runtimeUi = runtimeUi, dshRepository = dshRepository,
@@ -670,6 +681,11 @@ fun MainAppHost(
                 pluginSlotEntries = pluginSlotEntries, slotPluginRpc = slotPluginRpc,
                 rightPanePluginTabs = rightPanePluginTabs, rightPaneGuideEntries = rightPaneGuideEntries,
                 pluginPanesOpen = pluginPanesOpen, onDismissPluginPanes = { pluginPanesOpen = false }, openUrl = openUrl,
+            )
+            MainAppHostApprovalOverlays(
+                context = context, ui = ui, dshRepository = dshRepository, sessions = sessions,
+                bannerWaterfall = resolvedApprovals.bannerWaterfall, pendingQuestions = pendingQuestions,
+                scope = scope, onSwitchHost = switchHost,
             )
         }
     }

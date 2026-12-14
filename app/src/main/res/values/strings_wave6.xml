@@ -49,6 +49,16 @@
     <string name="direct_search_no_key">Configure a web search key (DeepSeek, Perplexity, Exa, Tavily) or SearXNG URL in Settings</string>
     <string name="direct_image_no_key">Configure an OpenAI or Gemini API key to generate images</string>
     <string name="direct_interpreter_needs_linux">Install or start Linux (Python) for deep PDF analytics</string>
+    <string name="direct_arena_model_a">Model A</string>
+    <string name="direct_http_error">HTTP %1$d</string>
+    <string name="direct_markup_export_failed">Could not save annotated image</string>
+    <string name="voice_stt_err_network">Network error</string>
+    <string name="voice_stt_err_audio">Microphone recording error</string>
+    <string name="voice_stt_err_permissions">Microphone permission missing</string>
+    <string name="voice_stt_err_busy">Speech recognizer is busy</string>
+    <string name="voice_stt_err_server">Recognition server error</string>
+    <string name="voice_stt_err_client">Recognition client error</string>
+    <string name="voice_stt_err_code">Error %1$d</string>
 
     <string name="ide_tab_files">Files</string>
     <string name="ide_tab_diff">Diff</string>

@@ -39,6 +39,7 @@ import com.dsh.runtime.host.WorkspaceCodeIntel
 import com.dsh.runtime.host.WorkspaceGit
 import com.dsh.terminal.TerminalHub
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
@@ -48,13 +49,17 @@ import java.util.concurrent.TimeUnit
 
 private val FENCED_CODE_REGEX = Regex("```[\\s\\S]*?```")
 private val RICH_MENTION_DETECT_REGEX = Regex(
-    """@(?:diff|commit(?::[0-9a-fA-F]{4,40})?|terminal|problems|web:\S+|docs(?::\S+)?|clipboard)\b|@"docs:[^"]+"""",
+    """(?<=^|\s)@(?:diff|commit(?::[0-9a-fA-F]{4,40})?|terminal|problems|web:\S+|docs(?::\S+)?|clipboard)(?=$|[\s,;!?)\]]|\.(?=\s|$))|(?<=^|\s)@"docs:[^"]+"""",
     RegexOption.IGNORE_CASE,
 )
-private val COMMIT_MENTION_REGEX = Regex("""@commit(?::([0-9a-fA-F]{4,40}))?\b""", RegexOption.IGNORE_CASE)
-private val WEB_MENTION_REGEX = Regex("""@web:(\S+)""", RegexOption.IGNORE_CASE)
-private val DOCS_QUOTED_REGEX = Regex("""@"docs:([^"]+)"""", RegexOption.IGNORE_CASE)
-private val DOCS_PLAIN_REGEX = Regex("""@docs(?::(\S+))?(?=\s|$)""", RegexOption.IGNORE_CASE)
+private val DIFF_MENTION_REGEX = Regex("""(?<=^|\s)@diff(?=$|[\s,;!?)\]]|\.(?=\s|$))""", RegexOption.IGNORE_CASE)
+private val COMMIT_MENTION_REGEX = Regex("""(?<=^|\s)@commit(?::([0-9a-fA-F]{4,40}))?(?=$|[\s,;!?)\]]|\.(?=\s|$))""", RegexOption.IGNORE_CASE)
+private val TERMINAL_MENTION_REGEX = Regex("""(?<=^|\s)@terminal(?=$|[\s,;!?)\]]|\.(?=\s|$))""", RegexOption.IGNORE_CASE)
+private val PROBLEMS_MENTION_REGEX = Regex("""(?<=^|\s)@problems(?=$|[\s,;!?)\]]|\.(?=\s|$))""", RegexOption.IGNORE_CASE)
+private val WEB_MENTION_REGEX = Regex("""(?<=^|\s)@web:(\S+)""", RegexOption.IGNORE_CASE)
+private val DOCS_QUOTED_REGEX = Regex("""(?<=^|\s)@"docs:([^"]+)"""", RegexOption.IGNORE_CASE)
+private val DOCS_PLAIN_REGEX = Regex("""(?<=^|\s)@docs(?::(\S+))?(?=$|[\s,;!?)\]]|\.(?=\s|$))""", RegexOption.IGNORE_CASE)
+private val CLIPBOARD_MENTION_REGEX = Regex("""(?<=^|\s)@clipboard(?=$|[\s,;!?)\]]|\.(?=\s|$))""", RegexOption.IGNORE_CASE)
 private val HTML_SCRIPT_STYLE_REGEX = Regex("""<(script|style)\b[^>]*>[\s\S]*?</\1>""", RegexOption.IGNORE_CASE)
 private val HTML_TAG_REGEX = Regex("""<[^>]+>""")
 private val MULTI_SPACE_REGEX = Regex("""[ \t]{2,}""")
@@ -141,8 +146,112 @@ internal fun readClipboardOnceOnUserAction(context: Context, maxChars: Int = 8_0
     }.getOrDefault("")
 }
 
+private fun stripFencedCodeBlocks(text: String): String =
+    if (text.contains("```")) FENCED_CODE_REGEX.replace(text, " ") else text
+
+/** Проверка наличия явного `@clipboard` вне блоков кода и email/URL. */
+internal fun containsClipboardMention(text: String): Boolean =
+    CLIPBOARD_MENTION_REGEX.containsMatchIn(stripFencedCodeBlocks(text))
+
 /** Быстрая проверка наличия богатых `@`-ссылок в отправляемом сообщении. */
-internal fun containsRichMentions(text: String): Boolean = RICH_MENTION_DETECT_REGEX.containsMatchIn(text)
+internal fun containsRichMentions(text: String, allowLocalSources: Boolean = true): Boolean {
+    val scan = stripFencedCodeBlocks(text)
+    return if (allowLocalSources) {
+        RICH_MENTION_DETECT_REGEX.containsMatchIn(scan)
+    } else {
+        WEB_MENTION_REGEX.containsMatchIn(scan)
+    }
+}
+
+/** Оформление цитаты перед текстом сообщения (общее для Agent и CONTINUABLE-субагентов). */
+internal fun formatQuotedPrompt(text: String, quote: com.dsh.core.model.QuotedReply?): String {
+    if (quote == null) return text
+    val excerpt = quote.excerpt.trim().lineSequence().joinToString("\n") { "> $it" }
+    val header = quote.authorLabel.takeIf { it.isNotBlank() }?.let { "> [$it]\n" } ?: ""
+    return "$header$excerpt\n\n$text"
+}
+
+/** Снимок всех параметров отправки, захваченный синхронно в момент нажатия «Отправить». */
+internal data class CapturedChatSend(
+    val hostId: String,
+    val sessionId: String?,
+    val pendingChatId: String,
+    val chatMode: ChatMode,
+    val subagentView: com.dsh.feature.chat.SubagentView?,
+    val providerId: String,
+    val modelId: String,
+    val agentModel: ModelChoice,
+    val workspaceRoot: String,
+    val workspaceName: String,
+    val workspaceDir: File,
+    val planMode: Boolean,
+    val pendingPermission: String?,
+    val quote: com.dsh.core.model.QuotedReply?,
+    val attachments: List<ChatAttachment>,
+)
+
+/** Отправка уже развёрнутого текста строго в захваченную цель [captured] (без чтения живого UI-состояния после async). */
+internal fun dispatchCapturedChatSend(
+    finalText: String,
+    captured: CapturedChatSend,
+    d: ChatDeps,
+    context: Context,
+    scope: kotlinx.coroutines.CoroutineScope,
+    toast: (String, Boolean) -> Unit,
+) {
+    if (captured.chatMode != ChatMode.AGENT) {
+        d.directCoordinator.send(
+            text = finalText,
+            preferredProviderId = captured.providerId,
+            preferredModelId = captured.modelId,
+            attachments = captured.attachments,
+            workspaceDir = captured.workspaceDir,
+            quote = captured.quote,
+        )
+        return
+    }
+    val view = captured.subagentView
+    if (view != null && view.mode == com.dsh.core.model.SubagentInfo.Mode.CONTINUABLE) {
+        val imageRefs = captured.attachments.filter { it.isImageAttachment() }
+        val isRemoteHttpsHost = captured.hostId != com.dsh.core.model.HostDescriptor.Local().id && !captured.hostId.startsWith("ssh_")
+        if (imageRefs.isNotEmpty() && isRemoteHttpsHost) {
+            // На удалённом HTTPS Host локальные файлы телефона недоступны — сохраняем вложения и сообщаем (DSH-061).
+            captured.attachments.forEach { item ->
+                if (d.attachments.none { it.workspaceRelativePath == item.workspaceRelativePath }) d.attachments.add(item)
+            }
+            toast(context.getString(R.string.subagent_images_remote_unsupported), true)
+            return
+        }
+        val quoted = formatQuotedPrompt(finalText, captured.quote)
+        val textWithImages = if (imageRefs.isEmpty()) {
+            quoted
+        } else {
+            toast(context.getString(R.string.subagent_images_as_path), true)
+            val refsBlock = imageRefs.joinToString(" ") { it.asMessageReference() }
+            if (quoted.isBlank()) refsBlock else "$quoted\n$refsBlock"
+        }
+        scope.launch {
+            d.repository.context.promptSubagent(captured.hostId, view.parentSessionId, view.childSessionId, textWithImages)
+                .onFailure { toast(context.getString(R.string.send_failed_toast, it.message.orEmpty()).trimEnd(' ', ':'), true) }
+        }
+        return
+    }
+    d.sender.send(
+        finalText,
+        captured.agentModel,
+        ChatSender.SendSnapshot(
+            hostId = captured.hostId,
+            sessionId = captured.sessionId,
+            pendingChatId = captured.pendingChatId,
+            workspace = captured.workspaceRoot,
+            workspaceName = captured.workspaceName,
+            attachments = captured.attachments,
+            quote = captured.quote,
+            planMode = captured.planMode,
+            pendingPermissionPreset = captured.pendingPermission,
+        ),
+    )
+}
 
 /**
  * Загрузить всех кандидатов автодополнения `@` (все 7 богатых источников + символы `ctags` + файлы и сессии)
@@ -161,6 +270,7 @@ internal suspend fun loadRichReferenceCandidates(
     filesOnly: Boolean,
     changes: ChangesSummaryInfo?,
     lspErrorCount: Int,
+    resources: android.content.res.Resources? = null,
 ): ContextRepository.Candidates = withContext(Dispatchers.IO) {
     val baseCandidates = if (chatMode == ChatMode.AGENT && !sessionId.isNullOrBlank()) {
         repository.context.candidates(hostId, sessionId, query, filesOnly)
@@ -173,10 +283,16 @@ internal suspend fun loadRichReferenceCandidates(
     val qLower = q.lowercase()
     val git = WorkspaceGit(layout, workspaceRoot)
     val diffCount = changes?.files?.size ?: 0
-    val diffDetail = if (diffCount > 0) "$diffCount file(s)" else ""
+    val diffDetail = if (diffCount > 0 && resources != null) {
+        resources.getQuantityString(com.dsh.feature.chat.R.plurals.mention_diff_files, diffCount, diffCount)
+    } else ""
     val termCount = sessionId?.let { TerminalHub.recentShareableBlocks(hostId, it, limit = 5).size } ?: 0
-    val termDetail = if (termCount > 0) "$termCount command(s)" else ""
-    val problemsDetail = if (lspErrorCount > 0) "$lspErrorCount error(s)" else ""
+    val termDetail = if (termCount > 0 && resources != null) {
+        resources.getQuantityString(com.dsh.feature.chat.R.plurals.mention_term_commands, termCount, termCount)
+    } else ""
+    val problemsDetail = if (lspErrorCount > 0 && resources != null) {
+        resources.getQuantityString(com.dsh.feature.chat.R.plurals.mention_problems_errors, lspErrorCount, lspErrorCount)
+    } else ""
 
     val rich = mutableListOf<ReferenceCandidate>()
     rich += richContextBaseCandidates(
@@ -228,7 +344,8 @@ internal suspend fun loadRichReferenceCandidates(
                             kind = ReferenceCandidate.Kind.SYMBOL,
                             title = "${tag.name} ($rel:${tag.line})",
                             mention = fileMention(rel),
-                            detail = "${tag.kind} · line ${tag.line}",
+                            detail = resources?.getString(com.dsh.feature.chat.R.string.mention_symbol_line, tag.kind, tag.line)
+                                ?: "${tag.kind}:${tag.line}",
                         )
                         if (symbols.size >= 8) break
                     }
@@ -262,8 +379,10 @@ internal suspend fun expandOutgoingRichMentions(
     capturedClipboardText: String,
     blockedPorts: Set<Int>,
     okHttpClient: OkHttpClient,
+    allowLocalSources: Boolean = true,
 ): String = withContext(Dispatchers.IO) {
-    if (!containsRichMentions(text)) return@withContext text
+    if (!containsRichMentions(text, allowLocalSources)) return@withContext text
+    val scanText = stripFencedCodeBlocks(text)
     val sections = mutableListOf<String>()
     var totalBudget = 24_000
 
@@ -275,100 +394,126 @@ internal suspend fun expandOutgoingRichMentions(
         sections += "<context source=\"$tag\">\n$slice\n</context>"
     }
 
-    val lower = text.lowercase()
-    val git = WorkspaceGit(layout, workspaceRoot)
+    if (allowLocalSources) {
+        val git = WorkspaceGit(layout, workspaceRoot)
 
-    if (Regex("""@diff\b""", RegexOption.IGNORE_CASE).containsMatchIn(text)) {
-        val diffText = buildString {
-            val status = if (git.available()) runSuspendCatching { git.status(projectName) }.getOrNull() else null
-            if (status != null && status.changes.isNotEmpty()) {
-                appendLine("Branch: ${status.branch}")
-                for (ch in status.changes.take(15)) {
-                    if (length > 9_500) break
-                    appendLine("--- ${ch.path} (${ch.kind.name.lowercase()}, +${ch.added} -${ch.deleted})")
-                    val lines = runSuspendCatching { git.diff(projectName, ch.path) }.getOrDefault(emptyList())
-                    for (line in lines.take(80)) {
-                        when (line) {
-                            is WorkspaceGit.DiffLine.Hunk -> appendLine(line.text)
-                            is WorkspaceGit.DiffLine.Line -> appendLine("${line.sign}${line.text}")
-                            is WorkspaceGit.DiffLine.NoNewline -> Unit
-                        }
-                    }
-                }
-            } else if (changes != null && changes.files.isNotEmpty()) {
-                changes.files.take(20).forEach { f ->
-                    appendLine("${f.path} (+${f.added} -${f.deleted})")
-                }
-            }
-        }
-        appendSection("@diff", diffText)
-    }
-
-    if (git.available()) {
-        val commitRefs = COMMIT_MENTION_REGEX.findAll(text).map { it.groupValues[1].trim() }.distinct().take(3).toList()
-        if (commitRefs.isNotEmpty()) {
-            val recent = runSuspendCatching { git.log(projectName, skip = 0, limit = 20) }.getOrNull().orEmpty()
-            for (ref in commitRefs) {
-                val target = if (ref.isEmpty()) recent.firstOrNull()
-                else recent.firstOrNull { it.hash.startsWith(ref, ignoreCase = true) || it.short.startsWith(ref, ignoreCase = true) }
-                if (target != null) {
-                    val files = runSuspendCatching { git.commitFiles(projectName, target.hash) }.getOrNull().orEmpty()
-                    val body = buildString {
-                        appendLine("Commit ${target.hash} (${target.author})")
-                        appendLine(target.subject)
-                        if (target.body.isNotBlank()) appendLine(target.body.trim())
-                        for (cf in files.take(10)) {
-                            if (length > 8_500) break
-                            appendLine("--- ${cf.path} (+${cf.added} -${cf.deleted})")
-                            val lines = runSuspendCatching { git.commitDiff(projectName, target.hash, cf) }.getOrDefault(emptyList())
-                            for (line in lines.take(60)) {
-                                when (line) {
-                                    is WorkspaceGit.DiffLine.Hunk -> appendLine(line.text)
-                                    is WorkspaceGit.DiffLine.Line -> appendLine("${line.sign}${line.text}")
-                                    is WorkspaceGit.DiffLine.NoNewline -> Unit
-                                }
+        if (DIFF_MENTION_REGEX.containsMatchIn(scanText)) {
+            val diffText = buildString {
+                val status = if (git.available()) runSuspendCatching { git.status(projectName) }.getOrNull() else null
+                if (status != null && status.changes.isNotEmpty()) {
+                    appendLine("Branch: ${status.branch}")
+                    for (ch in status.changes.take(15)) {
+                        if (length > 9_500) break
+                        appendLine("--- ${ch.path} (${ch.kind.name.lowercase()}, +${ch.added} -${ch.deleted})")
+                        val lines = runSuspendCatching { git.diff(projectName, ch.path) }.getOrDefault(emptyList())
+                        for (line in lines.take(80)) {
+                            when (line) {
+                                is WorkspaceGit.DiffLine.Hunk -> appendLine(line.text)
+                                is WorkspaceGit.DiffLine.Line -> appendLine("${line.sign}${line.text}")
+                                is WorkspaceGit.DiffLine.NoNewline -> Unit
                             }
                         }
                     }
-                    appendSection(if (ref.isEmpty()) "@commit" else "@commit:$ref", body)
-                }
-            }
-        }
-    }
-
-    if (Regex("""@terminal\b""", RegexOption.IGNORE_CASE).containsMatchIn(text) && !sessionId.isNullOrBlank()) {
-        val termText = TerminalHub.formatShareableContext(hostId, sessionId, limit = 5, maxChars = 6_000)
-        appendSection("@terminal", termText)
-    }
-
-    if (Regex("""@problems\b""", RegexOption.IGNORE_CASE).containsMatchIn(text)) {
-        val problemsBody = if (trackedErrorsText.isNotBlank()) {
-            trackedErrorsText
-        } else {
-            val intel = WorkspaceCodeIntel(layout, workspaceRoot, projectName)
-            try {
-                val paths = changes?.files?.map { it.path }.orEmpty().take(5)
-                val collected = mutableListOf<String>()
-                for (p in paths) {
-                    val f = WorkspacePathGuard.resolveInside(projectDir, p, allowRoot = false) ?: continue
-                    if (!f.isFile || WorkspacePathGuard.isSymlink(f) || f.length() > 256 * 1024) continue
-                    val content = runCatching { f.readText() }.getOrNull() ?: continue
-                    val diags = withTimeoutOrNull(2_500L) {
-                        runSuspendCatching { intel.diagnostics(p, content) }.getOrDefault(emptyList())
-                    }.orEmpty()
-                    diags.filter { it.severity <= 2 }.take(15).forEach { d ->
-                        collected += "$p:${d.line}:${d.col} [${if (d.severity == 1) "ERROR" else "WARN"}] ${d.message}"
+                } else if (changes != null && changes.files.isNotEmpty()) {
+                    changes.files.take(20).forEach { f ->
+                        appendLine("${f.path} (+${f.added} -${f.deleted})")
                     }
                 }
-                collected.joinToString("\n")
-            } finally {
-                runCatching { intel.close() }
+            }
+            appendSection("@diff", diffText)
+        }
+
+        if (git.available()) {
+            val commitRefs = COMMIT_MENTION_REGEX.findAll(scanText).map { it.groupValues[1].trim() }.distinct().take(3).toList()
+            if (commitRefs.isNotEmpty()) {
+                val recent = runSuspendCatching { git.log(projectName, skip = 0, limit = 20) }.getOrNull().orEmpty()
+                for (ref in commitRefs) {
+                    val target = if (ref.isEmpty()) recent.firstOrNull()
+                    else recent.firstOrNull { it.hash.startsWith(ref, ignoreCase = true) || it.short.startsWith(ref, ignoreCase = true) }
+                    if (target != null) {
+                        val files = runSuspendCatching { git.commitFiles(projectName, target.hash) }.getOrNull().orEmpty()
+                        val body = buildString {
+                            appendLine("Commit ${target.hash} (${target.author})")
+                            appendLine(target.subject)
+                            if (target.body.isNotBlank()) appendLine(target.body.trim())
+                            for (cf in files.take(10)) {
+                                if (length > 8_500) break
+                                appendLine("--- ${cf.path} (+${cf.added} -${cf.deleted})")
+                                val lines = runSuspendCatching { git.commitDiff(projectName, target.hash, cf) }.getOrDefault(emptyList())
+                                for (line in lines.take(60)) {
+                                    when (line) {
+                                        is WorkspaceGit.DiffLine.Hunk -> appendLine(line.text)
+                                        is WorkspaceGit.DiffLine.Line -> appendLine("${line.sign}${line.text}")
+                                        is WorkspaceGit.DiffLine.NoNewline -> Unit
+                                    }
+                                }
+                            }
+                        }
+                        appendSection(if (ref.isEmpty()) "@commit" else "@commit:$ref", body)
+                    }
+                }
             }
         }
-        appendSection("@problems", problemsBody)
+
+        if (TERMINAL_MENTION_REGEX.containsMatchIn(scanText) && !sessionId.isNullOrBlank()) {
+            val termText = TerminalHub.formatShareableContext(hostId, sessionId, limit = 5, maxChars = 6_000)
+            appendSection("@terminal", termText)
+        }
+
+        if (PROBLEMS_MENTION_REGEX.containsMatchIn(scanText)) {
+            val problemsBody = if (trackedErrorsText.isNotBlank()) {
+                trackedErrorsText
+            } else {
+                val intel = WorkspaceCodeIntel(layout, workspaceRoot, projectName)
+                try {
+                    val paths = changes?.files?.map { it.path }.orEmpty().take(5)
+                    val collected = mutableListOf<String>()
+                    for (p in paths) {
+                        val f = WorkspacePathGuard.resolveInside(projectDir, p, allowRoot = false) ?: continue
+                        if (!f.isFile || WorkspacePathGuard.isSymlink(f) || f.length() > 256 * 1024) continue
+                        val content = runCatching { f.readText() }.getOrNull() ?: continue
+                        val diags = withTimeoutOrNull(2_500L) {
+                            runSuspendCatching { intel.diagnostics(p, content) }.getOrDefault(emptyList())
+                        }.orEmpty()
+                        diags.filter { it.severity <= 2 }.take(15).forEach { d ->
+                            collected += "$p:${d.line}:${d.col} [${if (d.severity == 1) "ERROR" else "WARN"}] ${d.message}"
+                        }
+                    }
+                    collected.joinToString("\n")
+                } finally {
+                    runCatching { intel.close() }
+                }
+            }
+            appendSection("@problems", problemsBody)
+        }
+
+        val docTargets = buildList {
+            DOCS_QUOTED_REGEX.findAll(scanText).forEach { add(it.groupValues[1].trim()) }
+            DOCS_PLAIN_REGEX.findAll(scanText).forEach { add(it.groupValues[1].trim().trimEnd(',', '.', ')', ']', ';')) }
+        }.distinct().take(4)
+        if (docTargets.isNotEmpty()) {
+            val base = runCatching { projectDir.canonicalFile }.getOrNull()
+            if (base != null && base.isDirectory) {
+                val effectiveDocs = if (docTargets.all { it.isEmpty() }) {
+                    listOf("README.md", "CLAUDE.md", "AGENTS.md", "docs/ARCHITECTURE.md")
+                } else {
+                    docTargets.flatMap { if (it.isEmpty()) listOf("README.md", "docs/ARCHITECTURE.md") else listOf(it) }
+                }
+                for (rel in effectiveDocs.distinct().take(4)) {
+                    val f = WorkspacePathGuard.resolveInside(base, rel, allowRoot = false) ?: continue
+                    if (!f.isFile || WorkspacePathGuard.isSymlink(f) || f.length() > 256 * 1024) continue
+                    val content = runCatching { f.readText() }.getOrNull()?.take(8_000).orEmpty()
+                    if (content.isNotBlank()) appendSection("@docs:$rel", content)
+                }
+            }
+        }
+
+        if (CLIPBOARD_MENTION_REGEX.containsMatchIn(scanText) && capturedClipboardText.isNotBlank()) {
+            appendSection("@clipboard", capturedClipboardText.take(8_000))
+        }
     }
 
-    val webTargets = WEB_MENTION_REGEX.findAll(text).map { it.groupValues[1].trim().trimEnd(',', '.', ')', ']') }
+    val webTargets = WEB_MENTION_REGEX.findAll(scanText).map { it.groupValues[1].trim().trimEnd(',', '.', ')', ']') }
         .filter { it.isNotEmpty() }.distinct().take(2).toList()
     for (rawUrl in webTargets) {
         val normalized = if (rawUrl.contains("://")) rawUrl else "https://$rawUrl"
@@ -376,31 +521,6 @@ internal suspend fun expandOutgoingRichMentions(
         if (fetched.isNotBlank()) {
             appendSection("@web:$rawUrl", fetched)
         }
-    }
-
-    val docTargets = buildList {
-        DOCS_QUOTED_REGEX.findAll(text).forEach { add(it.groupValues[1].trim()) }
-        DOCS_PLAIN_REGEX.findAll(text).forEach { add(it.groupValues[1].trim()) }
-    }.distinct().take(4)
-    if (docTargets.isNotEmpty() || lower.contains("@docs")) {
-        val base = runCatching { projectDir.canonicalFile }.getOrNull()
-        if (base != null && base.isDirectory) {
-            val effectiveDocs = if (docTargets.all { it.isEmpty() }) {
-                listOf("README.md", "CLAUDE.md", "AGENTS.md", "docs/ARCHITECTURE.md")
-            } else {
-                docTargets.flatMap { if (it.isEmpty()) listOf("README.md", "docs/ARCHITECTURE.md") else listOf(it) }
-            }
-            for (rel in effectiveDocs.distinct().take(4)) {
-                val f = WorkspacePathGuard.resolveInside(base, rel, allowRoot = false) ?: continue
-                if (!f.isFile || WorkspacePathGuard.isSymlink(f) || f.length() > 256 * 1024) continue
-                val content = runCatching { f.readText() }.getOrNull()?.take(8_000).orEmpty()
-                if (content.isNotBlank()) appendSection("@docs:$rel", content)
-            }
-        }
-    }
-
-    if (Regex("""@clipboard\b""", RegexOption.IGNORE_CASE).containsMatchIn(text) && capturedClipboardText.isNotBlank()) {
-        appendSection("@clipboard", capturedClipboardText.take(8_000))
     }
 
     if (sections.isEmpty()) text else "$text\n\n${sections.joinToString("\n\n")}"

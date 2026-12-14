@@ -10,10 +10,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -24,7 +26,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
@@ -32,13 +37,14 @@ import com.dsh.core.data.DshRepository
 import com.dsh.core.protocol.ForwardedWaterfall
 import com.dsh.core.designsystem.Dsh
 import com.dsh.core.designsystem.DshMotion
+import com.dsh.core.designsystem.LocalScreenLocked
+import com.dsh.core.designsystem.ScreenLockState
 import com.dsh.core.model.ChatMessage
 import com.dsh.core.model.HostDescriptor
 import com.dsh.core.model.MessageBlock
 import com.dsh.core.model.MessageBlocksCodec
 import com.dsh.core.model.MessageRole
 import com.dsh.core.model.SessionInfo
-import com.dsh.core.model.Tr
 import com.dsh.core.model.runSuspendCatching
 import com.dsh.feature.chat.ApprovalGrant
 import com.dsh.feature.chat.ChatApproval
@@ -77,6 +83,7 @@ internal fun rememberResolvedApprovals(
     pendingApprovalWaterfalls: List<ForwardedWaterfall>,
     scope: CoroutineScope,
 ): ResolvedApprovals {
+    val currentLanguage = LocalConfiguration.current.locales[0]?.language ?: Locale.getDefault().language
     val interactiveApprovals = pendingApprovalWaterfalls.filterNot { AutomationRunner.ownsSession(it.hostId, it.agentId) }
     val activeApprovalWaterfall = interactiveApprovals.firstOrNull { w ->
         w.hostId == ui.activeHostId && (w.agentId == null || w.agentId == ui.selectedSessionId)
@@ -86,8 +93,7 @@ internal fun rememberResolvedApprovals(
         fun str(k: String) = (waterfall.request[k] as? JsonPrimitive)?.content
         val toolName = str("toolName").orEmpty().ifBlank { "tool" }
         val localizedReason = (waterfall.request["displayReason"] as? JsonObject)?.let { map ->
-            val lang = Locale.getDefault().language
-            ((map[lang] ?: map["en"]) as? JsonPrimitive)?.content
+            ((map[currentLanguage] ?: map["en"]) as? JsonPrimitive)?.content
         } ?: str("reason")
         val callId = str("callId")
         val sameSession = waterfall.agentId == null || waterfall.agentId == ui.selectedSessionId
@@ -159,26 +165,50 @@ internal fun MainAppHostApprovalOverlays(
     bannerWaterfall: ForwardedWaterfall?,
     pendingQuestions: List<ForwardedWaterfall>,
     scope: CoroutineScope,
+    onSwitchHost: (String, (() -> Unit)?) -> Unit = { id, after ->
+        ui.activeHostId = id
+        after?.invoke()
+    },
 ) {
-    if (bannerWaterfall != null) {
+    val screenLocked = LocalScreenLocked.current || ScreenLockState.locked
+    if (bannerWaterfall != null && !screenLocked) {
         Popup(alignment = Alignment.BottomCenter) {
             val c = Dsh.colors
+            val shape = RoundedCornerShape(22.dp)
+            val bottomClearance = if (ui.activePage == ActivePage.CHAT) 96.dp else 16.dp
             Row(
-                Modifier.navigationBarsPadding().padding(bottom = 16.dp)
-                    .shadow(14.dp, CircleShape).clip(CircleShape).background(c.t1)
-                    .clickable {
-                        ui.activeHostId = bannerWaterfall.hostId
-                        bannerWaterfall.agentId?.let { ui.selectedSessionId = it }
-                        ui.chatMode = com.dsh.core.model.ChatMode.AGENT
-                        ui.escalatedToAgent = true
-                        ui.activePage = ActivePage.CHAT
+                Modifier
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .padding(start = 16.dp, end = 16.dp, bottom = bottomClearance)
+                    .shadow(14.dp, shape)
+                    .clip(shape)
+                    .background(c.t1)
+                    .clickable(role = Role.Button) {
+                        val openSession = {
+                            bannerWaterfall.agentId?.let { ui.selectedSessionId = it }
+                            ui.chatMode = com.dsh.core.model.ChatMode.AGENT
+                            ui.escalatedToAgent = true
+                            ui.activePage = ActivePage.CHAT
+                        }
+                        if (bannerWaterfall.hostId != ui.activeHostId) {
+                            onSwitchHost(bannerWaterfall.hostId, openSession)
+                        } else {
+                            openSession()
+                        }
                     }
                     .padding(start = 16.dp, end = 18.dp, top = 12.dp, bottom = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Box(Modifier.size(8.dp).clip(CircleShape).background(c.warn))
-                Text(stringResource(R.string.approval_waiting_banner), color = c.bg, style = ckBody(14.sp))
+                Text(
+                    stringResource(R.string.approval_waiting_banner),
+                    color = c.bg,
+                    style = ckBody(14.sp),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }
@@ -191,7 +221,7 @@ internal fun MainAppHostApprovalOverlays(
         val review = remember(waterfall.eventId) { planReviewOf(waterfall.eventId, questions) }
         if (review != null) {
             var planSubmitting by remember(review.eventId) { mutableStateOf(false) }
-            val sendFailedMsg = Tr.t("Failed to send response", "Не удалось отправить ответ")
+            val sendFailedMsg = stringResource(R.string.plan_review_send_failed)
             fun submitPlan(feedbackText: String?) {
                 if (planSubmitting) return
                 planSubmitting = true

@@ -90,11 +90,14 @@ class DirectChatCoordinator(
     val webSearchEnabledFlow = MutableStateFlow(false)
     val deepResearchEnabledFlow = MutableStateFlow(false)
     val deepResearchProgressFlow = MutableStateFlow<DeepResearchProgress?>(null)
+    val deepResearchSessionIdFlow = MutableStateFlow<String?>(null)
     val streamingTextFlow: StateFlow<String> = textBuffer.snapshots
     val streamingReasoningFlow: StateFlow<String> = reasoningBuffer.snapshots
     val isStreamingFlow = MutableStateFlow(false)
     val pendingImageGenFlow = MutableStateFlow(false)
+    val analyzingAttachmentFlow = MutableStateFlow(false)
     val needsLinuxDataInterpreterFlow = MutableStateFlow(false)
+    val needsLinuxSessionIdFlow = MutableStateFlow<String?>(null)
     val dataTablesFlow = MutableStateFlow<Map<String, DataTablePayload>>(emptyMap())
     val statusNoticeFlow = MutableStateFlow<String?>(null)
 
@@ -126,10 +129,15 @@ class DirectChatCoordinator(
         if (next) webSearchEnabledFlow.value = false
     }
 
+    internal fun clearDeepResearchProgress() {
+        deepResearchProgressFlow.value = null
+        deepResearchSessionIdFlow.value = null
+    }
+
     fun cancelDeepResearch() {
         activeJob?.cancel()
         activeJob = null
-        deepResearchProgressFlow.value = null
+        clearDeepResearchProgress()
         clearStreaming(ui.chatMode == ChatMode.INCOGNITO)
     }
 
@@ -137,7 +145,7 @@ class DirectChatCoordinator(
         activeJobGen.incrementAndGet()
         activeJob?.cancel()
         activeJob = null
-        deepResearchProgressFlow.value = null
+        clearDeepResearchProgress()
         clearStreaming(ui.chatMode == ChatMode.INCOGNITO)
     }
 
@@ -151,21 +159,14 @@ class DirectChatCoordinator(
     ) {
         val prev = activeJob
         val gen = activeJobGen.incrementAndGet()
+        clearDeepResearchProgress()
         val snapshot = attachments.toList()
         activeJob = scope.launch {
             if (prev != null && prev.isActive) {
                 prev.cancel()
                 runSuspendCatching { prev.join() }
             }
-            sendSuspend(
-                text = text,
-                preferredProviderId = preferredProviderId,
-                preferredModelId = preferredModelId,
-                attachments = snapshot,
-                workspaceDir = workspaceDir,
-                quote = quote,
-                jobGen = gen,
-            )
+            sendSuspend(text, preferredProviderId, preferredModelId, snapshot, workspaceDir, quote, gen)
         }
     }
 
@@ -191,21 +192,18 @@ class DirectChatCoordinator(
         val parentBeforeSend = historyMessages.lastOrNull()?.messageId
 
         val displaySeed = trimmed.ifEmpty { attachments.joinToString(", ") { it.displayName } }
-        val takenRamAttachments = if (isIncognito) {
-            IncognitoStore.takeAndClearAttachments()
-        } else {
-            emptyList()
-        }
+        val takenRamAttachments = if (isIncognito) IncognitoStore.takeAndClearAttachments() else emptyList()
+        val takenRamById = takenRamAttachments.associate { it.id to it.bytes }
         try {
             beginStreaming(isIncognito)
-            val (encodedImages, hadTooLargeImage) = encodeAttachmentsForDirect(attachments, workspaceDir, isIncognito)
+            val (encodedImages, hadTooLargeImage) = encodeAttachmentsForDirect(attachments, workspaceDir, isIncognito, takenRamById)
             if (hadTooLargeImage) {
                 withContext(Dispatchers.Main) {
                     android.widget.Toast.makeText(context, context.getString(R.string.send_image_too_large), android.widget.Toast.LENGTH_LONG).show()
                 }
                 if (trimmed.isEmpty() && encodedImages.isEmpty()) return
             }
-            val nonImageSummary = buildNonImagePromptContext(attachments, workspaceDir, isIncognito)
+            val nonImageSummary = buildNonImagePromptContext(attachments, workspaceDir, isIncognito, takenRamById)
             val effectiveUserPrompt = listOfNotNull(trimmed.takeIf { it.isNotEmpty() }, nonImageSummary)
                 .joinToString("\n\n")
                 .ifBlank { trimmed }
@@ -276,6 +274,7 @@ class DirectChatCoordinator(
         isIncognito: Boolean,
         sessionId: String,
         userMsg: ChatMessage,
+        persistAssistant: (suspend (List<MessageBlock>) -> Unit)? = null,
     ) {
         var citations: List<CitationSource> = emptyList()
         var systemPrompt = DirectChatDefaults.MINIMAL_SYSTEM_PROMPT
@@ -318,12 +317,14 @@ class DirectChatCoordinator(
             if (partialText.isNotBlank() || partialThinking.isNotBlank()) {
                 val blocks = buildAssistantBlocks(partialThinking, partialText, null, citations)
                 withContext(kotlinx.coroutines.NonCancellable) {
-                    persistAssistantMessage(isIncognito, sessionId, userMsg.messageId, blocks, userMsg.seq + 1L)
+                    if (persistAssistant != null) persistAssistant(blocks)
+                    else persistAssistantMessage(isIncognito, sessionId, userMsg.messageId, blocks, userMsg.seq + 1L)
                 }
             }
         })
         val blocks = buildAssistantBlocks(outcome.thinking, outcome.text, outcome.errorMessage, citations)
-        persistAssistantMessage(isIncognito, sessionId, userMsg.messageId, blocks, userMsg.seq + 1L)
+        if (persistAssistant != null) persistAssistant(blocks)
+        else persistAssistantMessage(isIncognito, sessionId, userMsg.messageId, blocks, userMsg.seq + 1L)
     }
 
     internal data class StreamOutcome(
@@ -441,17 +442,18 @@ class DirectChatCoordinator(
 
     internal suspend fun loadHistoryAndAllOnce(
         isIncognito: Boolean,
+        sessionIdOverride: String? = null,
     ): Pair<List<ChatMessage>, List<com.dsh.core.model.BranchResolvedMessage>> {
         if (isIncognito) {
             val st = IncognitoStore.state.value
             return st.messages to BranchTreeResolver.resolve(st.messages, st.activeBranchByParent)
         }
-        val sid = ui.selectedSessionId ?: return emptyList<ChatMessage>() to emptyList()
+        val sid = sessionIdOverride ?: ui.selectedSessionId ?: return emptyList<ChatMessage>() to emptyList()
         return repository.getDirectHistorySnapshotOnce(DIRECT_HOST_ID, sid)
     }
 
-    internal suspend fun loadActiveBranchHistory(isIncognito: Boolean): List<ChatMessage> =
-        loadHistoryAndAllOnce(isIncognito).second.map { it.message }
+    internal suspend fun loadActiveBranchHistory(isIncognito: Boolean, sessionIdOverride: String? = null): List<ChatMessage> =
+        loadHistoryAndAllOnce(isIncognito, sessionIdOverride).second.map { it.message }
 
     internal suspend fun loadAllMessages(isIncognito: Boolean, sessionId: String): List<ChatMessage> =
         if (isIncognito) IncognitoStore.state.value.messages
@@ -466,9 +468,14 @@ class DirectChatCoordinator(
             repository.getResolvedBranchMessages(DIRECT_HOST_ID, sessionId, active)
         }
 
-    internal suspend fun ensureTargetSessionId(isIncognito: Boolean, seedTitle: String): String {
+    internal suspend fun ensureTargetSessionId(
+        isIncognito: Boolean,
+        seedTitle: String,
+        expectedMode: ChatMode? = null,
+        expectedSessionId: String? = null,
+    ): String {
         if (isIncognito) return IncognitoStore.SESSION_ID
-        val existingSid = ui.selectedSessionId?.takeIf { it.startsWith("direct-") }
+        val existingSid = (expectedSessionId ?: ui.selectedSessionId)?.takeIf { it.startsWith("direct-") }
         val cleanTitle = sessionTitle(seedTitle)
         if (existingSid != null) {
             // Если чат начался с 1–2 символов (например «a»), обновляем заголовок на первом осмысленном сообщении.
@@ -495,7 +502,10 @@ class DirectChatCoordinator(
             ),
         )
         withContext(Dispatchers.Main.immediate) {
-            ui.selectedSessionId = newId
+            val modeMatches = expectedMode == null || ui.chatMode == expectedMode
+            if (modeMatches && ui.selectedSessionId == null) {
+                ui.selectedSessionId = newId
+            }
         }
         return newId
     }

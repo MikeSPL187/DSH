@@ -14,23 +14,28 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -71,16 +76,14 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import com.dsh.core.designsystem.Dsh
-import com.dsh.core.designsystem.DshDialog
 import com.dsh.core.designsystem.DshGlyphs
 import com.dsh.core.designsystem.DshIconButton
+import com.dsh.core.designsystem.DshSpinner
 import com.dsh.core.designsystem.LocalScreenLocked
 import com.dsh.core.designsystem.ScreenLockState
 import com.dsh.core.designsystem.kit.BtnKind
 import com.dsh.core.designsystem.kit.KBtn
 import com.dsh.core.model.ChatMode
-import com.dsh.core.model.SessionInfo
-import com.dsh.feature.files.GitInfo
 import com.dsh.feature.files.MultiFileDiffReviewScreen
 import com.dsh.feature.settings.logic.DshUserPrefs
 import com.dsh.runtime.host.RuntimeLayout
@@ -110,7 +113,7 @@ enum class IdeShortcutAction {
 internal fun isShortcutBlocked(localScreenLocked: Boolean): Boolean =
     localScreenLocked ||
         ScreenLockState.locked ||
-        (DshUserPrefs.biometric && BiometricLock.locked)
+        (DshUserPrefs.biometric && BiometricLock.isLockedNow())
 
 /** Распознавание глобальных комбинаций аппаратной клавиатуры (`Ctrl+K`, `Ctrl+\``, `Ctrl+F`). */
 internal fun matchIdeGlobalShortcut(event: KeyEvent, localScreenLocked: Boolean): IdeShortcutAction? {
@@ -156,6 +159,7 @@ internal fun IdeHardwareShortcutsBox(
                         if (!ui.effectiveCodingMode || !terminalSupported) return@onPreviewKeyEvent false
                         if (ui.ideSplitActive) {
                             ui.ideRightTab = if (ui.ideRightTab == IdeRightTab.TERMINAL) IdeRightTab.FILES else IdeRightTab.TERMINAL
+                            ui.activePage = ActivePage.CHAT
                         } else {
                             ui.activePage = if (ui.activePage == ActivePage.TERMINAL) ActivePage.CHAT else ActivePage.TERMINAL
                         }
@@ -203,6 +207,7 @@ internal fun AdaptiveIdeWorkspaceHost(
             (ui.activePage == ActivePage.CHAT || ui.activePage == ActivePage.FILES || ui.activePage == ActivePage.TERMINAL)
 
         SideEffect { ui.ideSplitActive = canSplit }
+        DisposableEffect(Unit) { onDispose { ui.ideSplitActive = false } }
 
         LaunchedEffect(canSplit, ui.activePage) {
             if (!canSplit) return@LaunchedEffect
@@ -231,7 +236,7 @@ internal fun AdaptiveIdeWorkspaceHost(
         val c = Dsh.colors
         val context = LocalContext.current
         val density = LocalDensity.current
-        val dividerWidth = 12.dp
+        val dividerWidth = 28.dp
         val availableWidth = (maxWidth - dividerWidth).coerceAtLeast(320.dp)
         val totalPx = with(density) { availableWidth.toPx().coerceAtLeast(1f) }
         var liveRatio by remember(DshUserPrefs.ideSplitRatio) {
@@ -290,7 +295,12 @@ internal fun AdaptiveIdeWorkspaceHost(
                     },
                 )
 
-                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .consumeWindowInsets(WindowInsets.statusBars),
+                ) {
                     when (ui.ideRightTab) {
                         IdeRightTab.FILES -> filesContent()
                         IdeRightTab.DIFF_REVIEW -> IdeEmbeddedDiffReviewPane(
@@ -323,8 +333,8 @@ private fun IdeRightPaneTabBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .statusBarsPadding()
             .background(c.s1)
+            .statusBarsPadding()
             .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -409,14 +419,12 @@ private fun IdeEmbeddedDiffReviewPane(
             filesGit.statusResult()
         }
     }
-    val gitInfo = when (val st = statusResult) {
-        is com.dsh.feature.files.GitStatusResult.Clean -> st.info
-        is com.dsh.feature.files.GitStatusResult.Dirty -> st.info
-        else -> null
-    }
-    if (gitInfo != null) {
+    val dirtyInfo = (statusResult as? com.dsh.feature.files.GitStatusResult.Dirty)
+        ?.info
+        ?.takeIf { it.changes.isNotEmpty() }
+    if (dirtyInfo != null) {
         MultiFileDiffReviewScreen(
-            info = gitInfo,
+            info = dirtyInfo,
             root = projectDir,
             git = filesGit,
             version = version,
@@ -427,16 +435,17 @@ private fun IdeEmbeddedDiffReviewPane(
             onToast = { msg -> android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show() },
         )
     } else {
-        val emptyMsg = when (statusResult) {
-            com.dsh.feature.files.GitStatusResult.UnsafeConfig -> stringResource(com.dsh.feature.files.R.string.fs_git_unsafe)
-            com.dsh.feature.files.GitStatusResult.NotARepo -> stringResource(com.dsh.feature.files.R.string.fs_git_not_repo)
-            com.dsh.feature.files.GitStatusResult.Unavailable -> stringResource(com.dsh.feature.files.R.string.fs_no_git)
-            null -> null
-            else -> stringResource(com.dsh.feature.files.R.string.fs_no_changes)
-        }
         Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-            if (emptyMsg != null) {
-                Text(emptyMsg, color = Dsh.colors.t2, fontSize = 14.sp)
+            when (statusResult) {
+                null -> DshSpinner(color = Dsh.colors.accent)
+                com.dsh.feature.files.GitStatusResult.UnsafeConfig ->
+                    Text(stringResource(com.dsh.feature.files.R.string.fs_git_unsafe), color = Dsh.colors.t2, fontSize = 14.sp, textAlign = TextAlign.Center)
+                com.dsh.feature.files.GitStatusResult.NotARepo ->
+                    Text(stringResource(com.dsh.feature.files.R.string.fs_git_not_repo), color = Dsh.colors.t2, fontSize = 14.sp, textAlign = TextAlign.Center)
+                com.dsh.feature.files.GitStatusResult.Unavailable ->
+                    Text(stringResource(com.dsh.feature.files.R.string.fs_no_git), color = Dsh.colors.t2, fontSize = 14.sp, textAlign = TextAlign.Center)
+                else ->
+                    Text(stringResource(com.dsh.feature.files.R.string.fs_no_changes), color = Dsh.colors.t2, fontSize = 14.sp, textAlign = TextAlign.Center)
             }
         }
     }
@@ -451,11 +460,18 @@ private fun IdeEmbeddedBrowserPane(
     val context = LocalContext.current
     val target = ui.ideBrowserTarget
     if (target != null) {
-        val isSvgCanvas by produceState(false, target.canvasId) {
+        val isSvgCanvas by produceState(
+            target.canvasKind?.equals("svg", ignoreCase = true) == true,
+            target.canvasId,
+            target.canvasKind,
+        ) {
+            val known = target.canvasKind
             val cid = target.canvasId
-            value = if (cid != null) {
-                withContext(Dispatchers.IO) { CanvasStage.load(context.cacheDir, cid)?.kind == "svg" }
-            } else false
+            value = when {
+                known != null -> known.equals("svg", ignoreCase = true)
+                cid != null -> withContext(Dispatchers.IO) { CanvasStage.load(context.cacheDir, cid)?.kind == "svg" }
+                else -> false
+            }
         }
         BrowserScreen(
             target = target,
@@ -469,8 +485,24 @@ private fun IdeEmbeddedBrowserPane(
     }
 
     var urlInput by remember { mutableStateOf("http://127.0.0.1:5173") }
+    var urlError by remember { mutableStateOf(false) }
+    val addressLabel = stringResource(R.string.br_address)
+    fun openAddress() {
+        val normalized = BrowserUrls.normalize(urlInput, blockedPorts)
+        if (normalized != null) {
+            urlError = false
+            ui.ideBrowserTarget = BrowserTarget(normalized)
+        } else {
+            urlError = true
+        }
+    }
     Column(
-        modifier = Modifier.fillMaxSize().padding(24.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .imePadding()
+            .navigationBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
@@ -491,163 +523,47 @@ private fun IdeEmbeddedBrowserPane(
                     .heightIn(min = 42.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .background(c.s2)
-                    .border(1.dp, c.line, RoundedCornerShape(12.dp))
+                    .border(1.dp, if (urlError) c.danger else c.line, RoundedCornerShape(12.dp))
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 contentAlignment = Alignment.CenterStart,
             ) {
+                if (urlInput.isEmpty()) {
+                    Text(
+                        text = "http://127.0.0.1:5173",
+                        style = Dsh.type.body,
+                        color = c.t3,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 BasicTextField(
                     value = urlInput,
-                    onValueChange = { urlInput = it },
+                    onValueChange = { urlInput = it; if (urlError) urlError = false },
                     singleLine = true,
                     textStyle = Dsh.type.body.copy(color = c.t1),
                     cursorBrush = SolidColor(c.accent),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                    keyboardActions = KeyboardActions(onGo = {
-                        BrowserUrls.normalize(urlInput, blockedPorts)?.let { ui.ideBrowserTarget = BrowserTarget(it) }
-                    }),
-                    modifier = Modifier.fillMaxWidth(),
+                    keyboardActions = KeyboardActions(onGo = { openAddress() }),
+                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = addressLabel },
                 )
             }
             KBtn(
-                text = "Go",
-                onClick = {
-                    BrowserUrls.normalize(urlInput, blockedPorts)?.let { ui.ideBrowserTarget = BrowserTarget(it) }
-                },
+                text = stringResource(R.string.ide_canvas_go),
+                onClick = ::openAddress,
                 kind = BtnKind.Primary,
                 height = 42.dp,
                 radius = 12.dp,
+                horizontal = 14.dp,
             )
         }
-    }
-}
-
-/** Модальная палитра быстрого перехода `Ctrl+K` (сессии, Новый чат, Файлы, Diff Review, Терминал, Настройки). */
-@Composable
-internal fun IdeCommandPaletteDialog(
-    ui: AppUiState,
-    sessions: List<SessionInfo>,
-    directSessions: List<SessionInfo>,
-    terminalSupported: Boolean,
-    onDismiss: () -> Unit,
-) {
-    val c = Dsh.colors
-    var query by remember { mutableStateOf("") }
-    val newChatLabel = stringResource(R.string.widget_new_chat)
-    val filesLabel = stringResource(R.string.ide_tab_files)
-    val diffLabel = stringResource(R.string.ide_tab_diff)
-    val termLabel = stringResource(R.string.ide_tab_terminal)
-    val settingsLabel = stringResource(com.dsh.feature.settings.R.string.st_title)
-
-    data class PaletteEntry(val id: String, val title: String, val sub: String, val icon: ImageVector, val onPick: () -> Unit)
-
-    val entries = remember(query, sessions, directSessions, ui.effectiveCodingMode, ui.ideSplitActive, terminalSupported) {
-        val list = mutableListOf<PaletteEntry>()
-        list += PaletteEntry("cmd:new", newChatLabel, "Chat", DshGlyphs.New) {
-            ui.selectedSessionId = null
-            ui.activePage = ActivePage.CHAT
-        }
-        if (ui.effectiveCodingMode) {
-            list += PaletteEntry("cmd:files", filesLabel, "Workspace", DshGlyphs.Folder) {
-                if (ui.ideSplitActive) ui.ideRightTab = IdeRightTab.FILES else ui.activePage = ActivePage.FILES
-            }
-            list += PaletteEntry("cmd:diff", diffLabel, "Git", DshGlyphs.Eye) {
-                if (ui.ideSplitActive) {
-                    ui.ideRightTab = IdeRightTab.DIFF_REVIEW
-                } else {
-                    ui.filesOpenDiffReviewTick += 1
-                    ui.activePage = ActivePage.FILES
-                }
-            }
-            if (terminalSupported) {
-                list += PaletteEntry("cmd:term", termLabel, "Ctrl+`", DshGlyphs.Term) {
-                    if (ui.ideSplitActive) ui.ideRightTab = IdeRightTab.TERMINAL else ui.activePage = ActivePage.TERMINAL
-                }
-            }
-        }
-        list += PaletteEntry("cmd:settings", settingsLabel, "App", DshGlyphs.Gear) {
-            ui.activePage = ActivePage.SETTINGS
-        }
-        directSessions.take(20).forEach { s ->
-            list += PaletteEntry("direct:${s.sessionId}", s.title.ifBlank { s.sessionId }, "Direct", DshGlyphs.Msg) {
-                ui.chatMode = ChatMode.DIRECT
-                ui.selectedSessionId = s.sessionId
-                ui.activePage = ActivePage.CHAT
-            }
-        }
-        sessions.take(30).forEach { s ->
-            list += PaletteEntry("agent:${s.sessionId}", s.title.ifBlank { s.sessionId }, "Agent", DshGlyphs.Code) {
-                ui.chatMode = ChatMode.AGENT
-                ui.selectedSessionId = s.sessionId
-                ui.activePage = ActivePage.CHAT
-            }
-        }
-        val q = query.trim()
-        if (q.isEmpty()) list else list.filter { it.title.contains(q, ignoreCase = true) || it.sub.contains(q, ignoreCase = true) }
-    }
-
-    DshDialog(
-        onDismiss = onDismiss,
-        title = stringResource(R.string.ide_palette_title),
-        closeLabel = stringResource(R.string.action_cancel),
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 42.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(c.s2)
-                    .border(1.dp, c.line, RoundedCornerShape(12.dp))
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(DshGlyphs.Search, contentDescription = null, tint = c.t3, modifier = Modifier.size(16.dp))
-                Box(modifier = Modifier.weight(1f)) {
-                    if (query.isEmpty()) {
-                        Text(stringResource(R.string.ide_palette_hint), color = c.t3, fontSize = 14.sp)
-                    }
-                    BasicTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        singleLine = true,
-                        textStyle = Dsh.type.body.copy(color = c.t1),
-                        cursorBrush = SolidColor(c.accent),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            }
-            LazyColumn(
-                modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                items(entries, key = { it.id }) { item ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 44.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable {
-                                item.onPick()
-                                onDismiss()
-                            }
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Icon(item.icon, contentDescription = null, tint = c.accent, modifier = Modifier.size(18.dp))
-                        Text(
-                            text = item.title,
-                            color = c.t1,
-                            fontSize = 14.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Text(text = item.sub, color = c.t3, fontSize = 12.sp)
-                    }
-                }
-            }
+        if (urlError) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = stringResource(R.string.br_refused),
+                style = Dsh.type.footnote,
+                color = c.danger,
+                textAlign = TextAlign.Center,
+            )
         }
     }
 }

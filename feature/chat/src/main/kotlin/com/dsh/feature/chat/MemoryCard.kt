@@ -1,5 +1,7 @@
 package com.dsh.feature.chat
 
+import android.content.Context
+import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -12,6 +14,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -27,21 +31,36 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dsh.core.data.AgentMemory
+import com.dsh.core.data.MemoryIssue
 import com.dsh.core.data.MemoryProposal
 import com.dsh.core.designsystem.Dsh
 import com.dsh.core.designsystem.DshGlyphs
 import com.dsh.core.designsystem.kit.BtnKind
 import com.dsh.core.designsystem.kit.KBtn
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.dsh.core.designsystem.kit.Si
 import com.dsh.core.designsystem.kit.body
 import com.dsh.core.designsystem.kit.small
+
+internal fun memoryIssueMessage(ctx: Context, issue: MemoryIssue): String = when (issue) {
+    MemoryIssue.SECRET -> ctx.getString(com.dsh.core.designsystem.R.string.ds_mem_err_secret)
+    MemoryIssue.DUPLICATE -> ctx.getString(com.dsh.core.designsystem.R.string.ds_mem_err_dup)
+    MemoryIssue.TOO_LONG -> if (AgentMemory.state.value.facts.size >= AgentMemory.MAX_FACTS) {
+        ctx.getString(com.dsh.core.designsystem.R.string.ds_mem_err_full)
+    } else {
+        ctx.getString(R.string.mem_err_too_long)
+    }
+    MemoryIssue.EMPTY, MemoryIssue.IO_ERROR -> ctx.getString(R.string.mem_err_save_failed)
+}
 
 /**
  * `.mem-card` под ответом агента [messageId]: агент предложил запомнить [p] (`<dsh-memory>`).
@@ -49,9 +68,11 @@ import com.dsh.core.designsystem.kit.small
  * «Открыть» и «Отменить». Решение помнится по сообщению: «Не надо» и «Отменить» прячут карточку насовсем.
  * Факт `scope="project"` относится к текущему проекту [project] (путь папки), без проекта — ко всем.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun MemoryProposalCard(messageId: String, p: MemoryProposal, project: String?, onOpenMemory: () -> Unit) {
     val c = Dsh.colors
+    val ctx = LocalContext.current
     val canonicalId = hostMessageIdOf(messageId)
     val state by AgentMemory.state.collectAsState()
     val where = if (p.project) project else null
@@ -81,17 +102,36 @@ internal fun MemoryProposalCard(messageId: String, p: MemoryProposal, project: S
             val memScope = androidx.compose.runtime.rememberCoroutineScope()
             AnimatedContent(saved, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "mem") { done ->
                 if (done) {
-                    Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Icon(DshGlyphs.Check, null, tint = c.ok, modifier = Modifier.size(18.dp))
-                        Text(
-                            stringResource(if (state.auto) R.string.mem_card_auto_done else R.string.mem_card_done), style = body(14.sp, 18.sp), color = c.ok,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(start = 2.dp),
-                        )
-                        LinkBtn(stringResource(R.string.mem_card_open), onOpenMemory)
-                        LinkBtn(stringResource(R.string.mem_card_undo)) {
-                            memScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                                AgentMemory.forget(p.text, where)
-                                AgentMemory.markHandled(canonicalId)
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.align(Alignment.CenterVertically).padding(end = 4.dp),
+                        ) {
+                            Icon(DshGlyphs.Check, null, tint = c.ok, modifier = Modifier.size(18.dp))
+                            Text(
+                                stringResource(if (state.auto) R.string.mem_card_auto_done else R.string.mem_card_done),
+                                style = body(14.sp, 18.sp),
+                                color = c.ok,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.align(Alignment.CenterVertically),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            LinkBtn(stringResource(R.string.mem_card_open), onOpenMemory)
+                            LinkBtn(stringResource(R.string.mem_card_undo)) {
+                                memScope.launch(Dispatchers.IO) {
+                                    AgentMemory.forget(p.text, where)
+                                    AgentMemory.markHandled(canonicalId)
+                                }
                             }
                         }
                     }
@@ -99,15 +139,21 @@ internal fun MemoryProposalCard(messageId: String, p: MemoryProposal, project: S
                     Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
                         KBtn(
                             stringResource(R.string.mem_card_no),
-                            { memScope.launch(kotlinx.coroutines.Dispatchers.IO) { AgentMemory.markHandled(canonicalId) } },
+                            { memScope.launch(Dispatchers.IO) { AgentMemory.markHandled(canonicalId) } },
                             height = 40.dp, radius = 12.dp, fontSize = 14.5.sp, horizontal = 16.dp,
                         )
                         KBtn(
                             stringResource(R.string.mem_card_yes),
                             {
-                                memScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                                    AgentMemory.add(p.text, fromChat = true, project = where)
-                                    AgentMemory.markHandled(canonicalId)
+                                memScope.launch {
+                                    val err = withContext(Dispatchers.IO) {
+                                        val res = AgentMemory.add(p.text, fromChat = true, project = where)
+                                        if (res == null) AgentMemory.markHandled(canonicalId)
+                                        res
+                                    }
+                                    if (err != null) {
+                                        Toast.makeText(ctx, memoryIssueMessage(ctx, err), Toast.LENGTH_LONG).show()
+                                    }
                                 }
                             },
                             kind = BtnKind.Primary, height = 40.dp, radius = 12.dp, fontSize = 14.5.sp, horizontal = 16.dp,
@@ -123,6 +169,6 @@ internal fun MemoryProposalCard(messageId: String, p: MemoryProposal, project: S
 @Composable
 private fun LinkBtn(text: String, onClick: () -> Unit) {
     Box(Modifier.height(40.dp).clip(RoundedCornerShape(10.dp)).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 6.dp), contentAlignment = Alignment.Center) {
-        Text(text, style = body(14.sp, 18.sp), color = Dsh.colors.accent, maxLines = 1)
+        Text(text, style = body(14.sp, 18.sp), color = Dsh.colors.accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }

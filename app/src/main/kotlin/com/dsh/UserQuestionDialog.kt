@@ -1,7 +1,7 @@
 package com.dsh
 
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import com.dsh.core.protocol.optBoolean
 import com.dsh.core.protocol.optString
@@ -79,15 +79,15 @@ fun UserQuestionDialog(
         return
     }
     val parsed = remember(questions) { parseUserQuestions(questions) }
-    val selection = remember(questions) { mutableStateMapOf<String, Set<String>>() }
-    val custom = remember(questions) { mutableStateMapOf<String, String>() }
+    if (parsed.isEmpty()) {
+        LaunchedEffect(questions) { onDismiss() }
+        return
+    }
 
     com.dsh.feature.chat.AgentQuestionSheet(
         questions = parsed.map { com.dsh.feature.chat.AgentQuestion(it.key, it.text, it.detail, it.options, it.multi) },
         onSubmit = { sel, cus ->
-            selection.clear(); selection.putAll(sel)
-            custom.clear(); custom.putAll(cus)
-            onSubmit(buildUserQuestionAnswersJson(parsed, selection, custom))
+            onSubmit(buildUserQuestionAnswersJson(parsed, sel, cus))
         },
         onDismiss = onDismiss,
     )

@@ -40,11 +40,14 @@ data class ChatWave6State(
     val incognitoHasData: Boolean = false,
     val voiceDuplexActive: Boolean = false,
     val voiceDuplexSpeaking: Boolean = false,
+    val voiceDuplexAvailable: Boolean = true,
     val voiceLevel: Float = 0f,
     val voiceTranscribing: Boolean = false,
     val quickPromptsEnabled: Boolean = true,
     val quickPromptChips: List<QuickPromptChip> = emptyList(),
     val lspErrorCount: Int = 0,
+    val escalatingToAgent: Boolean = false,
+    val analyzingAttachment: Boolean = false,
 ) {
     val isIncognito: Boolean get() = chatMode == ChatMode.INCOGNITO
 }

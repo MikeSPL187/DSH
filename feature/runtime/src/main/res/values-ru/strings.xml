@@ -76,4 +76,6 @@
     <string name="ob_err_space">Не хватает места: Linux нужно около 1,5 ГБ.</string>
     <string name="ob_err_generic">Установка прервалась. Нажмите «Повторить».</string>
     <string name="ob_err_host">Linux установлен, но не запустился. Нажмите «Повторить»; если не поможет — скопируйте отчёт.</string>
+    <string name="ob_key_subscription">Токен подписки не подходит — нужен отдельный API-ключ</string>
+    <string name="ob_lang_desc">Язык: %1$s</string>
 </resources>

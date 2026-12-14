@@ -72,38 +72,58 @@ class SpeechReader internal constructor(private val context: android.content.Con
         pending = parts
         speaking = true
         if (engine == null) {
-            tts = android.speech.tts.TextToSpeech(context.applicationContext) { status ->
+            var createdEngine: android.speech.tts.TextToSpeech? = null
+            createdEngine = android.speech.tts.TextToSpeech(context.applicationContext) { status ->
                 main.post {
-                    if (status != android.speech.tts.TextToSpeech.SUCCESS) { speaking = false; pending = null; tts = null; onUnavailable(); return@post }
-                    ready = true
-                    tts?.let { e ->
-                        e.language = java.util.Locale.getDefault()
-                        e.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
-                            override fun onStart(id: String?) = Unit
-                            override fun onDone(id: String?) {
-                                if (id != null && id == activeLastUtteranceId) {
-                                    main.post { if (id == activeLastUtteranceId) speaking = false }
-                                }
-                            }
-                            @Deprecated("API < 21")
-                            override fun onError(id: String?) {
-                                val prefix = activePrefix
-                                if (id == null || (prefix.isNotEmpty() && id.startsWith(prefix))) {
-                                    main.post { if (activePrefix == prefix) speaking = false }
-                                }
-                            }
-                            override fun onStop(id: String?, interrupted: Boolean) {
-                                val prefix = activePrefix
-                                if (id == null || (prefix.isNotEmpty() && id.startsWith(prefix))) {
-                                    main.post { if (activePrefix == prefix) speaking = false }
-                                }
-                            }
-                        })
-                        pending?.let { play(e, it) }
+                    val created = createdEngine
+                    if (status != android.speech.tts.TextToSpeech.SUCCESS) {
+                        runCatching { created?.shutdown() }
+                        if (tts === created) {
+                            tts = null
+                            ready = false
+                        }
+                        speaking = false
                         pending = null
+                        onUnavailable()
+                        return@post
+                    }
+                    if (created == null || tts !== created) {
+                        runCatching { created?.shutdown() }
+                        return@post
+                    }
+                    ready = true
+                    created.language = java.util.Locale.getDefault()
+                    created.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
+                        override fun onStart(id: String?) = Unit
+                        override fun onDone(id: String?) {
+                            if (id != null && id == activeLastUtteranceId) {
+                                main.post { if (id == activeLastUtteranceId) speaking = false }
+                            }
+                        }
+                        @Deprecated("API < 21")
+                        override fun onError(id: String?) {
+                            val prefix = activePrefix
+                            if (id == null || (prefix.isNotEmpty() && id.startsWith(prefix))) {
+                                main.post { if (activePrefix == prefix) speaking = false }
+                            }
+                        }
+                        override fun onStop(id: String?, interrupted: Boolean) {
+                            val prefix = activePrefix
+                            if (id == null || (prefix.isNotEmpty() && id.startsWith(prefix))) {
+                                main.post { if (activePrefix == prefix) speaking = false }
+                            }
+                        }
+                    })
+                    val queued = pending
+                    pending = null
+                    if (queued != null) {
+                        play(created, queued)
+                    } else {
+                        speaking = false
                     }
                 }
             }
+            tts = createdEngine
         }
     }
 
@@ -113,9 +133,26 @@ class SpeechReader internal constructor(private val context: android.content.Con
         activePrefix = prefix
         activeLastUtteranceId = "${prefix}${parts.lastIndex}"
         speaking = true
-        parts.forEachIndexed { i, p ->
+        var anyQueued = false
+        for (i in parts.indices) {
             val utteranceId = "${prefix}$i"
-            engine.speak(p, if (i == 0) android.speech.tts.TextToSpeech.QUEUE_FLUSH else android.speech.tts.TextToSpeech.QUEUE_ADD, null, utteranceId)
+            val result = engine.speak(
+                parts[i],
+                if (i == 0) android.speech.tts.TextToSpeech.QUEUE_FLUSH else android.speech.tts.TextToSpeech.QUEUE_ADD,
+                null,
+                utteranceId,
+            )
+            if (result == android.speech.tts.TextToSpeech.ERROR) {
+                if (!anyQueued) {
+                    activePrefix = ""
+                    activeLastUtteranceId = ""
+                    speaking = false
+                } else {
+                    activeLastUtteranceId = "${prefix}${i - 1}"
+                }
+                break
+            }
+            anyQueued = true
         }
     }
 

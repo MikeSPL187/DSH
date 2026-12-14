@@ -14,8 +14,6 @@ import com.dsh.core.model.MessageBlocksCodec
 import com.dsh.core.model.MessageRole
 import com.dsh.core.model.Wave6CardCodec
 import com.dsh.core.model.visibleText
-import com.dsh.core.protocol.DirectChatDefaults
-import com.dsh.core.protocol.DirectTurnMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -35,6 +33,7 @@ fun DirectChatCoordinator.launchRegenerateAssistantReply(
 ) {
     val prev = activeJob
     val gen = activeJobGen.incrementAndGet()
+    clearDeepResearchProgress()
     activeJob = scope.launch {
         if (prev != null && prev.isActive) {
             prev.cancel()
@@ -61,6 +60,7 @@ fun DirectChatCoordinator.launchEditUserMessageAsBranch(
     if (clean.isEmpty()) return
     val prev = activeJob
     val gen = activeJobGen.incrementAndGet()
+    clearDeepResearchProgress()
     activeJob = scope.launch {
         if (prev != null && prev.isActive) {
             prev.cancel()
@@ -115,11 +115,8 @@ suspend fun DirectChatCoordinator.regenerateAssistantReply(
         val nextSeq = (allMessages.maxOfOrNull { it.seq } ?: 0L) + 1L
 
         val (profile, refs) = resolvedProfile
-        val turns = toDirectTurns(priorHistory) + DirectTurnMessage(
-            role = "user",
-            text = userAnchor.visibleText(),
-            quote = userAnchor.quoteJson?.let { Wave6CardCodec.decodeQuote(it) },
-        )
+        val userPromptText = userAnchor.visibleText()
+        val userQuote = userAnchor.quoteJson?.let { Wave6CardCodec.decodeQuote(it) }
         suspend fun persistBranch(blocks: List<MessageBlock>) {
             val newMsg = ChatMessage(
                 hostId = if (isIncognito) INCOGNITO_HOST_ID else DIRECT_HOST_ID,
@@ -146,21 +143,33 @@ suspend fun DirectChatCoordinator.regenerateAssistantReply(
                 repository.createBranchMessage(newMsg, previousSiblingIds = existingSiblings.map { it.messageId })
             }
         }
-        val result = executeStream(
-            profile = profile,
-            refs = refs,
-            turns = turns,
-            systemPrompt = DirectChatDefaults.MINIMAL_SYSTEM_PROMPT,
-            isIncognito = isIncognito,
-            onCancelledPartial = { partialText, partialThinking ->
-                if (partialText.isNotBlank() || partialThinking.isNotBlank()) {
-                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-                        persistBranch(buildAssistantBlocks(partialThinking, partialText, null, emptyList()))
-                    }
-                }
-            },
-        )
-        persistBranch(buildAssistantBlocks(result.thinking, result.text, result.errorMessage, emptyList()))
+        val isDeepResearch = deepResearchEnabledFlow.value
+        val useWebSearch = webSearchEnabledFlow.value && !isDeepResearch
+        if (isDeepResearch) {
+            runDeepResearchTurn(
+                question = userPromptText,
+                profile = profile,
+                llmRefs = refs,
+                isIncognito = isIncognito,
+                sessionId = assistantMessage.sessionId,
+                userMsg = userAnchor,
+                persistAssistant = { blocks -> persistBranch(blocks) },
+            )
+        } else {
+            runDirectStreamTurn(
+                profile = profile,
+                llmRefs = refs,
+                history = priorHistory,
+                currentPrompt = userPromptText,
+                quote = userQuote,
+                images = emptyList(),
+                useWebSearch = useWebSearch,
+                isIncognito = isIncognito,
+                sessionId = assistantMessage.sessionId,
+                userMsg = userAnchor,
+                persistAssistant = { blocks -> persistBranch(blocks) },
+            )
+        }
     } catch (cancelled: CancellationException) {
         throw cancelled
     } finally {

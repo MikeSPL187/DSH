@@ -100,15 +100,16 @@ object Wave6MediaExport {
         originalName: String? = null,
     ): ChatAttachment? = withContext(Dispatchers.IO) {
         if (pngBytes.isEmpty()) return@withContext null
+        val isJpeg = pngBytes.size >= 3 &&
+            pngBytes[0] == 0xFF.toByte() &&
+            pngBytes[1] == 0xD8.toByte() &&
+            pngBytes[2] == 0xFF.toByte()
+        val ext = if (isJpeg) "jpg" else "png"
+        val mime = if (isJpeg) "image/jpeg" else "image/png"
         val stem = originalName?.substringBeforeLast('.')?.let(::safeAttachmentName)?.take(32) ?: "markup"
-        val fileName = "${stem}_${UUID.randomUUID().toString().take(8)}.png"
+        val fileName = "${stem}_${UUID.randomUUID().toString().take(8)}.$ext"
         if (incognito) {
-            val existingIds = IncognitoStore.state.value.attachments.mapTo(HashSet()) { it.id }
-            val ok = IncognitoStore.addRamAttachment(fileName, "image/png", pngBytes)
-            if (!ok) return@withContext null
-            val id = IncognitoStore.state.value.attachments
-                .lastOrNull { it.id !in existingIds && it.displayName == fileName && it.bytes.size == pngBytes.size }
-                ?.id
+            val id = IncognitoStore.addRamAttachmentReturningId(fileName, mime, pngBytes)
                 ?: return@withContext null
             return@withContext ChatAttachment(
                 displayName = fileName,
@@ -193,24 +194,20 @@ object Wave6MediaExport {
                 bytes?.fill(0)
                 break
             }
-            val existingIds = IncognitoStore.state.value.attachments.mapTo(HashSet()) { it.id }
-            if (bytes != null && IncognitoStore.addRamAttachment(safeName, "application/octet-stream", bytes)) {
-                val ramId = IncognitoStore.state.value.attachments
-                    .lastOrNull { it.id !in existingIds && it.displayName == safeName && it.bytes.size == bytes.size }
-                    ?.id
-                if (ramId != null) {
-                    importedIds += ramId
-                    imported += ChatAttachment(
-                        displayName = safeName,
-                        workspaceRelativePath = "ram://$ramId",
-                        sizeBytes = bytes.size.toLong(),
-                        localPath = null,
-                        inMemoryBytes = bytes,
-                    )
-                } else {
-                    bytes.fill(0)
-                    skipped += safeName
-                }
+            val ramId = if (bytes != null) {
+                IncognitoStore.addRamAttachmentReturningId(safeName, "application/octet-stream", bytes)
+            } else {
+                null
+            }
+            if (ramId != null && bytes != null) {
+                importedIds += ramId
+                imported += ChatAttachment(
+                    displayName = safeName,
+                    workspaceRelativePath = "ram://$ramId",
+                    sizeBytes = bytes.size.toLong(),
+                    localPath = null,
+                    inMemoryBytes = bytes,
+                )
             } else {
                 bytes?.fill(0)
                 skipped += safeName

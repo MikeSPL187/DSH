@@ -339,4 +339,42 @@
     <string name="vr_started">Вариант %1$d запущен · файлы возвращены</string>
     <string name="vr_kept">Оставлен вариант %1$d · файлы и разговор</string>
     <string name="vr_failed">Не удалось переключить вариант</string>
+    <string name="markdown_math">формула</string>
+    <string name="chat_share_failed">Не удалось открыть меню отправки</string>
+    <string name="cmd_requires_session">Сначала начните диалог, чтобы выполнить эту команду</string>
+    <plurals name="mention_diff_files">
+        <item quantity="one">%d файл</item>
+        <item quantity="few">%d файла</item>
+        <item quantity="many">%d файлов</item>
+        <item quantity="other">%d файла</item>
+    </plurals>
+    <plurals name="mention_term_commands">
+        <item quantity="one">%d команда</item>
+        <item quantity="few">%d команды</item>
+        <item quantity="many">%d команд</item>
+        <item quantity="other">%d команды</item>
+    </plurals>
+    <plurals name="mention_problems_errors">
+        <item quantity="one">%d ошибка</item>
+        <item quantity="few">%d ошибки</item>
+        <item quantity="many">%d ошибок</item>
+        <item quantity="other">%d ошибки</item>
+    </plurals>
+    <string name="mention_symbol_line">%1$s · строка %2$d</string>
+    <string name="chat_greet_sub_direct">Спросите, напишите или обсудите идею</string>
+    <string name="chat_greet_sub_incognito">Приватная сессия · ничего не сохраняется на диск</string>
+    <string name="chat_card_direct_explain">Объяснить тему</string>
+    <string name="chat_card_direct_explain_sub">Понятно и с примерами</string>
+    <string name="chat_card_direct_explain_prompt">"Объясни понятно и с примерами: "</string>
+    <string name="chat_card_direct_write">Написать текст</string>
+    <string name="chat_card_direct_write_sub">Письмо, пост или заметка</string>
+    <string name="chat_card_direct_write_prompt">"Помоги написать и отредактировать: "</string>
+    <string name="chat_card_direct_plan">Составить план</string>
+    <string name="chat_card_direct_plan_sub">Идеи, плюсы, минусы и шаги</string>
+    <string name="chat_card_direct_plan_prompt">"Помоги продумать идеи и составить план: "</string>
+    <string name="chat_card_direct_auto_sub">Напоминания и регулярные сводки</string>
+    <string name="chat_card_direct_auto_prompt">"Помоги настроить утреннюю сводку по теме: "</string>
+    <string name="chat_card_incognito_summarize">Краткий разбор</string>
+    <string name="chat_card_incognito_summarize_sub">Главное из текста без истории</string>
+    <string name="chat_card_incognito_summarize_prompt">"Выдели главное из этого текста:\n\n"</string>
 </resources>

@@ -144,7 +144,16 @@ fun BtwOverlayCard(
                     style = ckBody(14.sp, 20.sp),
                     color = c.t3,
                 )
-                else -> MarkdownMessageText(state.answer, color = c.t1)
+                else -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    MarkdownMessageText(state.answer, color = c.t1, isStreaming = state.streaming)
+                    if (!state.error.isNullOrBlank()) {
+                        Text(
+                            text = state.error,
+                            style = ckBody(13.sp, 18.sp),
+                            color = c.danger,
+                        )
+                    }
+                }
             }
         }
     }

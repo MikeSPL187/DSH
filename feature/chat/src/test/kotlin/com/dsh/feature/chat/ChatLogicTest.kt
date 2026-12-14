@@ -1,7 +1,9 @@
 package com.dsh.feature.chat
 
 import com.dsh.core.model.ChatMessage
+import com.dsh.core.model.MessageBlock
 import com.dsh.core.model.MessageRole
+import com.dsh.core.model.Wave6CardCodec
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -147,5 +149,23 @@ class ChatLogicTest {
     @Test
     fun `unclosed code block during streaming keeps the text`() {
         assertEquals(listOf(MarkdownBlock.Code("partial")), parseMarkdownBlocks("```\npartial"))
+    }
+
+    @Test
+    fun `consecutive direct assistant replies with cards stay separate single rows`() {
+        val tableCard = MessageBlock.Card(kind = Wave6CardCodec.CARD_DATA_TABLE, json = "{}")
+        val a1 = ChatMessage("direct", "s", "a1", MessageRole.ASSISTANT, "Table summary", blocks = listOf(MessageBlock.Text("Table summary"), tableCard), createdAt = 1000)
+        val a2 = ChatMessage("direct", "s", "a2", MessageRole.ASSISTANT, "Follow-up answer", createdAt = 2000)
+        val rows = buildChatRows(listOf(user("u1"), a1, a2), isThinking = false)
+        assertEquals(3, rows.size)
+        assertEquals(listOf("u1", "a1", "a2"), rows.map { (it as ChatRow.Single).message.messageId })
+        assertTrue((rows[1] as ChatRow.Single).message.blocks.any { it is MessageBlock.Card })
+    }
+
+    @Test
+    fun `tool summary handles capitalized tool names case-insensitively`() {
+        assertEquals("gradle test", toolSummary("Bash", """{"command":"gradle test"}""", "", "done"))
+        assertEquals("app/Main.kt", toolSummary("Read_File", """{"file_path":"app/Main.kt"}""", "", "done"))
+        assertEquals("app/Main.kt", toolSummary("Edit", """{"path":"app/Main.kt"}""", "", "done"))
     }
 }

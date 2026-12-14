@@ -24,6 +24,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -131,7 +132,7 @@ internal fun PlanModeBar(onExit: () -> Unit) {
     val c = Dsh.colors
     val shape = RoundedCornerShape(18.dp)
     Row(
-        Modifier.padding(start = 10.dp, end = 10.dp, bottom = 8.dp).fillMaxWidth().clip(shape).background(c.accentSoft.compositeOn(c.bg))
+        Modifier.padding(bottom = 8.dp).fillMaxWidth().clip(shape).background(c.accentSoft.compositeOn(c.bg))
             .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -139,7 +140,13 @@ internal fun PlanModeBar(onExit: () -> Unit) {
         Icon(DshGlyphs.Tasks, null, tint = c.accent, modifier = Modifier.size(18.dp))
         Column(Modifier.weight(1f)) {
             Text(stringResource(R.string.plan_banner_title), style = ckBody(14.sp, 18.sp, FontWeight.Medium), color = c.accent)
-            Text(stringResource(R.string.plan_banner_desc), style = ckBody(12.5.sp, 16.sp), color = c.t2, maxLines = 2)
+            Text(
+                stringResource(R.string.plan_banner_desc),
+                style = ckBody(12.5.sp, 16.sp),
+                color = c.t2,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
         ChatIconBtn(DshGlyphs.X, stringResource(R.string.plan_banner_exit), tint = c.t2, iconSize = 18.dp, onClick = onExit)
     }
@@ -162,8 +169,16 @@ internal fun PlanDock(
     var sure by remember { androidx.compose.runtime.mutableStateOf(false) }
     var busy by remember { androidx.compose.runtime.mutableStateOf(false) }
     var failed by remember { androidx.compose.runtime.mutableStateOf(false) }
+    var lastGoal by remember { androidx.compose.runtime.mutableStateOf(goal) }
+    if (goal != null) lastGoal = goal
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     LaunchedEffect(sure) { if (sure) { kotlinx.coroutines.delay(3000); sure = false } }
+    LaunchedEffect(goal?.id) {
+        if (goal == null) {
+            editing = false
+            sure = false
+        }
+    }
     fun run(action: GoalAction, text: String? = null) {
         if (busy) return
         busy = true; failed = false
@@ -222,18 +237,19 @@ internal fun PlanDock(
         goal?.blockedReason?.takeIf { it.isNotBlank() }?.let { Text(it, style = ckBody(12.5.sp, 16.sp), color = c.warn, modifier = Modifier.padding(top = 6.dp)) }
         if (failed) Text(stringResource(R.string.goal_failed), style = ckBody(12.5.sp, 16.sp), color = c.danger, modifier = Modifier.padding(top = 6.dp))
         AnimatedVisibility(open && canAct && !editing, enter = expandVertically(DshMotion.snappy()) + fadeIn(), exit = shrinkVertically(DshMotion.snappy()) + fadeOut()) {
-            val g = goal!!
+            val g = goal ?: lastGoal ?: return@AnimatedVisibility
+            val actEnabled = !busy && goal != null
             Column(Modifier.padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     val resume = g.phase != "active"
-                    GoalButton(if (resume) DshGlyphs.Play else DshGlyphs.Pause, stringResource(if (resume) R.string.goal_resume else R.string.goal_pause), Modifier.weight(1f), enabled = !busy) {
+                    GoalButton(if (resume) DshGlyphs.Play else DshGlyphs.Pause, stringResource(if (resume) R.string.goal_resume else R.string.goal_pause), Modifier.weight(1f), enabled = actEnabled) {
                         run(if (resume) GoalAction.RESUME else GoalAction.PAUSE)
                     }
-                    GoalButton(DshGlyphs.Pencil, stringResource(R.string.goal_edit), Modifier.weight(1f), enabled = !busy) { draft = g.objective; editing = true }
+                    GoalButton(DshGlyphs.Pencil, stringResource(R.string.goal_edit), Modifier.weight(1f), enabled = actEnabled) { draft = g.objective; editing = true }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    GoalButton(DshGlyphs.Check, stringResource(R.string.goal_done), Modifier.weight(1f), enabled = !busy) { run(GoalAction.COMPLETE) }
-                    GoalButton(DshGlyphs.X, stringResource(if (sure) R.string.goal_clear_sure else R.string.goal_clear), Modifier.weight(1f), danger = sure, enabled = !busy) {
+                    GoalButton(DshGlyphs.Check, stringResource(R.string.goal_done), Modifier.weight(1f), enabled = actEnabled) { run(GoalAction.COMPLETE) }
+                    GoalButton(DshGlyphs.X, stringResource(if (sure) R.string.goal_clear_sure else R.string.goal_clear), Modifier.weight(1f), danger = sure, enabled = actEnabled) {
                         if (sure) { sure = false; run(GoalAction.CLEAR) } else sure = true
                     }
                 }
@@ -251,17 +267,24 @@ internal fun PlanDock(
                 )
                 Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End)) {
                     GoalButton(null, stringResource(R.string.action_cancel), enabled = !busy) { editing = false }
-                    GoalButton(null, stringResource(R.string.goal_save), accent = true, enabled = !busy && draft.isNotBlank()) { run(GoalAction.EDIT, draft.trim()) }
+                    GoalButton(null, stringResource(R.string.goal_save), accent = true, enabled = !busy && goal != null && draft.isNotBlank()) { run(GoalAction.EDIT, draft.trim()) }
                 }
             }
         }
         AnimatedVisibility(open && todos.isNotEmpty(), enter = expandVertically(DshMotion.snappy()) + fadeIn(), exit = shrinkVertically(DshMotion.snappy()) + fadeOut()) {
-            Column(Modifier.padding(top = 8.dp, bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 220.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(top = 8.dp, bottom = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 todos.forEach { t ->
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         val st = when (t.status) { "completed" -> c.ok; "in_progress" -> c.accent; else -> c.t3 }
                         Box(Modifier.size(16.dp).clip(CircleShape).background(if (t.status == "completed") st else Color.Transparent).border(1.5.dp, st, CircleShape), contentAlignment = Alignment.Center) {
-                            if (t.status == "completed") Icon(DshGlyphs.Check, null, tint = Color.White, modifier = Modifier.size(11.dp))
+                            if (t.status == "completed") Icon(DshGlyphs.Check, null, tint = c.onAccent, modifier = Modifier.size(11.dp))
                             if (t.status == "in_progress") Box(Modifier.size(6.dp).clip(CircleShape).background(st))
                         }
                         Text(t.content, style = ckBody(13.5.sp, 18.sp), color = if (t.status == "completed") c.t3 else c.t1, maxLines = 2, overflow = TextOverflow.Ellipsis)

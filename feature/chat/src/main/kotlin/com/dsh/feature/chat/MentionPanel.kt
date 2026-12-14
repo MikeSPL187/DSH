@@ -211,8 +211,10 @@ internal fun MentionPanel(
     onRetry: () -> Unit,
 ) {
     val c = Dsh.colors
+    val screenHeightDp = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp
+    val maxPanelHeight = (screenHeightDp * 0.26f).dp.coerceIn(140.dp, 220.dp)
     Column(
-        Modifier.fillMaxWidth().heightIn(max = 292.dp).verticalScroll(rememberScrollState())
+        Modifier.fillMaxWidth().heightIn(max = maxPanelHeight).verticalScroll(rememberScrollState())
             .padding(start = 2.dp, end = 2.dp, top = 4.dp, bottom = 6.dp),
     ) {
         if (query.dir.isNotEmpty()) Crumbs(query.dir, onDrill)

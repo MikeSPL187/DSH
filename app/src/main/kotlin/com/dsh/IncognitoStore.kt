@@ -71,27 +71,30 @@ object IncognitoStore {
         messageId: String = "inc_${UUID.randomUUID()}",
     ): ChatMessage {
         val visible = MessageBlocksCodec.visibleText(blocks).ifBlank { text }
-        val msg = ChatMessage(
-            hostId = INCOGNITO_HOST_ID,
-            sessionId = SESSION_ID,
-            messageId = messageId,
-            role = role,
-            content = visible,
-            seq = (_state.value.messages.maxOfOrNull { it.seq } ?: 0L) + 1L,
-            createdAt = System.currentTimeMillis(),
-            blocks = blocks,
-            parentMessageId = parentMessageId,
-            branchIndex = branchIndex,
-            quoteJson = quote?.let { Wave6CardCodec.encodeQuote(it) },
-        )
+        val encodedQuote = quote?.let { Wave6CardCodec.encodeQuote(it) }
+        val parentKey = com.dsh.core.model.BranchTreeResolver.parentKeyOf(parentMessageId)
+        var created: ChatMessage? = null
         _state.update { cur ->
-            val parentKey = com.dsh.core.model.BranchTreeResolver.parentKeyOf(parentMessageId)
+            val msg = ChatMessage(
+                hostId = INCOGNITO_HOST_ID,
+                sessionId = SESSION_ID,
+                messageId = messageId,
+                role = role,
+                content = visible,
+                seq = (cur.messages.maxOfOrNull { it.seq } ?: 0L) + 1L,
+                createdAt = System.currentTimeMillis(),
+                blocks = blocks,
+                parentMessageId = parentMessageId,
+                branchIndex = branchIndex,
+                quoteJson = encodedQuote,
+            )
+            created = msg
             cur.copy(
                 messages = cur.messages + msg,
                 activeBranchByParent = cur.activeBranchByParent + (parentKey to msg.messageId),
             )
         }
-        return msg
+        return requireNotNull(created)
     }
 
     fun selectBranch(parentKey: String, messageId: String) {
@@ -100,18 +103,38 @@ object IncognitoStore {
         }
     }
 
-    fun addRamAttachment(displayName: String, mediaType: String, bytes: ByteArray): Boolean {
-        val totalAfter = _state.value.attachments.sumOf { it.bytes.size.toLong() } + bytes.size.toLong()
-        if (bytes.isEmpty() || totalAfter > MAX_RAM_BYTES) return false
-        val item = RamAttachment(
-            id = "ram_${UUID.randomUUID()}",
-            displayName = displayName,
-            mediaType = mediaType,
-            bytes = bytes.copyOf(),
-        )
-        _state.update { it.copy(attachments = it.attachments + item) }
-        return true
+    /** Атомарно проверяет квоту [MAX_RAM_BYTES], добавляет вложение в RAM и возвращает его `id` (или `null` при отказе). */
+    fun addRamAttachmentReturningId(displayName: String, mediaType: String, bytes: ByteArray): String? {
+        if (bytes.isEmpty() || bytes.size.toLong() > MAX_RAM_BYTES) return null
+        val copied = bytes.copyOf()
+        val id = "ram_${UUID.randomUUID()}"
+        var added = false
+        _state.update { cur ->
+            val totalAfter = cur.attachments.sumOf { it.bytes.size.toLong() } + copied.size.toLong()
+            if (totalAfter > MAX_RAM_BYTES) {
+                added = false
+                cur
+            } else {
+                added = true
+                cur.copy(
+                    attachments = cur.attachments + RamAttachment(
+                        id = id,
+                        displayName = displayName,
+                        mediaType = mediaType,
+                        bytes = copied,
+                    ),
+                )
+            }
+        }
+        if (!added) {
+            copied.fill(0)
+            return null
+        }
+        return id
     }
+
+    fun addRamAttachment(displayName: String, mediaType: String, bytes: ByteArray): Boolean =
+        addRamAttachmentReturningId(displayName, mediaType, bytes) != null
 
     fun removeRamAttachment(id: String) {
         _state.update { cur ->

@@ -1,6 +1,5 @@
 package com.dsh.feature.chat
 
-import com.dsh.core.protocol.parseHostJson
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -22,6 +21,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -37,7 +38,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -238,8 +238,8 @@ private fun StepDot(state: StepState, modifier: Modifier) {
     }
     Box(modifier.size(14.dp).clip(CircleShape).background(bg).border(1.5.dp, border, CircleShape), contentAlignment = Alignment.Center) {
         when (state) {
-            StepState.Ok -> Icon(DshGlyphs.Check, null, tint = Color.White, modifier = Modifier.size(10.dp))
-            StepState.Warn -> Icon(DshGlyphs.Alert, null, tint = Color.White, modifier = Modifier.size(10.dp))
+            StepState.Ok -> Icon(DshGlyphs.Check, null, tint = c.onAccent, modifier = Modifier.size(10.dp))
+            StepState.Warn -> Icon(DshGlyphs.Alert, null, tint = c.onAccent, modifier = Modifier.size(10.dp))
             StepState.Running, StepState.Danger -> {
                 val t = rememberInfiniteTransition(label = "breathe")
                 val s by t.animateFloat(1f, 0.55f, infiniteRepeatable(tween(550), RepeatMode.Reverse), label = "s")
@@ -267,18 +267,22 @@ fun ToolCard(
 ) {
     val c = Dsh.colors
     val shape = RoundedCornerShape(16.dp)
-    Column(Modifier.fillMaxWidth().clip(shape).background(c.s1).border(1.dp, c.line, shape)) {
+    val borderColor = if (error) c.danger.copy(alpha = 0.45f) else c.line
+    val iconTileBg = if (error) c.dangerSoft else c.s2
+    val iconTint = if (error) c.danger else c.t2
+    val titleColor = if (error) c.danger else c.t1
+    Column(Modifier.fillMaxWidth().clip(shape).background(c.s1).border(1.dp, borderColor, shape)) {
         Row(
             Modifier.fillMaxWidth().then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Box(Modifier.size(28.dp).clip(RoundedCornerShape(9.dp)).background(c.s2), contentAlignment = Alignment.Center) {
-                Icon(icon, null, tint = c.t2, modifier = Modifier.size(18.dp))
+            Box(Modifier.size(28.dp).clip(RoundedCornerShape(9.dp)).background(iconTileBg), contentAlignment = Alignment.Center) {
+                Icon(icon, null, tint = iconTint, modifier = Modifier.size(18.dp))
             }
             Column(Modifier.weight(1f)) {
-                Text(title, style = ckBody(14.sp, 17.sp, FontWeight.Medium), color = c.t1, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(title, style = ckBody(14.sp, 17.sp, FontWeight.Medium), color = titleColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (!sub.isNullOrBlank()) Text(sub, style = ckMono(12.sp, 14.5.sp), color = c.t3, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             if (!duration.isNullOrBlank()) Text(duration, style = ckBody(12.sp, 15.sp), color = c.t3)
@@ -366,20 +370,20 @@ fun ReasoningStep(text: String, translate: (suspend (String) -> Result<String>)?
     }
 }
 
-/** Маленькая кнопка `.mini`: 36, радиус 10, s2. */
+/** Маленькая кнопка `.mini`: не ниже 40 dp, радиус 10, s2. */
 @Composable
 internal fun SmallAction(text: String, icon: ImageVector? = null, accent: Boolean = false, onClick: () -> Unit) {
     val c = Dsh.colors
     val ia = remember { MutableInteractionSource() }
     val fg = if (accent) c.accent else c.t1
     Row(
-        Modifier.height(36.dp).pressScale(ia, 0.96f).clip(RoundedCornerShape(10.dp)).background(if (accent) c.accentSoft else c.s2)
-            .clickable(ia, ripple(), role = Role.Button, onClick = onClick).padding(horizontal = 10.dp),
+        Modifier.heightIn(min = 40.dp).pressScale(ia, 0.96f).clip(RoundedCornerShape(10.dp)).background(if (accent) c.accentSoft else c.s2)
+            .clickable(ia, ripple(), role = Role.Button, onClick = onClick).padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         if (icon != null) Icon(icon, null, tint = fg, modifier = Modifier.size(14.dp))
-        Text(text, style = ckBody(12.5.sp, 16.sp), color = fg, maxLines = 1)
+        Text(text, style = ckBody(12.5.sp, 16.sp), color = fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -419,10 +423,15 @@ fun RunErrorCard(text: String) {
 }
 
 /** Действия под ответом `.actions`: копировать, повторить, поделиться (+ оценка, если включена). */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AnswerActions(onCopy: () -> Unit, onRetry: () -> Unit, onShare: () -> Unit, extra: @Composable () -> Unit = {}) {
     val c = Dsh.colors
-    Row(Modifier.padding(top = 4.dp, bottom = 12.dp).graphicsLayer { translationX = -10.dp.toPx() }, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+    FlowRow(
+        modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
         ChatIconBtn(DshGlyphs.Copy, stringResource(R.string.ck_copy), tint = c.t3, iconSize = 18.dp, onClick = onCopy)
         ChatIconBtn(DshGlyphs.Redo, stringResource(R.string.ck_retry), tint = c.t3, iconSize = 18.dp, onClick = onRetry)
         ChatIconBtn(DshGlyphs.Share, stringResource(R.string.ck_share), tint = c.t3, iconSize = 18.dp, onClick = onShare)
@@ -521,170 +530,4 @@ internal fun ckDuration(ms: Long): String {
     if (s >= 60) return stringResource(R.string.ck_min_sec, (ms / 60000).toInt(), ((ms / 1000) % 60).toInt())
     val f = java.text.DecimalFormat(if (s < 10) "0.#" else "0", java.text.DecimalFormatSymbols.getInstance())
     return stringResource(R.string.ck_sec, f.format(s))
-}
-
-/**
- * Ход работы одного запроса `.work`: шапка с орбом и шаги — карточки инструментов,
- * рассуждения и промежуточные ответы. Пока агент работает, шаги раскрыты; готово — свёрнуто.
- */
-@Composable
-internal fun WorkBlock(
-    items: List<ChatMessage>,
-    done: Boolean,
-    durationMs: Long,
-    expanded: Boolean,
-    onToggle: () -> Unit,
-    liveReasoning: String = "",
-    liveReasoningFlow: kotlinx.coroutines.flow.StateFlow<String>? = null,
-    translate: (suspend (String) -> Result<String>)? = null,
-    onOpenDetail: (ToolDetailData) -> Unit = {},
-    askContent: @Composable (ToolMsg) -> Unit = {},
-    approval: ChatApproval? = null,
-    dangerInfo: DangerInfo? = null,
-    decided: Map<String, Pair<Boolean, Boolean>> = emptyMap(),
-    onDecided: (ChatApproval, Boolean) -> Unit = { _, _ -> },
-    onOpenDanger: () -> Unit = {},
-    onLongPress: (() -> Unit)? = null,
-) {
-    val tools = remember(items) { items.mapNotNull { parseTool(it) } }
-    val running = tools.lastOrNull { it.status == "running" }
-    val label = when {
-        approval != null && !done -> stringResource(R.string.ck_h_wait)
-        done && tools.isNotEmpty() -> stringResource(R.string.ck_work_done, androidx.compose.ui.res.pluralStringResource(R.plurals.ck_steps, tools.size, tools.size), ckDuration(durationMs))
-        done -> stringResource(R.string.ck_work_done_short, ckDuration(durationMs))
-        else -> ckHeadLabel(running?.name)
-    }
-    Column(Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 18.dp)) {
-        WorkHead(if (done) WorkState.Done else WorkState.Running, label, collapsed = !expanded, onToggle = onToggle, onLongPress = onLongPress)
-        AnimatedVisibility(expanded, enter = expandVertically(DshMotion.smooth()) + fadeIn(), exit = shrinkVertically(DshMotion.snappy()) + fadeOut()) {
-            val steps = mutableListOf<Pair<StepState, @Composable () -> Unit>>()
-            items.forEach { m ->
-                val t = parseTool(m)
-                when {
-                    // Вызов, который ждёт одобрения, показан карточкой решения ниже.
-                    t != null && approval != null && t.callId.isNotBlank() && t.callId == approval.callId && t.status == "running" -> Unit
-                    t != null -> steps += when (t.status) {
-                        "running" -> StepState.Running
-                        "error" -> StepState.Warn
-                        else -> StepState.Ok
-                    } to {
-                        val shell = t.name.contains("bash") || t.name.contains("shell") || t.name.contains("exec")
-                        val summary = remember(t) { toolSummary(t.name, t.args, t.body, t.status) }
-                        decided[t.callId]?.let { (allowed, destructive) -> DecisionResult(allowed, destructive) }
-                        ToolCard(
-                            icon = toolGlyph(t.name),
-                            title = ckToolTitle(t.name),
-                            sub = summary,
-                            log = if (shell) remember(t.body) { t.body.lines().filter { it.isNotBlank() }.takeLast(6) } else emptyList(),
-                            error = t.status == "error",
-                            onClick = { onOpenDetail(ToolDetailData(t.callId, t.name, t.status, t.args, t.body)) },
-                        ) {
-                            // tool.call.toolview: плагин может нарисовать результат инструмента сам.
-                            com.dsh.plugin.nativehost.NativeSlot(
-                                slot = com.deepseek.dsh.plugin.nativesdk.slots.NativeSlot.TOOL_VIEW_SHEET,
-                                spec = kotlinx.serialization.json.buildJsonObject {
-                                    put("name", kotlinx.serialization.json.JsonPrimitive(t.name))
-                                    put("status", kotlinx.serialization.json.JsonPrimitive(t.status))
-                                    put("args", kotlinx.serialization.json.JsonPrimitive(t.args))
-                                },
-                            )
-                            if (t.name.contains("ask_user_question") && t.status == "running") askContent(t)
-                        }
-                    }
-                    m.role == MessageRole.ASSISTANT -> {
-                        val blocks = com.dsh.core.model.MessageBlocksCodec.let { m.blocks.ifEmpty { it.decode(m.content, m.role) } }
-                        blocks.forEach { block ->
-                            when (block) {
-                                is com.dsh.core.model.MessageBlock.Thinking ->
-                                    if (block.text.isNotBlank()) steps += StepState.Plain to { ReasoningStep(block.text, translate) }
-                                is com.dsh.core.model.MessageBlock.Text ->
-                                    if (block.text.isNotBlank()) steps += StepState.Plain to { Text(block.text, style = ckBody(15.sp, 22.sp), color = Dsh.colors.t1, modifier = Modifier.padding(vertical = 4.dp)) }
-                                is com.dsh.core.model.MessageBlock.Artifact ->
-                                    if (block.path.isNotBlank()) steps += StepState.Ok to {
-                                        Text(
-                                            block.description?.takeIf { it.isNotBlank() }?.let { "${block.path} — $it" } ?: block.path,
-                                            style = ckMono(13.sp, 18.sp),
-                                            color = Dsh.colors.t2,
-                                            modifier = Modifier.padding(vertical = 4.dp),
-                                        )
-                                    }
-                                else -> Unit
-                            }
-                        }
-                    }
-                }
-            }
-            if (!done && (liveReasoningFlow != null || liveReasoning.isNotBlank())) {
-                steps += StepState.Running to { StreamingReasoningLeaf(liveReasoningFlow, liveReasoning) }
-            }
-            if (approval != null && !done) steps += if (approval.tier == ApprovalTier.DESTRUCTIVE) {
-                StepState.Danger to { DangerAskCard(approval, dangerInfo, onOpenDanger) }
-            } else {
-                StepState.Running to { ApproveCard(approval) { allowed -> onDecided(approval, allowed) } }
-            }
-            if (steps.isNotEmpty()) Steps(steps)
-        }
-    }
-}
-
-/** Листовой компонент живых рассуждений: собирает [flow] локально без рекомпозиции всей ленты. */
-@Composable
-private fun StreamingReasoningLeaf(
-    flow: kotlinx.coroutines.flow.StateFlow<String>?,
-    fallback: String,
-) {
-    val text = if (flow != null) flow.collectAsState().value else fallback
-    if (text.isNotBlank()) {
-        ReasoningStep(text, null)
-    }
-}
-
-/** Служебное сообщение (сжатие контекста, смена модели): мелко и по центру. */
-@Composable
-internal fun SystemNote(text: String) {
-    Text(
-        text, style = ckBody(12.5.sp, 17.sp), color = Dsh.colors.t3,
-        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-    )
-}
-
-/**
- * Вопрос агента (ask_user_question) — карточка в стиле `.approve`: метка «Вопрос»,
- * формулировка и варианты; выбор сразу уходит агенту.
- */
-@Composable
-internal fun AskCard(callId: String, body: String, onAnswer: (callId: String, questionId: String, selected: String) -> Unit) {
-    val c = Dsh.colors
-    val questions = remember(body) { parseAskQuestions(body) }
-    if (questions.isEmpty()) return
-    Column(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        questions.forEach { q ->
-            Column(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(c.s1)
-                    .border(1.dp, androidx.compose.ui.graphics.lerp(c.line, c.accent, 0.35f), RoundedCornerShape(18.dp)).padding(14.dp),
-            ) {
-                Tier(q.header.ifBlank { stringResource(R.string.ck_question) }, DshGlyphs.Msg)
-                Text(q.question, style = ckDisplay(16.sp, 20.sp), color = c.t1, modifier = Modifier.padding(top = 10.dp, bottom = 6.dp))
-                q.options.forEach { o ->
-                    ModelRadio(o.label, o.description.ifBlank { null }, false) { if (callId.isNotBlank()) onAnswer(callId, q.id, o.label) }
-                }
-            }
-        }
-    }
-}
-
-/** Метка уровня `.tier`: 11,5 / 600, прописные, на accent-soft (или danger-soft). */
-@Composable
-internal fun Tier(text: String, icon: ImageVector, danger: Boolean = false) {
-    val c = Dsh.colors
-    val fg = if (danger) c.danger else c.accent
-    Row(
-        Modifier.clip(CircleShape).background(if (danger) c.dangerSoft else c.accentSoft).padding(horizontal = 8.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Icon(icon, null, tint = fg, modifier = Modifier.size(15.dp))
-        Text(text.uppercase(), style = ckBody(11.5.sp, 14.sp, FontWeight.SemiBold).copy(letterSpacing = androidx.compose.ui.unit.TextUnit(0.04f, androidx.compose.ui.unit.TextUnitType.Em)), color = fg)
-    }
 }

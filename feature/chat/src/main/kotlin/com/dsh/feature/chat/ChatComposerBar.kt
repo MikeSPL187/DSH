@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
@@ -58,9 +59,11 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.deepseek.dsh.plugin.nativesdk.slots.NativeSlot
@@ -302,7 +305,7 @@ internal fun ChatComposerArea(
                         if (wave6State.isCodingMode) resolvedQuickChips
                         else resolvedQuickChips.filterNot { it.id in setOf("diff", "fix", "tests") }
                     }
-                    if (mention == null && !composerFocused && filteredQuickChips.any { it.enabled }) {
+                    if (mention == null && !composerFocused) {
                         QuickPromptChipsBar(
                             enabled = wave6State.quickPromptsEnabled,
                             chips = filteredQuickChips,
@@ -333,7 +336,9 @@ internal fun ChatComposerArea(
                             onStop = wave6Actions.onToggleVoiceDuplex,
                         )
                     }
-                    if (voiceRecording) VoiceBar(voiceSeconds, voiceLevel, voiceBusy, onVoiceCancel, onVoiceStop)
+                    if (voiceRecording && !wave6State.voiceDuplexActive) {
+                        VoiceBar(voiceSeconds, voiceLevel, voiceBusy, onVoiceCancel, onVoiceStop)
+                    }
                     if (voiceEnabled && voiceError != null) {
                         Text(voiceError, style = ckBody(12.sp), color = c.danger, modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp))
                     }
@@ -353,7 +358,7 @@ internal fun ChatComposerArea(
                             },
                             placeholder = activeCommandHint
                                 ?: if (subagentView != null) stringResource(R.string.subagents_placeholder)
-                                else if (planMode) stringResource(R.string.chat_input_placeholder_plan)
+                                else if (wave6State.isCodingMode && planMode) stringResource(R.string.chat_input_placeholder_plan)
                                 else stringResource(R.string.ck_placeholder),
                             mode = when {
                                 isThinking && !canSend -> SendMode.Stop
@@ -467,39 +472,78 @@ internal fun ChatComposerArea(
 @Composable
 internal fun VoiceBar(seconds: Int, level: Float, busy: Boolean, onCancel: () -> Unit, onStop: () -> Unit) {
     val c = Dsh.colors
-    Row(
+    val shape = RoundedCornerShape(22.dp)
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 10.dp, end = 10.dp, bottom = 8.dp)
-            .floatShadow(RoundedCornerShape(22.dp), c.isDark)
-            .clip(RoundedCornerShape(22.dp))
+            .padding(bottom = 8.dp)
+            .floatShadow(shape, c.isDark)
+            .clip(shape)
             .background(c.glass.compositeOn(c.bg))
-            .border(1.dp, c.glassLine, RoundedCornerShape(22.dp))
-            .padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+            .border(1.dp, c.glassLine, shape)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
             repeat(8) { index ->
                 val on = level >= (index + 1) / 8f
                 Box(Modifier.width(3.dp).height(if (on) 16.dp else 8.dp).clip(RoundedCornerShape(2.dp)).background(if (on) c.accent else c.s3))
             }
             Spacer(Modifier.width(6.dp))
-            Text(stringResource(R.string.chat_recording, seconds), style = ckBody(13.sp), color = c.t2)
-        }
-        Box(
-            Modifier.height(40.dp).clip(RoundedCornerShape(12.dp)).clickable(onClick = onCancel).padding(horizontal = 12.dp),
-            contentAlignment = Alignment.Center,
-        ) { Text(stringResource(R.string.action_cancel), style = ckBody(14.sp), color = c.t2) }
-        Box(
-            Modifier.height(40.dp).clip(RoundedCornerShape(12.dp)).background(c.accent).clickable(enabled = !busy, onClick = onStop).padding(horizontal = 14.dp),
-            contentAlignment = Alignment.Center,
-        ) {
             Text(
-                stringResource(if (busy) R.string.chat_voice_recognizing else R.string.chat_voice_stop_recognize),
-                style = ckBody(14.sp, weight = FontWeight.Medium),
-                color = c.onAccent,
+                stringResource(R.string.chat_recording, seconds),
+                style = ckBody(13.sp, 17.sp),
+                color = c.t2,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
             )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                Modifier
+                    .weight(1f)
+                    .heightIn(min = 40.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(c.s2)
+                    .clickable(role = Role.Button, onClick = onCancel)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    stringResource(R.string.action_cancel),
+                    style = ckBody(14.sp, 18.sp),
+                    color = c.t2,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Box(
+                Modifier
+                    .weight(1.6f)
+                    .heightIn(min = 40.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(c.accent)
+                    .clickable(enabled = !busy, role = Role.Button, onClick = onStop)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    stringResource(if (busy) R.string.chat_voice_recognizing else R.string.chat_voice_stop_recognize),
+                    style = ckBody(14.sp, 18.sp, weight = FontWeight.Medium),
+                    color = c.onAccent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }

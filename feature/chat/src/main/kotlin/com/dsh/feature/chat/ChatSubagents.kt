@@ -101,7 +101,7 @@ internal fun ColumnScope.SubagentsSheetBody(items: List<SubagentInfo>, running: 
             }
             val continuable = s.mode == SubagentInfo.Mode.CONTINUABLE
             Box(
-                Modifier.height(24.dp).clip(CircleShape).background(if (continuable) c.accentSoft else c.s2).padding(horizontal = 9.dp),
+                Modifier.heightIn(min = 24.dp).clip(CircleShape).background(if (continuable) c.accentSoft else c.s2).padding(horizontal = 9.dp, vertical = 3.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -112,7 +112,7 @@ internal fun ColumnScope.SubagentsSheetBody(items: List<SubagentInfo>, running: 
                             else -> R.string.subagents_mode_one_shot
                         },
                     ),
-                    style = ckBody(11.5.sp, 14.sp, FontWeight.SemiBold), color = if (continuable) c.accent else c.t2, maxLines = 1,
+                    style = ckBody(11.5.sp, 14.sp, FontWeight.SemiBold), color = if (continuable) c.accent else c.t2, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
             if (openable) Icon(DshGlyphs.Right, null, tint = c.t3, modifier = Modifier.size(18.dp))

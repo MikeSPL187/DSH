@@ -72,7 +72,7 @@ internal class DirectVoiceRecognizer(
                         } else if (code == SpeechRecognizer.ERROR_NO_MATCH || code == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
                             onFailure(context.getString(R.string.voice_no_speech))
                         } else {
-                            onFailure(context.getString(R.string.voice_failed, "STT #$code"))
+                            onFailure(context.getString(R.string.voice_failed, localizedErrorReason(context, code)))
                         }
                     },
                 ),
@@ -112,6 +112,23 @@ internal class DirectVoiceRecognizer(
     companion object {
         fun isAvailable(context: Context): Boolean =
             runCatching { SpeechRecognizer.isRecognitionAvailable(context.applicationContext) }.getOrDefault(false)
+
+        internal fun localizedErrorReason(context: Context, code: Int): String = when (code) {
+            SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
+                context.getString(R.string.voice_stt_err_network)
+            SpeechRecognizer.ERROR_AUDIO ->
+                context.getString(R.string.voice_stt_err_audio)
+            SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
+                context.getString(R.string.voice_stt_err_permissions)
+            SpeechRecognizer.ERROR_RECOGNIZER_BUSY ->
+                context.getString(R.string.voice_stt_err_busy)
+            SpeechRecognizer.ERROR_SERVER ->
+                context.getString(R.string.voice_stt_err_server)
+            SpeechRecognizer.ERROR_CLIENT ->
+                context.getString(R.string.voice_stt_err_client)
+            else ->
+                context.getString(R.string.voice_stt_err_code, code)
+        }
     }
 }
 

@@ -1,13 +1,10 @@
 package com.dsh.feature.chat
 
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.graphics.Paint
-import android.graphics.Path as AndroidPath
+import android.widget.Toast
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,11 +12,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -49,11 +47,12 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -72,7 +71,6 @@ import com.dsh.core.designsystem.kit.KBtn
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.max
@@ -118,9 +116,21 @@ private val MARKUP_COLORS = listOf(
     0xFF111827L, // Ink
 )
 
+private val MARKUP_COLOR_LABELS = listOf(
+    R.string.w6_markup_color_red,
+    R.string.w6_markup_color_amber,
+    R.string.w6_markup_color_emerald,
+    R.string.w6_markup_color_blue,
+    R.string.w6_markup_color_white,
+    R.string.w6_markup_color_ink,
+)
+
 private val MARKUP_WIDTH_RATIOS = listOf(0.005f, 0.011f, 0.020f)
-private const val MAX_MARKUP_EDGE_PX = 2048
-private const val MAX_EXPORT_BYTES = 8 * 1024 * 1024
+private val MARKUP_WIDTH_LABELS = listOf(
+    R.string.w6_markup_width_thin,
+    R.string.w6_markup_width_medium,
+    R.string.w6_markup_width_thick,
+)
 
 /**
  * Полноэкранный редактор разметки фото/скриншотов на Compose Canvas (маркер, стрелка, рамка,
@@ -188,18 +198,24 @@ fun ImageMarkupSheet(
 ) {
     if (LocalScreenLocked.current || ScreenLockState.locked) return
     val c = Dsh.colors
+    val ctx = LocalContext.current
+    val exportFailedMsg = stringResource(R.string.w6_markup_export_failed)
     val scope = rememberCoroutineScope()
     val bitmapGuard = remember(sourcePath, sourceBytes) { BitmapExportGuard() }
     var decodedBitmap by remember(sourcePath, sourceBytes) { mutableStateOf<Bitmap?>(null) }
     var imageBitmap by remember(sourcePath, sourceBytes) { mutableStateOf<ImageBitmap?>(null) }
+    var loadDone by remember(sourcePath, sourceBytes) { mutableStateOf(false) }
+    var retryTick by remember(sourcePath, sourceBytes) { mutableIntStateOf(0) }
     var exporting by remember { mutableStateOf(false) }
 
-    LaunchedEffect(sourcePath, sourceBytes) {
+    LaunchedEffect(sourcePath, sourceBytes, retryTick) {
+        loadDone = false
         val loaded = withContext(Dispatchers.IO) {
             decodeBoundedMarkupBitmap(sourcePath, sourceBytes, MAX_MARKUP_EDGE_PX)
         }
         decodedBitmap = loaded
         imageBitmap = loaded?.asImageBitmap()
+        loadDone = true
     }
     DisposableEffect(decodedBitmap) {
         val ref = decodedBitmap
@@ -238,6 +254,8 @@ fun ImageMarkupSheet(
                     text = stringResource(R.string.w6_markup_title),
                     style = ckDisplay(17.sp, 22.sp),
                     color = c.t1,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
                 IconBtn(
@@ -277,7 +295,11 @@ fun ImageMarkupSheet(
                                 bitmapGuard.releaseAfterExport(bmp)
                             }
                             exporting = false
-                            if (bytes != null) onExport(bytes)
+                            if (bytes != null) {
+                                onExport(bytes)
+                            } else {
+                                Toast.makeText(ctx, exportFailedMsg, Toast.LENGTH_SHORT).show()
+                            }
                         }
                     },
                     kind = BtnKind.Primary,
@@ -298,13 +320,42 @@ fun ImageMarkupSheet(
                 contentAlignment = Alignment.Center,
             ) {
                 val img = imageBitmap
-                if (img == null) {
+                if (img == null && !loadDone) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         DshSpinner(c.accent, size = 24.dp)
                         Text(stringResource(R.string.w6_markup_loading), style = ckBody(13.5.sp), color = c.t3)
+                    }
+                } else if (img == null) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Icon(DshGlyphs.Alert, contentDescription = null, tint = c.danger, modifier = Modifier.size(28.dp))
+                        Text(stringResource(R.string.w6_markup_load_failed), style = ckBody(14.sp, 19.sp), color = c.t2)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            KBtn(
+                                text = stringResource(R.string.w6_markup_retry),
+                                onClick = { retryTick += 1 },
+                                kind = BtnKind.Primary,
+                                height = 40.dp,
+                                radius = 12.dp,
+                                fontSize = 13.5.sp,
+                                horizontal = 14.dp,
+                            )
+                            KBtn(
+                                text = stringResource(R.string.w6_markup_cancel),
+                                onClick = onDismiss,
+                                kind = BtnKind.Ghost,
+                                height = 40.dp,
+                                radius = 12.dp,
+                                fontSize = 13.5.sp,
+                                horizontal = 14.dp,
+                            )
+                        }
                     }
                 } else {
                     Canvas(
@@ -459,50 +510,58 @@ fun ImageMarkupSheet(
                     )
                 }
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .selectableGroup(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
                 ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        MARKUP_COLORS.forEachIndexed { idx, argb ->
-                            val selected = idx == selectedColorIdx
+                    MARKUP_COLORS.forEachIndexed { idx, argb ->
+                        val selected = idx == selectedColorIdx
+                        val colorLabel = stringResource(MARKUP_COLOR_LABELS[idx])
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .selectable(selected = selected, role = Role.RadioButton) { selectedColorIdx = idx }
+                                .semantics { contentDescription = colorLabel },
+                            contentAlignment = Alignment.Center,
+                        ) {
                             Box(
-                                modifier = Modifier
-                                    .size(40.dp)
+                                Modifier
+                                    .size(26.dp)
                                     .clip(CircleShape)
-                                    .clickable(role = Role.RadioButton) { selectedColorIdx = idx }
-                                    .semantics { contentDescription = "Color ${idx + 1}" },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Box(
-                                    Modifier
-                                        .size(26.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(argb))
-                                        .border(if (selected) 2.5.dp else 1.dp, if (selected) c.accent else c.line, CircleShape),
-                                )
-                            }
+                                    .background(Color(argb))
+                                    .border(if (selected) 2.5.dp else 1.dp, if (selected) c.accent else c.line, CircleShape),
+                            )
                         }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        listOf(6.dp, 11.dp, 16.dp).forEachIndexed { idx, dotSize ->
-                            val selected = idx == selectedWidthIdx
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .selectableGroup(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                ) {
+                    listOf(6.dp, 11.dp, 16.dp).forEachIndexed { idx, dotSize ->
+                        val selected = idx == selectedWidthIdx
+                        val widthLabel = stringResource(MARKUP_WIDTH_LABELS[idx])
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (selected) c.accentSoft else c.s2)
+                                .selectable(selected = selected, role = Role.RadioButton) { selectedWidthIdx = idx }
+                                .semantics { contentDescription = widthLabel },
+                            contentAlignment = Alignment.Center,
+                        ) {
                             Box(
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(if (selected) c.accentSoft else c.s2)
-                                    .clickable(role = Role.RadioButton) { selectedWidthIdx = idx }
-                                    .semantics { contentDescription = "Width ${idx + 1}" },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Box(
-                                    Modifier
-                                        .size(dotSize)
-                                        .clip(CircleShape)
-                                        .background(if (selected) c.accent else c.t2),
-                                )
-                            }
+                                Modifier
+                                    .size(dotSize)
+                                    .clip(CircleShape)
+                                    .background(if (selected) c.accent else c.t2),
+                            )
                         }
                     }
                 }
@@ -562,98 +621,3 @@ private fun DrawScope.drawComposeStrokeFields(
         }
     }
 }
-
-private fun decodeBoundedMarkupBitmap(path: String?, bytes: ByteArray?, maxEdge: Int): Bitmap? = runCatching {
-    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    when {
-        bytes != null -> BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-        !path.isNullOrBlank() -> BitmapFactory.decodeFile(path, opts)
-        else -> return@runCatching null
-    }
-    if (opts.outWidth <= 0 || opts.outHeight <= 0) return@runCatching null
-    val sample = calculateInSampleSize(opts.outWidth, opts.outHeight, maxEdge, maxEdge)
-    val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
-    val raw = when {
-        bytes != null -> BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
-        !path.isNullOrBlank() -> BitmapFactory.decodeFile(path, decodeOpts)
-        else -> null
-    } ?: return@runCatching null
-    val longest = max(raw.width, raw.height)
-    if (longest <= maxEdge) return@runCatching raw
-    val ratio = maxEdge.toFloat() / longest.toFloat()
-    val scaled = Bitmap.createScaledBitmap(raw, (raw.width * ratio).roundToInt().coerceAtLeast(1), (raw.height * ratio).roundToInt().coerceAtLeast(1), true)
-    if (scaled !== raw) raw.recycle()
-    scaled
-}.getOrNull()
-
-internal fun exportAnnotatedImageBytes(
-    source: Bitmap,
-    strokes: List<MarkupStroke>,
-    maxBytes: Int = MAX_EXPORT_BYTES,
-): ByteArray? = runCatching {
-    val out = source.copy(Bitmap.Config.ARGB_8888, true) ?: return@runCatching null
-    try {
-        exportAnnotatedBitmapCopyBytes(out, strokes, maxBytes)
-    } finally {
-        out.recycle()
-    }
-}.getOrNull()
-
-internal fun exportAnnotatedBitmapCopyBytes(
-    out: Bitmap,
-    strokes: List<MarkupStroke>,
-    maxBytes: Int = MAX_EXPORT_BYTES,
-): ByteArray? = runCatching {
-        val canvas = android.graphics.Canvas(out)
-        val w = out.width.toFloat()
-        val h = out.height.toFloat()
-        val minDim = min(w, h)
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeCap = Paint.Cap.ROUND
-            strokeJoin = Paint.Join.ROUND
-        }
-        for (s in strokes) {
-            if (s.points.isEmpty()) continue
-            paint.color = s.colorArgb.toInt()
-            val strokePx = (s.widthRatio * minDim).coerceIn(3f, 48f)
-            paint.strokeWidth = strokePx
-            when (s.tool) {
-                MarkupTool.PEN -> {
-                    val p = AndroidPath().apply {
-                        moveTo(s.points.first().x * w, s.points.first().y * h)
-                        for (i in 1 until s.points.size) lineTo(s.points[i].x * w, s.points[i].y * h)
-                    }
-                    canvas.drawPath(p, paint)
-                }
-                MarkupTool.ARROW -> {
-                    val x0 = s.points.first().x * w; val y0 = s.points.first().y * h
-                    val x1 = s.points.last().x * w; val y1 = s.points.last().y * h
-                    canvas.drawLine(x0, y0, x1, y1, paint)
-                    val angle = atan2(y1 - y0, x1 - x0)
-                    val headLen = (strokePx * 3.5f).coerceAtLeast(18f)
-                    canvas.drawLine(x1, y1, x1 - headLen * cos(angle - 0.5f), y1 - headLen * sin(angle - 0.5f), paint)
-                    canvas.drawLine(x1, y1, x1 - headLen * cos(angle + 0.5f), y1 - headLen * sin(angle + 0.5f), paint)
-                }
-                MarkupTool.RECT -> {
-                    val x0 = s.points.first().x * w; val y0 = s.points.first().y * h
-                    val x1 = s.points.last().x * w; val y1 = s.points.last().y * h
-                    canvas.drawRect(min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1), paint)
-                }
-            }
-        }
-        val stream = ByteArrayOutputStream()
-        out.compress(Bitmap.CompressFormat.PNG, 100, stream)
-        var bytes = stream.toByteArray()
-        if (bytes.size > maxBytes) {
-            stream.reset()
-            out.compress(Bitmap.CompressFormat.JPEG, 92, stream)
-            bytes = stream.toByteArray()
-        }
-        if (bytes.size > maxBytes) {
-            stream.reset()
-            out.compress(Bitmap.CompressFormat.JPEG, 80, stream)
-            bytes = stream.toByteArray()
-        }
-        bytes
-    }.getOrNull()

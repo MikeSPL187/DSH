@@ -85,6 +85,7 @@ object AppLanguage {
                 .edit().putString(KEY, selection).apply()
             if (manager != null && manager.applicationLocales != targetLocales) {
                 manager.applicationLocales = targetLocales
+                runCatching { com.dsh.widget.DshQuickWidgetProvider.updateAll(context.applicationContext) }
             }
             return
         }
@@ -92,6 +93,7 @@ object AppLanguage {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit().putString(KEY, selection).apply()
         applyLegacy(context, selection)
+        runCatching { com.dsh.widget.DshQuickWidgetProvider.updateAll(context.applicationContext) }
     }
 
     /** Android 8–12: базовый Context с выбранной локалью (для attachBaseContext). */

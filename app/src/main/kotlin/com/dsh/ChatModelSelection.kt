@@ -6,11 +6,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import com.dsh.core.model.INCOGNITO_HOST_ID
 import com.dsh.core.model.ModelCatalogInfo
 import com.dsh.core.model.ModelItem
 import com.dsh.core.model.ModelProviderGroup
@@ -37,6 +39,7 @@ internal class ChatModelSelection(
     reasoning: MutableState<String>,
     private val lastUsed: LastUsedModel,
     private val available: List<String>,
+    private val hostId: String = "",
     private val onExplicitChoice: (providerId: String, modelId: String, name: String) -> Unit = { _, _, _ -> },
 ) {
     /** Выбранный уровень рассуждений; сбрасывается при смене модели. */
@@ -47,7 +50,7 @@ internal class ChatModelSelection(
 
     /** Запомнить модель по уникальному ключу `(providerId, modelId)` (DSH-167, DSH-168). */
     fun rememberChoice(providerId: String, modelId: String, name: String) {
-        lastUsed.setSelection(providerId, modelId, name)
+        lastUsed.setSelection(providerId, modelId, name, hostId)
         onExplicitChoice(providerId, modelId, name)
     }
 
@@ -59,7 +62,7 @@ internal class ChatModelSelection(
         if (matched != null) {
             rememberChoice(matched.first, matched.second.id, matched.second.name)
         } else {
-            lastUsed.set(name, available)
+            lastUsed.set(name, available, hostId)
             onExplicitChoice("", "", name)
         }
     }
@@ -67,11 +70,17 @@ internal class ChatModelSelection(
     /** Запомнить выбранный уровень усилий модели (defaultReasoningEffort, отдельно от defaultReasoningLevel). */
     fun rememberEffort(effortId: String) {
         reasoningId = effortId
-        lastUsed.setEffort(id, effortId)
+        lastUsed.setEffort(id, effortId, hostId)
     }
 }
 
-/** Последняя выбранная модель `(providerId, modelId, name)` и усилие рассуждения; хранятся в SharedPreferences. */
+internal data class SavedModelSelection(
+    val providerId: String,
+    val modelId: String,
+    val name: String,
+)
+
+/** Последняя выбранная модель `(providerId, modelId, name)` и усилие рассуждения; хранятся по `hostId` в SharedPreferences (Инкогнито — строго в RAM). */
 @Stable
 internal class LastUsedModel(context: Context) {
     private val prefs = context.getSharedPreferences("dsh_model_prefs", Context.MODE_PRIVATE)
@@ -83,39 +92,95 @@ internal class LastUsedModel(context: Context) {
         private set
     var hostId by mutableStateOf(prefs.getString(KEY_HOST_ID, "").orEmpty())
         private set
+    private var revision by mutableIntStateOf(0)
+    private var incognitoSelection by mutableStateOf<SavedModelSelection?>(null)
+    private val incognitoEfforts = mutableMapOf<String, String>()
+
+    private fun isEphemeralHost(host: String): Boolean = host == INCOGNITO_HOST_ID
+
+    fun selectionFor(host: String): SavedModelSelection? {
+        @Suppress("UNUSED_VARIABLE")
+        val rev = revision
+        if (isEphemeralHost(host)) return incognitoSelection
+        if (host.isNotBlank()) {
+            val prefix = hostKeyPrefix(host)
+            val p = prefs.getString(prefix + "provider", null).orEmpty()
+            val id = prefs.getString(prefix + "id", null).orEmpty()
+            val n = prefs.getString(prefix + "name", null).orEmpty()
+            if (id.isNotBlank() || n.isNotBlank()) return SavedModelSelection(p, id, n)
+            if (hostId.isBlank() || hostId == host) {
+                if (modelId.isNotBlank() || name.isNotBlank()) return SavedModelSelection(providerId, modelId, name)
+            }
+            return null
+        }
+        return if (modelId.isNotBlank() || name.isNotBlank()) SavedModelSelection(providerId, modelId, name) else null
+    }
 
     fun set(model: String, available: List<String>, host: String = "") {
-        if (model in available && (model != name || (host.isNotBlank() && host != hostId))) {
-            name = model
-            if (host.isNotBlank()) hostId = host
-            prefs.edit()
-                .putString(KEY, model)
-                .apply { if (host.isNotBlank()) putString(KEY_HOST_ID, host) }
-                .apply()
+        if (model !in available) return
+        if (isEphemeralHost(host)) {
+            incognitoSelection = SavedModelSelection("", "", model)
+            return
         }
+        val prev = selectionFor(host)
+        if (prev != null && prev.name == model && prev.modelId.isBlank() && prev.providerId.isBlank() && (host.isBlank() || hostId == host)) return
+        name = model
+        if (host.isNotBlank()) hostId = host
+        prefs.edit().apply {
+            putString(KEY, model)
+            if (host.isNotBlank()) {
+                putString(KEY_HOST_ID, host)
+                val prefix = hostKeyPrefix(host)
+                putString(prefix + "provider", "")
+                putString(prefix + "id", "")
+                putString(prefix + "name", model)
+            }
+        }.apply()
+        revision++
     }
 
     fun setSelection(provider: String, id: String, displayName: String, host: String = "") {
         val cleanName = displayName.ifBlank { id }
         if (cleanName.isBlank() && id.isBlank()) return
+        if (isEphemeralHost(host)) {
+            incognitoSelection = SavedModelSelection(provider, id, cleanName)
+            return
+        }
+        val prev = selectionFor(host)
+        if (prev != null && prev.providerId == provider && prev.modelId == id && prev.name == cleanName && (host.isBlank() || hostId == host)) return
         providerId = provider
         modelId = id
         name = cleanName
         if (host.isNotBlank()) hostId = host
-        prefs.edit()
-            .putString(KEY_PROVIDER, provider)
-            .putString(KEY_MODEL_ID, id)
-            .putString(KEY, cleanName)
-            .apply { if (host.isNotBlank()) putString(KEY_HOST_ID, host) }
-            .apply()
+        prefs.edit().apply {
+            putString(KEY_PROVIDER, provider)
+            putString(KEY_MODEL_ID, id)
+            putString(KEY, cleanName)
+            if (host.isNotBlank()) {
+                putString(KEY_HOST_ID, host)
+                val prefix = hostKeyPrefix(host)
+                putString(prefix + "provider", provider)
+                putString(prefix + "id", id)
+                putString(prefix + "name", cleanName)
+            }
+        }.apply()
+        revision++
     }
 
-    fun effortFor(modelId: String): String? =
-        prefs.getString(effortKey(modelId), null)?.takeIf { it.isNotBlank() }
+    fun effortFor(modelId: String, host: String = ""): String? {
+        if (isEphemeralHost(host)) {
+            incognitoEfforts[modelId]?.takeIf { it.isNotBlank() }?.let { return it }
+        }
+        return prefs.getString(effortKey(modelId), null)?.takeIf { it.isNotBlank() }
             ?: prefs.getString(KEY_DEFAULT_EFFORT, null)?.takeIf { it.isNotBlank() }
+    }
 
-    fun setEffort(modelId: String, effortId: String) {
+    fun setEffort(modelId: String, effortId: String, host: String = "") {
         if (effortId.isBlank()) return
+        if (isEphemeralHost(host)) {
+            if (modelId.isNotBlank()) incognitoEfforts[modelId] = effortId
+            return
+        }
         prefs.edit()
             .putString(KEY_DEFAULT_EFFORT, effortId)
             .apply { if (modelId.isNotBlank()) putString(effortKey(modelId), effortId) }
@@ -129,6 +194,7 @@ internal class LastUsedModel(context: Context) {
         const val KEY_HOST_ID = "last_model_host_id"
         const val KEY_DEFAULT_EFFORT = "default_reasoning_effort"
         fun effortKey(modelId: String): String = "effort_$modelId"
+        fun hostKeyPrefix(host: String): String = "host_${host}_"
     }
 }
 
@@ -200,9 +266,12 @@ internal fun rememberChatModelSelection(
 ): ChatModelSelection {
     val context = LocalContext.current
     val lastUsed = remember { LastUsedModel(context) }
+    val isIncognito = hostId == INCOGNITO_HOST_ID
     val effectiveScopeKey = chatScopeKey.ifBlank { hostId }
-    // Привязываем явный выбор к (hostId, sessionId/pendingChatId) с сохранением при навигации/повороте (DSH-086, DSH-168).
-    var explicitRaw by rememberSaveable(effectiveScopeKey) { mutableStateOf<String?>(null) }
+    // В Инкогнито явный выбор хранится строго в RAM (без rememberSaveable Bundle на диске).
+    var persistedExplicitRaw by rememberSaveable(effectiveScopeKey) { mutableStateOf<String?>(null) }
+    var incognitoExplicitRaw by remember(effectiveScopeKey, isIncognito) { mutableStateOf<String?>(null) }
+    val explicitRaw = if (isIncognito) incognitoExplicitRaw else persistedExplicitRaw
     val explicitChoice: Triple<String, String, String>? = remember(explicitRaw) {
         val raw = explicitRaw ?: return@remember null
         val parts = raw.split('\u0000')
@@ -214,11 +283,11 @@ internal fun rememberChatModelSelection(
     fun findInGroups(token: String?): Pair<ModelProviderGroup, ModelItem>? =
         resolveModelEntry(groups, preferredProviderId = null, preferredModelId = token, preferredName = token)
 
-    val sameHostLastUsed = hostId.isBlank() || lastUsed.hostId.isBlank() || lastUsed.hostId == hostId
+    val savedForHost = lastUsed.selectionFor(hostId)
     val hostEntry = findInGroups(hostSessionModel)
     val sessionEntry = findInGroups(sessionModel)
     val explicitEntry = explicitChoice?.let { (p, id, n) -> resolveModelEntry(groups, p, id, n) }
-    val lastUsedEntry = if (sameHostLastUsed) resolveModelEntry(groups, lastUsed.providerId, lastUsed.modelId, lastUsed.name) else null
+    val lastUsedEntry = savedForHost?.let { resolveModelEntry(groups, it.providerId, it.modelId, it.name) }
     val defaultEntry = findInGroups(defaultModel)
     val catalogDefaultEntry = findInGroups(catalog.defaultModel)
     val firstGroupEntry = groups.firstOrNull()?.let { g -> g.models.firstOrNull()?.let { g to it } }
@@ -233,14 +302,14 @@ internal fun rememberChatModelSelection(
     val currentName = resolved?.second?.name ?: when {
         available.isEmpty() -> when {
             explicitChoice != null && explicitChoice.third.isNotBlank() -> explicitChoice.third
-            sameHostLastUsed -> lastUsed.name
+            savedForHost != null -> savedForHost.name
             else -> ""
         }
         !hostSessionModel.isNullOrBlank() && hostSessionModel in available -> hostSessionModel
         !sessionModel.isNullOrBlank() && sessionModel in available -> sessionModel
         explicitChoice != null && explicitChoice.third in available -> explicitChoice.third
         defaultModel in available -> defaultModel
-        sameHostLastUsed && lastUsed.name in available -> lastUsed.name
+        savedForHost != null && savedForHost.name in available -> savedForHost.name
         else -> available.first()
     }
     val group = resolved?.first
@@ -248,6 +317,7 @@ internal fun rememberChatModelSelection(
     val modelId = meta?.id ?: explicitChoice?.second?.takeIf { it.isNotBlank() } ?: idByName[currentName] ?: currentName
 
     LaunchedEffect(hostId, group?.id, modelId, currentName) {
+        if (isIncognito) return@LaunchedEffect
         if (group != null && modelId.isNotBlank()) {
             lastUsed.setSelection(group.id, modelId, currentName, hostId)
         } else if (currentName.isNotBlank() && currentName in available) {
@@ -256,8 +326,8 @@ internal fun rememberChatModelSelection(
     }
 
     val efforts = meta?.reasoningEfforts?.map { ReasoningOption(it.id, it.name, it.description) }.orEmpty()
-    val savedEffort = remember(modelId, efforts) {
-        lastUsed.effortFor(modelId)?.takeIf { saved -> efforts.any { it.id == saved } }
+    val savedEffort = remember(modelId, efforts, hostId) {
+        lastUsed.effortFor(modelId, hostId)?.takeIf { saved -> efforts.any { it.id == saved } }
     }
     val defaultEffort = savedEffort ?: meta?.defaultReasoningEffort ?: efforts.firstOrNull()?.id.orEmpty()
 
@@ -276,6 +346,10 @@ internal fun rememberChatModelSelection(
         reasoning = reasoning,
         lastUsed = lastUsed,
         available = available,
-        onExplicitChoice = { p, id, n -> explicitRaw = "$p\u0000$id\u0000$n" },
+        hostId = hostId,
+        onExplicitChoice = { p, id, n ->
+            val encoded = "$p\u0000$id\u0000$n"
+            if (isIncognito) incognitoExplicitRaw = encoded else persistedExplicitRaw = encoded
+        },
     )
 }

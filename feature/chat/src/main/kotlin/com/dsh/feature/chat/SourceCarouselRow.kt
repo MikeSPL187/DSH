@@ -91,17 +91,18 @@ private fun SourceCard(
     onClick: () -> Unit,
 ) {
     val c = Dsh.colors
+    val hasUrl = source.url.isNotBlank()
     val ia = remember { MutableInteractionSource() }
     val shape = RoundedCornerShape(16.dp)
     Column(
         modifier = Modifier
             .width(210.dp)
             .heightIn(min = 96.dp)
-            .pressScale(ia, 0.97f)
+            .then(if (hasUrl) Modifier.pressScale(ia, 0.97f) else Modifier)
             .clip(shape)
             .background(c.s1)
             .border(1.dp, c.line, shape)
-            .clickable(ia, ripple(), role = Role.Button, onClick = onClick)
+            .clickable(ia, ripple(), enabled = hasUrl, role = Role.Button, onClick = onClick)
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {

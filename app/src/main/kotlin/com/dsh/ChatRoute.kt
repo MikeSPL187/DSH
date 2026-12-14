@@ -5,6 +5,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -28,8 +29,6 @@ import com.dsh.feature.chat.ModernChatScreen
 import com.dsh.feature.chat.PermissionPreset
 import com.dsh.feature.chat.ReasoningLevel
 import com.dsh.feature.chat.agentPresetLabel
-import com.dsh.feature.chat.asMessageReference
-import com.dsh.feature.chat.isImageAttachment
 import com.dsh.terminal.TerminalHub
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -110,31 +109,29 @@ internal fun ChatRoute(d: ChatDeps) {
         com.dsh.feature.settings.logic.DshUserPrefs.lmStudioEnabled,
         com.dsh.feature.settings.logic.DshUserPrefs.customDirectBaseUrl,
     ) { DirectProfileResolver.availableDirectModelGroups() }
+    val isAgentMode = ui.chatMode == ChatMode.AGENT
+    val directCatalog = remember(directGroups) { ModelCatalogInfo(groups = directGroups) }
+    val directAvailableNames = remember(directGroups) { directGroups.flatMap { grp -> grp.models.map { it.name } }.distinct() }
+    val directIdByName = remember(directGroups) { directGroups.flatMap { grp -> grp.models }.associate { it.name to it.id } }
     val modelScopeKey = "${ui.effectiveChatHostId}|${sessionId ?: "new:${ui.pendingChatId}"}"
     val model = rememberChatModelSelection(
-        catalog = d.catalog,
-        cachedGroups = d.cachedModelGroups,
-        available = d.availableModels,
-        idByName = d.modelIdByName,
+        catalog = if (isAgentMode) d.catalog else directCatalog,
+        cachedGroups = if (isAgentMode) d.cachedModelGroups else emptyList(),
+        available = if (isAgentMode) d.availableModels else directAvailableNames,
+        idByName = if (isAgentMode) d.modelIdByName else directIdByName,
         sessionModel = d.activeSession?.model,
-        hostSessionModel = sessionId?.let { hostSessionModels[it] },
+        hostSessionModel = if (isAgentMode) sessionId?.let { hostSessionModels[it] } else null,
         defaultModel = ui.currentAppSettings.defaultModel,
         hasActiveSession = sessionId != null,
         hostId = ui.effectiveChatHostId,
         chatScopeKey = modelScopeKey,
-        extraGroups = if (ui.chatMode != ChatMode.AGENT) directGroups else emptyList(),
+        extraGroups = emptyList(),
     )
     val effectiveModelGroups = model.groups
-    val effectiveAvailableModels = remember(ui.chatMode, directGroups, d.availableModels) {
-        if (ui.chatMode != ChatMode.AGENT && directGroups.isNotEmpty()) {
-            (directGroups.flatMap { grp -> grp.models.map { it.name } } + d.availableModels).distinct()
-        } else {
-            d.availableModels
-        }
-    }
-    val activeSelectedModel = if (ui.chatMode != ChatMode.AGENT && model.name.isBlank()) directGroups.firstOrNull()?.models?.firstOrNull()?.name.orEmpty() else model.name
-    val activeSelectedModelId = if (ui.chatMode != ChatMode.AGENT && model.id.isBlank()) directGroups.firstOrNull()?.models?.firstOrNull()?.id.orEmpty() else model.id
-    val activeProviderId = if (ui.chatMode != ChatMode.AGENT) (model.providerGroup?.id ?: directGroups.firstOrNull()?.id ?: defaultProvider) else (model.providerGroup?.id ?: defaultProvider)
+    val effectiveAvailableModels = if (isAgentMode) d.availableModels else directAvailableNames
+    val activeSelectedModel = if (!isAgentMode && model.name.isBlank()) directGroups.firstOrNull()?.models?.firstOrNull()?.name.orEmpty() else model.name
+    val activeSelectedModelId = if (!isAgentMode && model.id.isBlank()) directGroups.firstOrNull()?.models?.firstOrNull()?.id.orEmpty() else model.id
+    val activeProviderId = if (!isAgentMode) (model.providerGroup?.id ?: directGroups.firstOrNull()?.id ?: defaultProvider) else (model.providerGroup?.id ?: defaultProvider)
     LaunchedEffect(activeProviderId, activeSelectedModelId) { DirectProfileResolver.setActiveSelection(activeProviderId, activeSelectedModelId) }
     val app = remember(context) { context.applicationContext as DshApplication }
     val workspaceDir = remember(d.workspace, runtimeUi.activeWorkspaceName) {
@@ -204,55 +201,16 @@ internal fun ChatRoute(d: ChatDeps) {
         )
     }
 
+    val confirmedPermission = permissionPresetOf(d.activeSession?.permissionPreset ?: ui.pendingPermissionPreset.takeIf { sessionId == null })
+    var optimisticPermission by remember(hostId, sessionId, confirmedPermission) { mutableStateOf<PermissionPreset?>(null) }
+    var permissionRollbackTick by remember { mutableIntStateOf(0) }
+
     val subagents by repository.subagentsFlow.collectAsState()
     // Разговор субагента закрыт другим путём (меню, новая сессия) — плашка уходит вместе с ним.
     LaunchedEffect(ui.selectedSessionId) {
         val view = ui.subagentView
         if (view != null && ui.selectedSessionId != view.childSessionId) ui.subagentView = null
     }
-    fun dispatchResolvedSend(
-        finalText: String,
-        directMode: Boolean,
-        quote: com.dsh.core.model.QuotedReply?,
-        directAttachments: List<ChatAttachment>,
-    ) {
-        if (directMode) {
-            d.directCoordinator.send(
-                text = finalText,
-                preferredProviderId = activeProviderId,
-                preferredModelId = activeSelectedModelId,
-                attachments = directAttachments,
-                workspaceDir = workspaceDir,
-                quote = quote,
-            )
-        } else {
-            val view = ui.subagentView
-            if (view != null && view.mode == com.dsh.core.model.SubagentInfo.Mode.CONTINUABLE) {
-                val imageRefs = directAttachments.filter { it.isImageAttachment() }
-                val isRemoteHttpsHost = hostId != com.dsh.core.model.HostDescriptor.Local().id && !hostId.startsWith("ssh_")
-                if (imageRefs.isNotEmpty() && isRemoteHttpsHost) {
-                    // На удалённом HTTPS Host локальные файлы телефона недоступны — сохраняем вложения и сообщаем (DSH-061).
-                    directAttachments.forEach { item -> if (d.attachments.none { it.workspaceRelativePath == item.workspaceRelativePath }) d.attachments.add(item) }
-                    toast(context.getString(R.string.subagent_images_remote_unsupported), long = true)
-                    return
-                }
-                val textWithImages = if (imageRefs.isEmpty()) {
-                    finalText
-                } else {
-                    toast(context.getString(R.string.subagent_images_as_path), long = true)
-                    val refsBlock = imageRefs.joinToString(" ") { it.asMessageReference() }
-                    if (finalText.isBlank()) refsBlock else "$finalText\n$refsBlock"
-                }
-                scope.launch {
-                    repository.context.promptSubagent(hostId, view.parentSessionId, view.childSessionId, textWithImages)
-                        .onFailure { toast(context.getString(R.string.send_failed_toast, it.message.orEmpty()).trimEnd(' ', ':'), long = true) }
-                }
-            } else {
-                d.sender.send(finalText, ModelChoice(model.id, model.providerGroup?.id ?: defaultProvider, model.reasoningId))
-            }
-        }
-    }
-
     val sendWithOrigin: (String, Boolean) -> Unit = { text, isManual ->
         if (isManual) diagnostics.onManualUserSend()
         // Перехватываем `/btw` ДО прикрепления/очистки вложений основной сессии.
@@ -260,21 +218,39 @@ internal fun ChatRoute(d: ChatDeps) {
         if (btwPrompt != null) {
             launchBtw(btwPrompt)
         } else {
-            val isDirect = ui.chatMode != ChatMode.AGENT
-            val isContinuableSubagent = !isDirect && ui.subagentView?.mode == com.dsh.core.model.SubagentInfo.Mode.CONTINUABLE
-            val quote = if (isDirect) ui.activeDirectQuote.also { ui.activeDirectQuote = null } else null
-            // Синхронно снапшотим вложения до async expandOutgoingRichMentions и для Direct, и для CONTINUABLE субагента (DSH-061).
-            val capturedAttachments = if (isDirect || isContinuableSubagent) d.attachments.toList().also { d.attachments.clear() } else emptyList()
-            val clipText = if (text.contains("@clipboard", ignoreCase = true)) {
-                val captured = capturedClipboardText
+            val capturedMode = ui.chatMode
+            val allowLocalMentions = ui.effectiveCodingMode
+            val capturedSessionId = ui.selectedSessionId
+            // Синхронно снапшотим цель, цитату и вложения до async expandOutgoingRichMentions для всех веток.
+            val captured = CapturedChatSend(
+                hostId = hostId,
+                sessionId = capturedSessionId,
+                pendingChatId = ui.pendingChatId,
+                chatMode = capturedMode,
+                subagentView = if (capturedMode == ChatMode.AGENT) ui.subagentView else null,
+                providerId = activeProviderId,
+                modelId = activeSelectedModelId,
+                agentModel = ModelChoice(model.id, model.providerGroup?.id ?: defaultProvider, model.reasoningId),
+                workspaceRoot = d.workspace.absolutePath,
+                workspaceName = runtimeUi.activeWorkspaceName,
+                workspaceDir = workspaceDir,
+                planMode = runtimeUi.chatPlanMode,
+                pendingPermission = ui.pendingPermissionPreset.takeIf { capturedSessionId == null },
+                quote = ui.activeDirectQuote.also { ui.activeDirectQuote = null },
+                attachments = d.attachments.toList().also { d.attachments.clear() },
+            )
+            val capturedChanges = changes
+            val capturedErrorsText = diagnostics.formattedErrors
+            val clipText = if (allowLocalMentions && containsClipboardMention(text)) {
+                val snap = capturedClipboardText
                 capturedClipboardText = ""
-                captured.ifBlank { if (isManual) readClipboardOnceOnUserAction(context) else "" }
+                snap.ifBlank { if (isManual) readClipboardOnceOnUserAction(context) else "" }
             } else {
                 capturedClipboardText = ""
                 ""
             }
-            if (ui.chatMode == ChatMode.INCOGNITO || !containsRichMentions(text)) {
-                dispatchResolvedSend(text, isDirect, quote, capturedAttachments)
+            if (capturedMode == ChatMode.INCOGNITO || !containsRichMentions(text, allowLocalSources = allowLocalMentions)) {
+                dispatchCapturedChatSend(text, captured, d, context, scope, ::toast)
             } else {
                 val blockedPorts = setOf(
                     app.localHostPort,
@@ -286,18 +262,19 @@ internal fun ChatRoute(d: ChatDeps) {
                     val expanded = expandOutgoingRichMentions(
                         text = text,
                         layout = app.runtimeLayout,
-                        workspaceRoot = d.workspace,
-                        projectName = runtimeUi.activeWorkspaceName,
-                        projectDir = workspaceDir,
-                        hostId = hostId,
-                        sessionId = ui.selectedSessionId,
-                        changes = changes,
-                        trackedErrorsText = diagnostics.formattedErrors,
+                        workspaceRoot = File(captured.workspaceRoot),
+                        projectName = captured.workspaceName,
+                        projectDir = captured.workspaceDir,
+                        hostId = captured.hostId,
+                        sessionId = captured.sessionId,
+                        changes = capturedChanges,
+                        trackedErrorsText = capturedErrorsText,
                         capturedClipboardText = clipText,
                         blockedPorts = blockedPorts,
                         okHttpClient = app.okHttpClient,
+                        allowLocalSources = allowLocalMentions,
                     )
-                    dispatchResolvedSend(expanded, isDirect, quote, capturedAttachments)
+                    dispatchCapturedChatSend(expanded, captured, d, context, scope, ::toast)
                 }
             }
         }
@@ -333,7 +310,7 @@ internal fun ChatRoute(d: ChatDeps) {
         onOpenFiles = { ui.activePage = ActivePage.FILES },
         onOpenTerminal = if (ui.effectiveCodingMode) d.onOpenTerminal else null,
         approval = if (ui.chatMode == ChatMode.AGENT) d.approval else null,
-        defaultModelId = d.catalog.defaultModel.ifBlank { null },
+        defaultModelId = if (isAgentMode) d.catalog.defaultModel.ifBlank { null } else directGroups.firstOrNull()?.models?.firstOrNull()?.id,
         sessionId = sessionId,
         sessionTitle = activeSessionTitle,
         messages = wave6.messages,
@@ -371,6 +348,7 @@ internal fun ChatRoute(d: ChatDeps) {
                 filesOnly = filesOnly,
                 changes = changes,
                 lspErrorCount = diagnostics.errorCount,
+                resources = context.resources,
             )
         },
         subagents = subagents,
@@ -405,19 +383,6 @@ internal fun ChatRoute(d: ChatDeps) {
                 ui.activePage = ActivePage.FILES
             } else {
                 toast(file.path)
-            }
-        },
-        onHostCommand = { line ->
-            val capturedHost = hostId
-            withSession { sid ->
-                when (val outcome = repository.commands.executeHostCommandOutcome(capturedHost, sid, line)) {
-                    is com.dsh.core.data.CommandExecuteOutcome.Executed ->
-                        toast(outcome.result.text ?: outcome.result.kind)
-                    is com.dsh.core.data.CommandExecuteOutcome.UnknownCommand ->
-                        toast(context.getString(R.string.cmd_unknown))
-                    is com.dsh.core.data.CommandExecuteOutcome.TransportError ->
-                        toast(outcome.message.ifBlank { context.getString(R.string.send_failed_toast, "").trimEnd(' ', ':') }, long = true)
-                }
             }
         },
         onLoadOlder = { if (ui.chatMode == ChatMode.AGENT) withSession { repository.loadOlderMessages(hostId, it) } },
@@ -471,15 +436,6 @@ internal fun ChatRoute(d: ChatDeps) {
         },
         isSending = if (ui.chatMode == ChatMode.AGENT) runtimeUi.isSending else wave6.isThinking,
         workspaceName = d.workspaceLabel,
-        workspaceNames = d.workspaceNames,
-        onWorkspaceSelected = { name ->
-            runtimeUi.activeWorkspaceName = if (name == d.workspaceLabel) DEFAULT_WORKSPACE_DIR_NAME else name
-        },
-        onAddWorkspace = {
-            runtimeUi.newWorkspaceName = ""
-            runtimeUi.showAddWorkspaceDialog = true
-        },
-        onWorkspaceClick = d.onOpenDrawer,
         isThinking = wave6.isThinking,
         onStopClick = {
             if (ui.chatMode != ChatMode.AGENT) {
@@ -527,7 +483,7 @@ internal fun ChatRoute(d: ChatDeps) {
                     dshHomeDir = app.runtimeLayout.dshHomeDir,
                     projectDir = workspaceDir,
                     effectiveModelGroups = effectiveModelGroups,
-                    modelIdByName = d.modelIdByName,
+                    modelIdByName = if (isAgentMode) d.modelIdByName else directIdByName,
                     defaultProvider = defaultProvider,
                     modelSelection = model,
                     settingsRepository = d.settingsRepository,
@@ -542,7 +498,7 @@ internal fun ChatRoute(d: ChatDeps) {
         onModelSelected = { provider, modelId, name ->
             // Провайдер и id — из группы каталога Host (DSH-167); в новом чате явный выбор главнее defaultModel (DSH-168).
             val displayName = name.ifBlank { modelId }
-            val resolvedId = modelId.ifBlank { d.modelIdByName[displayName] ?: displayName }
+            val resolvedId = modelId.ifBlank { (if (isAgentMode) d.modelIdByName[displayName] else directIdByName[displayName]) ?: displayName }
             val resolvedProvider = provider.ifBlank { defaultProvider }
             model.rememberChoice(resolvedProvider, resolvedId, displayName)
             if (ui.chatMode == ChatMode.AGENT) {
@@ -559,19 +515,25 @@ internal fun ChatRoute(d: ChatDeps) {
                 }
             }
         },
-        selectedPermission = permissionPresetOf(d.activeSession?.permissionPreset ?: ui.pendingPermissionPreset.takeIf { sessionId == null }),
+        selectedPermission = optimisticPermission ?: confirmedPermission,
+        permissionSyncTick = permissionRollbackTick,
         onPermissionSelected = { preset ->
+            val targetHost = hostId
+            val targetSid = ui.selectedSessionId
             // Сессии ещё нет — права применятся к новой сессии с первым сообщением (G-23).
-            if (ui.selectedSessionId == null) ui.pendingPermissionPreset = preset.hostId()
+            if (targetSid == null) ui.pendingPermissionPreset = preset.hostId()
             // Права шире «Только чтения» в проекте с клонированным кодом — пользователь доверяет проекту (G-50).
             if (preset != PermissionPreset.READ_ONLY) {
                 (context.applicationContext as? DshApplication)?.runtimeLayout?.let { layout ->
-                    scope.launch(kotlinx.coroutines.Dispatchers.IO) { com.dsh.runtime.host.ClonedProjects.trust(layout, runtimeUi.activeWorkspaceName) }
+                    scope.launch(Dispatchers.IO) { com.dsh.runtime.host.ClonedProjects.trust(layout, runtimeUi.activeWorkspaceName) }
                 }
             }
-            if (ui.chatMode == ChatMode.AGENT) {
-                withSession {
-                    if (!repository.selectPermissionPreset(hostId, it, preset.hostId())) {
+            if (ui.chatMode == ChatMode.AGENT && targetSid != null) {
+                optimisticPermission = preset
+                scope.launch {
+                    if (!repository.selectPermissionPreset(targetHost, targetSid, preset.hostId())) {
+                        if (optimisticPermission == preset) optimisticPermission = null
+                        permissionRollbackTick++
                         toast(context.getString(R.string.perm_switch_failed), long = true)
                     }
                 }
@@ -597,10 +559,6 @@ internal fun ChatRoute(d: ChatDeps) {
                     }
                 }
             }
-        },
-        onReasoningLevelChange = { level ->
-            reasoningLevel = level
-            scope.launch { d.settingsRepository.updateSettings { it.copy(defaultReasoningLevel = level.name) } }
         },
         stats = stats,
         // Provider usage is recorded from durable events, independently of opening Settings;
@@ -650,9 +608,12 @@ internal fun ChatRoute(d: ChatDeps) {
         onBandPress = { generation, actionId ->
             withSession { sid ->
                 runtimeUi.bandPressing = true
-                repository.pressClaudeCodeBand(hostId, sid, generation, actionId)
-                    .onSuccess { snapshot -> if (snapshot != null) runtimeUi.bandSnapshot = snapshot }
-                runtimeUi.bandPressing = false
+                try {
+                    repository.pressClaudeCodeBand(hostId, sid, generation, actionId)
+                        .onSuccess { snapshot -> if (snapshot != null) runtimeUi.bandSnapshot = snapshot }
+                } finally {
+                    runtimeUi.bandPressing = false
+                }
             }
         },
         attachments = d.attachments,

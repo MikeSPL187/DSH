@@ -30,6 +30,8 @@ internal fun ChatEmptyState(
     resume: ChatResume?,
     onResume: (ChatResume) -> Unit,
     onCardPrompt: (String) -> Unit,
+    isCodingMode: Boolean = true,
+    isIncognito: Boolean = false,
 ) {
     if (!isSending) {
         Column(
@@ -43,6 +45,8 @@ internal fun ChatEmptyState(
                 resume = resume,
                 onResume = onResume,
                 onCard = onCardPrompt,
+                isCodingMode = isCodingMode,
+                isIncognito = isIncognito,
             )
         }
     } else {

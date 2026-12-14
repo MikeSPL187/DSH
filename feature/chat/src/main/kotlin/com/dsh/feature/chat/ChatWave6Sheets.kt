@@ -1,21 +1,32 @@
 package com.dsh.feature.chat
 
 import android.util.Base64
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dsh.core.designsystem.Dsh
@@ -24,7 +35,6 @@ import com.dsh.core.designsystem.DshButtonKind
 import com.dsh.core.designsystem.DshGlyphs
 import com.dsh.core.designsystem.DshSheetList
 import com.dsh.core.designsystem.DshSheetTitle
-import com.dsh.core.designsystem.DshTextInput
 import com.dsh.core.model.ChatMessage
 import com.dsh.core.model.CitationSource
 import com.dsh.core.model.GeneratedImageArtifact
@@ -72,6 +82,7 @@ internal fun resolveWave6ChatSheet(
     onDismiss: () -> Unit,
     composerText: String = "",
     onClearComposer: () -> Unit = {},
+    selectedProviderId: String = "",
 ): (@Composable ColumnScope.() -> Unit)? = when (target) {
     null -> null
     ChatWave6SheetTarget.Outline -> {
@@ -90,6 +101,7 @@ internal fun resolveWave6ChatSheet(
                 flatModels = availableModels.distinct(),
                 primaryModel = selectedModel,
                 primaryModelId = selectedModelId,
+                primaryProviderId = selectedProviderId,
                 onPick = { provider, modelId, label ->
                     onDismiss()
                     val promptOverride = composerText.trim().takeIf { it.isNotEmpty() }
@@ -144,6 +156,7 @@ private fun ColumnScope.ArenaModelPickerSheetBody(
     flatModels: List<String>,
     primaryModel: String,
     primaryModelId: String,
+    primaryProviderId: String = "",
     onPick: (provider: String, modelId: String, label: String) -> Unit,
 ) {
     val c = Dsh.colors
@@ -172,18 +185,24 @@ private fun ColumnScope.ArenaModelPickerSheetBody(
         } else {
             var itemIndex = 0
             val allEntries = groups.flatMap { grp -> grp.models.map { grp to it } }
-            val candidates = allEntries.filterNot { (grp, m) ->
-                m.id == primaryModelId || "${grp.id}/${m.id}" == primaryModelId
-            }.ifEmpty { allEntries }
+            val duplicateIdMatches = allEntries.count { (_, m) -> m.id == primaryModelId }
+            fun isPrimaryEntry(grp: ModelProviderGroup, m: com.dsh.core.model.ModelItem): Boolean = when {
+                primaryProviderId.isNotBlank() -> grp.id == primaryProviderId && m.id == primaryModelId
+                "${grp.id}/${m.id}" == primaryModelId -> true
+                m.id == primaryModelId && duplicateIdMatches <= 1 -> true
+                m.id == primaryModelId && primaryModel.isNotBlank() -> m.name == primaryModel
+                else -> false
+            }
+            val candidates = allEntries.filterNot { (grp, m) -> isPrimaryEntry(grp, m) }.ifEmpty { allEntries }
             candidates.forEach { (grp, m) ->
-                val isPrimary = m.id == primaryModelId || "${grp.id}/${m.id}" == primaryModelId
+                val isPrimary = isPrimaryEntry(grp, m)
+                val baseSub = listOfNotNull(grp.name, m.description?.takeIf { it.isNotBlank() }).joinToString(" · ")
                 com.dsh.core.designsystem.DshSheetItem(
                     icon = DshGlyphs.Cpu,
                     text = m.name,
                     onClick = { onPick(grp.id, m.id, m.name) },
                     first = itemIndex++ == 0,
-                    sub = listOfNotNull(grp.name, m.description?.takeIf { it.isNotBlank() }).joinToString(" · ")
-                        .let { if (isPrimary) "$it (A)" else it },
+                    sub = if (isPrimary) stringResource(R.string.w6_arena_primary_tag, baseSub) else baseSub,
                 )
             }
         }
@@ -196,17 +215,17 @@ private fun ColumnScope.ImageGenPromptSheetBody(
     onCancel: () -> Unit,
     onSubmit: (String) -> Unit,
 ) {
-    var prompt by remember(editingArtifact) { mutableStateOf(editingArtifact?.prompt.orEmpty()) }
+    var prompt by rememberSaveable(editingArtifact?.id) { mutableStateOf(editingArtifact?.prompt.orEmpty()) }
+    val hint = stringResource(R.string.w6_gen_img_prompt_hint)
     DshSheetTitle(
         stringResource(
             if (editingArtifact != null) R.string.w6_gen_img_edit_title else R.string.w6_gen_img_sheet_title,
         ),
     )
-    DshTextInput(
+    Wave6MultilineSheetInput(
         value = prompt,
         onValueChange = { prompt = it },
-        placeholder = stringResource(R.string.w6_gen_img_prompt_hint),
-        modifier = Modifier.fillMaxWidth(),
+        placeholder = hint,
     )
     Spacer(Modifier.height(14.dp))
     Row(
@@ -220,7 +239,7 @@ private fun ColumnScope.ImageGenPromptSheetBody(
             modifier = Modifier.weight(1f),
         )
         DshButton(
-            text = stringResource(R.string.w6_gen_img_create),
+            text = stringResource(if (editingArtifact != null) R.string.w6_gen_img_apply else R.string.w6_gen_img_create),
             onClick = { val clean = prompt.trim(); if (clean.isNotEmpty()) onSubmit(clean) },
             kind = DshButtonKind.Primary,
             enabled = prompt.isNotBlank(),
@@ -237,19 +256,19 @@ private fun ColumnScope.EditUserBranchSheetBody(
     onSubmit: (String) -> Unit,
 ) {
     val c = Dsh.colors
-    var edited by remember(initialText) { mutableStateOf(initialText) }
-    DshSheetTitle(stringResource(R.string.w6_edit_branch_title))
+    var edited by rememberSaveable(initialText) { mutableStateOf(initialText) }
+    val hint = stringResource(R.string.w6_edit_branch_title)
+    DshSheetTitle(hint)
     Text(
         text = stringResource(R.string.w6_edit_branch_hint),
         style = ckBody(13.sp, 18.sp),
         color = c.t3,
         modifier = Modifier.padding(bottom = 10.dp),
     )
-    DshTextInput(
+    Wave6MultilineSheetInput(
         value = edited,
         onValueChange = { edited = it },
-        placeholder = stringResource(R.string.w6_edit_branch_title),
-        modifier = Modifier.fillMaxWidth(),
+        placeholder = hint,
     )
     Spacer(Modifier.height(14.dp))
     Row(
@@ -269,6 +288,40 @@ private fun ColumnScope.EditUserBranchSheetBody(
             enabled = edited.isNotBlank(),
             icon = DshGlyphs.Up,
             modifier = Modifier.weight(1.2f),
+        )
+    }
+}
+
+@Composable
+private fun Wave6MultilineSheetInput(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+) {
+    val c = Dsh.colors
+    val shape = RoundedCornerShape(14.dp)
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 88.dp)
+            .clip(shape)
+            .background(c.s2)
+            .border(1.dp, c.line, shape)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+    ) {
+        if (value.isEmpty()) {
+            Text(text = placeholder, style = ckBody(15.sp, 21.sp), color = c.t3)
+        }
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            minLines = 3,
+            maxLines = 6,
+            textStyle = ckBody(15.sp, 21.sp).copy(color = c.t1),
+            cursorBrush = SolidColor(c.accent),
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics { contentDescription = placeholder },
         )
     }
 }

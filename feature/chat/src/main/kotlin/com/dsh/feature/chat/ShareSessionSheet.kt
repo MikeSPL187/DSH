@@ -1,8 +1,8 @@
 package com.dsh.feature.chat
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -27,17 +28,19 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dsh.core.designsystem.Dsh
 import com.dsh.core.designsystem.DshFonts
 import com.dsh.core.designsystem.DshGlyphs
 import com.dsh.core.designsystem.DshSheetTitle
-import com.dsh.core.designsystem.DshSwitch
 import com.dsh.core.designsystem.kit.BtnKind
 import com.dsh.core.designsystem.kit.KBtn
 import com.dsh.core.model.ChatMessage
@@ -59,36 +62,49 @@ fun ColumnScope.ShareSessionSheetBody(
     onShare: (text: String, fileName: String) -> Unit,
 ) {
     val c = Dsh.colors
+    val haptics = LocalHapticFeedback.current
     var steps by remember { mutableStateOf(true) }
     val labels = SessionTranscript.Labels(stringResource(R.string.sh_you), stringResource(R.string.sh_agent), stringResource(R.string.sh_failed))
-    val list = messages.orEmpty()
-    val prepared by produceState(
-        initialValue = Triple("", SessionTranscript.Counts(0, 0), 0),
-        keys = arrayOf(list, steps, title, header),
+    val prepared by produceState<Triple<String, SessionTranscript.Counts, Int>?>(
+        initialValue = null,
+        keys = arrayOf(messages, steps, title, header),
     ) {
+        if (messages == null) {
+            value = null
+            return@produceState
+        }
         value = withContext(Dispatchers.Default) {
-            val md = SessionTranscript.markdown(title, header, list, steps, labels)
-            val cCounts = SessionTranscript.counts(list)
+            val md = SessionTranscript.markdown(title, header, messages, steps, labels)
+            val cCounts = SessionTranscript.counts(messages)
             val kbVal = (MessageBlocksCodec.utf8ByteLength(md) + 1023) / 1024
             Triple(md, cCounts, kbVal)
         }
     }
-    val text = prepared.first
-    val counts = prepared.second
-    val kb = prepared.third
+    val text = prepared?.first.orEmpty()
+    val counts = prepared?.second ?: SessionTranscript.Counts(0, 0)
+    val kb = prepared?.third ?: 0
+    val loading = messages == null || prepared == null
 
     DshSheetTitle(stringResource(R.string.sh_title))
     // `.sh-pre`: название, «N сообщений · M шагов · K КБ», начало текста с растворением книзу.
     Column(Modifier.padding(bottom = 4.dp).fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(c.s2).padding(horizontal = 14.dp, vertical = 12.dp)) {
-        Text(title, style = TextStyle(fontFamily = DshFonts.body, fontWeight = FontWeight.Medium, fontSize = 15.sp, lineHeight = 19.5.sp), color = c.t1, maxLines = 2)
+        Text(
+            title,
+            style = TextStyle(fontFamily = DshFonts.body, fontWeight = FontWeight.Medium, fontSize = 15.sp, lineHeight = 19.5.sp),
+            color = c.t1,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
         val meta = buildList {
             add(androidx.compose.ui.res.pluralStringResource(R.plurals.sh_messages, counts.messages, counts.messages))
             if (steps && counts.steps > 0) add(androidx.compose.ui.res.pluralStringResource(R.plurals.sh_steps, counts.steps, counts.steps))
             add(stringResource(R.string.sh_kb, kb))
         }.joinToString(" · ")
-        Text(meta, style = TextStyle(fontFamily = DshFonts.body, fontSize = 12.5.sp, lineHeight = 17.sp), color = c.t3, modifier = Modifier.padding(top = 2.dp))
-        if (messages == null || counts.messages == 0) Text(
-            stringResource(if (messages == null) R.string.sh_loading else R.string.sh_empty),
+        if (!loading) {
+            Text(meta, style = TextStyle(fontFamily = DshFonts.body, fontSize = 12.5.sp, lineHeight = 17.sp), color = c.t3, modifier = Modifier.padding(top = 2.dp))
+        }
+        if (loading || counts.messages == 0) Text(
+            stringResource(if (loading) R.string.sh_loading else R.string.sh_empty),
             style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.sp, lineHeight = 18.2.sp), color = c.t2, modifier = Modifier.padding(top = 10.dp),
         ) else Text(
             text.lineSequence().take(8).joinToString("\n"), style = TextStyle(fontFamily = DshFonts.mono, fontSize = 12.sp, lineHeight = 18.sp), color = c.t2,
@@ -101,10 +117,14 @@ fun ColumnScope.ShareSessionSheetBody(
                 },
         )
     }
-    // `.pr-draft`: вся строка переключает.
+    // `.pr-draft`: вся строка — единый Switch для TalkBack и касаний.
     Row(
         Modifier.padding(top = 8.dp).fillMaxWidth().heightIn(min = 56.dp).clip(RoundedCornerShape(12.dp))
-            .clickable(role = Role.Switch) { steps = !steps }.padding(horizontal = 4.dp, vertical = 6.dp),
+            .toggleable(value = steps, role = Role.Switch) { next ->
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                steps = next
+            }
+            .padding(horizontal = 4.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -112,7 +132,9 @@ fun ColumnScope.ShareSessionSheetBody(
             Text(stringResource(R.string.sh_steps_title), style = TextStyle(fontFamily = DshFonts.body, fontSize = 15.sp, lineHeight = 19.5.sp), color = c.t1)
             Text(stringResource(R.string.sh_steps_sub), style = TextStyle(fontFamily = DshFonts.body, fontSize = 12.5.sp, lineHeight = 17.5.sp), color = c.t3, modifier = Modifier.padding(top = 2.dp))
         }
-        DshSwitch(steps, { steps = it }, contentDescription = stringResource(R.string.sh_steps_title))
+        Box(Modifier.size(width = 46.dp, height = 44.dp), contentAlignment = Alignment.Center) {
+            Toggle(on = steps)
+        }
     }
     Row(Modifier.padding(start = 4.dp, end = 4.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Icon(DshGlyphs.Lock, null, tint = c.ok, modifier = Modifier.size(18.dp))

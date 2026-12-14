@@ -47,12 +47,16 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
@@ -250,20 +254,24 @@ private fun ApprovalDiff(toolName: String, args: String?) {
                 modifier = Modifier.fillMaxWidth().background(c.codeBg).padding(horizontal = 10.dp, vertical = 7.dp),
             )
             if (canExpandBlock) {
+                val hiddenBlock = (blockLines.size - 6).coerceAtLeast(1)
+                val toggleDesc = if (expanded) stringResource(R.string.ck_diff_collapse) else pluralStringResource(R.plurals.ck_diff_expand_more, hiddenBlock, hiddenBlock)
                 Row(
                     Modifier
                         .fillMaxWidth()
                         .heightIn(min = 40.dp)
                         .background(c.s2)
                         .clickable(role = Role.Button) { expanded = !expanded }
+                        .semantics { contentDescription = toggleDesc }
                         .padding(horizontal = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center,
                 ) {
                     Text(
-                        text = if (expanded) "▲ ${blockLines.size}" else "▼ +${blockLines.size - 6}",
+                        text = if (expanded) "▲ ${blockLines.size}" else "▼ +$hiddenBlock",
                         style = ckBody(12.5.sp, 16.sp, FontWeight.Medium),
                         color = c.accent,
+                        modifier = Modifier.clearAndSetSemantics {},
                     )
                 }
             }
@@ -328,12 +336,14 @@ private fun ApprovalDiff(toolName: String, args: String?) {
         }
         if (canExpand) {
             val hidden = (allDels.size - dels.size).coerceAtLeast(0) + (allAdds.size - adds.size).coerceAtLeast(0)
+            val toggleDesc = if (expanded) stringResource(R.string.ck_diff_collapse) else pluralStringResource(R.plurals.ck_diff_expand_more, hidden.coerceAtLeast(1), hidden.coerceAtLeast(1))
             Row(
                 Modifier
                     .fillMaxWidth()
                     .heightIn(min = 40.dp)
                     .background(c.s2)
                     .clickable(role = Role.Button) { expanded = !expanded }
+                    .semantics { contentDescription = toggleDesc }
                     .padding(horizontal = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center,
@@ -342,6 +352,7 @@ private fun ApprovalDiff(toolName: String, args: String?) {
                     text = if (expanded) "▲" else "▼ +$hidden",
                     style = ckBody(12.5.sp, 16.sp, FontWeight.Medium),
                     color = c.accent,
+                    modifier = Modifier.clearAndSetSemantics {},
                 )
             }
         }
@@ -366,25 +377,49 @@ internal enum class BtnStyle { Ghost, Primary, Danger }
 
 /** Кнопка `.btn`: 44 dp, радиус 14, 15/500. */
 @Composable
-internal fun Btn(text: String, style: BtnStyle, modifier: Modifier = Modifier, height: Dp = 44.dp, radius: Dp = 14.dp, fontSize: Float = 15f, ink: Color? = null, arm: Boolean = false, onClick: () -> Unit) {
+internal fun Btn(
+    text: String,
+    style: BtnStyle,
+    modifier: Modifier = Modifier,
+    height: Dp = 44.dp,
+    radius: Dp = 14.dp,
+    fontSize: Float = 15f,
+    ink: Color? = null,
+    arm: Boolean = false,
+    enabled: Boolean = true,
+    busy: Boolean = false,
+    onClick: () -> Unit,
+) {
     val c = Dsh.colors
     val ia = remember { MutableInteractionSource() }
+    val active = enabled && !busy
     val (bg, fg) = when (style) {
         BtnStyle.Ghost -> c.s2 to c.t1
         BtnStyle.Primary -> c.accent to c.onAccent
         BtnStyle.Danger -> c.dangerFill to Color.White
     }
-    val pulse = if (arm) {
+    val pulse = if (arm && active) {
         val t = rememberInfiniteTransition(label = "arm")
         t.animateFloat(0f, 1f, infiniteRepeatable(tween(500), RepeatMode.Reverse), label = "p").value
     } else 0f
     Box(
-        modifier.height(height).pressScale(ia, 0.96f)
-            .drawBehind { if (arm) drawRoundRect(c.danger.copy(alpha = 0.22f * pulse), topLeft = androidx.compose.ui.geometry.Offset(-5.dp.toPx() * pulse, -5.dp.toPx() * pulse), size = Size(size.width + 10.dp.toPx() * pulse, size.height + 10.dp.toPx() * pulse), cornerRadius = androidx.compose.ui.geometry.CornerRadius((radius + 5.dp * pulse).toPx())) }
+        modifier.height(height)
+            .then(if (active) Modifier.pressScale(ia, 0.96f) else Modifier)
+            .graphicsLayer { alpha = if (enabled) 1f else 0.45f }
+            .drawBehind { if (arm && active) drawRoundRect(c.danger.copy(alpha = 0.22f * pulse), topLeft = androidx.compose.ui.geometry.Offset(-5.dp.toPx() * pulse, -5.dp.toPx() * pulse), size = Size(size.width + 10.dp.toPx() * pulse, size.height + 10.dp.toPx() * pulse), cornerRadius = androidx.compose.ui.geometry.CornerRadius((radius + 5.dp * pulse).toPx())) }
             .clip(RoundedCornerShape(radius)).background(bg)
-            .clickable(ia, ripple(), role = Role.Button, onClick = onClick),
+            .clickable(ia, ripple(), enabled = active, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
-    ) { Text(text, style = ckBody(fontSize.sp, (fontSize * 1.25f).sp, FontWeight.Medium), color = ink ?: fg, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 8.dp)) }
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (busy) com.dsh.core.designsystem.DshSpinner(ink ?: fg, size = 16.dp, stroke = 2.dp)
+            Text(text, style = ckBody(fontSize.sp, (fontSize * 1.25f).sp, FontWeight.Medium), color = ink ?: fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
 }
 
 /** Карточка опасного шага `.ask`: что удаляется, размер и «ждёт вашего решения». */
@@ -462,8 +497,8 @@ fun DecidePanel(a: ChatApproval, info: DangerInfo?, onDecided: (Boolean) -> Unit
     ) {
         Row(Modifier.padding(start = 6.dp, end = 6.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Box(Modifier.size(8.dp)) { Pulse(c.warn) }
-            Text(stringResource(R.string.ck_waits_decision_title), style = ckBody(14.sp, 18.sp, FontWeight.Medium), color = c.t1, modifier = Modifier.weight(1f))
-            Text(listOfNotNull(stringResource(R.string.ck_deletion), total?.let { bytesLabel(it) }).joinToString(" · "), style = ckBody(12.5.sp, 16.sp), color = c.t3)
+            Text(stringResource(R.string.ck_waits_decision_title), style = ckBody(14.sp, 18.sp, FontWeight.Medium), color = c.t1, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Text(listOfNotNull(stringResource(R.string.ck_deletion), total?.let { bytesLabel(it) }).joinToString(" · "), style = ckBody(12.5.sp, 16.sp), color = c.t3, maxLines = 1, softWrap = false)
         }
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Btn(stringResource(R.string.chat_approval_reject), BtnStyle.Ghost, Modifier.weight(1f), height = 46.dp, radius = 15.dp, fontSize = 14.5f) { onDecided(false); a.onReject() }

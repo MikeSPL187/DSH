@@ -26,10 +26,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dsh.core.designsystem.Dsh
 import com.dsh.core.designsystem.DshGlyphs
+import com.dsh.core.designsystem.DshSpinner
 import com.dsh.core.designsystem.kit.BtnKind
 import com.dsh.core.designsystem.kit.DshFilterChip
 import com.dsh.core.designsystem.kit.KBtn
@@ -83,6 +85,28 @@ fun ChatWave6ComposerStrip(
                     style = ckBody(13.sp, 17.sp, FontWeight.SemiBold),
                     color = c.danger,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (state.escalatingToAgent) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(c.accentSoft)
+                    .border(1.dp, c.accent.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                DshSpinner(c.accent, size = 14.dp, stroke = 2.dp)
+                Text(
+                    text = stringResource(R.string.w6_escalating_agent),
+                    style = ckBody(13.sp, 17.sp, FontWeight.Medium),
+                    color = c.accent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
@@ -144,7 +168,7 @@ fun ChatWave6ComposerStrip(
             )
             DshFilterChip(
                 label = stringResource(R.string.w6_mode_agent),
-                selected = state.chatMode == ChatMode.AGENT,
+                selected = state.chatMode == ChatMode.AGENT || state.escalatingToAgent,
                 onClick = { actions.onSelectChatMode(ChatMode.AGENT) },
                 icon = DshGlyphs.Cpu,
             )
@@ -174,7 +198,7 @@ fun ChatWave6ComposerStrip(
                     icon = DshGlyphs.Image,
                 )
             }
-            if (voiceEnabled) {
+            if (voiceEnabled && (state.voiceDuplexAvailable || state.voiceDuplexActive)) {
                 DshFilterChip(
                     label = stringResource(R.string.w6_live_voice),
                     selected = state.voiceDuplexActive,
@@ -240,6 +264,7 @@ fun DuplexVoiceBar(
                 style = ckBody(13.sp, 17.sp, FontWeight.Medium),
                 color = if (state.voiceDuplexSpeaking) c.ok else c.t1,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
         Box(
@@ -271,19 +296,25 @@ fun Wave6AttachmentActionsRow(
     onAnalyzeAttachment: (ChatAttachment) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val firstImage = attachments.firstOrNull { it.isImageAttachment() && (!it.localPath.isNullOrBlank() || it.inMemoryBytes != null) }
-    val firstData = attachments.firstOrNull { it.isDataInterpretable() }
-    if (firstImage == null && firstData == null) return
+    val images = attachments.filter { it.isImageAttachment() && (!it.localPath.isNullOrBlank() || it.inMemoryBytes != null) }
+    val dataFiles = attachments.filter { it.isDataInterpretable() }
+    if (images.isEmpty() && dataFiles.isEmpty()) return
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
             .padding(start = 4.dp, end = 4.dp, bottom = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        if (firstImage != null) {
+        images.forEach { img ->
+            val label = if (images.size == 1) {
+                stringResource(R.string.w6_att_markup)
+            } else {
+                stringResource(R.string.w6_att_markup_named, img.displayName.take(16))
+            }
             KBtn(
-                text = stringResource(R.string.w6_att_markup),
-                onClick = { onMarkupAttachment(firstImage) },
+                text = label,
+                onClick = { onMarkupAttachment(img) },
                 kind = BtnKind.Ghost,
                 icon = DshGlyphs.Pencil,
                 height = 40.dp,
@@ -292,10 +323,15 @@ fun Wave6AttachmentActionsRow(
                 horizontal = 12.dp,
             )
         }
-        if (firstData != null) {
+        dataFiles.forEach { data ->
+            val label = if (dataFiles.size == 1) {
+                stringResource(R.string.w6_att_analyze)
+            } else {
+                stringResource(R.string.w6_att_analyze_named, data.displayName.take(16))
+            }
             KBtn(
-                text = stringResource(R.string.w6_att_analyze),
-                onClick = { onAnalyzeAttachment(firstData) },
+                text = label,
+                onClick = { onAnalyzeAttachment(data) },
                 kind = BtnKind.Ghost,
                 icon = DshGlyphs.Tasks,
                 height = 40.dp,

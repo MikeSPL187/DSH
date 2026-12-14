@@ -202,8 +202,8 @@ internal class VoiceRecorder {
         return encodeWav(data)
     }
 
-    /** Отбросить текущую запись. */
-    fun cancel() {
+    /** Неблокирующе сбрасывает запись и возвращает задачу освобождения `AudioRecord` / `join(thread)` для фонового потока. */
+    internal fun detachForCancel(): (() -> Unit)? {
         val recorder: AudioRecord?
         val thread: Thread?
         synchronized(lock) {
@@ -214,18 +214,25 @@ internal class VoiceRecorder {
             worker = null
             pcm = null
         }
-        if (recorder == null && thread == null) return
-        try {
-            if (recorder != null) {
-                runCatching { recorder.stop() }
+        onLevel?.invoke(0f)
+        if (recorder == null && thread == null) return null
+        return {
+            try {
+                if (recorder != null) {
+                    runCatching { recorder.stop() }
+                }
+                runCatching { thread?.join(200) }
+            } finally {
+                if (recorder != null) {
+                    runCatching { recorder.release() }
+                }
             }
-            runCatching { thread?.join(200) }
-        } finally {
-            if (recorder != null) {
-                runCatching { recorder.release() }
-            }
-            onLevel?.invoke(0f)
         }
+    }
+
+    /** Отбросить текущую запись. */
+    fun cancel() {
+        detachForCancel()?.invoke()
     }
 
     /** Обернуть сырые PCM16 в WAV со стандартным заголовком 44 байта. */

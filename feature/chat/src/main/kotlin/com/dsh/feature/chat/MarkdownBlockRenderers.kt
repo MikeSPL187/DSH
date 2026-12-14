@@ -51,6 +51,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dsh.core.designsystem.Dsh
@@ -134,20 +135,28 @@ internal fun MathBlock(tex: String) {
     val openInCanvas = LocalOpenInCanvas.current
     val rendered = remember(tex) { TexUnicodeFallback.render(tex) }
     val copied = stringResource(R.string.markdown_copied)
+    val mathLabel = stringResource(R.string.markdown_math)
     val shape = RoundedCornerShape(16.dp)
     Column(Modifier.fillMaxWidth().clip(shape).background(c.s1).border(1.dp, c.line, shape)) {
         Row(
             Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(start = 14.dp, end = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("math", style = ckMono(12.sp, 16.sp), color = c.t3, maxLines = 1, modifier = Modifier.weight(1f))
+            Text(
+                mathLabel,
+                style = ckMono(12.sp, 16.sp),
+                color = c.t3,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
             if (openInCanvas != null) {
                 Row(
                     Modifier
                         .heightIn(min = 40.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .clickable(role = Role.Button) {
-                            openInCanvas(CanvasArtifact(kind = "latex", code = tex, title = "LaTeX"))
+                            openInCanvas(CanvasArtifact(kind = "latex", code = tex, title = mathLabel))
                         }
                         .padding(horizontal = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -281,16 +290,24 @@ internal fun CodeBlock(code: String, lang: String = "") {
     val openInCanvas = LocalOpenInCanvas.current
     val normalizedLang = lang.trim().lowercase()
     val copied = stringResource(R.string.markdown_copied)
+    val canvasLabel = stringResource(R.string.markdown_open_canvas)
     Column(Modifier.fillMaxWidth().clip(shape).background(c.termBg).border(1.dp, c.line, shape)) {
         Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(start = 14.dp, end = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(lang.ifEmpty { stringResource(R.string.markdown_code) }, style = ckMono(12.sp, 16.sp), color = c.t3, maxLines = 1, modifier = Modifier.weight(1f))
+            Text(
+                lang.ifEmpty { stringResource(R.string.markdown_code) },
+                style = ckMono(12.sp, 16.sp),
+                color = c.t3,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
             if (openInCanvas != null && normalizedLang in CANVAS_LANGS) {
                 Row(
                     Modifier
                         .heightIn(min = 40.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .clickable(role = Role.Button) {
-                            openInCanvas(CanvasArtifact(kind = normalizedLang, code = code, title = lang.ifBlank { "Canvas" }))
+                            openInCanvas(CanvasArtifact(kind = normalizedLang, code = code, title = lang.ifBlank { canvasLabel }))
                         }
                         .padding(horizontal = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -345,7 +362,7 @@ internal fun CodeBlock(code: String, lang: String = "") {
                     color = c.t3.copy(alpha = 0.8f),
                     textAlign = TextAlign.End,
                     softWrap = false,
-                    modifier = Modifier.width(38.dp).padding(end = 12.dp),
+                    modifier = Modifier.widthIn(min = 38.dp).padding(start = 10.dp, end = 12.dp),
                 )
                 if (bodyAnnotated != null) {
                     Text(

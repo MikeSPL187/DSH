@@ -62,6 +62,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dsh.core.designsystem.Dsh
@@ -69,8 +70,8 @@ import com.dsh.core.designsystem.DshFonts
 import com.dsh.core.designsystem.DshGlyphs
 import com.dsh.core.designsystem.DshMotion
 import com.dsh.core.designsystem.ProtectedTextField
+import com.dsh.core.designsystem.dshHideBehindOverlay
 import com.dsh.core.designsystem.pressScale
-import com.dsh.core.model.Tr
 import kotlinx.coroutines.delay
 
 /** Шаг 0: знак, название, назначение и три возможности. */
@@ -105,7 +106,7 @@ internal fun ColumnScope.Hero() {
             .border(1.dp, Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.35f), Color.Transparent), endY = 6f), RoundedCornerShape(26.dp)),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(DshGlyphs.Dsh, contentDescription = null, tint = Color.White, modifier = Modifier.size(40.dp))
+        Icon(DshGlyphs.Dsh, contentDescription = null, tint = c.onAccent, modifier = Modifier.size(40.dp))
     }
     Spacer(Modifier.height(22.dp))
     Text(
@@ -200,14 +201,21 @@ internal fun ModelStep(
             Box(
                 Modifier
                     .weight(1f)
-                    .height(40.dp)
+                    .heightIn(min = 40.dp)
                     .then(if (on) Modifier.shadow(2.dp, RoundedCornerShape(11.dp), ambientColor = Color.Black.copy(alpha = 0.1f), spotColor = Color.Black.copy(alpha = 0.1f)) else Modifier)
                     .clip(RoundedCornerShape(11.dp))
                     .background(bg)
-                    .selectable(on, role = Role.RadioButton) { onProvider(p) },
+                    .selectable(on, role = Role.RadioButton) { onProvider(p) }
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(label, style = TextStyle(fontFamily = DshFonts.body, fontSize = 14.sp, fontWeight = if (on) FontWeight.Medium else FontWeight.Normal), color = ink)
+                Text(
+                    label,
+                    style = TextStyle(fontFamily = DshFonts.body, fontSize = 14.sp, fontWeight = if (on) FontWeight.Medium else FontWeight.Normal),
+                    color = ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }
@@ -242,10 +250,15 @@ internal fun ModelStep(
             ok = check is KeyCheck.Ok,
             keyboard = KeyboardType.Password,
             onPaste = {
-                clipboard.getText()?.text?.trim()?.takeIf { it.isNotEmpty() }?.let {
-                    onKey(it)
-                    clipboard.setText(AnnotatedString(""))
-                }
+                clipboard.getText()?.text
+                    ?.replace("\n", "")
+                    ?.replace("\r", "")
+                    ?.replace(" ", "")
+                    ?.takeIf { it.isNotEmpty() }
+                    ?.let {
+                        onKey(it)
+                        clipboard.setText(AnnotatedString(""))
+                    }
             },
         )
         if (custom && !isLocalOllamaBaseUrl(baseUrl)) {
@@ -288,10 +301,7 @@ internal fun ModelStep(
         val text = when {
             custom && baseUrl.isNotBlank() && !urlOk -> stringResource(R.string.ob_url_bad)
             checking -> stringResource(R.string.ob_key_busy)
-            check == KeyCheck.Subscription -> Tr.t(
-                "Subscription tokens cannot be used as API keys — please create an API key",
-                "Токен подписки не подходит — нужен отдельный API-ключ",
-            )
+            check == KeyCheck.Subscription -> stringResource(R.string.ob_key_subscription)
             check == KeyCheck.Bad -> stringResource(R.string.ob_key_bad)
             check == KeyCheck.Offline -> stringResource(R.string.ob_key_offline)
             check is KeyCheck.Ok && check.balance != null -> stringResource(R.string.ob_key_ok_balance, check.balance)
@@ -350,21 +360,21 @@ private fun Field(
         Row(
             Modifier
                 .fillMaxWidth()
-                .height(54.dp)
+                .heightIn(min = 54.dp)
                 .clip(shape)
                 .background(c.s1)
                 .border(1.5.dp, edge, shape)
-                .padding(start = 14.dp, end = 6.dp),
+                .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Icon(icon, null, tint = c.t3, modifier = Modifier.size(18.dp))
             Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                 val style = TextStyle(fontFamily = DshFonts.mono, fontSize = 15.sp, color = c.t1)
-                if (value.isEmpty()) Text(placeholder, style = style.copy(color = c.t3), maxLines = 1)
+                if (value.isEmpty()) Text(placeholder, style = style.copy(color = c.t3), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 ProtectedTextField(
                     value = value,
-                    onValueChange = { onValue(it.replace("\n", "").replace(" ", "")) },
+                    onValueChange = { onValue(it.replace("\n", "").replace("\r", "").replace(" ", "")) },
                     singleLine = true,
                     textStyle = style,
                     cursorBrush = SolidColor(c.accent),
@@ -396,15 +406,21 @@ private fun Field(
                 val interaction = remember { MutableInteractionSource() }
                 Box(
                     Modifier
-                        .height(40.dp)
+                        .heightIn(min = 40.dp)
                         .pressScale(interaction)
                         .clip(RoundedCornerShape(12.dp))
                         .background(c.accentSoft)
                         .clickable(interaction, ripple(), role = Role.Button, onClick = onPaste)
-                        .padding(horizontal = 14.dp),
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(stringResource(R.string.ob_paste), style = TextStyle(fontFamily = DshFonts.body, fontWeight = FontWeight.Medium, fontSize = 14.sp), color = c.accent)
+                    Text(
+                        stringResource(R.string.ob_paste),
+                        style = TextStyle(fontFamily = DshFonts.body, fontWeight = FontWeight.Medium, fontSize = 14.sp),
+                        color = c.accent,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
                 }
             }
         }
@@ -442,12 +458,14 @@ internal fun WorkspaceOptions(shared: Boolean, onShared: (Boolean) -> Unit, gran
             modifier = Modifier.enter(4, dir),
         )
     }
-    val noteAlpha by animateFloatAsState(if (shared && !granted) 1f else 0f, tween(250), label = "ob-note")
+    val showNote = shared && !granted
+    val noteAlpha by animateFloatAsState(if (showNote) 1f else 0f, tween(250), label = "ob-note")
     Row(
         Modifier
             .padding(top = 14.dp)
             .fillMaxWidth()
             .graphicsLayer { alpha = noteAlpha }
+            .dshHideBehindOverlay(!showNote)
             .clip(RoundedCornerShape(14.dp))
             .background(c.warnSoft)
             .padding(horizontal = 13.dp, vertical = 11.dp),
@@ -488,7 +506,10 @@ private fun Option(
         ) {
             Radio(selected)
             Column(Modifier.weight(1f)) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                     Text(title, style = TextStyle(fontFamily = DshFonts.body, fontWeight = FontWeight.Medium, fontSize = 16.sp, lineHeight = 22.sp), color = c.t1)
                     if (badge != null) {
                         Text(

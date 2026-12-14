@@ -37,6 +37,8 @@
     <string name="w6_arena_waiting">Waiting for response…</string>
     <string name="w6_arena_pick_model">Select 2nd model for Arena</string>
     <string name="w6_arena_change_model">Change 2nd model</string>
+    <string name="w6_arena_elapsed_s">%1$s s</string>
+    <string name="w6_arena_primary_tag">%1$s · Model A</string>
 
     <string name="w6_markup_title">Markup</string>
     <string name="w6_markup_cancel">Cancel</string>
@@ -47,11 +49,29 @@
     <string name="w6_markup_tool_rect">Box</string>
     <string name="w6_markup_loading">Loading image…</string>
     <string name="w6_markup_exporting">Exporting…</string>
+    <string name="w6_markup_load_failed">Could not load image</string>
+    <string name="w6_markup_export_failed">Could not export annotated image</string>
+    <string name="w6_markup_retry">Retry</string>
+    <string name="w6_markup_color_red">Red</string>
+    <string name="w6_markup_color_amber">Amber</string>
+    <string name="w6_markup_color_emerald">Green</string>
+    <string name="w6_markup_color_blue">Blue</string>
+    <string name="w6_markup_color_white">White</string>
+    <string name="w6_markup_color_ink">Black</string>
+    <string name="w6_markup_width_thin">Thin stroke</string>
+    <string name="w6_markup_width_medium">Medium stroke</string>
+    <string name="w6_markup_width_thick">Thick stroke</string>
 
     <string name="w6_table_tab_table">Table</string>
     <string name="w6_table_tab_chart">Chart</string>
     <string name="w6_table_filter">Filter rows</string>
-    <string name="w6_table_rows_count">%1$d rows</string>
+    <string name="w6_table_filter_clear">Clear filter</string>
+    <plurals name="w6_table_rows_count">
+        <item quantity="one">%1$d row</item>
+        <item quantity="other">%1$d rows</item>
+    </plurals>
+    <string name="w6_table_stat_unique">%1$s: %2$d unique</string>
+    <string name="w6_table_empty_filter">No matching rows</string>
     <string name="w6_table_truncated">Showing first %1$d of %2$d rows</string>
     <string name="w6_table_needs_linux">Install or start Linux for full Python &amp; PDF analytics</string>
     <string name="w6_table_install_linux">Install / Start Linux</string>
@@ -65,6 +85,8 @@
     <string name="w6_gen_img_edit_title">Edit image</string>
     <string name="w6_gen_img_prompt_hint">Describe what to draw or change</string>
     <string name="w6_gen_img_create">Create</string>
+    <string name="w6_gen_img_apply">Apply edit</string>
+    <string name="w6_gen_img_load_failed">Image unavailable</string>
 
     <string name="w6_mode_direct">Chat</string>
     <string name="w6_mode_incognito">Incognito</string>
@@ -76,8 +98,11 @@
     <string name="w6_incognito_clear">Clear &amp; close</string>
     <string name="w6_incognito_banner">Incognito · RAM only, nothing saved to disk</string>
     <string name="w6_escalate_agent">Continue with Agent / Open in Linux</string>
+    <string name="w6_escalating_agent">Starting Linux Agent…</string>
     <string name="w6_att_markup">Markup</string>
+    <string name="w6_att_markup_named">Markup %1$s</string>
     <string name="w6_att_analyze">Analyze</string>
+    <string name="w6_att_analyze_named">Analyze %1$s</string>
     <string name="w6_cmd_search_chat">Search in chat</string>
     <string name="w6_cmd_outline">Questions outline</string>
     <string name="w6_cmd_gen_image">Generate image</string>
@@ -127,4 +152,13 @@
     <string name="qp_def_tests_prompt">Write unit tests covering edge cases for:</string>
     <string name="qp_def_summary_label">Summarize</string>
     <string name="qp_def_summary_prompt">Summarize the key points concisely:</string>
+
+    <string name="ck_diff_collapse">Collapse diff</string>
+    <plurals name="ck_diff_expand_more">
+        <item quantity="one">Show %1$d more line</item>
+        <item quantity="other">Show %1$d more lines</item>
+    </plurals>
+    <string name="mem_err_save_failed">Could not save to memory</string>
+    <string name="mem_err_too_long">Fact is too long</string>
+    <string name="vr_list_empty">No variants yet</string>
 </resources>

@@ -69,12 +69,25 @@ fun ChatAttachment.isImageAttachment(): Boolean = when (
     else -> false
 }
 
-/** Размер для строки вложений в поле ввода. */
+/** Локализованный размер для строки вложений в поле ввода. */
+@androidx.compose.runtime.Composable
 fun ChatAttachment.formattedSize(): String {
-    if (sizeBytes <= 0) return ""
+    if (sizeBytes <= 0L) return ""
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    return formattedSize(ctx)
+}
+
+/** Локализованный размер вложения через ресурсы `ck_b` / `ck_kb` / `ck_mb` / `ck_gb`. */
+fun ChatAttachment.formattedSize(context: android.content.Context): String {
+    if (sizeBytes <= 0L) return ""
+    val locale = java.util.Locale.getDefault()
     val kb = sizeBytes / 1024.0
+    val mb = kb / 1024.0
+    val gb = mb / 1024.0
     return when {
-        kb < 1024 -> "%.0f KB".format(kb)
-        else -> "%.1f MB".format(kb / 1024.0)
+        sizeBytes < 1024L -> context.getString(R.string.ck_b, sizeBytes)
+        kb < 1024.0 -> context.getString(R.string.ck_kb, String.format(locale, "%.0f", kb))
+        mb < 1024.0 -> context.getString(R.string.ck_mb, String.format(locale, "%.1f", mb))
+        else -> context.getString(R.string.ck_gb, String.format(locale, "%.1f", gb))
     }
 }

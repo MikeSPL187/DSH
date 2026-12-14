@@ -49,6 +49,16 @@
     <string name="direct_search_no_key">Укажите ключ веб-поиска (DeepSeek, Perplexity, Exa, Tavily) или адрес SearXNG в Настройках</string>
     <string name="direct_image_no_key">Добавьте API-ключ OpenAI или Gemini для генерации изображений</string>
     <string name="direct_interpreter_needs_linux">Установите или запустите Linux (Python) для глубокого разбора PDF</string>
+    <string name="direct_arena_model_a">Модель A</string>
+    <string name="direct_http_error">HTTP %1$d</string>
+    <string name="direct_markup_export_failed">Не удалось сохранить размеченное изображение</string>
+    <string name="voice_stt_err_network">Ошибка сети</string>
+    <string name="voice_stt_err_audio">Ошибка записи с микрофона</string>
+    <string name="voice_stt_err_permissions">Нет разрешения на микрофон</string>
+    <string name="voice_stt_err_busy">Служба распознавания занята</string>
+    <string name="voice_stt_err_server">Ошибка сервера распознавания</string>
+    <string name="voice_stt_err_client">Ошибка распознавания</string>
+    <string name="voice_stt_err_code">Ошибка %1$d</string>
 
     <string name="ide_tab_files">Файлы</string>
     <string name="ide_tab_diff">Дифф</string>

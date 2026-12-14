@@ -25,6 +25,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
@@ -41,6 +42,7 @@ import com.dsh.core.designsystem.DshSheetList
 import com.dsh.core.designsystem.DshSheetTitle
 import com.dsh.core.designsystem.DshSpinner
 import com.dsh.core.model.ChatMessage
+import com.dsh.core.model.visibleText
 import kotlinx.coroutines.launch
 
 /**
@@ -67,7 +69,8 @@ fun ColumnScope.RewindSheetBody(message: ChatMessage, services: ChatServices, on
     Row(Modifier.padding(start = 4.dp, end = 4.dp, bottom = 14.dp).height(androidx.compose.foundation.layout.IntrinsicSize.Min)) {
         Box(Modifier.width(3.dp).fillMaxHeight().clip(RoundedCornerShape(2.dp)).background(c.line))
         Text(
-            message.content.trim(), style = TextStyle(fontFamily = DshFonts.body, fontSize = 14.sp, lineHeight = 20.3.sp), color = c.t2,
+            message.visibleText().ifBlank { message.content }.trim(),
+            style = TextStyle(fontFamily = DshFonts.body, fontSize = 14.sp, lineHeight = 20.3.sp), color = c.t2,
             maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 10.dp),
         )
     }
@@ -144,29 +147,41 @@ fun ColumnScope.RewindSheetBody(message: ChatMessage, services: ChatServices, on
             }
         }
     }
-    DshSheetList {
-        if (files) {
-            DshSheetItem(DshGlyphs.Undo, stringResource(R.string.rw_files), { go(false) }, first = true, sub = stringResource(R.string.rw_files_sub))
-            DshSheetItem(DshGlyphs.Flow, stringResource(R.string.rw_both), { go(true) }, sub = stringResource(R.string.rw_both_sub))
+    if (busy) {
+        Row(
+            Modifier.fillMaxWidth().padding(bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        ) {
+            DshSpinner(color = c.accent, size = 14.dp, stroke = 2.dp)
+            Text(stringResource(R.string.rw_loading), style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.5.sp), color = c.t2)
         }
-        DshSheetItem(
-            DshGlyphs.Flow,
-            stringResource(if (files) R.string.rw_talk else R.string.rw_talk_only),
-            {
-                if (busy) return@DshSheetItem
-                busy = true
-                scope.launch {
-                    try {
-                        val ok = services.rewindConversation(message)
-                        onDone(if (ok) null else branchFailed)
-                    } finally {
-                        busy = false
+    }
+    Box(Modifier.fillMaxWidth().graphicsLayer { alpha = if (busy) 0.5f else 1f }) {
+        DshSheetList {
+            if (files) {
+                DshSheetItem(DshGlyphs.Undo, stringResource(R.string.rw_files), { go(false) }, first = true, sub = stringResource(R.string.rw_files_sub))
+                DshSheetItem(DshGlyphs.Flow, stringResource(R.string.rw_both), { go(true) }, sub = stringResource(R.string.rw_both_sub))
+            }
+            DshSheetItem(
+                DshGlyphs.Flow,
+                stringResource(if (files) R.string.rw_talk else R.string.rw_talk_only),
+                {
+                    if (busy) return@DshSheetItem
+                    busy = true
+                    scope.launch {
+                        try {
+                            val ok = services.rewindConversation(message)
+                            onDone(if (ok) null else branchFailed)
+                        } finally {
+                            busy = false
+                        }
                     }
-                }
-            },
-            first = !files,
-            sub = stringResource(if (files) R.string.rw_talk_sub else R.string.rw_both_sub),
-        )
+                },
+                first = !files,
+                sub = stringResource(if (files) R.string.rw_talk_sub else R.string.rw_both_sub),
+            )
+        }
     }
 }
 

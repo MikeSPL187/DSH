@@ -48,41 +48,54 @@ internal fun buildChatRows(messages: List<ChatMessage>, isThinking: Boolean): Li
         if (user != null) rows.add(ChatRow.Single(user))
         val workAt = rows.size
         val process = mutableListOf<ChatMessage>()
-        var finalAnswer: ChatMessage? = null
+        val singles = mutableListOf<ChatMessage>()
+        val hasTool = turn.any { it.role == MessageRole.TOOL }
         val finalIndex = turn.indexOfLast {
-            it.role == MessageRole.ASSISTANT && (it.visibleText().isNotBlank() || it.thinkingText().isNotBlank())
+            it.role == MessageRole.ASSISTANT && (
+                it.visibleText().isNotBlank() ||
+                    it.thinkingText().isNotBlank() ||
+                    it.resolvedBlocks().any { b -> b is MessageBlock.Card }
+                )
         }
         turn.forEachIndexed { index, message ->
             when {
                 message.role == MessageRole.TOOL -> process.add(message)
-                message.role == MessageRole.ASSISTANT && index == finalIndex -> {
+                message.role == MessageRole.ASSISTANT -> {
                     val blocks = message.resolvedBlocks()
                     val reasoning = message.thinkingText()
                     val answer = message.visibleText()
                     val nonThinking = blocks.filterNot { it is MessageBlock.Thinking }
-                    if (reasoning.isBlank()) {
-                        if (answer.isNotBlank()) {
-                            finalAnswer = message.copy(content = answer, blocks = nonThinking)
+                    val hasCards = nonThinking.any { it is MessageBlock.Card }
+                    val hasVisibleContent = answer.isNotBlank() || hasCards
+                    val standalone = index == finalIndex || hasCards || (!hasTool && answer.isNotBlank())
+                    if (standalone) {
+                        if (reasoning.isBlank()) {
+                            if (hasVisibleContent) {
+                                singles.add(message.copy(content = answer, blocks = nonThinking))
+                            }
+                        } else {
+                            process.add(
+                                message.copy(
+                                    messageId = message.messageId + REASONING_SUFFIX,
+                                    content = "",
+                                    blocks = listOf(MessageBlock.Thinking(reasoning)),
+                                ),
+                            )
+                            if (hasVisibleContent) {
+                                singles.add(
+                                    message.copy(
+                                        messageId = message.messageId + ANSWER_SUFFIX,
+                                        content = answer,
+                                        blocks = nonThinking,
+                                    ),
+                                )
+                            }
                         }
                     } else {
-                        process.add(
-                            message.copy(
-                                messageId = message.messageId + REASONING_SUFFIX,
-                                content = "",
-                                blocks = listOf(MessageBlock.Thinking(reasoning)),
-                            ),
-                        )
-                        if (answer.isNotBlank()) {
-                            finalAnswer = message.copy(
-                                messageId = message.messageId + ANSWER_SUFFIX,
-                                content = answer,
-                                blocks = nonThinking,
-                            )
-                        }
+                        process.add(message)
                     }
                 }
-                message.role == MessageRole.ASSISTANT -> process.add(message)
-                else -> rows.add(ChatRow.Single(message))
+                else -> singles.add(message)
             }
         }
         if (process.isNotEmpty() || (user != null && !closed)) {
@@ -98,7 +111,7 @@ internal fun buildChatRows(messages: List<ChatMessage>, isThinking: Boolean): Li
                 ),
             )
         }
-        finalAnswer?.let { rows.add(ChatRow.Single(it)) }
+        singles.forEach { rows.add(ChatRow.Single(it)) }
     }
 
     var index = 0
@@ -109,7 +122,11 @@ internal fun buildChatRows(messages: List<ChatMessage>, isThinking: Boolean): Li
         while (end < messages.size && messages[end].role != MessageRole.USER) end++
         val turn = messages.subList(turnStart, end)
         val running = turn.any { parseTool(it)?.status == "running" }
-        val answered = turn.any { it.role == MessageRole.ASSISTANT && it.visibleText().isNotBlank() }
+        val answered = turn.any {
+            it.role == MessageRole.ASSISTANT && (
+                it.visibleText().isNotBlank() || it.resolvedBlocks().any { b -> b is MessageBlock.Card }
+                )
+        }
         val closed = user != null && (end < messages.size || (!isThinking && (answered || !running)))
         appendTurn(user, turn, closed)
         index = end
@@ -131,13 +148,14 @@ internal fun toolSummary(name: String, args: String, body: String, status: Strin
     val obj = runCatching { lenientJson.parseHostJson(args) as? JsonObject }.getOrNull()
     fun pick(vararg keys: String): String =
         keys.firstNotNullOfOrNull { key -> obj?.string(key)?.takeIf { it.isNotBlank() } }.orEmpty()
+    val lowerName = name.lowercase()
     val summary = when {
-        name.contains("bash") || name.contains("shell") -> pick("command", "description")
-        name.contains("read") || name.contains("write") || name.contains("edit") -> pick("file_path", "path")
-        name.contains("grep") || name.contains("glob") -> pick("pattern", "query", "path")
-        name.contains("ask_user_question") -> pick("question", "header")
-        name.contains("goal") -> pick("objective", "title")
-        name.contains("subagent") -> pick("description", "prompt")
+        lowerName.contains("bash") || lowerName.contains("shell") -> pick("command", "description")
+        lowerName.contains("read") || lowerName.contains("write") || lowerName.contains("edit") -> pick("file_path", "path")
+        lowerName.contains("grep") || lowerName.contains("glob") -> pick("pattern", "query", "path")
+        lowerName.contains("ask_user_question") -> pick("question", "header")
+        lowerName.contains("goal") -> pick("objective", "title")
+        lowerName.contains("subagent") -> pick("description", "prompt")
         else -> pick("description", "command", "path", "pattern", "query")
     }
     if (summary.isNotBlank()) return summary

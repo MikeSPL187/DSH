@@ -26,14 +26,18 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -42,9 +46,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
@@ -193,12 +200,13 @@ private fun EffortSegm(options: List<ReasoningOption>, selected: Int, onSelect: 
                 val on = i == clampedSelected
                 Row(
                     Modifier.width(w).height(40.dp).clip(RoundedCornerShape(11.dp))
-                        .selectable(on, role = Role.RadioButton) { onSelect(o) },
+                        .selectable(on, role = Role.RadioButton) { onSelect(o) }
+                        .padding(horizontal = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Bars(level = if (count == 3) i + 1 else ((i + 1) * 3 / count).coerceIn(1, 3), color = if (on) c.accent else c.t2)
-                    Text(o.label, style = ckBody(14.sp, 18.sp, if (on) FontWeight.Medium else FontWeight.Normal), color = if (on) c.t1 else c.t2, maxLines = 1)
+                    Text(o.label, style = ckBody(14.sp, 18.sp, if (on) FontWeight.Medium else FontWeight.Normal), color = if (on) c.t1 else c.t2, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -312,7 +320,7 @@ fun ColumnScope.PlusSheetBody(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             androidx.compose.material3.Icon(com.dsh.core.designsystem.DshGlyphs.At, null, tint = c.t2, modifier = Modifier.size(18.dp))
-            Text(stringResource(R.string.plus_reference), style = ckBody(14.5.sp, 18.sp), color = c.t1, modifier = Modifier.weight(1f), maxLines = 1)
+            Text(stringResource(R.string.plus_reference), style = ckBody(14.5.sp, 18.sp), color = c.t1, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         if (terminal != null) {
             Row(
@@ -322,7 +330,7 @@ fun ColumnScope.PlusSheetBody(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 androidx.compose.material3.Icon(com.dsh.core.designsystem.DshGlyphs.Term, null, tint = c.t2, modifier = Modifier.size(18.dp))
-                Text(stringResource(R.string.ck_terminal_output), style = ckBody(14.5.sp, 18.sp), color = c.t1, modifier = Modifier.weight(1f), maxLines = 1)
+                Text(stringResource(R.string.ck_terminal_output), style = ckBody(14.5.sp, 18.sp), color = c.t1, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (terminal.code != null && terminal.code != 0) Text(
                     stringResource(R.string.ck_code_n, terminal.code), style = ckBody(11.sp, 14.sp, FontWeight.Medium), color = c.warn,
                     modifier = Modifier.clip(CircleShape).background(c.warnSoft).padding(horizontal = 8.dp, vertical = 3.dp),
@@ -371,12 +379,13 @@ private fun PhotoTile(icon: androidx.compose.ui.graphics.vector.ImageVector, lab
     Row(
         modifier.height(64.dp).pressScale(ia, 0.97f).clip(RoundedCornerShape(16.dp)).background(c.s2)
             .border(1.dp, c.line, RoundedCornerShape(16.dp))
-            .clickable(ia, androidx.compose.material3.ripple(), role = Role.Button, onClick = onClick),
+            .clickable(ia, androidx.compose.material3.ripple(), role = Role.Button, onClick = onClick)
+            .padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
     ) {
         androidx.compose.material3.Icon(icon, null, tint = c.t1, modifier = Modifier.size(22.dp))
-        Text(label, style = ckBody(14.5.sp, 18.sp, FontWeight.Medium), color = c.t1, maxLines = 1)
+        Text(label, style = ckBody(14.5.sp, 18.sp, FontWeight.Medium), color = c.t1, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -389,12 +398,13 @@ private fun ModeChip(icon: androidx.compose.ui.graphics.vector.ImageVector, labe
     Row(
         modifier.height(40.dp).pressScale(ia, 0.96f).clip(RoundedCornerShape(13.dp)).background(bg)
             .border(1.dp, if (on) Color.Transparent else c.line, RoundedCornerShape(13.dp))
-            .clickable(ia, androidx.compose.material3.ripple(), role = Role.Button, onClick = onClick),
+            .clickable(ia, androidx.compose.material3.ripple(), role = Role.Button, onClick = onClick)
+            .padding(horizontal = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         androidx.compose.material3.Icon(icon, null, tint = if (on) c.accent else c.t2, modifier = Modifier.size(18.dp))
-        Text(label, style = ckBody(13.5.sp, 17.sp, if (on) FontWeight.Medium else FontWeight.Normal), color = if (on) c.accent else c.t2, maxLines = 1)
+        Text(label, style = ckBody(13.5.sp, 17.sp, if (on) FontWeight.Medium else FontWeight.Normal), color = if (on) c.accent else c.t2, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -426,11 +436,51 @@ fun ColumnScope.RiskSheetBody(preset: PermissionPreset, onCancel: () -> Unit, on
     }
     Row(Modifier.padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Btn(stringResource(R.string.action_cancel), BtnStyle.Ghost, Modifier.weight(1f), height = 52.dp, radius = 16.dp, fontSize = 16f, onClick = onCancel)
-        Box(Modifier.weight(1.35f).graphicsLayer { alpha = if (ack) 1f else 0.45f }) {
-            Btn(stringResource(preset.confirmEnableResId ?: preset.titleResId), BtnStyle.Danger, Modifier.fillMaxWidth(), height = 52.dp, radius = 16.dp, fontSize = 16f) { if (ack) onConfirm() }
-        }
+        Btn(stringResource(preset.confirmEnableResId ?: preset.titleResId), BtnStyle.Danger, Modifier.weight(1.35f), height = 52.dp, radius = 16.dp, fontSize = 16f, enabled = ack, onClick = onConfirm)
     }
 }
+
+/** Строка множественного выбора: чекбокс 20 dp + `toggleable(Role.Checkbox)`. */
+@Composable
+private fun ModelCheckbox(title: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    val c = Dsh.colors
+    val bg by animateColorAsState(if (checked) c.accentSoft else Color.Transparent, tween(200), label = "chk")
+    val boxBg by animateColorAsState(if (checked) c.accent else Color.Transparent, tween(200), label = "chkBox")
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(bg)
+            .toggleable(value = checked, role = Role.Checkbox, onValueChange = onCheckedChange)
+            .padding(14.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.size(20.dp).clip(RoundedCornerShape(6.dp)).background(boxBg)
+                .border(1.75.dp, if (checked) c.accent else c.t3, RoundedCornerShape(6.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (checked) androidx.compose.material3.Icon(DshGlyphs.Check, null, tint = Color.White, modifier = Modifier.size(13.dp))
+        }
+        Text(title, style = ckBody(15.5.sp, 20.sp, FontWeight.Medium), color = c.t1, modifier = Modifier.weight(1f))
+    }
+}
+
+private val SelectionMapSaver: Saver<SnapshotStateMap<String, Set<String>>, HashMap<String, ArrayList<String>>> = Saver(
+    save = { map ->
+        HashMap<String, ArrayList<String>>(map.size).apply {
+            map.forEach { (k, v) -> put(k, ArrayList(v)) }
+        }
+    },
+    restore = { saved ->
+        mutableStateMapOf<String, Set<String>>().apply {
+            saved.forEach { (k, v) -> put(k, v.toSet()) }
+        }
+    },
+)
+
+private val CustomMapSaver: Saver<SnapshotStateMap<String, String>, HashMap<String, String>> = Saver(
+    save = { map -> HashMap(map) },
+    restore = { saved -> mutableStateMapOf<String, String>().apply { putAll(saved) } },
+)
 
 /** Вопрос агента (user-questions/request): текст, пояснение, варианты; без вариантов — свой ответ. */
 data class AgentQuestion(val id: String, val text: String, val detail: String?, val options: List<String>, val multi: Boolean)
@@ -448,8 +498,9 @@ fun AgentQuestionSheet(
     onDismiss: () -> Unit,
 ) {
     val c = Dsh.colors
-    val selection = androidx.compose.runtime.remember(questions) { androidx.compose.runtime.mutableStateMapOf<String, Set<String>>() }
-    val custom = androidx.compose.runtime.remember(questions) { androidx.compose.runtime.mutableStateMapOf<String, String>() }
+    val questionsKey = remember(questions) { questions.joinToString("|") { "${it.id}:${it.text}" } }
+    val selection = rememberSaveable(questionsKey, saver = SelectionMapSaver) { mutableStateMapOf<String, Set<String>>() }
+    val custom = rememberSaveable(questionsKey, saver = CustomMapSaver) { mutableStateMapOf<String, String>() }
     val ready = questions.isNotEmpty() && questions.all { !selection[it.id].isNullOrEmpty() || !custom[it.id].isNullOrBlank() }
     com.dsh.core.designsystem.DshHeadlessModal(onDismiss = onDismiss) {
         Box(Modifier.padding(start = 4.dp, bottom = 10.dp)) { Tier(stringResource(R.string.ck_agent_question), com.dsh.core.designsystem.DshGlyphs.Msg) }
@@ -457,32 +508,44 @@ fun AgentQuestionSheet(
             Text(q.text, style = ckDisplay(17.sp, 22.sp), color = c.t1, modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 4.dp))
             q.detail?.takeIf { it.isNotBlank() }?.let { Text(it, style = ckBody(14.sp, 20.sp), color = c.t2, modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 6.dp)) }
             val sel = selection[q.id].orEmpty()
-            Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(
+                modifier = if (q.multi) Modifier else Modifier.selectableGroup(),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
                 q.options.forEach { label ->
-                    ModelRadio(label, null, label in sel) {
-                        selection[q.id] = when {
-                            q.multi && label in sel -> sel - label
-                            q.multi -> sel + label
-                            else -> setOf(label)
+                    if (q.multi) {
+                        ModelCheckbox(label, label in sel) { checked ->
+                            selection[q.id] = if (checked) sel + label else sel - label
+                        }
+                    } else {
+                        ModelRadio(label, null, label in sel) {
+                            selection[q.id] = setOf(label)
                         }
                     }
                 }
             }
             val draft = custom[q.id].orEmpty()
+            val placeholderText = stringResource(if (q.options.isEmpty()) R.string.ck_your_answer else R.string.ck_or_your_answer)
             androidx.compose.foundation.text.BasicTextField(
                 draft, { custom[q.id] = it }, textStyle = ckBody(15.sp, 20.sp).copy(color = c.t1),
                 cursorBrush = androidx.compose.ui.graphics.SolidColor(c.accent),
-                modifier = Modifier.padding(top = 8.dp, bottom = 14.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(c.s2).padding(horizontal = 14.dp, vertical = 12.dp),
+                modifier = Modifier
+                    .padding(top = 8.dp, bottom = 14.dp)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(c.s2)
+                    .padding(horizontal = 14.dp, vertical = 12.dp)
+                    .semantics { contentDescription = placeholderText },
                 decorationBox = { inner ->
-                    if (draft.isEmpty()) Text(stringResource(if (q.options.isEmpty()) R.string.ck_your_answer else R.string.ck_or_your_answer), style = ckBody(15.sp, 20.sp), color = c.t3)
+                    if (draft.isEmpty()) Text(placeholderText, style = ckBody(15.sp, 20.sp), color = c.t3)
                     inner()
                 },
             )
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Btn(stringResource(R.string.action_cancel), BtnStyle.Ghost, Modifier.weight(1f), onClick = onDismiss)
-            Box(Modifier.weight(1f).graphicsLayer { alpha = if (ready) 1f else 0.45f }) {
-                Btn(stringResource(R.string.ck_answer), BtnStyle.Primary, Modifier.fillMaxWidth()) { if (ready) onSubmit(selection.toMap(), custom.toMap()) }
+            Btn(stringResource(R.string.ck_answer), BtnStyle.Primary, Modifier.weight(1f), enabled = ready) {
+                onSubmit(selection.toMap(), custom.toMap())
             }
         }
     }

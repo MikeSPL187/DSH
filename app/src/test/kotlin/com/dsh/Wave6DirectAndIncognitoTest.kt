@@ -488,4 +488,107 @@ class Wave6DirectAndIncognitoTest {
         assertEquals("First prompt", backToFirst[0].message.visibleText())
         assertEquals("Reply for branch #1", backToFirst[1].message.visibleText())
     }
+
+    @Test
+    fun `incognito addRamAttachmentReturningId is atomic and appendMessage never duplicates seq`() {
+        val id1 = IncognitoStore.addRamAttachmentReturningId("a.csv", "text/csv", "1,2".toByteArray())
+        val id2 = IncognitoStore.addRamAttachmentReturningId("b.csv", "text/csv", "3,4".toByteArray())
+        assertNotNull(id1)
+        assertNotNull(id2)
+        assertTrue(id1 != id2)
+        assertNull(IncognitoStore.addRamAttachmentReturningId("empty.csv", "text/csv", ByteArray(0)))
+
+        val seqs = java.util.Collections.synchronizedList(mutableListOf<Long>())
+        val threads = List(8) { idx ->
+            Thread {
+                repeat(10) { step ->
+                    seqs += IncognitoStore.appendMessage(MessageRole.USER, "m-$idx-$step").seq
+                }
+            }
+        }
+        threads.forEach { it.start() }
+        threads.forEach { it.join() }
+        assertEquals(80, seqs.toSet().size)
+    }
+
+    @Test
+    fun `analyzeAttachment failure creates no phantom session and arena reuses existing user anchor`() = runBlocking {
+        val workspace = File(tempDir, "ws_phantom").apply { mkdirs() }
+        val ui = AppUiState(AppSettings(), workspace, true).apply { chatMode = ChatMode.DIRECT }
+        val capturedBodies = mutableListOf<String>()
+        val http = sseOkHttp { req ->
+            val raw = okio.Buffer().also { req.body?.writeTo(it) }.readUtf8()
+            capturedBodies += raw
+            if (raw.contains("model-a")) {
+                401 to """{"error":"bad key"}"""
+            } else {
+                200 to "data: {\"choices\":[{\"delta\":{\"content\":\"Arena reply\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+            }
+        }
+        val coordinator = newCoordinator(ui, http)
+        coordinator.analyzeAttachment(
+            ChatAttachment(displayName = "missing.csv", workspaceRelativePath = "attachments/missing.csv", sizeBytes = 10L),
+            workspaceDir = workspace,
+        )
+        assertNull(ui.selectedSessionId)
+        assertTrue(repo.getDirectSessions().first().isEmpty())
+        assertNotNull(coordinator.consumeStatusNotice())
+
+        coordinator.sendSuspend("Single user question", "openai", "gpt-4o", emptyList(), workspace)
+        val sid = ui.selectedSessionId!!
+        val arena = ArenaCoordinator(
+            context = ctx,
+            repository = repo,
+            ui = ui,
+            scope = repoScope,
+            chatClient = DirectChatClient(http),
+            keyAccessor = fixedVaultKey("sk-arena-key-123456"),
+            profileResolver = { p, m ->
+                testProfile("${p ?: "a"}:${m ?: "m"}", p ?: "a", m ?: "m") to listOf("KEY")
+            },
+        )
+        arena.startComparisonSuspend(
+            prompt = "Single user question",
+            primaryProviderId = "provA",
+            primaryModelId = "model-a",
+            primaryLabel = "Model A",
+            secondaryProviderId = "provB",
+            secondaryModelId = "model-b",
+            secondaryLabel = "Model B",
+            reuseExistingAnchor = true,
+        )
+        val allMsgs = repo.getAllSessionMessagesOnce(DIRECT_HOST_ID, sid)
+        assertEquals(1, allMsgs.count { it.role == MessageRole.USER })
+        assertEquals(ctx.getString(R.string.direct_bad_key), arena.directArenaStateFlow.value?.slotA?.error)
+    }
+
+    @Test
+    fun `duplex speech reader aborts speaking on early chunk error and voice duplex respects fallback`() {
+        val reader = com.dsh.voice.DuplexSpeechReader(ctx)
+        val ids = reader.nextUtteranceIds(3)
+        // Simulate 3-chunk queued playback where chunk 0 errors before chunk 2 runs
+        val field = com.dsh.voice.DuplexSpeechReader::class.java.getDeclaredField("activeLastUtteranceId").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        (field.get(reader) as java.util.concurrent.atomic.AtomicReference<String?>).set(ids.last())
+        reader.handleUtteranceStarted(ids.first())
+        assertTrue(reader.isSpeaking)
+        reader.handleUtteranceAborted(ids.first())
+        assertFalse(reader.isSpeaking)
+
+        val runtimeUi = AppRuntimeUiState(initialOnboarding = false, initialRootfsProgress = 1f to "")
+        val voice = VoiceInput(
+            context = ctx,
+            runtimeUi = runtimeUi,
+            repository = repo,
+            hostId = { HostDescriptor.Local().id },
+            scope = repoScope,
+            recorder = com.dsh.voice.VoiceRecorder(),
+            useDirectFallback = { true },
+        )
+        voice.beginDuplex()
+        assertFalse(runtimeUi.voiceDuplexActive)
+        assertFalse(runtimeUi.voiceRecording)
+        assertEquals(ctx.getString(R.string.voice_service_unavailable), runtimeUi.voiceError)
+        voice.dispose()
+    }
 }

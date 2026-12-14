@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -33,11 +34,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -47,6 +50,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
@@ -253,7 +257,7 @@ private fun NotifyRow(notify: Boolean, onNotifyChange: (Boolean) -> Unit, modifi
             .clip(RoundedCornerShape(18.dp))
             .background(c.s1)
             .border(1.dp, c.line, RoundedCornerShape(18.dp))
-            .clickable(role = Role.Switch) { onNotifyChange(!notify) }
+            .toggleable(value = notify, role = Role.Switch, onValueChange = onNotifyChange)
             .heightIn(min = 52.dp)
             .padding(start = 14.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -266,7 +270,11 @@ private fun NotifyRow(notify: Boolean, onNotifyChange: (Boolean) -> Unit, modifi
             Text(stringResource(R.string.ob_notify), style = TextStyle(fontFamily = DshFonts.body, fontSize = 15.sp, lineHeight = 19.5.sp), color = c.t1)
             Text(stringResource(R.string.ob_notify_sub), style = TextStyle(fontFamily = DshFonts.body, fontSize = 12.5.sp, lineHeight = 16.sp), color = c.t3)
         }
-        DshSwitch(notify, onNotifyChange)
+        DshSwitch(
+            checked = notify,
+            onCheckedChange = onNotifyChange,
+            modifier = Modifier.clearAndSetSemantics {}.focusProperties { canFocus = false },
+        )
     }
 }
 
@@ -304,11 +312,11 @@ private fun Stage(label: String, state: StageState, note: String, first: Boolean
                 when (state) {
                     StageState.WAIT -> Box(Modifier.size(18.dp).border(1.75.dp, c.s3, CircleShape))
                     StageState.ACTIVE -> Spinner(18.dp, 1.75.dp, c.accent)
-                    StageState.FAILED -> Box(Modifier.size(18.dp).clip(CircleShape).background(c.danger), contentAlignment = Alignment.Center) {
+                    StageState.FAILED -> Box(Modifier.size(18.dp).clip(CircleShape).background(c.dangerFill), contentAlignment = Alignment.Center) {
                         Icon(DshGlyphs.get("x", 3f), null, tint = Color.White, modifier = Modifier.size(11.dp))
                     }
                     StageState.DONE -> Box(Modifier.size(18.dp).clip(CircleShape).background(c.ok), contentAlignment = Alignment.Center) {
-                        Icon(DshGlyphs.get("check", 3f), null, tint = Color.White, modifier = Modifier.size(12.dp))
+                        Icon(DshGlyphs.get("check", 3f), null, tint = if (c.isDark) c.bg else Color.White, modifier = Modifier.size(12.dp))
                     }
                 }
             }
@@ -336,7 +344,7 @@ private fun Mark(modifier: Modifier = Modifier) {
             .border(1.dp, Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.35f), Color.Transparent), endY = 6f), RoundedCornerShape(26.dp)),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(DshGlyphs.Dsh, contentDescription = null, tint = Color.White, modifier = Modifier.size(40.dp))
+        Icon(DshGlyphs.Dsh, contentDescription = null, tint = c.onAccent, modifier = Modifier.size(40.dp))
     }
 }
 
@@ -452,7 +460,7 @@ fun StorageAccessScreen(
         androidx.activity.compose.BackHandler(onBack = onCancel)
     }
     val c = Dsh.colors
-    var shared by remember { mutableStateOf(true) }
+    var shared by rememberSaveable { mutableStateOf(true) }
     Column(modifier.fillMaxSize().background(c.bg).statusBarsPadding()) {
         Column(
             Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 22.dp, end = 22.dp, top = 66.dp, bottom = 20.dp),

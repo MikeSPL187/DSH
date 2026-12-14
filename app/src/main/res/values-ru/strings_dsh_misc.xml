@@ -40,4 +40,13 @@
     <string name="btw_bad_key">Провайдер отклонил API-ключ</string>
     <string name="btw_no_balance">Недостаточно средств на балансе провайдера</string>
     <string name="btw_offline">Не удалось связаться с Host или провайдером</string>
+    <string name="br_canvas_save_failed">Не удалось сохранить предпросмотр Canvas</string>
+    <string name="plan_review_send_failed">Не удалось отправить ответ</string>
+    <string name="ide_canvas_go">Открыть</string>
+    <string name="ide_palette_cat_chat">Чат</string>
+    <string name="ide_palette_cat_workspace">Проект</string>
+    <string name="ide_palette_cat_app">Приложение</string>
+    <string name="ide_palette_cat_direct">Общение</string>
+    <string name="ide_palette_cat_agent">Агент</string>
+    <string name="ide_palette_empty">Ничего не найдено</string>
 </resources>

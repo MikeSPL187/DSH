@@ -97,6 +97,7 @@
             android:process=":browser"
             android:exported="false"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density|fontScale"
+            android:windowSoftInputMode="adjustResize"
             android:theme="@style/Theme.DSH" />
 
         <!-- «Поделиться → DSH» из других приложений: текст, ссылки, картинки, файлы. Без интерфейса:
@@ -131,6 +132,7 @@
             android:exported="true"
             android:label="@string/process_text_label"
             android:excludeFromRecents="true"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density|fontScale"
             android:theme="@style/Theme.DSH.TranslucentOverlay"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>

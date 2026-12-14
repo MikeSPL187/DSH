@@ -63,7 +63,11 @@ fun WorkflowRunCard(run: WorkflowRunInfo, modifier: Modifier = Modifier) {
                     else -> StepState.Plain
                 }
                 st to @Composable {
-                    Row(Modifier.fillMaxWidth().padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         Text(m.label.ifBlank { m.childId }, style = ckBody(14.sp, 18.sp), color = c.t1, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                         Text(statusLabel(m.status), style = ckBody(12.sp, 15.sp), color = c.t3)
                     }

@@ -7,11 +7,14 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -32,6 +35,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.dsh.core.designsystem.DshGlyphs
+import com.dsh.core.designsystem.DshSpinner
 import com.dsh.core.model.runSuspendCatching
 import com.dsh.core.protocol.AttachmentImageRef
 import kotlinx.coroutines.Dispatchers
@@ -59,11 +64,18 @@ fun MessageImagesRow(
         modifier = modifier
             .fillMaxWidth()
             .padding(vertical = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
     ) {
         visible.forEachIndexed { index, ref ->
             val badgeCount = if (index == visible.lastIndex) overflowCount else 0
-            Thumbnail(ref = ref, overflowCount = badgeCount)
+            Thumbnail(
+                ref = ref,
+                overflowCount = badgeCount,
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .widthIn(max = THUMBNAIL_SIZE_DP)
+                    .aspectRatio(1f),
+            )
         }
     }
 }
@@ -72,36 +84,55 @@ fun MessageImagesRow(
 private fun Thumbnail(
     ref: AttachmentImageRef,
     overflowCount: Int = 0,
+    modifier: Modifier = Modifier,
 ) {
     var bitmap by remember(ref.attachmentId) { mutableStateOf<ImageBitmap?>(null) }
+    var loading by remember(ref.attachmentId) { mutableStateOf(true) }
     val services = LocalChatServices.current
     val density = LocalDensity.current
     val targetPx = remember(density) {
         with(density) { THUMBNAIL_SIZE_DP.roundToPx() }.coerceIn(128, 512)
     }
     LaunchedEffect(ref.attachmentId, targetPx) {
-        val bytes = runSuspendCatching { services.loadImage(ref) }.getOrNull() ?: return@LaunchedEffect
-        bitmap = withContext(Dispatchers.Default) {
-            decodeSampledBitmap(bytes, targetPx, targetPx)?.asImageBitmap()
+        loading = true
+        bitmap = null
+        try {
+            val bytes = runSuspendCatching { services.loadImage(ref) }.getOrNull()
+            bitmap = if (bytes != null) {
+                withContext(Dispatchers.Default) {
+                    decodeSampledBitmap(bytes, targetPx, targetPx)?.asImageBitmap()
+                }
+            } else {
+                null
+            }
+        } finally {
+            loading = false
         }
     }
     // Фото над пузырём пользователя: скругление 16, как у плиток `.ph`.
     val c = com.dsh.core.designsystem.Dsh.colors
     val shape = RoundedCornerShape(16.dp)
     Box(
-        modifier = Modifier
-            .size(width = THUMBNAIL_SIZE_DP, height = THUMBNAIL_SIZE_DP)
+        modifier = modifier
             .clip(shape)
             .background(c.s2, shape)
             .border(1.dp, c.line, shape),
         contentAlignment = Alignment.Center,
     ) {
-        bitmap?.let { image ->
-            Image(
-                bitmap = image,
+        val loaded = bitmap
+        when {
+            loaded != null -> Image(
+                bitmap = loaded,
                 contentDescription = ref.name,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
+            )
+            loading -> DshSpinner(color = c.accent, size = 18.dp, stroke = 2.dp)
+            else -> Icon(
+                imageVector = DshGlyphs.Image,
+                contentDescription = ref.name,
+                tint = c.t3,
+                modifier = Modifier.size(24.dp),
             )
         }
         if (overflowCount > 0) {

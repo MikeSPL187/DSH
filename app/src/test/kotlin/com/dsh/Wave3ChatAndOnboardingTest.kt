@@ -103,4 +103,25 @@ class Wave3ChatAndOnboardingTest {
         assertEquals(listOf("deepseek-chat"), state.ids)
         assertEquals(listOf("DeepSeek"), state.names)
     }
+
+    @Test
+    fun `rich mention detection rejects emails, urls, fenced code blocks and gates local sources`() {
+        assertFalse(containsRichMentions("Email support@clipboard.com or team@docs.google.com"))
+        assertFalse(containsRichMentions("Contact ops@terminal.io and user@diff.org and dev@problems.dev"))
+        assertFalse(containsClipboardMention("Send to support@clipboard.com"))
+        assertFalse(containsRichMentions("```\n@diff @terminal @clipboard\n```"))
+        assertFalse(containsClipboardMention("```\n@clipboard\n```"))
+        assertTrue(containsClipboardMention("Please inspect @clipboard."))
+        assertTrue(containsRichMentions("Check @diff, please", allowLocalSources = true))
+        assertFalse(containsRichMentions("Check @diff, please", allowLocalSources = false))
+        assertFalse(containsRichMentions("Check @clipboard and @docs", allowLocalSources = false))
+        assertTrue(containsRichMentions("Read @web:https://example.org", allowLocalSources = false))
+    }
+
+    @Test
+    fun `formatQuotedPrompt formats author header and multiline excerpt`() {
+        val quote = com.dsh.core.model.QuotedReply(sourceMessageId = "m1", authorLabel = "Assistant", excerpt = "line 1\nline 2")
+        assertEquals("> [Assistant]\n> line 1\n> line 2\n\nFollow up", formatQuotedPrompt("Follow up", quote))
+        assertEquals("Plain", formatQuotedPrompt("Plain", null))
+    }
 }

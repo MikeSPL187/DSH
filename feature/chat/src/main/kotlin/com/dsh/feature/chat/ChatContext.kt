@@ -158,10 +158,11 @@ internal fun ColumnScope.ContextSheetBody(stats: ComposerStats, spentToday: Stri
         }
     }
     if (level != ContextLevel.OK) {
+        val isDanger = level == ContextLevel.DANGER
         Text(
-            stringResource(if (level == ContextLevel.DANGER) R.string.ctx_note_danger else R.string.ctx_note_warn),
-            style = ckBody(13.5.sp, 19.5.sp), color = c.warn,
-            modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 8.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(c.warnSoft)
+            stringResource(if (isDanger) R.string.ctx_note_danger else R.string.ctx_note_warn),
+            style = ckBody(13.5.sp, 19.5.sp), color = if (isDanger) c.danger else c.warn,
+            modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 8.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(if (isDanger) c.dangerSoft else c.warnSoft)
                 .padding(horizontal = 12.dp, vertical = 10.dp),
         )
     }

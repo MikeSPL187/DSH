@@ -178,6 +178,10 @@ internal fun MainAppHostPreGateEffects(
             return@LaunchedEffect
         }
         if (!runtimeUi.didInitialResume) {
+            if (ui.pendingAutoSend != null || ui.pendingComposerText != null || ui.pendingAgentPreset != null || ui.escalatedToAgent) {
+                runtimeUi.didInitialResume = true
+                return@LaunchedEffect
+            }
             val draft = journal.records.value.lastOrNull { it.hostId == ui.activeHostId && it.sessionId == null }
             if (draft != null && draft.createdAt >= (sessions.maxOfOrNull { it.updatedAt } ?: 0L)) {
                 ui.pendingChatId = draft.conversationId
@@ -304,31 +308,31 @@ internal fun MainAppHostPreGateEffects(
         withContext(Dispatchers.IO) { writeCachedModelCatalog(context, hostId, catalogGroups, names, ids) }
     }
 
-    LaunchedEffect(ui.activeHostId, ui.selectedSessionId, claudeCodeModsEnabled) {
+    val agentSid = ui.selectedSessionId?.takeUnless { it.startsWith("direct-") }
+    LaunchedEffect(ui.activeHostId, agentSid, claudeCodeModsEnabled) {
         runtimeUi.bandSnapshot = null
-        val sid = ui.selectedSessionId
-        if (claudeCodeModsEnabled && sid != null) {
-            dshRepository.claudeCodeBand(ui.activeHostId, sid).collect { snapshot -> runtimeUi.bandSnapshot = snapshot }
+        if (claudeCodeModsEnabled && agentSid != null) {
+            dshRepository.claudeCodeBand(ui.activeHostId, agentSid).collect { snapshot -> runtimeUi.bandSnapshot = snapshot }
         }
     }
-    LaunchedEffect(ui.sessionInspectorOpen, ui.activeHostId, ui.selectedSessionId) {
+    LaunchedEffect(ui.sessionInspectorOpen, ui.activeHostId, agentSid) {
         while (ui.sessionInspectorOpen) {
-            runtimeUi.rawSessionFrames = ui.selectedSessionId?.let { dshRepository.rawSessionFrames(ui.activeHostId, it) } ?: emptyList()
+            runtimeUi.rawSessionFrames = agentSid?.let { dshRepository.rawSessionFrames(ui.activeHostId, it) } ?: emptyList()
             delay(1_000)
         }
     }
-    LaunchedEffect(ui.selectedSessionId, ui.activeHostId, agentTeamEnabled) {
+    LaunchedEffect(agentSid, ui.activeHostId, agentTeamEnabled) {
         if (agentTeamEnabled) {
             runtimeUi.agentTeamLoading = true
-            dshRepository.tasks.refreshAgentTeam(ui.activeHostId, ui.selectedSessionId)
+            dshRepository.tasks.refreshAgentTeam(ui.activeHostId, agentSid)
             runtimeUi.agentTeamLoading = false
         }
     }
-    LaunchedEffect(ui.activeHostId, ui.selectedSessionId, messages.size) {
-        ui.selectedSessionId?.let { sid -> dshRepository.refreshSessionStats(ui.activeHostId, sid) }
+    LaunchedEffect(ui.activeHostId, agentSid, messages.size) {
+        agentSid?.let { sid -> dshRepository.refreshSessionStats(ui.activeHostId, sid) }
     }
-    LaunchedEffect(ui.activeHostId, ui.selectedSessionId, sessionRunningNow) {
-        val sid = ui.selectedSessionId ?: return@LaunchedEffect
+    LaunchedEffect(ui.activeHostId, agentSid, sessionRunningNow) {
+        val sid = agentSid ?: return@LaunchedEffect
         if (sessionRunningNow) {
             while (true) {
                 if (UserActivity.isForeground) dshRepository.refreshSessionStats(ui.activeHostId, sid)
@@ -338,8 +342,8 @@ internal fun MainAppHostPreGateEffects(
             dshRepository.refreshSessionStats(ui.activeHostId, sid)
         }
     }
-    LaunchedEffect(dshRepository, ui.activeHostId, ui.selectedSessionId) {
-        val sid = ui.selectedSessionId ?: return@LaunchedEffect
+    LaunchedEffect(dshRepository, ui.activeHostId, agentSid) {
+        val sid = agentSid ?: return@LaunchedEffect
         val hostId = ui.activeHostId
         dshRepository.sessionEvents.collect { (evHost, ev) ->
             if (evHost != hostId) return@collect

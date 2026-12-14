@@ -2,9 +2,12 @@ package com.dsh
 
 import android.Manifest
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.provider.Settings
 
 /**
  * Доступ к рабочей папке: общей `Documents/DSH-Workspace` (с учётом версии Android)
@@ -76,4 +79,22 @@ internal object StorageAccess {
             }
         }
     }.getOrDefault(false)
+
+    /** Открыть системный экран «Доступ ко всем файлам» с откатом на общий экран на прошивках без per-app intent. */
+    fun openAllFilesSettings(context: Context) {
+        val perApp = runCatching {
+            context.startActivity(
+                Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:" + context.packageName))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        }
+        if (perApp.isFailure) {
+            runCatching {
+                context.startActivity(
+                    Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            }
+        }
+    }
 }

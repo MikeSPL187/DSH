@@ -29,6 +29,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dsh.core.designsystem.Dsh
@@ -98,10 +99,20 @@ fun VariantsBar(info: VariantsInfo, onClick: () -> Unit, modifier: Modifier = Mo
     ) {
         Icon(DshGlyphs.Flow, null, tint = c.t3, modifier = Modifier.size(18.dp))
         Text(
-            stringResource(R.string.vr_bar, info.current + 1, info.count), style = TextStyle(fontFamily = DshFonts.body, fontWeight = FontWeight.Medium, fontSize = 14.sp),
-            color = c.t1, modifier = Modifier.weight(1f),
+            stringResource(R.string.vr_bar, info.current + 1, info.count),
+            style = TextStyle(fontFamily = DshFonts.body, fontWeight = FontWeight.Medium, fontSize = 14.sp),
+            color = c.t1,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
         )
-        Text(stringResource(R.string.vr_compare), style = TextStyle(fontFamily = DshFonts.body, fontWeight = FontWeight.Medium, fontSize = 14.sp), color = lerp(c.t1, c.accent, 0.82f))
+        Text(
+            stringResource(R.string.vr_compare),
+            style = TextStyle(fontFamily = DshFonts.body, fontWeight = FontWeight.Medium, fontSize = 14.sp),
+            color = lerp(c.t1, c.accent, 0.82f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
         Icon(DshGlyphs.Right, null, tint = c.t3, modifier = Modifier.size(18.dp))
     }
 }
@@ -123,6 +134,15 @@ fun ColumnScope.VariantsSheetBody(services: ChatServices, onClose: () -> Unit = 
             DshSpinner(color = c.accent, size = 14.dp, stroke = 2.dp)
             Text(stringResource(R.string.rw_loading), style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.5.sp), color = c.t2)
         }
+        return
+    }
+    if (list.isEmpty()) {
+        Text(
+            text = stringResource(R.string.vr_list_empty),
+            style = TextStyle(fontFamily = DshFonts.body, fontSize = 14.sp, lineHeight = 20.sp),
+            color = c.t3,
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 10.dp),
+        )
         return
     }
     DshSheetList {
