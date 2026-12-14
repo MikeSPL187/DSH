@@ -20,6 +20,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -68,6 +69,7 @@ fun ColumnScope.BookmarksSheetBody(
                 bookmark = b,
                 onOpen = { onOpenBookmark(b) },
                 onRemove = { onRemoveBookmark(b) },
+                surfaceColor = Dsh.colors.s2,
             )
         }
     }
@@ -82,6 +84,7 @@ internal fun BookmarkCard(
     onOpen: () -> Unit,
     onRemove: () -> Unit,
     modifier: Modifier = Modifier,
+    surfaceColor: Color = Dsh.colors.s1,
 ) {
     val c = Dsh.colors
     val shape = RoundedCornerShape(16.dp)
@@ -95,7 +98,7 @@ internal fun BookmarkCard(
             .fillMaxWidth()
             .heightIn(min = 52.dp)
             .clip(shape)
-            .background(c.s1)
+            .background(surfaceColor)
             .border(1.dp, c.line, shape)
             .clickable(role = Role.Button, onClick = onOpen)
             .padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),

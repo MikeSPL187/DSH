@@ -7,6 +7,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -108,7 +110,7 @@ private val NAME = Regex("^[A-Za-z0-9_-]{1,32}$")
 private val URL = Regex("""^(https://[^\s/?#]+(?:[/?#]\S*)?|http://(localhost|127\.0\.0\.1)(:\d{1,5})?(/\S*)?)$""")
 
 /** Ключ имени, как у ссылки на токен в Host: регистр и «-»/«_» не различаются. */
-private fun nameKey(name: String) = name.uppercase().replace('-', '_')
+internal fun nameKey(name: String) = name.uppercase().replace('-', '_')
 
 /** Значение строки корня «MCP-серверы»: «2 сервера» или «нет». */
 @Composable
@@ -170,6 +172,8 @@ internal fun McpPage(ui: McpUi, a: SettingsActions, toast: ToastState, onOpen: (
         ui.projectMcp?.let { proj ->
             val trustedToast = stringResource(R.string.st_mcp_project_trusted_toast)
             val revokedToast = stringResource(R.string.st_mcp_project_revoked_toast)
+            val trustFailedToast = stringResource(R.string.st_mcp_project_trust_failed)
+            val revokeFailedToast = stringResource(R.string.st_mcp_project_revoke_failed)
             var projBusy by remember(proj.sha256) { mutableStateOf(false) }
             GLabel(stringResource(R.string.st_mcp_project_title))
             Column(
@@ -210,7 +214,7 @@ internal fun McpPage(ui: McpUi, a: SettingsActions, toast: ToastState, onOpen: (
                                 scope.launch {
                                     val ok = a.mcpTrustProject(proj.sha256)
                                     projBusy = false
-                                    toast.show(if (ok) trustedToast else failed)
+                                    toast.show(if (ok) trustedToast else trustFailedToast)
                                 }
                             },
                             Modifier.weight(1f),
@@ -228,7 +232,7 @@ internal fun McpPage(ui: McpUi, a: SettingsActions, toast: ToastState, onOpen: (
                                 scope.launch {
                                     val ok = a.mcpRevokeProject()
                                     projBusy = false
-                                    toast.show(if (ok) revokedToast else failed)
+                                    toast.show(if (ok) revokedToast else revokeFailedToast)
                                 }
                             },
                             Modifier.weight(1f),
@@ -267,7 +271,7 @@ private fun McpServerRow(s: McpRow, onClick: () -> Unit) {
             Text(s.name, style = body(15.sp), color = c.t1, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(s.where, style = TextStyle(fontFamily = DshFonts.mono, fontSize = 12.sp, lineHeight = 16.sp), color = c.t3, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        Text(state, style = body(14.sp, 18.sp), color = statusColor(s.status), maxLines = 1)
+        Text(state, style = body(14.sp, 18.sp), color = statusColor(s.status), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 128.dp))
         Icon(DshGlyphs.Right, null, tint = c.t3, modifier = Modifier.size(18.dp))
     }
 }
@@ -308,7 +312,10 @@ internal fun ColumnScope.McpSheet(
             KvRow(stringResource(R.string.st_mcp_token), stringResource(if (row.hasToken) R.string.st_mcp_token_saved else R.string.st_mcp_no_token))
         } else if (row.credentialEnvKeys.isNotEmpty()) {
             Line()
-            KvRow(stringResource(R.string.st_mcp_env_secrets), row.credentialEnvKeys.joinToString(", "))
+            Column(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(stringResource(R.string.st_mcp_env_secrets), style = body(14.sp, 19.6.sp), color = c.t2)
+                Text(row.credentialEnvKeys.joinToString(", "), style = TextStyle(fontFamily = DshFonts.mono, fontWeight = FontWeight.Medium, fontSize = 13.sp, lineHeight = 18.sp), color = c.t1)
+            }
         }
         Line()
         val liveSummary = inspection?.summary
@@ -390,6 +397,7 @@ internal fun ColumnScope.McpSheet(
             height = 44.dp,
             radius = 14.dp,
             fontSize = 14.sp,
+            horizontal = 10.dp,
             enabled = !reconnecting && !busy,
             busy = reconnecting,
         )
@@ -402,21 +410,23 @@ internal fun ColumnScope.McpSheet(
                 height = 44.dp,
                 radius = 14.dp,
                 fontSize = 14.sp,
+                horizontal = 10.dp,
                 enabled = !busy,
             )
         }
-        if (row.http && onOAuth != null) {
-            KBtn(
-                stringResource(R.string.w6_st_mcp_oauth_btn),
-                { close(); onOAuth(row) },
-                Modifier.weight(1.15f),
-                kind = BtnKind.Ghost,
-                height = 44.dp,
-                radius = 14.dp,
-                fontSize = 13.5.sp,
-                enabled = !busy,
-            )
-        }
+    }
+    if (row.http && onOAuth != null) {
+        KBtn(
+            stringResource(R.string.w6_st_mcp_oauth_btn),
+            { close(); onOAuth(row) },
+            Modifier.fillMaxWidth().padding(bottom = 8.dp),
+            kind = BtnKind.Ghost,
+            height = 44.dp,
+            radius = 14.dp,
+            fontSize = 14.sp,
+            horizontal = 12.dp,
+            enabled = !busy,
+        )
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         KBtn(
@@ -442,12 +452,15 @@ internal fun Line() = Box(Modifier.fillMaxWidth().height(1.dp).background(Dsh.co
 @Composable
 internal fun KvRow(label: String, value: String, error: Boolean = false) {
     val c = Dsh.colors
-    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(label, style = body(14.sp, 19.6.sp), color = c.t2)
-        Text(
-            value, style = body(14.sp, 19.6.sp, if (error) FontWeight.Normal else FontWeight.Medium), color = if (error) c.danger else c.t1,
-            textAlign = TextAlign.End, modifier = Modifier.weight(1f),
-        )
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val labelMax = maxWidth * 0.52f
+        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(label, style = body(14.sp, 19.6.sp), color = c.t2, modifier = Modifier.widthIn(max = labelMax))
+            Text(
+                value, style = body(14.sp, 19.6.sp, if (error) FontWeight.Normal else FontWeight.Medium), color = if (error) c.danger else c.t1,
+                textAlign = TextAlign.End, modifier = Modifier.weight(1f),
+            )
+        }
     }
 }
 
@@ -485,10 +498,10 @@ internal fun McpAddPage(
         else -> ""
     }
     val added = stringResource(if (editing != null) R.string.st_mcp_updated else R.string.st_mcp_added)
-    val failed = stringResource(R.string.st_mcp_add_failed)
+    val failed = stringResource(R.string.st_mcp_save_failed)
     FsView {
         if (editing == null) {
-            StChips(listOf(stringResource(R.string.st_mcp_by_url), stringResource(R.string.st_mcp_by_cmd)), if (http) 0 else 1, { http = it == 0; where = "" }, Modifier.padding(bottom = 10.dp))
+            StChips(listOf(stringResource(R.string.st_mcp_by_url), stringResource(R.string.st_mcp_cmd)), if (http) 0 else 1, { http = it == 0; where = "" }, Modifier.padding(bottom = 10.dp))
         }
         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
             if (editing == null) {

@@ -47,7 +47,7 @@ import kotlinx.coroutines.launch
 
 @Composable
 internal fun Kv(text: String, color: Color = Dsh.colors.t2) {
-    Text(text, style = mono(12.5.sp, FontWeight.Normal), color = color, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 210.dp))
+    Text(text, style = mono(12.5.sp, FontWeight.Normal), color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
 /** Быстрое действие `.pd-quick button`: 58 dp, иконка акцентом над подписью. */
@@ -140,31 +140,40 @@ internal fun LinkSheet(a: PluginsActions, toast: ToastState, close: () -> Unit) 
     val scope = rememberCoroutineScope()
     var link by rememberSaveable { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+    val linkTitle = stringResource(R.string.pl_from_link)
     val done = stringResource(R.string.pl_link_done)
     val failed = stringResource(R.string.pl_link_failed)
-    SheetTitle(stringResource(R.string.pl_from_link))
+    SheetTitle(linkTitle)
     Text(stringResource(R.string.pl_link_lead), style = body(14.5.sp, 21.sp), color = Dsh.colors.t2, modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 14.dp))
     Row(
         Modifier.fillMaxWidth().height(52.dp).clip(RoundedCornerShape(16.dp)).background(Dsh.colors.s2).padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-            if (link.isEmpty()) Text(stringResource(R.string.pl_link_ph), style = body(15.sp), color = Dsh.colors.t3, maxLines = 1)
+            if (link.isEmpty()) Text(stringResource(R.string.pl_link_ph), style = body(15.sp), color = Dsh.colors.t3, maxLines = 1, overflow = TextOverflow.Ellipsis)
             BasicTextField(
-                link, { link = it }, singleLine = true, textStyle = mono(14.sp, FontWeight.Normal).copy(color = Dsh.colors.t1),
+                link, { if (!busy) link = it }, singleLine = true, readOnly = busy, textStyle = mono(14.sp, FontWeight.Normal).copy(color = Dsh.colors.t1),
                 cursorBrush = SolidColor(Dsh.colors.accent), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
-                modifier = Modifier.fillMaxWidth().semantics { contentDescription = "link" },
+                modifier = Modifier.fillMaxWidth().semantics { contentDescription = linkTitle },
             )
         }
     }
     Row(Modifier.fillMaxWidth().padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        KBtn(stringResource(R.string.st_cancel), close, Modifier.weight(1f))
+        KBtn(stringResource(R.string.st_cancel), close, Modifier.weight(1f), enabled = !busy)
         KBtn(
             stringResource(R.string.pl_install_short), {
+                if (busy) return@KBtn
                 busy = true
-                scope.launch { val ok = a.installFromLink(link.trim()); busy = false; if (ok) { toast.show(done); close() } else toast.show(a.installFailure() ?: failed) }
+                scope.launch {
+                    val ok = try {
+                        a.installFromLink(link.trim())
+                    } finally {
+                        busy = false
+                    }
+                    if (ok) { toast.show(done); close() } else toast.show(a.installFailure() ?: failed)
+                }
             },
-            Modifier.weight(1f), kind = BtnKind.Primary, enabled = link.isNotBlank(), busy = busy,
+            Modifier.weight(1f), kind = BtnKind.Primary, enabled = link.isNotBlank() && !busy, busy = busy,
         )
     }
 }
@@ -184,7 +193,7 @@ fun PluginTrustSheet(t: TrustCandidate, onCancel: () -> Unit, onTrust: () -> Uni
     }
     Text(stringResource(R.string.pl_trust_lead), style = body(14.sp, 21.sp), color = c.t2, modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 14.dp))
     Gl {
-        row { Gr(stringResource(R.string.pl_package)) { Kv(t.pkg) } }
+        row { Gr(stringResource(R.string.pl_package), value = t.pkg) }
         // Отпечаток целиком, по 8 байт в строке: сверить с тем, что опубликовал автор плагина.
         row {
             Column {

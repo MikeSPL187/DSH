@@ -266,7 +266,7 @@ interface DshDao {
 
     @Query(
         "SELECT hostId, sessionId, messageId, role, " +
-            "snippet(messages_fts, '«', '»', '…', 4, 24) AS snippet " +
+            "snippet(messages_fts, '\uE000', '\uE001', '…', 4, 24) AS snippet " +
             "FROM messages_fts WHERE messages_fts MATCH :query LIMIT :limit",
     )
     suspend fun searchMessagesFts(query: String, limit: Int = 50): List<FtsSearchHit>

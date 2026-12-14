@@ -35,16 +35,26 @@ internal fun HostDataSync(
     val hostId = ui.activeHostId
     val registryState by application.remoteHostRegistry.state.collectAsState()
     val activeRecord = registryState.hosts.firstOrNull { it.id == hostId }
-    val remote = (activeRecord != null && activeRecord.transport != com.dsh.core.model.RemoteHostTransport.SSH) ||
-        ui.currentAppSettings.remoteHostUrl.isNotBlank()
+    val remote = activeRecord != null && activeRecord.transport != com.dsh.core.model.RemoteHostTransport.SSH
     val bound = !runtimeUi.hostAuthFailed && (runtimeUi.localHostBound || remote)
     val account by oauthManager.accountFlow.collectAsState()
     val connState by application.defaultClient.connectionState.collectAsState()
 
-    // Восстанавливаем признак наличия DeepSeek API-ключа при холодном старте без чтения секрета.
+    // Восстанавливаем признак наличия DeepSeek API-ключа при холодном старте без чтения секрета
+    // и разово очищаем устаревший legacy-флаг remoteHostUrl, чтобы он не блокировал local-host.
     LaunchedEffect(Unit) {
-        if (!account.hasApiKey && com.dsh.feature.settings.logic.ApiKeyVault.has(DEEPSEEK_VAULT_REF)) {
+        val hasDeepSeekKey = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            com.dsh.feature.settings.logic.ApiKeyVault.has(DEEPSEEK_VAULT_REF)
+        }
+        if (!account.hasApiKey && hasDeepSeekKey) {
             oauthManager.markHasApiKey(true)
+        }
+        if (ui.currentAppSettings.remoteHostUrl.isNotBlank()) {
+            com.dsh.core.model.runSuspendCatching {
+                application.settingsRepository.updateSettings {
+                    if (it.remoteHostUrl.isNotBlank()) it.copy(remoteHostUrl = "") else it
+                }
+            }
         }
     }
 
@@ -56,37 +66,20 @@ internal fun HostDataSync(
         }
     }
 
-    // При переключении между локальным и удалённым хостом — привязываем нужный транспорт
-    // (TLS-pinned для удалённого или локальный порт при возврате на телефон) и обновляем данные.
-    LaunchedEffect(hostId, remote, activeRecord?.baseUrl, activeRecord?.tlsFingerprint) {
-        // Изолируем каталог расписаний по активному Host немедленно, даже если биндинг нового Host упадёт (DSH-127).
+    // Изолируем каталог расписаний по активному Host немедленно, даже если биндинг нового Host упадёт (DSH-127).
+    LaunchedEffect(hostId) {
         repository.tasks.setActiveHost(hostId)
-        val rec = activeRecord
-        if (rec != null && rec.transport != com.dsh.core.model.RemoteHostTransport.SSH) {
-            runtimeUi.localHostBound = false
-            val boundOk = application.bindRemoteHost(rec).isSuccess
-            runtimeUi.hostAuthFailed = !boundOk
-            if (boundOk) {
-                repository.subscribeRemoteEvents(hostId)
-            } else {
-                return@LaunchedEffect
-            }
-        } else if (!remote) {
-            val localPort = status.port
-            if (localPort != null) {
-                val accepted = application.bindLocalHost(localPort, status.token, hostId)
-                runtimeUi.hostAuthFailed = !accepted
-                if (!accepted) {
-                    runtimeUi.localHostBound = false
-                    return@LaunchedEffect
-                }
-                runtimeUi.localHostBound = true
-                repository.subscribeRemoteEvents(hostId)
-            } else {
-                runtimeUi.localHostBound = false
-                return@LaunchedEffect
-            }
-        }
+    }
+
+    // Удалённый HTTPS / Облачный Host: TLS-pinned транспорт и обновление данных (строго при remote == true).
+    LaunchedEffect(hostId, remote, activeRecord?.baseUrl, activeRecord?.tlsFingerprint) {
+        if (!remote) return@LaunchedEffect
+        val rec = activeRecord ?: return@LaunchedEffect
+        runtimeUi.localHostBound = false
+        val boundOk = application.bindRemoteHost(rec).isSuccess
+        runtimeUi.hostAuthFailed = !boundOk
+        if (!boundOk) return@LaunchedEffect
+        repository.subscribeRemoteEvents(hostId)
         repository.refreshSessions(hostId)
         modelProviders.refresh(hostId)
         repository.hostSettings.refreshModelCatalog(hostId)
@@ -159,6 +152,11 @@ internal fun HostDataSync(
         HostSessionLogUpload.wire(repository, hostId, scope)
         HostPermissionPreset.wire(repository, hostId, scope)
         HostTheme.wire(repository, hostId, scope)
+    }
+
+    // Применяем отложенный выбор правила одобрения правок, как только Host прислал каталог пресетов.
+    LaunchedEffect(hostId, HostPermissionPreset.options, PendingAutoApprove.pending) {
+        PendingAutoApprove.applyIfReady(hostId)
     }
 
     // Открытая сессия: фоновые процессы и поток follow (только для Agent-сессий при привязанном Host).

@@ -17,13 +17,10 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -34,28 +31,23 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
 import androidx.compose.foundation.clickable
 import com.dsh.core.designsystem.pressScale
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
@@ -145,7 +137,7 @@ enum class UninstallOutcome { REMOVED, PENDING_SYSTEM_DIALOG, FAILED }
 
 /** Действия «Плагинов». */
 interface PluginsActions {
-    fun toggle(id: String, on: Boolean) {}
+    suspend fun toggle(id: String, on: Boolean): Boolean = true
     fun setToolMode(id: String, tool: String, mode: ToolMode) {}
     fun setSetting(id: String, key: String, value: Int) {}
     fun setSettingToggle(id: String, key: String, on: Boolean) {}
@@ -197,7 +189,28 @@ fun PluginsHomeScreen(
     /** Собственный раздел встроенного плагина (например, подготовка модели голосового ввода). */
     extraSection: (@Composable (pluginId: String) -> Unit)? = null,
 ) {
-    val stack = remember {
+    val stack = rememberSaveable(
+        saver = listSaver<PageStack<PlPage>, String>(
+            save = { st ->
+                st.entries.map { page ->
+                    when (page) {
+                        PlPage.List -> "list"
+                        is PlPage.Detail -> "detail:${page.id}"
+                        is PlPage.Log -> "log:${page.id}"
+                    }
+                }
+            },
+            restore = { encoded ->
+                fun decode(raw: String): PlPage = when {
+                    raw.startsWith("detail:") -> PlPage.Detail(raw.removePrefix("detail:"))
+                    raw.startsWith("log:") -> PlPage.Log(raw.removePrefix("log:"))
+                    else -> PlPage.List
+                }
+                val pages = encoded.map(::decode).ifEmpty { listOf(PlPage.List) }
+                PageStack(pages.first()).also { st -> pages.drop(1).forEach(st::push) }
+            },
+        ),
+    ) {
         PageStack<PlPage>(PlPage.List).also {
             if (initialPlugin != null) it.push(PlPage.Detail(initialPlugin))
             if (initialPlugin != null && initialLog) it.push(PlPage.Log(initialPlugin))
@@ -222,7 +235,7 @@ fun PluginsHomeScreen(
         bar = { p, back ->
             val pl = when (p) { is PlPage.Detail -> plugins.find { it.id == p.id }; is PlPage.Log -> plugins.find { it.id == p.id }; else -> null }
             val (title, sub) = when (p) {
-                PlPage.List -> stringResource(R.string.pl_title) to (catalogStatus ?: (pluralStringResource(R.plurals.pl_on, enabled, enabled) + if (updates > 0) " · " + pluralStringResource(R.plurals.pl_updates, updates, updates) else ""))
+                PlPage.List -> stringResource(R.string.pl_title) to (pluralStringResource(R.plurals.pl_on, enabled, enabled) + if (updates > 0) " · " + pluralStringResource(R.plurals.pl_updates, updates, updates) else "")
                 is PlPage.Log -> stringResource(R.string.pl_log_title) to pl?.name
                 is PlPage.Detail -> (pl?.name ?: "") to pl?.let { stringResource(if (it.native) R.string.pl_kind_native_full else R.string.pl_kind_host_full) + " · " + it.version }
             }
@@ -242,7 +255,7 @@ fun PluginsHomeScreen(
     ) { p ->
         CompositionLocalProvider(LocalRise provides (rise && p == PlPage.List)) {
             when (p) {
-                PlPage.List -> PluginList(plugins, catalog, actions, toast, fresh, onFresh = { fresh = it }, open = { stack.push(PlPage.Detail(it)) }, onAdd = { sheet = "add" })
+                PlPage.List -> PluginList(plugins, catalog, catalogStatus, actions, toast, fresh, onFresh = { fresh = it }, open = { stack.push(PlPage.Detail(it)) }, onAdd = { sheet = "add" })
                 is PlPage.Detail -> plugins.find { it.id == p.id }?.let { PluginDetail(it, actions, toast, onLog = { stack.push(PlPage.Log(it.id)) }, onReinstall = { sheet = "add" }, extra = extraSection) }
                 is PlPage.Log -> plugins.find { it.id == p.id }?.let { PluginLog(it, actions) }
             }
@@ -256,6 +269,7 @@ fun PluginsHomeScreen(
 private fun PluginList(
     plugins: List<PluginUi>,
     catalog: List<CatalogUi>,
+    catalogStatus: String?,
     a: PluginsActions,
     toast: ToastState,
     fresh: String?,
@@ -276,7 +290,25 @@ private fun PluginList(
     val ok = plugins.filter { !it.blocked && matches(it) }
     val upd = plugins.filter { it.update != null }
     val updatedMsg = stringResource(R.string.pl_updated_all)
+    val failedMsg = stringResource(R.string.pl_failed)
     FsView {
+        if (!catalogStatus.isNullOrBlank()) {
+            val c = Dsh.colors
+            Row(
+                Modifier
+                    .padding(bottom = 10.dp)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(c.warnSoft)
+                    .border(1.dp, c.warn.copy(alpha = 0.25f), RoundedCornerShape(16.dp))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(DshGlyphs.Alert, null, tint = c.warn, modifier = Modifier.padding(top = 1.dp).size(18.dp))
+                Text(catalogStatus, style = small(13.sp, 18.5.sp), color = c.warn, modifier = Modifier.weight(1f))
+            }
+        }
         FsSearch(query, { query = it }, stringResource(R.string.pl_search), Modifier.padding(bottom = 10.dp).rise(0))
         Filters(
             listOf(
@@ -307,7 +339,14 @@ private fun PluginList(
                     Modifier.touchOverflow().rowClickShape(RoundedCornerShape(10.dp)) {
                         if (!updatingAll) {
                             updatingAll = true
-                            scope.launch { val names = a.updateAll(); updatingAll = false; if (names.isNotEmpty()) toast.show(updatedMsg.format(names.joinToString(", "))) }
+                            scope.launch {
+                                val names = try {
+                                    a.updateAll()
+                                } finally {
+                                    updatingAll = false
+                                }
+                                toast.show(if (names.isNotEmpty()) updatedMsg.format(names.joinToString(", ")) else failedMsg)
+                            }
                         }
                     }.padding(horizontal = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -409,26 +448,6 @@ private fun CreateCard(modifier: Modifier, onClick: () -> Unit) {
     }
 }
 
-/** Красная карточка `.pl-alert`. */
-@Composable
-private fun AlertCard(title: String, sub: String, modifier: Modifier = Modifier, top: Boolean = false, subColor: Color = Dsh.colors.danger, extra: (@Composable () -> Unit)? = null, trailing: (@Composable () -> Unit)? = null) {
-    val c = Dsh.colors
-    val shape = RoundedCornerShape(20.dp)
-    Row(
-        modifier.fillMaxWidth().clip(shape).background(c.dangerSoft).border(1.dp, c.danger.copy(alpha = 0.25f), shape).padding(15.dp),
-        verticalAlignment = if (top) Alignment.Top else Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Gic(DshGlyphs.Shield, Tone.Red)
-        Column(Modifier.weight(1f)) {
-            Text(title, style = body(15.sp, 19.5.sp, FontWeight.Medium), color = c.t1)
-            Text(sub, style = small(13.sp, if (top) 19.sp else 17.sp), color = subColor, modifier = Modifier.padding(top = 2.dp))
-            extra?.invoke()
-        }
-        trailing?.invoke()
-    }
-}
-
 /** Метка вида `.kind`: HOST или APK. */
 @Composable
 private fun KindTag(native: Boolean) {
@@ -445,10 +464,13 @@ private fun KindTag(native: Boolean) {
 @Composable
 private fun PluginRow(p: PluginUi, fresh: Boolean, a: PluginsActions, toast: ToastState, onClick: () -> Unit) {
     val c = Dsh.colors
+    val scope = rememberCoroutineScope()
+    var toggling by remember(p.id) { mutableStateOf(false) }
     val bg = remember { Animatable(if (fresh) c.accentSoft else Color.Transparent) }
     LaunchedEffect(fresh) { if (fresh) { bg.snapTo(c.accentSoft); bg.animateTo(Color.Transparent, tween(1_600)) } }
     val onMsg = stringResource(R.string.pl_turned_on, p.name)
     val offMsg = stringResource(R.string.pl_turned_off, p.name)
+    val failedMsg = stringResource(R.string.pl_failed)
     Row(
         Modifier.fillMaxWidth().background(bg.value).heightIn(min = 64.dp).rowClick(onClick = onClick).padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -463,7 +485,23 @@ private fun PluginRow(p: PluginUi, fresh: Boolean, a: PluginsActions, toast: Toa
             RowSub(p)
         }
         if (p.blocked) Icon(DshGlyphs.Right, null, tint = c.t3, modifier = Modifier.size(18.dp))
-        else Tsw(p.on, { on -> a.toggle(p.id, on); toast.show(if (on) onMsg else offMsg) }, stringResource(R.string.pl_enable, p.name))
+        else Tsw(
+            p.on,
+            { on ->
+                if (toggling) return@Tsw
+                toggling = true
+                scope.launch {
+                    val ok = try {
+                        a.toggle(p.id, on)
+                    } finally {
+                        toggling = false
+                    }
+                    toast.show(if (!ok) failedMsg else if (on) onMsg else offMsg)
+                }
+            },
+            stringResource(R.string.pl_enable, p.name),
+            enabled = !toggling,
+        )
     }
 }
 
@@ -522,172 +560,8 @@ private fun CatalogCard(c: CatalogUi, a: PluginsActions, toast: ToastState, onIn
         KBtn(
             if (busy) "" else stringResource(R.string.pl_install_short),
             { busy = true; scope.launch { val ok = a.install(c.id); busy = false; if (ok) { onInstalled(c.id); toast.show(done) } else toast.show(a.installFailure() ?: failed) } },
-            Modifier.fillMaxWidth().padding(top = 10.dp), height = 40.dp, radius = 12.dp, fontSize = 14.sp, ink = Dsh.colors.accent, busy = busy,
+            Modifier.fillMaxWidth().padding(top = 10.dp), height = 40.dp, radius = 12.dp, fontSize = 14.sp, ink = Dsh.colors.accent, horizontal = 8.dp, busy = busy,
         )
-    }
-}
-
-// ---------- Карточка плагина ----------
-
-@Composable
-private fun PluginDetail(p: PluginUi, a: PluginsActions, toast: ToastState, onLog: () -> Unit, onReinstall: () -> Unit, extra: (@Composable (String) -> Unit)? = null) {
-    val c = Dsh.colors
-    val scope = rememberCoroutineScope()
-    val arm = rememberArm()
-    var updating by remember { mutableStateOf(false) }
-    var restarting by remember { mutableStateOf(false) }
-    val onMsg = stringResource(R.string.pl_turned_on, p.name)
-    val offMsg = stringResource(R.string.pl_turned_off, p.name)
-    val removed = stringResource(R.string.pl_removed, p.name)
-    val updatedMsg = stringResource(R.string.pl_updated, p.name, p.update ?: "")
-    val restartedMsg = stringResource(R.string.pl_restarted)
-    val failedMsg = stringResource(R.string.pl_failed)
-    val pendingDialogMsg = com.dsh.core.model.Tr.t("Confirm uninstall in the Android dialog", "Подтвердите удаление в системном окне Android")
-    fun launchUninstall() {
-        scope.launch {
-            toast.show(
-                when (a.uninstallOutcome(p.id)) {
-                    UninstallOutcome.REMOVED -> removed
-                    UninstallOutcome.PENDING_SYSTEM_DIALOG -> pendingDialogMsg
-                    UninstallOutcome.FAILED -> failedMsg
-                },
-            )
-        }
-    }
-    FsView {
-        Row(Modifier.fillMaxWidth().padding(start = 2.dp, end = 2.dp, top = 6.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            PlIc(p.letter, p.hue, big = true, off = !p.on || p.blocked)
-            Column(Modifier.weight(1f)) {
-                Text(p.name, style = display(21.sp, 26.sp), color = c.t1, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                val kind = stringResource(if (p.native) R.string.pl_kind_native else R.string.pl_kind_host)
-                Text(listOfNotNull(p.by, kind, p.size?.replace(' ', '\u00A0')).joinToString(" · "), style = small(13.sp, 17.sp), color = c.t3, modifier = Modifier.padding(top = 2.dp))
-            }
-            if (!p.blocked) Tsw(p.on, { on -> a.toggle(p.id, on); toast.show(if (on) onMsg else offMsg) }, stringResource(R.string.pl_enable, p.name))
-        }
-        if (p.description.isNotBlank()) Text(p.description, style = body(14.5.sp, 21.75.sp), color = c.t2, modifier = Modifier.padding(start = 2.dp, end = 2.dp, top = 12.dp))
-        if (p.blocked) {
-            AlertCard(
-                stringResource(R.string.pl_sig_changed), stringResource(R.string.pl_sig_changed_text, p.trustedAt ?: "—"),
-                Modifier.padding(top = 14.dp), top = true, subColor = c.t2,
-                extra = {
-                    Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        KBtn(stringResource(R.string.pl_delete_short), ::launchUninstall, Modifier.weight(1f), kind = BtnKind.Surface, height = 42.dp, radius = 12.dp, fontSize = 14.sp, ink = c.danger, horizontal = 4.dp)
-                        KBtn(stringResource(R.string.pl_reinstall), onReinstall, Modifier.weight(1f), kind = BtnKind.Surface, height = 42.dp, radius = 12.dp, fontSize = 14.sp, horizontal = 4.dp)
-                    }
-                },
-            )
-        } else {
-            Row(Modifier.fillMaxWidth().padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (p.hasUi) Quick(DshGlyphs.Play, stringResource(R.string.pl_q_open), Modifier.weight(1f)) { a.open(p.id) }
-                Quick(DshGlyphs.Spark, stringResource(R.string.pl_q_ask), Modifier.weight(1f)) { a.ask(p.id) }
-                Quick(DshGlyphs.Clock, stringResource(R.string.pl_q_log), Modifier.weight(1f), onClick = onLog)
-                if (!p.hasUi && p.hasSource) Quick(DshGlyphs.Code, stringResource(R.string.pl_q_code), Modifier.weight(1f)) { a.openSource(p.id) }
-            }
-            StatRow(
-                listOf(
-                    Triple(p.calls.toString(), pluralStringResource(R.plurals.pl_calls_week, p.calls), false),
-                    Triple(p.errors.toString(), pluralStringResource(R.plurals.pl_errors_word, p.errors), p.errors > 0),
-                    Triple(p.last?.first ?: "—", p.last?.let { stringResource(R.string.pl_last, it.second) } ?: stringResource(R.string.pl_never_called), false),
-                ),
-                Modifier.padding(top = 10.dp), valueSize = 18.sp, padV = 11.dp,
-            )
-        }
-        if (p.update != null) {
-            val shape = RoundedCornerShape(18.dp)
-            Row(
-                Modifier.padding(top = 14.dp).fillMaxWidth().clip(shape).background(c.s1).border(1.dp, mix(c.accent, 0.3f, c.line), shape).padding(start = 15.dp, end = 15.dp, top = 13.dp, bottom = 13.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(stringResource(R.string.pl_update_n, p.update), style = body(14.sp, 19.6.sp, FontWeight.SemiBold), color = c.t1)
-                    if (!p.changelog.isNullOrBlank()) Text(p.changelog, style = small(12.5.sp, 17.5.sp), color = c.t2)
-                }
-                KBtn(
-                    if (updating) "" else stringResource(R.string.pl_update), {
-                        updating = true
-                        scope.launch { val ok = a.update(p.id); updating = false; toast.show(if (ok) updatedMsg else failedMsg) }
-                    },
-                    kind = BtnKind.Primary, height = 40.dp, radius = 12.dp, fontSize = 14.sp, horizontal = 16.dp, busy = updating,
-                )
-            }
-        }
-        GLabel(stringResource(R.string.pl_tools))
-        if (p.tools.isEmpty()) {
-            Gl { row { Gr(stringResource(R.string.pl_tools_none), sub = stringResource(R.string.pl_tools_none_sub)) } }
-        } else {
-            Gl {
-                p.tools.forEach { t ->
-                    row {
-                        Gr(minHeight = 56.dp, center = {
-                            Text(t.name, style = mono(13.5.sp), color = c.t1, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            if (!t.description.isNullOrBlank()) Text(t.description, style = small(), color = c.t3)
-                        }) { ModeChip(t, enabled = !p.blocked) { a.setToolMode(p.id, t.name, it) } }
-                    }
-                }
-            }
-            SubNote(stringResource(R.string.pl_modes_note))
-        }
-        if (p.settings.isNotEmpty()) {
-            GLabel(stringResource(R.string.pl_settings))
-            Gl {
-                p.settings.forEach { s ->
-                    row {
-                        if (s.toggle != null) {
-                            Gr(s.name, onClick = { a.setSettingToggle(p.id, s.key, !s.toggle) }) { Box(Modifier.padding(start = 0.dp)) { com.dsh.core.designsystem.DshSwitch(s.toggle, { a.setSettingToggle(p.id, s.key, it) }, contentDescription = s.name) } }
-                        } else {
-                            Gr(s.name) { Opts(s.options, s.selected, { k -> a.setSetting(p.id, s.key, k) }) }
-                        }
-                    }
-                }
-            }
-        }
-        if (extra != null && !p.blocked) extra(p.id)
-        if (p.perms.isNotEmpty()) {
-            GLabel(stringResource(R.string.pl_access))
-            Gl {
-                p.perms.forEach { perm ->
-                    row { Gr(perm.name, sub = perm.note, leading = { Gic(DshGlyphs.get(perm.icon), if (perm.granted) Tone.Ok else Tone.Plain) }, value = perm.value) }
-                }
-            }
-        }
-        if (p.native && p.pkg != null) {
-            GLabel(stringResource(R.string.pl_signature))
-            Gl {
-                row { Gr(stringResource(R.string.pl_package)) { Kv(p.pkg) } }
-                p.cert?.let { cert -> row { Gr(stringResource(if (p.blocked) R.string.pl_cert_new else R.string.pl_cert)) { Kv(cert, if (p.blocked) c.danger else c.t2) } } }
-                if (p.blocked) p.certWas?.let { was -> row { Gr(stringResource(R.string.pl_cert_was)) { Kv(was) } } }
-                else p.trustedAt?.let { t -> row { Gr(stringResource(R.string.pl_trusted_at), value = t) } }
-            }
-        }
-        GLabel(stringResource(R.string.pl_about))
-        Gl {
-            row { Gr(stringResource(R.string.pl_version), value = p.version) }
-            if (p.compat != null) row {
-                Gr(
-                    stringResource(if (p.compatible) R.string.pl_compatible else R.string.pl_incompatible), sub = p.compat,
-                    leading = { Gic(if (p.compatible) DshGlyphs.Check else DshGlyphs.Alert, if (p.compatible) Tone.Ok else Tone.Warn) },
-                )
-            }
-        }
-        if (!p.native && !p.blocked && p.hasSource) {
-            Row(Modifier.fillMaxWidth().padding(top = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                KBtn(stringResource(R.string.pl_sources), { a.openSource(p.id) }, Modifier.weight(1f), kind = BtnKind.Surface, icon = DshGlyphs.Folder, height = 46.dp, fontSize = 14.sp, horizontal = 6.dp)
-                KBtn(
-                    stringResource(if (restarting) R.string.pl_restarting else R.string.pl_restart),
-                    { restarting = true; scope.launch { val ok = a.restart(p.id); restarting = false; toast.show(if (ok) restartedMsg else failedMsg) } },
-                    Modifier.weight(1f), kind = BtnKind.Surface, icon = DshGlyphs.Redo, height = 46.dp, fontSize = 14.sp, busy = restarting, horizontal = 6.dp,
-                )
-            }
-        }
-        if (p.removable) {
-            KBtn(
-                stringResource(if (arm.armed) R.string.pl_delete_arm else R.string.pl_delete),
-                { arm.tap(::launchUninstall) },
-                Modifier.fillMaxWidth().padding(top = if (!p.native && !p.blocked && p.hasSource) 8.dp else 20.dp),
-                kind = BtnKind.Surface, icon = DshGlyphs.Trash, height = 48.dp, radius = 15.dp, ink = c.danger,
-            )
-        }
     }
 }
 

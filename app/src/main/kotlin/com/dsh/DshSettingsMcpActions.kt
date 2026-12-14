@@ -85,21 +85,24 @@ internal class SettingsMcpActions(
         }
         // Снимаем резервную копию прежних значений секретов для полного отката при сбое Keystore (DSH-084).
         val priorVaultSecrets = LinkedHashMap<String, String?>()
-        for (ref in pendingSecrets.keys) {
-            val vKey = mcpSyncQueue.vaultKeyFor(ref)
-            priorVaultSecrets[ref] = if (ApiKeyVault.has(vKey)) ApiKeyVault.use(vKey) { it } else null
+        withContext(Dispatchers.IO) {
+            for (ref in pendingSecrets.keys) {
+                val vKey = mcpSyncQueue.vaultKeyFor(ref)
+                priorVaultSecrets[ref] = if (ApiKeyVault.has(vKey)) ApiKeyVault.use(vKey) { it } else null
+            }
         }
         val writtenRefs = mutableListOf<String>()
         val isLocalHost = hostId == HostDescriptor.Local().id
         for ((ref, secretValue) in pendingSecrets) {
             val vKey = mcpSyncQueue.vaultKeyFor(ref)
-            if (!ApiKeyVault.save(vKey, secretValue)) {
+            val savedVault = withContext(Dispatchers.IO) { ApiKeyVault.save(vKey, secretValue) }
+            if (!savedVault) {
                 // Откатываем все уже записанные секреты и саму запись сервера как при создании, так и при editing=true (DSH-084).
                 for (rollbackRef in writtenRefs.asReversed()) {
                     val rk = mcpSyncQueue.vaultKeyFor(rollbackRef)
                     val oldVal = priorVaultSecrets[rollbackRef]
                     if (oldVal != null) {
-                        ApiKeyVault.save(rk, oldVal)
+                        withContext(Dispatchers.IO) { ApiKeyVault.save(rk, oldVal) }
                         val restoredNow = if (isLocalHost) {
                             runSuspendCatching { d.repository.plugins.setCredential(hostId, rollbackRef, oldVal) }.getOrDefault(false)
                         } else false
@@ -108,7 +111,7 @@ internal class SettingsMcpActions(
                             else mcpSyncQueue.enqueue(rollbackRef, McpSecretSyncQueue.Action.SET)
                         }
                     } else {
-                        ApiKeyVault.delete(rk)
+                        withContext(Dispatchers.IO) { ApiKeyVault.delete(rk) }
                         val unsetNow = if (isLocalHost) {
                             runSuspendCatching { d.repository.plugins.unsetCredential(hostId, rollbackRef) }.getOrDefault(false)
                         } else false
@@ -155,7 +158,7 @@ internal class SettingsMcpActions(
             }
             val isLocalHost = hostId == HostDescriptor.Local().id
             for (ref in refs) {
-                ApiKeyVault.delete(mcpSyncQueue.vaultKeyFor(ref))
+                withContext(Dispatchers.IO) { ApiKeyVault.delete(mcpSyncQueue.vaultKeyFor(ref)) }
                 val removedNow = if (isLocalHost) {
                     runSuspendCatching { d.repository.plugins.unsetCredential(hostId, ref) }.getOrDefault(false)
                 } else {

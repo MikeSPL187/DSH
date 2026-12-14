@@ -48,4 +48,13 @@
     <string name="dw_host_switch">Switch host</string>
     <string name="dw_host_add">Add remote host or SSH</string>
     <string name="dw_host_auth_req">Sign-in required</string>
+    <string name="dw_close">Close sidebar</string>
+    <string name="dw_searching">Searching…</string>
+    <string name="dw_session_actions">Session options</string>
+    <string name="dw_session_action_failed">Could not update session. Make sure Host is running.</string>
+    <string name="dw_project_move_failed">Could not reorder projects. Make sure Host is running.</string>
+    <string name="dw_foot_provider">Settings · provider configured</string>
+    <string name="dw_foot_account">Settings · DeepSeek account</string>
+    <string name="dw_delete_session">Delete chat</string>
+    <string name="dw_delete_session_confirm">Delete this chat and all its messages permanently?</string>
 </resources>

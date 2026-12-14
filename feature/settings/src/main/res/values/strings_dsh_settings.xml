@@ -21,9 +21,9 @@
     <string name="st_nothing">Nothing found</string>
     <string-array name="st_index">
         <item>api key deepseek provider balance spending default model</item>
-        <item>theme light dark language english russian code font size vibration haptics</item>
-        <item>github sign in push commit pull request approval edits permissions clipboard reasoning instructions agents.md claude.md project rules limits timeout subagents web search</item>
-        <item>host linux debian sleep battery background remote pairing restart terminal</item>
+        <item>theme light dark language english russian code font size vibration haptics developer coding mode ide view</item>
+        <item>approval edits permissions clipboard reasoning instructions agents.md claude.md project rules limits timeout subagents web search</item>
+        <item>host linux debian sleep battery background remote pairing restart terminal ssh tunnel port forward key known_hosts cloud</item>
         <item>space cache rootfs logs backup export clean workspace folder</item>
         <item>clipboard plugins trust certificate biometric fingerprint lock encryption keystore wipe data</item>
         <item>notifications tasks automation</item>
@@ -487,9 +487,9 @@
     <string name="st_host_auth_req">Sign-in required</string>
     <string name="st_host_auth_banner">The remote host rejected authentication (401/403). Open the host details to replace the token.</string>
     <string name="st_host_pin_note">Remote HTTPS connections require a pinned SHA-256 TLS certificate fingerprint. Tokens are encrypted in Android Keystore.</string>
-    <string name="st_host_tab_https">Remote PC / Cloud</string>
+    <string name="st_host_tab_https">PC / Cloud</string>
     <string name="st_host_tab_ssh">SSH workspace</string>
-    <string name="st_host_kind_pc">Remote PC (HTTPS)</string>
+    <string name="st_host_kind_pc">PC (HTTPS)</string>
     <string name="st_host_kind_cloud">Cloud (HTTPS)</string>
     <string name="st_host_qr_label">Pairing QR payload (optional)</string>
     <string name="st_host_qr_hint">Paste JSON from a DSH gateway QR code, or fill in the HTTPS fields below.</string>
@@ -653,4 +653,31 @@
     <string name="st_mcp_edit">Edit</string>
     <string name="st_mcp_updated">MCP server updated</string>
     <string name="st_mcp_bad_cmd">Invalid command or unclosed quotes</string>
+    <string name="st_prof_provider_one">Connected · %1$s</string>
+    <plurals name="st_prof_providers_n">
+        <item quantity="one">%d provider connected</item>
+        <item quantity="other">%d providers connected</item>
+    </plurals>
+    <string name="st_key_add_lead">Paste your API key from platform.deepseek.com. DSH checks it before saving.</string>
+    <string name="st_local_provider_lead">Enter a local (http://127.0.0.1) or LAN address. API key is optional; DSH checks /models.</string>
+    <string name="st_pv_address">Address</string>
+    <string name="st_pv_remove_provider">Remove provider</string>
+    <string name="st_pv_provider_removed">%1$s removed</string>
+    <string name="st_host_add_sub">HTTPS (QR or manual) and SSH workspaces</string>
+    <string name="st_host_sub_cloud">Cloud · %1$s</string>
+    <string name="st_host_name_placeholder">Workstation</string>
+    <string name="st_ssh_name_placeholder">Dev SSH</string>
+    <string name="st_ssh_hash_placeholder">64 hex SHA-256</string>
+    <string name="st_ssh_err_not_ssh">Not an SSH host configuration</string>
+    <string name="st_ssh_err_host">Enter a valid OpenSSH host alias (e.g. user@devbox)</string>
+    <string name="st_ssh_err_workspace">Remote workspace path must be an absolute path</string>
+    <string name="st_ssh_err_helper">Remote helper path must be an absolute path</string>
+    <string name="st_ssh_err_hash">Helper SHA-256 must be 64 hex characters</string>
+    <string name="st_ssh_err_launch">Launch mode must be node-script or executable</string>
+    <string name="st_ssh_err_node">Remote Node path must be an absolute path</string>
+    <string name="st_restore_preparing">Restoring backup…</string>
+    <string name="st_update_failed_short">check failed</string>
+    <string name="st_update_http_error">GitHub returned HTTP %1$d</string>
+    <string name="st_update_check_failed">Update check failed</string>
+    <string name="st_update_too_large">Update metadata is too large</string>
 </resources>

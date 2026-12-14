@@ -7,6 +7,8 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import java.util.Locale
 
 /** Провайдер моделей Host (settings/describe + llm/listConfigurableProviders + credentials/describe). */
 data class ModelProviderUi(
@@ -68,7 +70,7 @@ fun parseModelProviders(
         val value = responseValue(settingsRaw) as? JsonObject ?: return@runCatching emptyMap<String, JsonObject?>()
         (value["namespaces"] as? JsonArray).orEmpty().mapNotNull { item ->
             val obj = item as? JsonObject ?: return@mapNotNull null
-            val ns = (obj["ns"] as? JsonPrimitive)?.content ?: return@mapNotNull null
+            val ns = (obj["ns"] as? JsonPrimitive)?.contentOrNull ?: return@mapNotNull null
             ns to (obj["value"] as? JsonObject)
         }.toMap()
     }.getOrElse { emptyMap() }
@@ -83,11 +85,11 @@ fun parseModelProviders(
 
     val parsed = providers.mapNotNull { item ->
         val obj = item as? JsonObject ?: return@mapNotNull null
-        val provider = (obj["provider"] as? JsonPrimitive)?.content ?: return@mapNotNull null
-        val displayName = (obj["displayName"] as? JsonPrimitive)?.content ?: provider
-        val settingsNs = (obj["settingsNs"] as? JsonPrimitive)?.content.orEmpty()
+        val provider = (obj["provider"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+        val displayName = (obj["displayName"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: provider
+        val settingsNs = (obj["settingsNs"] as? JsonPrimitive)?.contentOrNull.orEmpty()
         val settingsPath = (obj["settingsPath"] as? JsonArray)
-            ?.mapNotNull { (it as? JsonPrimitive)?.content }.orEmpty()
+            ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
 
         var profile: JsonObject? = namespaces[settingsNs]
         for (segment in settingsPath) {
@@ -107,19 +109,19 @@ fun parseModelProviders(
         if (settingsNs !in officialNames) return@mapNotNull null
         // Ненастроенные элементы каталога остаются (configured=false): по этому признаку
         // панель решает, показывать ли карточку, а остальные идут в «Добавить провайдера».
-        val apiKeyEnv = (profile?.get("apiKeyEnv") as? JsonPrimitive)?.content
+        val apiKeyEnv = (profile?.get("apiKeyEnv") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
         val keyRef = apiKeyEnv ?: if (provider == "deepseek-official" || provider == "deepseek") {
             "DEEPSEEK_API_KEY"
         } else {
-            provider.uppercase().replace('-', '_') + "_API_KEY"
+            provider.uppercase(Locale.ROOT).replace('-', '_') + "_API_KEY"
         }
         val credential = credentials[keyRef]
-        val baseUrl = (profile?.get("baseURL") as? JsonPrimitive)?.content.orEmpty()
+        val baseUrl = (profile?.get("baseURL") as? JsonPrimitive)?.contentOrNull.orEmpty()
         val modelList = (profile?.get("models") as? JsonArray)?.mapNotNull { model ->
             when (model) {
-                is JsonObject -> (model["name"] as? JsonPrimitive)?.content
-                    ?: (model["id"] as? JsonPrimitive)?.content
-                is JsonPrimitive -> model.content
+                is JsonObject -> (model["name"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                    ?: (model["id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                is JsonPrimitive -> model.contentOrNull?.takeIf { it.isNotBlank() }
                 else -> null
             }
         }.orEmpty().distinct()
@@ -133,7 +135,7 @@ fun parseModelProviders(
             name = displayName,
             declared = declared,
             pluginProvided = pluginProvided,
-            defaultBaseUrl = (obj["defaultBaseURL"] as? JsonPrimitive)?.content.orEmpty(),
+            defaultBaseUrl = (obj["defaultBaseURL"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
             models = modelList,
             keyRef = keyRef,
             keyConfigured = credential?.first ?: false,

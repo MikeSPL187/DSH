@@ -9,4 +9,28 @@
     <string name="agent_update_plugin_popup_title">Bridge plugin update available</string>
     <string name="agent_update_plugin_popup_desc">The installed client plugin talks to this Host. Updating it keeps both sides on the same bridge protocol.</string>
     <string name="agent_update_plugin_popup_later">Later</string>
+
+    <!-- ── Settings extensions (MCP / Subagents / Hooks / Skills / LSP / Instructions) ── -->
+    <string name="st_unknown_error">error</string>
+    <string name="st_scope_global_short">Global</string>
+    <string name="st_mcp_save_failed">Couldn\'t save MCP server</string>
+    <string name="st_mcp_project_trust_failed">Couldn\'t trust .mcp.json</string>
+    <string name="st_mcp_project_revoke_failed">Couldn\'t revoke .mcp.json trust</string>
+    <string name="st_mcp_oauth_signin_short">Sign in</string>
+    <string name="st_subagents_conflict">A subagent with this ID already exists in this scope.</string>
+    <string name="st_subagents_name_ph">Code Reviewer</string>
+    <string name="st_subagents_desc_ph">Audits diffs for security and regressions</string>
+    <string name="st_subagents_delete_failed">Couldn\'t delete subagent</string>
+    <string name="st_subagents_bad_id">Use 1–32 Latin letters, digits, “-” or “_”</string>
+    <string name="st_tool_state_allowed">Allowed</string>
+    <string name="st_tool_state_denied">Denied</string>
+    <string name="st_tool_state_default">Default</string>
+    <string name="st_hooks_delete_failed">Couldn\'t delete hook</string>
+    <string name="st_skills_conflict">A skill with this ID already exists in this scope.</string>
+    <string name="st_skills_name_ph">Release Check</string>
+    <string name="st_skills_desc_ph">Verify changelog, lint and build before release</string>
+    <string name="st_skills_when_ph">When preparing a release or PR</string>
+    <string name="st_skills_delete_failed">Couldn\'t delete skill</string>
+    <string name="st_skills_bad_id">Use 1–48 Latin letters, digits, “-” or “_”</string>
+    <string name="st_inst_read_failed">Could not read the file. Check access to the workspace.</string>
 </resources>

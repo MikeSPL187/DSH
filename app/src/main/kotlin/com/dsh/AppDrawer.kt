@@ -8,11 +8,13 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import com.dsh.core.data.DshRepository
 import com.dsh.core.data.HostWorkspaceInfo
+import com.dsh.core.data.deleteDirectSession
 import com.dsh.core.data.getBookmarks
 import com.dsh.core.data.getDirectSessions
 import com.dsh.core.data.getFolders
@@ -28,15 +30,19 @@ import com.dsh.core.model.ChatFolderInfo
 import com.dsh.core.model.ChatMode
 import com.dsh.core.model.DIRECT_HOST_ID
 import com.dsh.core.model.FtsSearchHit
+import com.dsh.core.model.INCOGNITO_HOST_ID
 import com.dsh.core.model.SessionInfo
+import com.dsh.feature.sessions.DrawerSearchHit
 import com.dsh.feature.sessions.DrawerSession
 import com.dsh.feature.sessions.DrawerWave6Props
 import com.dsh.feature.sessions.DshDrawerState
 import com.dsh.feature.sessions.HostSwitcherSheetBody
 import com.dsh.feature.sessions.ProjectSheetBody
+import com.dsh.feature.sessions.R as SessionsR
 import com.dsh.feature.sessions.SessionDisplayItem
 import com.dsh.feature.sessions.SessionSheetBody
 import com.dsh.feature.sessions.WorkspaceFolder
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -79,6 +85,9 @@ internal fun AppDrawer(
     onSwitchHost: (String) -> Unit = {},
     onSwitchHostThen: (String, () -> Unit) -> Unit = { id, _ -> onSwitchHost(id) },
     onManageHosts: () -> Unit = {},
+    onStopDirect: () -> Unit = {},
+    accountSignedIn: Boolean = false,
+    accountHasApiKey: Boolean = false,
 ) {
     val context = LocalContext.current
     val codingMode = ui.effectiveCodingMode
@@ -88,20 +97,72 @@ internal fun AppDrawer(
     val chatFolders by remember(repository) { repository.getFolders() }.collectAsState(initial = emptyList())
     val bookmarks by remember(repository) { repository.getBookmarks() }.collectAsState(initial = emptyList())
 
+    val currentFolder = folders.firstOrNull { it.name == runtimeUi.activeWorkspaceName } ?: folders.firstOrNull()
+    val hostMetaById = remember(sessions) { sessions.associateBy { it.sessionId } }
+    val directIds = remember(directSessions) { directSessions.mapTo(HashSet()) { it.sessionId } }
+    val currentHostMeta by rememberUpdatedState(hostMetaById)
+
     var ftsHits by remember { mutableStateOf<List<FtsSearchHit>>(emptyList()) }
+    var ftsLoading by remember { mutableStateOf(false) }
     LaunchedEffect(state.query) {
         val q = state.query.trim()
         if (q.isEmpty()) {
             ftsHits = emptyList()
+            ftsLoading = false
             return@LaunchedEffect
         }
-        delay(120)
-        ftsHits = repository.searchOfflineMessages(q, limit = 40)
+        ftsHits = emptyList()
+        ftsLoading = true
+        try {
+            delay(120)
+            ftsHits = repository.searchOfflineMessages(q, limit = 40)
+            ftsLoading = false
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            ftsHits = emptyList()
+            ftsLoading = false
+        }
     }
 
-    val currentFolder = folders.firstOrNull { it.name == runtimeUi.activeWorkspaceName } ?: folders.firstOrNull()
-    val hostMetaById = remember(sessions) { sessions.associateBy { it.sessionId } }
-    val directIds = remember(directSessions) { directSessions.mapTo(HashSet()) { it.sessionId } }
+    var remoteHits by remember { mutableStateOf<List<DrawerSearchHit>>(emptyList()) }
+    var remoteLoading by remember { mutableStateOf(false) }
+    LaunchedEffect(state.query, ui.activeHostId, hostLive) {
+        val q = state.query.trim()
+        val activeHost = ui.activeHostId
+        if (q.isEmpty() || !hostLive) {
+            remoteHits = emptyList()
+            runtimeUi.remoteSearchResults = emptyList()
+            remoteLoading = false
+            return@LaunchedEffect
+        }
+        remoteHits = emptyList()
+        runtimeUi.remoteSearchResults = emptyList()
+        remoteLoading = true
+        try {
+            delay(180)
+            val hits = repository.searchSessions(activeHost, q)
+            if (ui.activeHostId != activeHost) return@LaunchedEffect
+            val meta = currentHostMeta
+            remoteHits = hits.map { hit ->
+                DrawerSearchHit(
+                    sessionId = hit.sessionId,
+                    title = meta[hit.sessionId]?.title.orEmpty(),
+                    snippet = hit.snippet,
+                )
+            }
+            runtimeUi.remoteSearchResults = remoteHits.map { h ->
+                h.sessionId to if (h.title.isBlank()) h.snippet else "${h.title} · ${h.snippet}"
+            }
+            remoteLoading = false
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            remoteHits = emptyList()
+            runtimeUi.remoteSearchResults = emptyList()
+            remoteLoading = false
+        }
+    }
 
     val directDrawerSessions = remember(directSessions, directPreviews, context) {
         directSessions.map { s ->
@@ -176,10 +237,13 @@ internal fun AppDrawer(
     }
 
     fun openSessionById(sessionId: String, knownDirect: Boolean? = null) {
+        onStopDirect()
+        if (ui.chatMode == ChatMode.INCOGNITO) IncognitoStore.clear()
         val isDirect = knownDirect ?: (sessionId in directIds || sessionId.startsWith("direct-"))
         ui.chatMode = if (isDirect) ChatMode.DIRECT else ChatMode.AGENT
         ui.escalatedToAgent = !isDirect
         ui.selectedSessionId = sessionId
+        ui.activeDirectQuote = null
         go(ActivePage.CHAT)
     }
 
@@ -220,7 +284,14 @@ internal fun AppDrawer(
         },
         bookmarks = bookmarks,
         showBookmarks = ui.showBookmarksInDrawer,
-        onOpenBookmarks = { ui.showBookmarksInDrawer = !ui.showBookmarksInDrawer },
+        onOpenBookmarks = {
+            val opening = !ui.showBookmarksInDrawer
+            ui.showBookmarksInDrawer = opening
+            if (opening && state.query.isNotEmpty()) {
+                state.query = ""
+                runtimeUi.remoteSearchResults = emptyList()
+            }
+        },
         onOpenBookmark = { bm ->
             val isDirect = bm.hostId == DIRECT_HOST_ID
             ui.showBookmarksInDrawer = false
@@ -238,6 +309,7 @@ internal fun AppDrawer(
             scope.launch { repository.removeBookmark(bm.hostId, bm.sessionId, bm.messageId) }
         },
         ftsHits = ftsHits,
+        ftsLoading = ftsLoading || remoteLoading,
         onOpenFtsHit = { hit ->
             val isDirect = hit.hostId == DIRECT_HOST_ID
             val searchQuery = state.query.trim()
@@ -256,6 +328,7 @@ internal fun AppDrawer(
             }
         },
         onNewIncognito = {
+            onStopDirect()
             IncognitoStore.clear()
             ui.chatMode = ChatMode.INCOGNITO
             ui.escalatedToAgent = false
@@ -266,11 +339,33 @@ internal fun AppDrawer(
         incognitoActive = ui.chatMode == ChatMode.INCOGNITO,
     )
 
+    val footerSubRes = remember(
+        state.drawer.isOpen,
+        ui.activePage,
+        accountSignedIn,
+        accountHasApiKey,
+        com.dsh.feature.settings.logic.DshUserPrefs.ollamaEnabled,
+        com.dsh.feature.settings.logic.DshUserPrefs.lmStudioEnabled,
+        com.dsh.feature.settings.logic.DshUserPrefs.customDirectBaseUrl,
+    ) {
+        val hasDeepSeekVaultKey = com.dsh.feature.settings.logic.ApiKeyVault.has(DEEPSEEK_VAULT_REF)
+        when {
+            hasDeepSeekVaultKey || accountHasApiKey -> R.string.drawer_foot_key
+            DirectProfileResolver.availableDirectModels().isNotEmpty() -> SessionsR.string.dw_foot_provider
+            accountSignedIn -> SessionsR.string.dw_foot_account
+            else -> R.string.drawer_foot_nokey
+        }
+    }
+
     com.dsh.feature.sessions.DshDrawerContent(
         hostLive = hostLive,
         project = projectName,
         projectLetter = projectName.take(1).uppercase(),
         onProject = {
+            val selectedHostIdx = currentFolder?.let { folder ->
+                hostWorkspaces.indexOf(hostWorkspaces.forFolder(folder.path, workspaceRoot))
+            } ?: -1
+            val isDefaultWorkspace = currentFolder?.name == DEFAULT_WORKSPACE_DIR_NAME
             state.sheet = {
                 ProjectSheetBody(
                     projects = folders,
@@ -290,9 +385,24 @@ internal fun AppDrawer(
                     onMove = { folder, delta ->
                         val index = hostWorkspaces.indexOf(hostWorkspaces.forFolder(folder.path, workspaceRoot))
                         val targetIndex = index + delta
-                        if (index >= 0 && delta != 0 && targetIndex in hostWorkspaces.indices) {
+                        if (hostLive && index >= 0 && delta != 0 && targetIndex in hostWorkspaces.indices) {
                             val beforeId = hostWorkspaces.getOrNull(if (delta > 0) targetIndex + 1 else targetIndex)?.id
-                            scope.launch { repository.moveWorkspace(ui.activeHostId, hostWorkspaces[index].id, beforeId) }
+                            scope.launch {
+                                val ok = repository.moveWorkspace(ui.activeHostId, hostWorkspaces[index].id, beforeId)
+                                if (!ok) {
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        context.getString(SessionsR.string.dw_project_move_failed),
+                                        android.widget.Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+                            }
+                        } else {
+                            android.widget.Toast.makeText(
+                                context,
+                                context.getString(SessionsR.string.dw_project_move_failed),
+                                android.widget.Toast.LENGTH_SHORT,
+                            ).show()
                         }
                         state.sheet = null
                     },
@@ -300,6 +410,10 @@ internal fun AppDrawer(
                         state.sheet = null
                         runtimeUi.deleteWorkspaceFolder = folder
                     },
+                    canRename = !isDefaultWorkspace,
+                    canDelete = !isDefaultWorkspace,
+                    canMoveUp = hostLive && selectedHostIdx > 0,
+                    canMoveDown = hostLive && selectedHostIdx in 0 until hostWorkspaces.lastIndex,
                 )
             }
         },
@@ -317,7 +431,7 @@ internal fun AppDrawer(
                     pinned = item.pinned,
                 )
             val targetHost = if (item.isDirectChat) DIRECT_HOST_ID else ui.activeHostId
-            val allowFoldersAndTags = ui.chatMode != ChatMode.INCOGNITO
+            val allowFoldersAndTags = targetHost != INCOGNITO_HOST_ID
             state.sheet = {
                 SessionSheetBody(
                     session = item,
@@ -329,8 +443,19 @@ internal fun AppDrawer(
                     onPin = {
                         state.sheet = null
                         scope.launch {
-                            if (item.isDirectChat) repository.setDirectSessionPinned(item.id, !item.pinned)
-                            else repository.setSessionPinned(ui.activeHostId, item.id, !item.pinned)
+                            val ok = if (item.isDirectChat) {
+                                repository.setDirectSessionPinned(item.id, !item.pinned)
+                                true
+                            } else {
+                                repository.setSessionPinned(ui.activeHostId, item.id, !item.pinned)
+                            }
+                            if (!ok) {
+                                android.widget.Toast.makeText(
+                                    context,
+                                    context.getString(SessionsR.string.dw_session_action_failed),
+                                    android.widget.Toast.LENGTH_SHORT,
+                                ).show()
+                            }
                         }
                     },
                     onFork = if (!item.isDirectChat) ({
@@ -347,8 +472,19 @@ internal fun AppDrawer(
                     onArchive = {
                         state.sheet = null
                         scope.launch {
-                            if (item.isDirectChat) repository.setDirectSessionArchived(item.id, !item.archived)
-                            else repository.setSessionArchived(ui.activeHostId, item.id, !item.archived)
+                            val ok = if (item.isDirectChat) {
+                                repository.setDirectSessionArchived(item.id, !item.archived)
+                                true
+                            } else {
+                                repository.setSessionArchived(ui.activeHostId, item.id, !item.archived)
+                            }
+                            if (!ok) {
+                                android.widget.Toast.makeText(
+                                    context,
+                                    context.getString(SessionsR.string.dw_session_action_failed),
+                                    android.widget.Toast.LENGTH_SHORT,
+                                ).show()
+                            }
                         }
                     },
                     onShare = {
@@ -365,11 +501,22 @@ internal fun AppDrawer(
                         state.sheet = null
                         scope.launch { repository.setSessionTags(targetHost, item.id, tags) }
                     }) else null,
+                    onDelete = if (item.isDirectChat) ({
+                        state.sheet = null
+                        if (ui.selectedSessionId == item.id) {
+                            onStopDirect()
+                            ui.selectedSessionId = null
+                            ui.activeDirectQuote = null
+                        }
+                        scope.launch { repository.deleteDirectSession(item.id) }
+                    }) else null,
                 )
             }
         },
         onNew = {
+            onStopDirect()
             if (ui.chatMode == ChatMode.INCOGNITO) {
+                IncognitoStore.clear()
                 ui.chatMode = ChatMode.DIRECT
                 ui.escalatedToAgent = false
             }
@@ -380,18 +527,8 @@ internal fun AppDrawer(
         query = state.query,
         onQuery = { query ->
             state.query = query
-            if (query.isBlank() || !hostLive) {
-                runtimeUi.remoteSearchResults = emptyList()
-            } else {
-                scope.launch {
-                    val hits = repository.searchSessions(ui.activeHostId, query)
-                    if (state.query != query) return@launch
-                    val titles = sessions.associate { it.sessionId to it.title }
-                    runtimeUi.remoteSearchResults = hits.map { hit ->
-                        val title = titles[hit.sessionId]
-                        hit.sessionId to if (title.isNullOrBlank()) hit.snippet else "$title · ${hit.snippet}"
-                    }
-                }
+            if (query.isNotEmpty() && ui.showBookmarksInDrawer) {
+                ui.showBookmarksInDrawer = false
             }
         },
         searchHits = runtimeUi.remoteSearchResults,
@@ -401,11 +538,7 @@ internal fun AppDrawer(
         onPlugins = { go(ActivePage.PLUGINS) },
         onAutomation = { go(ActivePage.AUTOMATION) },
         userName = userName ?: stringResource(R.string.drawer_default_user),
-        footerSub = stringResource(
-            if (com.dsh.feature.settings.logic.ApiKeyVault.has(DEEPSEEK_VAULT_REF) ||
-                DirectProfileResolver.availableDirectModels().isNotEmpty()
-            ) R.string.drawer_foot_key else R.string.drawer_foot_nokey,
-        ),
+        footerSub = stringResource(footerSubRes),
         onSettings = { go(ActivePage.SETTINGS) },
         updateVersion = updateVersion,
         onUpdate = {
@@ -426,7 +559,7 @@ internal fun AppDrawer(
                     onSelect = { h ->
                         state.sheet = null
                         state.drawer.close()
-                        onSwitchHost(h.id)
+                        if (h.id != ui.activeHostId || h.authRequired) onSwitchHost(h.id)
                     },
                     onManageHosts = {
                         state.sheet = null
@@ -437,6 +570,7 @@ internal fun AppDrawer(
             }
         }) else null,
         wave6 = wave6Props,
+        remoteSearchHits = remoteHits,
     ) {
         if (ui.effectiveCodingMode) {
             // sidebar.*: место нативных плагинов внизу меню.

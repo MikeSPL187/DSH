@@ -29,6 +29,53 @@ class Wave6DrawerLogicTest {
     }
 
     @Test
+    fun `parseFtsHighlightSegments preserves Russian guillemets when PUA sentinels are used`() {
+        val snippet = "Цитата «Привет, мир» и ${FTS_HIGHLIGHT_OPEN}поиск${FTS_HIGHLIGHT_CLOSE} в «${FTS_HIGHLIGHT_OPEN}базе${FTS_HIGHLIGHT_CLOSE}»"
+        assertEquals(
+            listOf(
+                "Цитата «Привет, мир» и " to false,
+                "поиск" to true,
+                " в «" to false,
+                "базе" to true,
+                "»" to false,
+            ),
+            parseFtsHighlightSegments(snippet),
+        )
+    }
+
+    @Test
+    fun `parseFtsHighlightSegments handles nested guillemets in legacy fallback`() {
+        val segments = parseFtsHighlightSegments("««слово»»")
+        assertEquals(
+            listOf("«" to false, "слово" to true, "»" to false),
+            segments,
+        )
+    }
+
+    @Test
+    fun `matchesDrawerSearchQuery matches titles and tags with or without hash prefix`() {
+        val tagged = DrawerSession("1", "Release notes", "10:00", 10L, tags = listOf("work", "#urgent"))
+        val untagged = DrawerSession("2", "Issue #42", "11:00", 20L)
+
+        assertTrue(matchesDrawerSearchQuery(tagged, "release"))
+        assertTrue(matchesDrawerSearchQuery(tagged, "work"))
+        assertTrue(matchesDrawerSearchQuery(tagged, "#work"))
+        assertTrue(matchesDrawerSearchQuery(tagged, "#urgent"))
+        assertTrue(matchesDrawerSearchQuery(tagged, "urgent"))
+        assertFalse(matchesDrawerSearchQuery(tagged, "#"))
+        assertFalse(matchesDrawerSearchQuery(tagged, "missing"))
+        assertTrue(matchesDrawerSearchQuery(untagged, "#42"))
+    }
+
+    @Test
+    fun `normalizeSessionTags strips leading hashes trims and deduplicates`() {
+        assertEquals(
+            listOf("work", "urgent", "v2"),
+            normalizeSessionTags(" #work , ##urgent, work, , # ,  #v2 "),
+        )
+    }
+
+    @Test
     fun `filterDrawerSessionsByFolder filters strictly when folder selected`() {
         val s1 = DrawerSession("1", "Work", "10:00", 10L, folderId = "f1", tags = listOf("api"))
         val s2 = DrawerSession("2", "Home", "11:00", 20L, folderId = "f2")
@@ -47,5 +94,6 @@ class Wave6DrawerLogicTest {
         assertTrue(props.isCodingMode)
         assertFalse(props.showBookmarks)
         assertFalse(props.incognitoActive)
+        assertFalse(props.ftsLoading)
     }
 }

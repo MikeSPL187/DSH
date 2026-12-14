@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
@@ -25,8 +26,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -103,14 +107,18 @@ internal fun PluginSettingsSection(
     val rejectedLabel = stringResource(R.string.settings_deployment_rejected)
 
     LaunchedEffect(namespace, reload) {
-        loaded = false
+        if (document == null) loaded = false
         // Только что включённый плагин может ещё не отдать документ: несколько попыток с паузой.
         repeat(20) {
-            document = runCatching { hooks.loadDocument(namespace) }.getOrNull()
-            loaded = true
-            if (document != null) return@LaunchedEffect
+            val fetched = com.dsh.core.model.runSuspendCatching { hooks.loadDocument(namespace) }.getOrNull()
+            if (fetched != null) {
+                document = fetched
+                loaded = true
+                return@LaunchedEffect
+            }
             kotlinx.coroutines.delay(700)
         }
+        loaded = true
     }
 
     fun valueOf(field: PluginField): String {
@@ -134,7 +142,7 @@ internal fun PluginSettingsSection(
                                 Spacer(Modifier.height(8.dp))
                                 when (field.kind) {
                                     PluginFieldKind.CHOICE -> ChoiceChipFlow(field.choices, valueOf(field)) { edits[field.key] = it; status = null }
-                                    else -> InputField(valueOf(field), numeric = field.kind == PluginFieldKind.NUMBER) { edits[field.key] = it; status = null }
+                                    else -> InputField(valueOf(field), numeric = field.kind == PluginFieldKind.NUMBER, label = field.label) { edits[field.key] = it; status = null }
                                 }
                             }
                         }
@@ -192,7 +200,7 @@ internal fun ChoiceChipFlow(
 ) {
     val c = Dsh.colors
     androidx.compose.foundation.layout.FlowRow(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().selectableGroup(),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -201,6 +209,7 @@ internal fun ChoiceChipFlow(
             Box(
                 modifier = Modifier
                     .heightIn(min = 40.dp)
+                    .graphicsLayer { alpha = if (enabled) 1f else 0.5f }
                     .clip(RoundedCornerShape(20.dp))
                     .background(if (active) c.t1 else c.s1)
                     .then(if (active) Modifier else Modifier.border(1.dp, c.line, RoundedCornerShape(20.dp)))
@@ -216,7 +225,7 @@ internal fun ChoiceChipFlow(
 
 /** Поле текста или числа: 44 dp, фон s2, радиус 12. */
 @Composable
-private fun InputField(value: String, numeric: Boolean, onChange: (String) -> Unit) {
+private fun InputField(value: String, numeric: Boolean, label: String, onChange: (String) -> Unit) {
     val c = Dsh.colors
     androidx.compose.foundation.text.BasicTextField(
         value = value,
@@ -225,7 +234,8 @@ private fun InputField(value: String, numeric: Boolean, onChange: (String) -> Un
         textStyle = (if (numeric) Dsh.type.code else Dsh.type.body).copy(color = c.t1),
         cursorBrush = androidx.compose.ui.graphics.SolidColor(c.accent),
         keyboardOptions = KeyboardOptions(keyboardType = if (numeric) KeyboardType.Number else KeyboardType.Text),
-        modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).clip(RoundedCornerShape(12.dp)).background(c.s2).padding(horizontal = 12.dp, vertical = 12.dp),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).clip(RoundedCornerShape(12.dp)).background(c.s2).padding(horizontal = 12.dp, vertical = 12.dp)
+            .semantics { contentDescription = label },
     )
 }
 

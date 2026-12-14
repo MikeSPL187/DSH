@@ -11,9 +11,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -33,13 +34,13 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dsh.core.designsystem.Dsh
 import com.dsh.core.designsystem.DshFonts
 import com.dsh.core.designsystem.DshGlyphs
+import com.dsh.core.designsystem.ProtectedTextField
 import com.dsh.core.designsystem.kit.BtnKind
 import com.dsh.core.designsystem.kit.KBtn
 import com.dsh.core.designsystem.kit.ToastState
@@ -83,10 +84,14 @@ internal fun ColumnScope.RemoteHostSshSection(
     val generatedToast = stringResource(R.string.w6_st_ssh_key_generated_toast)
     val importedToast = stringResource(R.string.w6_st_ssh_key_imported_toast)
     val deletedToast = stringResource(R.string.w6_st_ssh_key_deleted_toast)
+    val deleteFailedToast = stringResource(R.string.w6_st_ssh_key_delete_failed)
+    val genFailedToast = stringResource(R.string.w6_st_ssh_key_gen_failed)
+    val importFailedToast = stringResource(R.string.w6_st_ssh_key_import_failed)
     val pubCopiedToast = stringResource(R.string.w6_st_ssh_pub_copied)
     val knownHostSavedToast = stringResource(R.string.w6_st_ssh_known_hosts_saved)
     val knownHostBadToast = stringResource(R.string.w6_st_ssh_known_hosts_bad)
     val fwdStoppedToast = stringResource(R.string.w6_st_ssh_fwd_stopped)
+    val fwdFailedToast = stringResource(R.string.w6_st_ssh_fwd_failed)
     val needRootfsToast = stringResource(R.string.w6_st_lsp_need_rootfs)
 
     // 1. Ed25519 SSH Key Card (закрытый ключ НИКОГДА не показывается и не копируется наружу)
@@ -122,106 +127,137 @@ internal fun ColumnScope.RemoteHostSshSection(
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                KBtn(
-                    stringResource(R.string.w6_st_ssh_key_copy_pub),
-                    {
-                        clipboard.setText(AnnotatedString(activeKey.publicKey))
-                        toast.show(pubCopiedToast)
-                    },
-                    Modifier.weight(1.3f),
-                    kind = BtnKind.Primary,
-                    height = 42.dp,
-                    radius = 12.dp,
-                    fontSize = 13.5.sp,
-                    enabled = !keyBusy,
-                )
-                KBtn(
-                    stringResource(if (armedDeleteKey) R.string.w6_st_ssh_key_delete_confirm else R.string.w6_st_ssh_key_delete),
-                    {
-                        if (!armedDeleteKey) {
-                            armedDeleteKey = true
-                            return@KBtn
-                        }
-                        keyBusy = true
-                        scope.launch {
-                            val ok = try {
-                                a.sshDeleteKey(row.id)
-                            } finally {
-                                keyBusy = false
+            val copyLabel = stringResource(R.string.w6_st_ssh_key_copy_pub)
+            val delLabel = stringResource(if (armedDeleteKey) R.string.w6_st_ssh_key_delete_confirm else R.string.w6_st_ssh_key_delete)
+            AdaptiveButtonPair(
+                firstLabel = copyLabel,
+                secondLabel = delLabel,
+                firstWeight = 1.3f,
+                secondWeight = 0.95f,
+                fontSize = 13.5.sp,
+                horizontalPadding = 10.dp,
+                first = { mod ->
+                    KBtn(
+                        copyLabel,
+                        {
+                            clipboard.setText(AnnotatedString(activeKey.publicKey))
+                            toast.show(pubCopiedToast)
+                        },
+                        mod,
+                        kind = BtnKind.Primary,
+                        height = 42.dp,
+                        radius = 12.dp,
+                        fontSize = 13.5.sp,
+                        horizontal = 10.dp,
+                        enabled = !keyBusy,
+                    )
+                },
+                second = { mod ->
+                    KBtn(
+                        delLabel,
+                        {
+                            if (!armedDeleteKey) {
+                                armedDeleteKey = true
+                                return@KBtn
                             }
-                            if (ok) {
-                                localKeyOverride = null
+                            keyBusy = true
+                            scope.launch {
+                                val ok = try {
+                                    a.sshDeleteKey(row.id)
+                                } finally {
+                                    keyBusy = false
+                                }
                                 armedDeleteKey = false
-                                toast.show(deletedToast)
+                                if (ok) {
+                                    localKeyOverride = null
+                                    toast.show(deletedToast)
+                                } else {
+                                    toast.show(deleteFailedToast)
+                                }
                             }
-                        }
-                    },
-                    Modifier.weight(0.95f),
-                    kind = BtnKind.Ghost,
-                    ink = c.danger,
-                    height = 42.dp,
-                    radius = 12.dp,
-                    fontSize = 13.5.sp,
-                    enabled = !keyBusy,
-                    busy = keyBusy,
-                )
-            }
+                        },
+                        mod,
+                        kind = BtnKind.Ghost,
+                        ink = c.danger,
+                        height = 42.dp,
+                        radius = 12.dp,
+                        fontSize = 13.5.sp,
+                        horizontal = 10.dp,
+                        enabled = !keyBusy,
+                        busy = keyBusy,
+                    )
+                },
+            )
         } else {
             Text(stringResource(R.string.w6_st_ssh_key_none), style = small(12.5.sp, 17.sp), color = c.t3)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                KBtn(
-                    stringResource(R.string.w6_st_ssh_key_generate),
-                    {
-                        keyBusy = true
-                        scope.launch {
-                            val res = try {
-                                a.sshGenerateKey(row.id, row.name)
-                            } finally {
-                                keyBusy = false
+            val genLabel = stringResource(R.string.w6_st_ssh_key_generate)
+            val impLabel = stringResource(R.string.w6_st_ssh_key_import)
+            AdaptiveButtonPair(
+                firstLabel = genLabel,
+                secondLabel = impLabel,
+                firstWeight = 1.2f,
+                secondWeight = 1f,
+                fontSize = 13.5.sp,
+                horizontalPadding = 10.dp,
+                first = { mod ->
+                    KBtn(
+                        genLabel,
+                        {
+                            keyBusy = true
+                            scope.launch {
+                                val res = try {
+                                    a.sshGenerateKey(row.id, row.name)
+                                } finally {
+                                    keyBusy = false
+                                }
+                                res.fold(
+                                    onSuccess = { meta ->
+                                        localKeyOverride = meta
+                                        showImport = false
+                                        importPem = ""
+                                        toast.show(generatedToast)
+                                    },
+                                    onFailure = { err ->
+                                        val msg = err.message.orEmpty()
+                                        val display = if (msg.contains("requires Linux rootfs", ignoreCase = true)) {
+                                            needRootfsToast
+                                        } else {
+                                            msg.ifBlank { genFailedToast }
+                                        }
+                                        toast.show(display)
+                                    },
+                                )
                             }
-                            res.fold(
-                                onSuccess = { meta ->
-                                    localKeyOverride = meta
-                                    showImport = false
-                                    importPem = ""
-                                    toast.show(generatedToast)
-                                },
-                                onFailure = { err ->
-                                    val msg = err.message.orEmpty()
-                                    val display = if (msg.contains("requires Linux rootfs", ignoreCase = true)) {
-                                        needRootfsToast
-                                    } else {
-                                        msg.ifBlank { "SSH key generation failed" }
-                                    }
-                                    toast.show(display)
-                                },
-                            )
-                        }
-                    },
-                    Modifier.weight(1.2f),
-                    kind = BtnKind.Primary,
-                    height = 42.dp,
-                    radius = 12.dp,
-                    fontSize = 13.5.sp,
-                    enabled = !keyBusy,
-                    busy = keyBusy,
-                )
-                KBtn(
-                    stringResource(R.string.w6_st_ssh_key_import),
-                    { showImport = !showImport; importPem = "" },
-                    Modifier.weight(1f),
-                    kind = BtnKind.Ghost,
-                    height = 42.dp,
-                    radius = 12.dp,
-                    fontSize = 13.5.sp,
-                    enabled = !keyBusy,
-                )
-            }
+                        },
+                        mod,
+                        kind = BtnKind.Primary,
+                        height = 42.dp,
+                        radius = 12.dp,
+                        fontSize = 13.5.sp,
+                        horizontal = 10.dp,
+                        enabled = !keyBusy,
+                        busy = keyBusy,
+                    )
+                },
+                second = { mod ->
+                    KBtn(
+                        impLabel,
+                        { showImport = !showImport; importPem = "" },
+                        mod,
+                        kind = BtnKind.Ghost,
+                        height = 42.dp,
+                        radius = 12.dp,
+                        fontSize = 13.5.sp,
+                        horizontal = 10.dp,
+                        enabled = !keyBusy,
+                    )
+                },
+            )
         }
 
         if (showImport) {
-            Text(stringResource(R.string.w6_st_ssh_key_import_label), style = small(12.sp, 16.sp), color = c.t2)
+            val importLabel = stringResource(R.string.w6_st_ssh_key_import_label)
+            Text(importLabel, style = small(12.sp, 16.sp), color = c.t2)
             Box(
                 Modifier
                     .fillMaxWidth()
@@ -229,74 +265,94 @@ internal fun ColumnScope.RemoteHostSshSection(
                     .clip(RoundedCornerShape(14.dp))
                     .background(c.s1)
                     .border(1.dp, c.line, RoundedCornerShape(14.dp))
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 12.dp, vertical = 10.dp),
             ) {
                 if (importPem.isEmpty()) {
                     Text(
                         "-----BEGIN OPENSSH PRIVATE KEY-----",
                         style = TextStyle(fontFamily = DshFonts.mono, fontSize = 12.5.sp, color = c.t3),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
-                BasicTextField(
+                ProtectedTextField(
                     value = importPem,
                     onValueChange = { importPem = it },
-                    visualTransformation = PasswordVisualTransformation(),
+                    secret = true,
+                    revealed = false,
+                    label = importLabel,
+                    singleLine = false,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
                     textStyle = TextStyle(fontFamily = DshFonts.mono, fontSize = 13.sp, color = c.t1),
                     cursorBrush = SolidColor(c.accent),
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                KBtn(
-                    stringResource(R.string.st_key_paste),
-                    {
-                        clipboard.getText()?.text?.trim()?.takeIf { it.isNotEmpty() }?.let { pasted ->
-                            importPem = pasted
-                            clipboard.setText(AnnotatedString(""))
-                        }
-                    },
-                    Modifier.weight(0.85f),
-                    kind = BtnKind.Ghost,
-                    height = 40.dp,
-                    radius = 12.dp,
-                    fontSize = 13.5.sp,
-                    enabled = !keyBusy,
-                )
-                KBtn(
-                    stringResource(R.string.w6_st_ssh_key_import_save),
-                    {
-                        val candidate = importPem.trim()
-                        if (candidate.isEmpty()) return@KBtn
-                        keyBusy = true
-                        scope.launch {
-                            val res = try {
-                                a.sshImportKey(row.id, candidate)
-                            } finally {
-                                keyBusy = false
+            val pasteLabel = stringResource(R.string.st_key_paste)
+            val saveImportLabel = stringResource(R.string.w6_st_ssh_key_import_save)
+            AdaptiveButtonPair(
+                firstLabel = pasteLabel,
+                secondLabel = saveImportLabel,
+                firstWeight = 0.85f,
+                secondWeight = 1.3f,
+                fontSize = 13.5.sp,
+                horizontalPadding = 10.dp,
+                first = { mod ->
+                    KBtn(
+                        pasteLabel,
+                        {
+                            clipboard.getText()?.text?.trim()?.takeIf { it.isNotEmpty() }?.let { pasted ->
+                                importPem = pasted
+                                clipboard.setText(AnnotatedString(""))
                             }
-                            res.fold(
-                                onSuccess = { meta ->
-                                    importPem = ""
-                                    showImport = false
-                                    localKeyOverride = meta
-                                    toast.show(importedToast)
-                                },
-                                onFailure = { err ->
-                                    toast.show(err.message ?: "Invalid OpenSSH Ed25519 key")
-                                },
-                            )
-                        }
-                    },
-                    Modifier.weight(1.3f),
-                    kind = BtnKind.Primary,
-                    height = 40.dp,
-                    radius = 12.dp,
-                    fontSize = 13.5.sp,
-                    enabled = importPem.isNotBlank() && !keyBusy,
-                    busy = keyBusy,
-                )
-            }
+                        },
+                        mod,
+                        kind = BtnKind.Ghost,
+                        height = 40.dp,
+                        radius = 12.dp,
+                        fontSize = 13.5.sp,
+                        horizontal = 10.dp,
+                        enabled = !keyBusy,
+                    )
+                },
+                second = { mod ->
+                    KBtn(
+                        saveImportLabel,
+                        {
+                            val candidate = importPem.trim()
+                            if (candidate.isEmpty()) return@KBtn
+                            keyBusy = true
+                            scope.launch {
+                                val res = try {
+                                    a.sshImportKey(row.id, candidate)
+                                } finally {
+                                    keyBusy = false
+                                }
+                                res.fold(
+                                    onSuccess = { meta ->
+                                        importPem = ""
+                                        showImport = false
+                                        localKeyOverride = meta
+                                        toast.show(importedToast)
+                                    },
+                                    onFailure = { err ->
+                                        toast.show(err.message?.takeIf { it.isNotBlank() } ?: importFailedToast)
+                                    },
+                                )
+                            }
+                        },
+                        mod,
+                        kind = BtnKind.Primary,
+                        height = 40.dp,
+                        radius = 12.dp,
+                        fontSize = 13.5.sp,
+                        horizontal = 10.dp,
+                        enabled = importPem.isNotBlank() && !keyBusy,
+                        busy = keyBusy,
+                    )
+                },
+            )
         }
 
         Line()
@@ -366,7 +422,7 @@ internal fun ColumnScope.RemoteHostSshSection(
                 color = c.t1,
             )
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
             Box(Modifier.weight(1f)) {
                 ObField(
                     stringResource(R.string.w6_st_ssh_fwd_local),
@@ -409,7 +465,7 @@ internal fun ColumnScope.RemoteHostSshSection(
                             toast.show(resources.getString(R.string.w6_st_ssh_fwd_started, tunnel.localPort, tunnel.remotePort))
                         },
                         onFailure = { err ->
-                            toast.show(err.message ?: "Port forwarding failed")
+                            toast.show(err.message?.takeIf { it.isNotBlank() } ?: fwdFailedToast)
                         },
                     )
                 }
@@ -431,42 +487,56 @@ internal fun ColumnScope.RemoteHostSshSection(
                     style = TextStyle(fontFamily = DshFonts.mono, fontWeight = FontWeight.Medium, fontSize = 12.5.sp, lineHeight = 17.sp),
                     color = c.t1,
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    KBtn(
-                        stringResource(R.string.w6_st_ssh_fwd_open_browser),
-                        { a.openLocalPortInBrowser(tunnel.localPort) },
-                        Modifier.weight(1.4f),
-                        kind = BtnKind.Primary,
-                        height = 40.dp,
-                        radius = 12.dp,
-                        fontSize = 13.sp,
-                    )
-                    KBtn(
-                        stringResource(R.string.w6_st_ssh_fwd_stop),
-                        {
-                            stoppingId = tunnel.id
-                            scope.launch {
-                                val ok = try {
-                                    a.sshStopForward(tunnel.id)
-                                } finally {
-                                    stoppingId = null
+                val openBrowserLabel = stringResource(R.string.w6_st_ssh_fwd_open_browser)
+                val stopFwdLabel = stringResource(R.string.w6_st_ssh_fwd_stop)
+                AdaptiveButtonPair(
+                    firstLabel = openBrowserLabel,
+                    secondLabel = stopFwdLabel,
+                    firstWeight = 1.4f,
+                    secondWeight = 0.8f,
+                    fontSize = 13.sp,
+                    horizontalPadding = 10.dp,
+                    first = { mod ->
+                        KBtn(
+                            openBrowserLabel,
+                            { a.openLocalPortInBrowser(tunnel.localPort) },
+                            mod,
+                            kind = BtnKind.Primary,
+                            height = 40.dp,
+                            radius = 12.dp,
+                            fontSize = 13.sp,
+                            horizontal = 10.dp,
+                        )
+                    },
+                    second = { mod ->
+                        KBtn(
+                            stopFwdLabel,
+                            {
+                                stoppingId = tunnel.id
+                                scope.launch {
+                                    val ok = try {
+                                        a.sshStopForward(tunnel.id)
+                                    } finally {
+                                        stoppingId = null
+                                    }
+                                    if (ok) {
+                                        removedTunnelIds = removedTunnelIds + tunnel.id
+                                        toast.show(fwdStoppedToast)
+                                    }
                                 }
-                                if (ok) {
-                                    removedTunnelIds = removedTunnelIds + tunnel.id
-                                    toast.show(fwdStoppedToast)
-                                }
-                            }
-                        },
-                        Modifier.weight(0.8f),
-                        kind = BtnKind.Ghost,
-                        ink = c.danger,
-                        height = 40.dp,
-                        radius = 12.dp,
-                        fontSize = 13.sp,
-                        enabled = stoppingId != tunnel.id,
-                        busy = stoppingId == tunnel.id,
-                    )
-                }
+                            },
+                            mod,
+                            kind = BtnKind.Ghost,
+                            ink = c.danger,
+                            height = 40.dp,
+                            radius = 12.dp,
+                            fontSize = 13.sp,
+                            horizontal = 10.dp,
+                            enabled = stoppingId != tunnel.id,
+                            busy = stoppingId == tunnel.id,
+                        )
+                    },
+                )
             }
         }
     }

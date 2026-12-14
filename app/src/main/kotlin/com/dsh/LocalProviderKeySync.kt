@@ -7,6 +7,8 @@ import com.dsh.feature.settings.ModelProviderUi
 import com.dsh.feature.settings.logic.ApiKeyVault
 import com.dsh.feature.settings.logic.DshUserPrefs
 import com.dsh.feature.settings.logic.ProviderCatalog
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * Автоматическая синхронизация API-ключей провайдеров из локального Android [ApiKeyVault]
@@ -29,7 +31,7 @@ internal object LocalProviderKeySync {
         modelProviders: ModelProviders,
         hasKey: (String) -> Boolean = ApiKeyVault::has,
         useKey: suspend (String, suspend (String) -> Boolean) -> Boolean = { ref, block ->
-            ApiKeyVault.use(ref) { raw -> block(raw) } == true
+            withContext(Dispatchers.IO) { ApiKeyVault.use(ref) { raw -> block(raw) } == true }
         },
     ): Int {
         if (hostId != HostDescriptor.Local().id) return 0
@@ -80,8 +82,11 @@ internal object LocalProviderKeySync {
 
         // 3. Пользовательский OpenAI-совместимый API, добавленный в Direct-режиме.
         val customBaseUrl = DshUserPrefs.customDirectBaseUrl.trim()
+        val normCustomUrl = normalizedProviderBaseUrl(customBaseUrl)
         if (customBaseUrl.isNotBlank() && hasKey("CUSTOM_API_API_KEY") &&
-            existing.none { it.id == "custom-api" && it.configured }
+            existing.none {
+                it.configured && (it.id == "custom-api" || normalizedProviderBaseUrl(it.baseUrl) == normCustomUrl)
+            }
         ) {
             val customModels = DshUserPrefs.customDirectModels
                 .split(',')
@@ -108,6 +113,72 @@ internal object LocalProviderKeySync {
             }.getOrDefault(false)
             if (ok) synced++
         }
+
+        // 4. Локальные / LAN провайдеры Ollama и LM Studio — пробрасываем в локальный Host для режима Агента.
+        suspend fun syncLocalPreset(
+            enabled: Boolean,
+            id: String,
+            altId: String,
+            name: String,
+            vaultRef: String,
+            fallbackKey: String,
+            rawBaseUrl: String,
+            rawModels: String,
+        ) {
+            if (!enabled && !hasKey(vaultRef)) return
+            val baseUrl = rawBaseUrl.trim()
+            if (baseUrl.isBlank()) return
+            val normUrl = normalizedProviderBaseUrl(baseUrl)
+            if (existing.any {
+                    it.configured && (it.id == id || it.id == altId || normalizedProviderBaseUrl(it.baseUrl) == normUrl)
+                }
+            ) return
+            val models = rawModels.split(',').map { it.trim() }.filter { it.isNotBlank() }
+            val provider = ModelProviderUi(
+                id = id,
+                name = name,
+                models = models,
+                keyRef = vaultRef,
+                keyConfigured = false,
+                settingsNs = "llm-pi-ai",
+                settingsPath = listOf("providers", id),
+                baseUrl = baseUrl,
+                declared = false,
+                configured = false,
+            )
+            val ok = runSuspendCatching {
+                if (hasKey(vaultRef)) {
+                    useKey(vaultRef) { rawKey ->
+                        val clean = rawKey.trim().ifBlank { fallbackKey }
+                        if (ProviderCatalog.isSubscriptionToken(clean)) false
+                        else modelProviders.save(hostId, provider, clean, baseUrl, models)
+                    }
+                } else {
+                    modelProviders.save(hostId, provider, fallbackKey, baseUrl, models)
+                }
+            }.getOrDefault(false)
+            if (ok) synced++
+        }
+        syncLocalPreset(
+            enabled = DshUserPrefs.ollamaEnabled,
+            id = "ollama-local",
+            altId = "ollama",
+            name = "Ollama",
+            vaultRef = "OLLAMA_API_KEY",
+            fallbackKey = "ollama",
+            rawBaseUrl = DshUserPrefs.ollamaBaseUrl,
+            rawModels = DshUserPrefs.ollamaModels,
+        )
+        syncLocalPreset(
+            enabled = DshUserPrefs.lmStudioEnabled,
+            id = "lmstudio-local",
+            altId = "lmstudio",
+            name = "LM Studio",
+            vaultRef = "LMSTUDIO_API_KEY",
+            fallbackKey = "lm-studio",
+            rawBaseUrl = DshUserPrefs.lmStudioBaseUrl,
+            rawModels = DshUserPrefs.lmStudioModels,
+        )
 
         if (synced > 0) {
             runSuspendCatching { modelProviders.refresh(hostId) }

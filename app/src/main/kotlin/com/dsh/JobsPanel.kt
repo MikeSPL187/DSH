@@ -28,6 +28,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -89,8 +91,10 @@ fun JobsPanel(
                         Box(Modifier.size(8.dp).clip(CircleShape).background(dot))
                     }
                 }
+                val jobTitle = job.label.ifBlank { job.id }
+                val stopText = stringResource(R.string.jobs_kill)
                 Column(Modifier.weight(1f)) {
-                    Text(job.label.ifBlank { job.id }, style = ckBody(15.sp, 20.sp), color = c.t1, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(jobTitle, style = ckBody(15.sp, 20.sp), color = c.t1, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     val sub = buildString {
                         append(job.kind)
                         job.progress?.takeIf { it.isNotBlank() }?.let { append(" · $it") }
@@ -99,17 +103,20 @@ fun JobsPanel(
                     if (sub.isNotBlank()) Text(sub, style = ckBody(12.5.sp, 17.sp), color = c.t3, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 val stopping = job.status == "stopping" || job.id in pendingKillIds
-                if (running) Box(
+                if (running) Row(
                     Modifier.heightIn(min = 40.dp).clip(RoundedCornerShape(12.dp))
+                        .semantics { contentDescription = "$stopText: $jobTitle" }
                         .clickable(enabled = !stopping, role = Role.Button) {
                             pendingKillIds = pendingKillIds + job.id
                             onKill(job)
                         }
                         .padding(horizontal = 10.dp),
-                    contentAlignment = Alignment.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
+                    if (stopping) com.dsh.core.designsystem.DshSpinner(c.t3, 12.dp)
                     Text(
-                        stringResource(R.string.jobs_kill),
+                        stopText,
                         style = ckBody(13.5.sp, 18.sp, FontWeight.Medium),
                         color = if (stopping) c.t3 else c.danger,
                     )
@@ -141,7 +148,15 @@ fun JobOutputDialog(
                 Text(stringResource(R.string.jobs_output_empty), style = ckBody(14.5.sp, 21.sp), color = c.t3, modifier = Modifier.padding(horizontal = 4.dp))
             } else {
                 val scroll = rememberScrollState()
-                LaunchedEffect(output) { scroll.scrollTo(scroll.maxValue) }
+                var autoFollow by remember(job.id) { mutableStateOf(true) }
+                LaunchedEffect(scroll.isScrollInProgress) {
+                    if (!scroll.isScrollInProgress) {
+                        autoFollow = scroll.maxValue == 0 || (scroll.maxValue - scroll.value) <= 64
+                    }
+                }
+                LaunchedEffect(output, scroll.maxValue) {
+                    if (autoFollow) scroll.scrollTo(scroll.maxValue)
+                }
                 Box(
                     Modifier.fillMaxWidth().heightIn(max = 360.dp).clip(RoundedCornerShape(16.dp)).background(c.termBg)
                         .border(1.dp, c.line, RoundedCornerShape(16.dp)).verticalScroll(scroll).padding(12.dp),

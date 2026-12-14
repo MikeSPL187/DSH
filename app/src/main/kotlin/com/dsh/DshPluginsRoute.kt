@@ -18,7 +18,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.background
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.res.stringResource
 import com.dsh.core.bridge.BridgePluginBundleSummary
 import com.dsh.core.data.MarketEntry
 import com.dsh.core.model.PluginSettingsDocument
@@ -82,6 +86,15 @@ internal class PluginDeps(
     val onClose: () -> Unit,
 )
 
+private data class NativePluginMeta(
+    val label: String,
+    val versionName: String?,
+    val apkSize: Long?,
+    val perms: List<PluginPerm>,
+    val disabled: Boolean,
+    val trustedAt: String?,
+)
+
 private fun bundleDir(rootfs: java.io.File, name: String): java.io.File? {
     val modulesRoot = java.io.File(rootfs, "root/.dsh/profiles/web/node_modules")
     return com.dsh.core.model.WorkspacePathGuard.resolveInside(modulesRoot, name, allowRoot = false)
@@ -106,12 +119,9 @@ internal fun DshPluginsRoute(d: PluginDeps) {
     val catalogState by pluginRepo.bridgePluginCatalogFlow.collectAsState()
     val catalogWarnings by pluginRepo.bridgeWarningsFlow.collectAsState()
     val catalogStatus = when {
-        !d.hostLive -> com.dsh.core.model.Tr.t(
-            "Linux Host is stopped. Switch to Agent mode or start Host in Settings to manage Host plugins.",
-            "Linux Host остановлен. Перейдите в режим Агента или запустите Host в Настройках для управления плагинами.",
-        )
-        catalogWarnings.isNotEmpty() -> com.dsh.core.model.Tr.t("Catalog unavailable. Retrying…", "Каталог недоступен. Повторяем загрузку…")
-        catalogState.source == com.dsh.core.bridge.BridgePluginCatalogSource.NONE -> com.dsh.core.model.Tr.t("Loading Host catalog…", "Загружаем каталог Host…")
+        !d.hostLive -> stringResource(R.string.plr_status_host_stopped)
+        catalogWarnings.isNotEmpty() -> stringResource(R.string.plr_status_catalog_retrying)
+        catalogState.source == com.dsh.core.bridge.BridgePluginCatalogSource.NONE -> stringResource(R.string.plr_status_catalog_loading)
         else -> null
     }
     var tick by remember { mutableIntStateOf(0) }
@@ -160,7 +170,7 @@ internal fun DshPluginsRoute(d: PluginDeps) {
         market = collected.distinctBy { it.name }
     }
     val effectiveCatalogStatus = catalogStatus ?: if (marketLoadFailed) {
-        com.dsh.core.model.Tr.t("Some market updates couldn't be checked", "Не удалось проверить часть обновлений маркета")
+        stringResource(R.string.plr_status_market_partial)
     } else null
 
     // Настройки плагинов (Config-схема Host): документы по модулю.
@@ -169,18 +179,47 @@ internal fun DshPluginsRoute(d: PluginDeps) {
         d.settingsPages.forEach { page -> d.loadSettings(page.id)?.let { docs[page.id] = it } }
     }
 
-    // Размеры папок Host-плагинов.
-    var sizes by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
+    // Размеры папок и наличие исходников Host-плагинов (в IO, чтобы не блокировать Main).
+    var bundleDisk by remember { mutableStateOf<Map<String, Pair<Long, Boolean>>>(emptyMap()) }
     LaunchedEffect(d.bundles.map { it.name }) {
-        sizes = withContext(Dispatchers.IO) {
-            d.bundles.associate { b -> b.name to (bundleDir(d.rootfsDir, b.name)?.let(StorageScanner::size) ?: 0L) }.filterValues { it > 0 }
+        bundleDisk = withContext(Dispatchers.IO) {
+            d.bundles.associate { b ->
+                val dir = bundleDir(d.rootfsDir, b.name)
+                val isDir = dir != null && dir.isDirectory
+                val sz = if (dir != null && dir.isDirectory) StorageScanner.size(dir) else 0L
+                b.name to (sz to isDir)
+            }
         }
+    }
+
+    // Метаданные нативных APK (PackageManager IPC + размер файла) в IO.
+    var nativeMeta by remember { mutableStateOf<Map<String, NativePluginMeta>>(emptyMap()) }
+    LaunchedEffect(d.natives, tick) {
+        nativeMeta = withContext(Dispatchers.IO) {
+            val pm = context.packageManager
+            d.natives.associate { n ->
+                val info = runCatching { pm.getPackageInfo(n.packageName, PackageManager.GET_PERMISSIONS) }.getOrNull()
+                val label = info?.applicationInfo?.loadLabel(pm)?.toString() ?: n.pluginId.substringAfterLast('.')
+                val apkSize = info?.applicationInfo?.sourceDir?.let { java.io.File(it).length() }
+                n.pluginId to NativePluginMeta(
+                    label = label,
+                    versionName = info?.versionName,
+                    apkSize = apkSize,
+                    perms = permsOf(context, info),
+                    disabled = NativePluginPrefs.isDisabled(context, n.pluginId),
+                    trustedAt = NativePluginPrefs.trustedAt(context, n.pluginId)?.let(::shortDay),
+                )
+            }
+        }
+    }
+    val nativeRegistrations by com.dsh.plugin.nativehost.NativePageRegistry.registrations.collectAsState()
+    val trustCandidateUi by androidx.compose.runtime.produceState<TrustCandidate?>(null, d.trustCandidate) {
+        value = d.trustCandidate?.let { candidate -> withContext(Dispatchers.IO) { trustOf(context, candidate) } }
     }
 
     val log = ToolCallLog.entries
     val policy = ToolPolicy.modes
     val units = context.resources.getStringArray(com.dsh.feature.settings.R.array.st_units)
-    val pm = context.packageManager
     val pins = remember(d.natives) { d.pins() }
 
     fun toolsAndLog(pkg: String, title: String): Triple<List<PluginTool>, List<PluginCall>, List<ToolCallLog.Entry>> {
@@ -214,14 +253,14 @@ internal fun DshPluginsRoute(d: PluginDeps) {
         val (callsWeek, errs, last) = stats(mine)
         val m = market.firstOrNull { it.name == b.name }
         val update = m?.takeIf { it.installationStatus == "update-available" }?.presentedVersion
-        val dir = bundleDir(d.rootfsDir, b.name)
+        val disk = bundleDisk[b.name]
         val display = pluginDisplayName(b.title, b.name)
         PluginUi(
             id = b.name, name = display, letter = pluginLetter(display),
             hue = pluginHue(b.name), native = false, version = b.version ?: "—", on = b.enabled,
             update = update?.version, changelog = null,
             by = if (b.official) "DSH Team" else (m?.author ?: b.name.substringBefore('/').removePrefix("@").takeIf { b.name.startsWith("@") }),
-            size = sizes[b.name]?.let { com.dsh.feature.settings.ui.formatBytes(it, units) },
+            size = disk?.first?.takeIf { it > 0 }?.let { com.dsh.feature.settings.ui.formatBytes(it, units) },
             description = b.description.orEmpty().ifBlank { m?.description.orEmpty() },
             compat = update?.requirement ?: m?.presentedVersion?.requirement,
             compatible = update?.compatible ?: true,
@@ -230,24 +269,23 @@ internal fun DshPluginsRoute(d: PluginDeps) {
             calls = callsWeek, errors = errs, last = last, log = calls,
             removable = b.removable && !b.locked,
             error = b.errorCode?.let { context.getString(R.string.plr_error_code, it) },
-            hasSource = dir?.isDirectory == true,
+            hasSource = disk?.second == true,
         )
     }
 
     val natives = d.natives.map { n ->
-        val info = runCatching { pm.getPackageInfo(n.packageName, PackageManager.GET_PERMISSIONS) }.getOrNull()
-        val label = info?.applicationInfo?.loadLabel(pm)?.toString() ?: n.pluginId.substringAfterLast('.')
+        val meta = nativeMeta[n.pluginId]
+        val label = meta?.label ?: n.pluginId.substringAfterLast('.')
         val (tools, calls, mine) = toolsAndLog(n.pluginId, label)
         val (callsWeek, errs, last) = stats(mine)
         val blocked = n.status == InstalledNativePlugin.Status.SIGNATURE_MISMATCH
         val pin = pins[n.pluginId]
-        val apkSize = info?.applicationInfo?.sourceDir?.let { java.io.File(it).length() }
         PluginUi(
             id = "apk:" + n.pluginId, name = label, letter = pluginLetter(label), hue = pluginHue(n.pluginId), native = true,
-            version = info?.versionName ?: n.version.toString(),
-            on = n.status == InstalledNativePlugin.Status.READY && !NativePluginPrefs.isDisabled(context, n.pluginId),
+            version = meta?.versionName ?: n.version.toString(),
+            on = n.status == InstalledNativePlugin.Status.READY && meta?.disabled != true,
             blocked = blocked,
-            by = null, size = apkSize?.let { com.dsh.feature.settings.ui.formatBytes(it, units) },
+            by = null, size = meta?.apkSize?.let { com.dsh.feature.settings.ui.formatBytes(it, units) },
             description = context.getString(R.string.plugin_native_description, n.packageName),
             compat = when (n.status) {
                 InstalledNativePlugin.Status.ABI_TOO_NEW -> context.getString(R.string.plugin_status_update_plugin)
@@ -255,10 +293,10 @@ internal fun DshPluginsRoute(d: PluginDeps) {
                 else -> "SDK ${n.apiVersion}"
             },
             compatible = n.status != InstalledNativePlugin.Status.ABI_TOO_NEW && n.status != InstalledNativePlugin.Status.APP_TOO_OLD,
-            tools = tools, perms = permsOf(context, info),
+            tools = tools, perms = meta?.perms.orEmpty(),
             pkg = n.packageName, cert = shortCert(n.signatureFingerprint), certWas = pin?.fingerprint?.let(::shortCert),
-            trustedAt = NativePluginPrefs.trustedAt(context, n.pluginId)?.let(::shortDay),
-            hasUi = com.dsh.plugin.nativehost.NativePageRegistry.registrations.value.any { it.pluginId == n.pluginId && it.pages.isNotEmpty() },
+            trustedAt = meta?.trustedAt,
+            hasUi = nativeRegistrations.any { it.pluginId == n.pluginId && it.pages.isNotEmpty() },
             calls = callsWeek, errors = errs, last = last, log = calls,
         )
     }
@@ -276,11 +314,15 @@ internal fun DshPluginsRoute(d: PluginDeps) {
     }
 
     val actions = object : PluginsActions {
-        override fun toggle(id: String, on: Boolean) {
+        override suspend fun toggle(id: String, on: Boolean): Boolean {
             if (id.startsWith("apk:")) {
-                NativePluginPrefs.setDisabled(context, id.removePrefix("apk:"), !on)
+                val pluginId = id.removePrefix("apk:")
+                NativePluginPrefs.setDisabled(context, pluginId, !on)
+                nativeMeta[pluginId]?.let { prev -> nativeMeta = nativeMeta + (pluginId to prev.copy(disabled = !on)) }
                 d.onNativeChanged()
-            } else scope.launch { d.toggleBundle(id, on) }
+                return true
+            }
+            return d.toggleBundle(id, on)
         }
 
         override fun setToolMode(id: String, tool: String, mode: ToolMode) {
@@ -292,13 +334,25 @@ internal fun DshPluginsRoute(d: PluginDeps) {
             val doc = docs[ns] ?: return
             val node = parseSettingsForm(doc.schema)?.dict?.firstOrNull { it.first == field }?.second ?: return
             val v = node.list.getOrNull(value)?.constValue ?: return
-            scope.launch { if (d.saveSettings(ns, JsonObject(mapOf(field to v)), doc.revision)) d.loadSettings(ns)?.let { docs[ns] = it } }
+            scope.launch {
+                if (d.saveSettings(ns, JsonObject(mapOf(field to v)), doc.revision)) {
+                    d.loadSettings(ns)?.let { docs[ns] = it }
+                } else {
+                    toast.show(context.getString(R.string.plr_setting_save_failed))
+                }
+            }
         }
 
         override fun setSettingToggle(id: String, key: String, on: Boolean) {
             val (ns, field) = key.split('|', limit = 2).let { it[0] to it.getOrElse(1) { "" } }
             val doc = docs[ns] ?: return
-            scope.launch { if (d.saveSettings(ns, JsonObject(mapOf(field to JsonPrimitive(on))), doc.revision)) d.loadSettings(ns)?.let { docs[ns] = it } }
+            scope.launch {
+                if (d.saveSettings(ns, JsonObject(mapOf(field to JsonPrimitive(on))), doc.revision)) {
+                    d.loadSettings(ns)?.let { docs[ns] = it }
+                } else {
+                    toast.show(context.getString(R.string.plr_setting_save_failed))
+                }
+            }
         }
 
         override fun open(id: String) = d.onOpenPluginUi(id)
@@ -347,6 +401,7 @@ internal fun DshPluginsRoute(d: PluginDeps) {
         }
 
         override suspend fun installFromLink(link: String): Boolean {
+            failure = null
             val spec = normalizeSpec(link) ?: return false
             return installReporting(spec)
         }
@@ -357,6 +412,7 @@ internal fun DshPluginsRoute(d: PluginDeps) {
         override fun installFailure(): String? = failure
 
         private suspend fun installReporting(spec: String): Boolean {
+            failure = null
             val result = d.install(spec).also { tick++ }
             failure = (result.exceptionOrNull() as? ThirdPartyPluginsDisabled)?.message
             return result.isSuccess
@@ -370,7 +426,7 @@ internal fun DshPluginsRoute(d: PluginDeps) {
 
     val hooks = remember(d) { PluginUiHooks(d.loadSettings, d.saveSettings, d.speech) }
     PluginsHomeScreen(
-        plugins, catalog, onClose = d.onClose, actions = actions, trust = d.trustCandidate?.let { trustOf(context, it) }, toast = toast,
+        plugins, catalog, onClose = d.onClose, actions = actions, trust = trustCandidateUi, toast = toast,
         catalogStatus = effectiveCatalogStatus,
         extraSection = { id -> PluginUis.forBundle(id)?.Section(hooks) },
     )
@@ -461,6 +517,8 @@ private suspend fun installFromFile(context: Context, uri: Uri, d: PluginDeps, t
                 Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK),
             )
+        }.onFailure {
+            toast.show(context.getString(R.string.plr_apk_launch_failed))
         }
         return
     }
@@ -489,8 +547,12 @@ private suspend fun installFromFile(context: Context, uri: Uri, d: PluginDeps, t
             "/cache/plugin-upload/$dirName" + (single?.let { "/" + it.name } ?: "")
         }.getOrNull()
     } ?: return toast.show(context.getString(R.string.plr_file_failed))
-    val ok = d.install(root).isSuccess
-    toast.show(context.getString(if (ok) R.string.plr_file_done else R.string.plr_file_failed))
+    val result = d.install(root)
+    val msg = when {
+        result.isSuccess -> context.getString(R.string.plr_file_done)
+        else -> (result.exceptionOrNull() as? ThirdPartyPluginsDisabled)?.message ?: context.getString(R.string.plr_file_failed)
+    }
+    toast.show(msg)
 }
 
 private fun callTime(context: Context, at: Long): String {
@@ -541,10 +603,14 @@ internal fun PluginUiPage(
 ) {
     androidx.activity.compose.BackHandler(onBack = onBack)
     androidx.compose.foundation.layout.Column(
-        androidx.compose.ui.Modifier.fillMaxSizeBg(),
+        androidx.compose.ui.Modifier
+            .fillMaxSizeBg()
+            .navigationBarsPadding()
+            .imePadding()
+            .pointerInput(Unit) {},
     ) {
-        com.dsh.core.designsystem.kit.SBar(title, null, onBack, backDescription = androidx.compose.ui.res.stringResource(com.dsh.feature.settings.R.string.st_back))
-        androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.weight(1f)) {
+        com.dsh.core.designsystem.kit.SBar(title, null, onBack, backDescription = stringResource(com.dsh.feature.settings.R.string.st_back))
+        androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.weight(1f).fillMaxSize()) {
             if (id.startsWith("apk:")) {
                 val pluginId = id.removePrefix("apk:")
                 val registrations by com.dsh.plugin.nativehost.NativePageRegistry.registrations.collectAsState()
@@ -555,6 +621,8 @@ internal fun PluginUiPage(
                         pluginRpc = pluginRpc, dispatchEvent = { cid, event, payload -> registry?.dispatchUiEvent(cid, event, payload) },
                         refreshEvents = refresh, showHeader = false,
                     )
+                } else {
+                    com.dsh.core.designsystem.kit.FsEmpty(stringResource(R.string.plr_ui_unavailable))
                 }
             } else {
                 val entry = slotEntries.firstOrNull { it.module == id && it.slot == "settings.section" }
@@ -565,6 +633,8 @@ internal fun PluginUiPage(
                         refreshEvents = refresh, hostPort = hostPort, hostToken = hostToken, hostPortProvider = hostPortProvider,
                         nativeFallbackReason = null, showHeader = false,
                     )
+                } else {
+                    com.dsh.core.designsystem.kit.FsEmpty(stringResource(R.string.plr_ui_unavailable))
                 }
             }
         }

@@ -26,4 +26,26 @@
     <string name="plr_call_ok">Готово</string>
     <string name="plr_create_prefill">"Создай плагин, который "</string>
     <string name="plr_call_err">Ошибка</string>
+    <string name="plr_status_host_stopped">Linux Host остановлен. Перейдите в режим Агента или запустите Host в Настройках для управления плагинами.</string>
+    <string name="plr_status_catalog_retrying">Каталог недоступен. Повторяем загрузку…</string>
+    <string name="plr_status_catalog_loading">Загружаем каталог Host…</string>
+    <string name="plr_status_market_partial">Не удалось проверить часть обновлений маркета</string>
+    <string name="plr_setting_save_failed">Не удалось сохранить настройку плагина</string>
+    <string name="plr_apk_launch_failed">Не удалось открыть установщик пакетов Android</string>
+    <string name="plr_ui_unavailable">Страница плагина недоступна</string>
+    <string name="plr_companion_js_install_failed">Не удалось установить парный JS-плагин</string>
+    <string name="plr_companion_install_failed_detail">Не удалось установить парный плагин (%1$s): %2$s</string>
+    <string name="plr_uninstall_dialog_failed">Не удалось открыть окно удаления %1$s: %2$s</string>
+    <string name="plr_inspector_devtools_mobile_hint">Chrome DevTools, подключённый к локальному Host</string>
+    <string name="plr_retry">Повторить</string>
+    <string name="plr_size_mb">%1$d МБ</string>
+    <string name="plr_size_gb">%1$s ГБ</string>
+    <string name="plr_voice_estimate_fmt">Около %1$s на диске · около %2$s памяти · первая подготовка занимает %3$d–%4$d мин</string>
+    <string name="plr_voice_progress_mb">Загрузка: %1$d / %2$d МБ</string>
+    <plurals name="plr_agent_team_more_tasks">
+        <item quantity="one">Ещё %d задача</item>
+        <item quantity="few">Ещё %d задачи</item>
+        <item quantity="many">Ещё %d задач</item>
+        <item quantity="other">Ещё %d задачи</item>
+    </plurals>
 </resources>

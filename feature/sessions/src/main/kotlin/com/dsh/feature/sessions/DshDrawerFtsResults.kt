@@ -29,19 +29,25 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dsh.core.designsystem.Dsh
 import com.dsh.core.designsystem.kit.DshStagePill
-import com.dsh.core.designsystem.kit.body
 import com.dsh.core.designsystem.kit.small
 import com.dsh.core.model.FtsSearchHit
 
+internal const val FTS_HIGHLIGHT_OPEN: Char = '\uE000'
+internal const val FTS_HIGHLIGHT_CLOSE: Char = '\uE001'
+
 /**
- * Разбирает сниппет SQLite FTS4 с маркерами `«...»` на сегменты `(текст, подсвечен ли)`.
+ * Разбирает сниппет SQLite FTS4 с маркерами PUA (`\uE000...\uE001`) — либо, для обратной
+ * совместимости со старым SQL-запросом, с маркерами `«...»` — на сегменты `(текст, подсвечен ли)`.
  */
 internal fun parseFtsHighlightSegments(snippet: String): List<Pair<String, Boolean>> {
     if (snippet.isEmpty()) return emptyList()
+    val usePua = snippet.indexOf(FTS_HIGHLIGHT_OPEN) >= 0
+    val openChar = if (usePua) FTS_HIGHLIGHT_OPEN else '«'
+    val closeChar = if (usePua) FTS_HIGHLIGHT_CLOSE else '»'
     val result = ArrayList<Pair<String, Boolean>>()
     var idx = 0
     while (idx < snippet.length) {
-        val open = snippet.indexOf('«', idx)
+        val open = snippet.indexOf(openChar, idx)
         if (open < 0) {
             result += snippet.substring(idx) to false
             break
@@ -49,10 +55,16 @@ internal fun parseFtsHighlightSegments(snippet: String): List<Pair<String, Boole
         if (open > idx) {
             result += snippet.substring(idx, open) to false
         }
-        val close = snippet.indexOf('»', open + 1)
+        val close = snippet.indexOf(closeChar, open + 1)
         if (close < 0) {
             result += snippet.substring(open) to false
             break
+        }
+        // Защита от ««слово»» в режиме «...»: внешнюю « оставляем обычным текстом.
+        if (!usePua && open + 1 < close && snippet[open + 1] == openChar) {
+            result += openChar.toString() to false
+            idx = open + 1
+            continue
         }
         val inner = snippet.substring(open + 1, close)
         if (inner.isNotEmpty()) result += inner to true
@@ -78,49 +90,28 @@ internal fun buildFtsSnippetAnnotated(
 }
 
 /**
- * Мгновенные оффлайн-результаты FTS4-поиска по переписке с подсветкой фрагмента `«...»`.
+ * Мгновенные оффлайн-результаты FTS4-поиска по переписке с подсветкой совпадений.
  */
 @Composable
 fun DshDrawerFtsResults(
     hits: List<FtsSearchHit>,
     onOpenHit: (FtsSearchHit) -> Unit,
     modifier: Modifier = Modifier,
+    sessionTitles: Map<String, String> = emptyMap(),
 ) {
     if (hits.isEmpty()) return
     val c = Dsh.colors
-    val accentInk = lerp(c.t1, c.accent, 0.82f)
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         hits.forEach { hit ->
-            val roleLabel = stringResource(
-                if (hit.role.equals("USER", ignoreCase = true)) R.string.w6_dw_role_you else R.string.w6_dw_role_ai,
+            FtsHitRow(
+                hit = hit,
+                onOpenHit = onOpenHit,
+                sessionTitle = sessionTitles[hit.sessionId],
+                surfaceColor = c.s1,
             )
-            val annotated = remember(hit.snippet, c.accentSoft, accentInk) {
-                buildFtsSnippetAnnotated(hit.snippet, c.accentSoft, accentInk)
-            }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(13.dp))
-                    .background(c.s1)
-                    .clickable(role = Role.Button) { onOpenHit(hit) }
-                    .padding(horizontal = 10.dp, vertical = 9.dp),
-                verticalAlignment = Alignment.Top,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                DshStagePill(text = roleLabel)
-                Text(
-                    text = annotated,
-                    style = body(13.sp, 18.sp),
-                    color = c.t1,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-            }
         }
     }
 }
@@ -129,6 +120,8 @@ fun DshDrawerFtsResults(
 internal fun FtsHitRow(
     hit: FtsSearchHit,
     onOpenHit: (FtsSearchHit) -> Unit,
+    sessionTitle: String? = null,
+    surfaceColor: Color = Color.Transparent,
 ) {
     val c = Dsh.colors
     val accentInk = lerp(c.t1, c.accent, 0.82f)
@@ -138,24 +131,56 @@ internal fun FtsHitRow(
     val annotated = remember(hit.snippet, c.accentSoft, accentInk) {
         buildFtsSnippetAnnotated(hit.snippet, c.accentSoft, accentInk)
     }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(13.dp))
-            .clickable(role = Role.Button) { onOpenHit(hit) }
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.Top,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        DshStagePill(text = roleLabel)
-        Text(
-            text = annotated,
-            style = small(13.sp, 17.sp),
-            color = c.t1,
-            maxLines = 3,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
+    val rowMod = Modifier
+        .fillMaxWidth()
+        .heightIn(min = 48.dp)
+        .clip(RoundedCornerShape(13.dp))
+        .then(if (surfaceColor != Color.Transparent) Modifier.background(surfaceColor) else Modifier)
+        .clickable(role = Role.Button) { onOpenHit(hit) }
+        .padding(horizontal = 10.dp, vertical = 8.dp)
+
+    if (!sessionTitle.isNullOrBlank()) {
+        Column(
+            modifier = rowMod,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                DshStagePill(text = roleLabel)
+                Text(
+                    text = sessionTitle,
+                    style = small(12.5.sp, 16.sp, FontWeight.SemiBold),
+                    color = c.t2,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Text(
+                text = annotated,
+                style = small(13.sp, 17.sp),
+                color = c.t1,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    } else {
+        Row(
+            modifier = rowMod,
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            DshStagePill(text = roleLabel)
+            Text(
+                text = annotated,
+                style = small(13.sp, 17.sp),
+                color = c.t1,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+        }
     }
 }

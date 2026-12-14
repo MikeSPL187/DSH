@@ -120,7 +120,7 @@ internal fun RemoteHostsSection(
             val sub = r.subtitle.ifBlank {
                 when (r.transport) {
                     RemoteHostTransport.SSH -> "SSH · ${r.sshHost}"
-                    RemoteHostTransport.CLOUD -> "Cloud · ${r.fingerprint}"
+                    RemoteHostTransport.CLOUD -> stringResource(R.string.st_host_sub_cloud, r.fingerprint)
                     RemoteHostTransport.GATEWAY_HTTPS -> "HTTPS · ${r.fingerprint}"
                 }
             }
@@ -150,10 +150,10 @@ internal fun RemoteHostsSection(
         }
         row {
             StRow(
-                stringResource(R.string.st_pair),
+                stringResource(R.string.st_host_add_title),
                 icon = DshGlyphs.Plus,
                 tile = Si.c6,
-                sub = stringResource(R.string.st_pair_sub),
+                sub = stringResource(R.string.st_host_add_sub),
                 chevron = true,
                 onClick = onAddHost,
             )
@@ -240,11 +240,12 @@ internal fun HostAddPage(
             sshNodePath = if (sshExecutable) "" else sshNodePath.trim(),
         )
     }
-    val sshError = remember(tab, sshRecordPreview) {
-        if (tab != 1) return@remember ""
-        if (sshHost.isBlank() && sshWorkspace.isBlank() && sshHelperPath.isBlank() && sshHelperHash.isBlank()) return@remember ""
-        SshWorkspaces.validate(sshRecordPreview).orEmpty()
+    val rawSshError = remember(tab, sshRecordPreview) {
+        if (tab != 1) return@remember null
+        if (sshHost.isBlank() && sshWorkspace.isBlank() && sshHelperPath.isBlank() && sshHelperHash.isBlank()) return@remember null
+        SshWorkspaces.validate(sshRecordPreview)
     }
+    val sshError = localizedSshValidationError(rawSshError)
 
     val displayError = serverError.ifBlank { if (tab == 0) gatewayError else sshError }
 
@@ -271,7 +272,7 @@ internal fun HostAddPage(
                 )
                 SubNote(stringResource(R.string.st_host_qr_hint))
                 if (qrPayload.isBlank()) {
-                    ObField(stringResource(R.string.st_host_name), name, { name = it.take(40); serverError = "" }, "Workstation")
+                    ObField(stringResource(R.string.st_host_name), name, { name = it.take(40); serverError = "" }, stringResource(R.string.st_host_name_placeholder))
                     ObField(
                         stringResource(R.string.st_host_url),
                         url,
@@ -360,11 +361,11 @@ internal fun HostAddPage(
                     busy = busy,
                 )
             } else {
-                ObField(stringResource(R.string.st_host_name), name, { name = it.take(40); serverError = "" }, "Dev SSH")
+                ObField(stringResource(R.string.st_host_name), name, { name = it.take(40); serverError = "" }, stringResource(R.string.st_ssh_name_placeholder))
                 ObField(stringResource(R.string.st_ssh_host), sshHost, { sshHost = it; serverError = "" }, "user@devbox", mono = true)
                 ObField(stringResource(R.string.st_ssh_workspace), sshWorkspace, { sshWorkspace = it; serverError = "" }, "/home/user/project", mono = true)
                 ObField(stringResource(R.string.st_ssh_helper), sshHelperPath, { sshHelperPath = it; serverError = "" }, "/opt/dsh/ssh-helper.mjs", mono = true)
-                ObField(stringResource(R.string.st_ssh_hash), sshHelperHash, { sshHelperHash = it; serverError = "" }, "64 hex SHA-256", mono = true, icon = DshGlyphs.Shield)
+                ObField(stringResource(R.string.st_ssh_hash), sshHelperHash, { sshHelperHash = it; serverError = "" }, stringResource(R.string.st_ssh_hash_placeholder), mono = true, icon = DshGlyphs.Shield)
                 StChips(
                     listOf("node-script", "executable"),
                     if (sshExecutable) 1 else 0,
@@ -414,6 +415,21 @@ internal fun HostAddPage(
     }
 }
 
+private enum class HostDetailAction { SAVE_TOKEN, DELETE, CONNECT }
+
+@Composable
+private fun localizedSshValidationError(raw: String?): String = when (raw) {
+    null -> ""
+    "not an SSH record" -> stringResource(R.string.st_ssh_err_not_ssh)
+    "invalid SSH host alias" -> stringResource(R.string.st_ssh_err_host)
+    "workspace must be an absolute path" -> stringResource(R.string.st_ssh_err_workspace)
+    "helper path must be absolute" -> stringResource(R.string.st_ssh_err_helper)
+    "helperHash must be 64 hex characters" -> stringResource(R.string.st_ssh_err_hash)
+    "launch kind must be node-script or executable" -> stringResource(R.string.st_ssh_err_launch)
+    "node path must be absolute" -> stringResource(R.string.st_ssh_err_node)
+    else -> raw
+}
+
 /** Лист деталей удалённого хоста: транспорт, отпечаток, токен `••••1234`, переключение, замена токена, 2-tap удаление. */
 @Composable
 internal fun ColumnScope.HostDetailSheet(
@@ -427,7 +443,8 @@ internal fun ColumnScope.HostDetailSheet(
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     var armed by remember(row.id) { mutableStateOf(false) }
-    var busy by remember(row.id) { mutableStateOf(false) }
+    var activeAction by remember(row.id) { mutableStateOf<HostDetailAction?>(null) }
+    val busy = activeAction != null
     var editingToken by remember(row.id) { mutableStateOf(row.authRequired) }
     var newToken by remember(row.id) { mutableStateOf("") }
     var showToken by remember(row.id) { mutableStateOf(false) }
@@ -452,9 +469,15 @@ internal fun ColumnScope.HostDetailSheet(
         )
         Line()
         if (row.transport == RemoteHostTransport.SSH) {
-            KvRow(stringResource(R.string.st_ssh_host), row.sshHost)
+            Column(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(stringResource(R.string.st_ssh_host), style = body(14.sp, 19.6.sp), color = c.t2)
+                Text(row.sshHost, style = TextStyle(fontFamily = DshFonts.mono, fontWeight = FontWeight.Medium, fontSize = 13.sp, lineHeight = 18.sp), color = c.t1)
+            }
             Line()
-            KvRow(stringResource(R.string.st_ssh_workspace), row.sshWorkspace)
+            Column(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(stringResource(R.string.st_ssh_workspace), style = body(14.sp, 19.6.sp), color = c.t2)
+                Text(row.sshWorkspace, style = TextStyle(fontFamily = DshFonts.mono, fontWeight = FontWeight.Medium, fontSize = 13.sp, lineHeight = 18.sp), color = c.t1)
+            }
         } else {
             Column(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(stringResource(R.string.st_host_fp), style = body(14.sp, 19.6.sp), color = c.t2)
@@ -503,12 +526,12 @@ internal fun ColumnScope.HostDetailSheet(
                 {
                     focus.clearFocus()
                     keyboard?.hide()
-                    busy = true
+                    activeAction = HostDetailAction.SAVE_TOKEN
                     scope.launch {
                         val ok = try {
                             a.replaceHostToken(row.id, newToken.trim())
                         } finally {
-                            busy = false
+                            activeAction = null
                         }
                         if (ok) {
                             newToken = ""
@@ -525,7 +548,7 @@ internal fun ColumnScope.HostDetailSheet(
                 radius = 14.dp,
                 fontSize = 15.sp,
                 enabled = tokenValid && !busy,
-                busy = busy,
+                busy = activeAction == HostDetailAction.SAVE_TOKEN,
             )
         }
     } else if (row.transport != RemoteHostTransport.SSH) {
@@ -541,63 +564,76 @@ internal fun ColumnScope.HostDetailSheet(
         )
     }
 
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        KBtn(
-            stringResource(if (armed) R.string.st_mcp_delete_confirm else R.string.st_mcp_delete),
-            {
-                if (!armed) { armed = true; return@KBtn }
-                busy = true
-                scope.launch {
-                    try {
-                        a.removeHost(row.id)
-                    } finally {
-                        busy = false
-                    }
-                    close()
-                    toast.show(removedMsg)
-                }
-            },
-            Modifier.weight(1f),
-            kind = BtnKind.Ghost,
-            ink = c.danger,
-            height = 52.dp,
-            radius = 16.dp,
-            fontSize = 16.sp,
-            horizontal = 10.dp,
-            enabled = !busy,
-            busy = busy,
-        )
-        KBtn(
-            stringResource(if (row.active) R.string.st_done else R.string.st_host_connect),
-            {
-                focus.clearFocus()
-                keyboard?.hide()
-                if (row.active) {
-                    close()
-                } else {
-                    busy = true
+    val deleteLabel = stringResource(if (armed) R.string.st_mcp_delete_confirm else R.string.st_mcp_delete)
+    val connectLabel = stringResource(if (row.active) R.string.st_done else R.string.st_host_connect)
+    AdaptiveButtonPair(
+        firstLabel = deleteLabel,
+        secondLabel = connectLabel,
+        firstWeight = 1f,
+        secondWeight = 1.35f,
+        fontSize = 15.sp,
+        horizontalPadding = 10.dp,
+        first = { mod ->
+            KBtn(
+                deleteLabel,
+                {
+                    if (!armed) { armed = true; return@KBtn }
+                    activeAction = HostDetailAction.DELETE
                     scope.launch {
-                        val err = try {
-                            a.selectHost(row.id)
+                        try {
+                            a.removeHost(row.id)
                         } finally {
-                            busy = false
+                            activeAction = null
                         }
-                        if (err == null) {
-                            close()
-                            toast.show(switchedMsg)
-                        } else {
-                            toast.show(err)
+                        close()
+                        toast.show(removedMsg)
+                    }
+                },
+                mod,
+                kind = BtnKind.Ghost,
+                ink = c.danger,
+                height = 52.dp,
+                radius = 16.dp,
+                fontSize = 15.sp,
+                horizontal = 10.dp,
+                enabled = !busy,
+                busy = activeAction == HostDetailAction.DELETE,
+            )
+        },
+        second = { mod ->
+            KBtn(
+                connectLabel,
+                {
+                    focus.clearFocus()
+                    keyboard?.hide()
+                    if (row.active) {
+                        close()
+                    } else {
+                        activeAction = HostDetailAction.CONNECT
+                        scope.launch {
+                            val err = try {
+                                a.selectHost(row.id)
+                            } finally {
+                                activeAction = null
+                            }
+                            if (err == null) {
+                                close()
+                                toast.show(switchedMsg)
+                            } else {
+                                toast.show(err)
+                            }
                         }
                     }
-                }
-            },
-            Modifier.weight(1.35f),
-            kind = BtnKind.Primary,
-            height = 52.dp,
-            radius = 16.dp,
-            fontSize = 16.sp,
-            enabled = !busy,
-            busy = busy,
-        )
-    }
+                },
+                mod,
+                kind = BtnKind.Primary,
+                height = 52.dp,
+                radius = 16.dp,
+                fontSize = 15.sp,
+                horizontal = 10.dp,
+                enabled = !busy,
+                busy = activeAction == HostDetailAction.CONNECT,
+            )
+        },
+    )
 }

@@ -107,7 +107,8 @@ internal class SettingsHostActions(
             d.runtimeUi.hostAuthFailed = false
             return null
         }
-        return res.exceptionOrNull()?.message ?: "Host switch failed"
+        return res.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }
+            ?: context.getString(com.dsh.feature.settings.R.string.st_host_switch_failed)
     }
 
     suspend fun addGatewayHost(
@@ -129,9 +130,11 @@ internal class SettingsHostActions(
 
     suspend fun pairRemoteQr(qrJson: String, transport: RemoteHostTransport): String? {
         val pairing = RemotePairingManager(app.okHttpClient)
-        val payload = pairing.parseQrCodePayload(qrJson).getOrElse { return it.message ?: "Invalid QR payload" }
+        val payload = pairing.parseQrCodePayload(qrJson).getOrElse {
+            return it.message?.takeIf(String::isNotBlank) ?: context.getString(R.string.settings_host_qr_invalid)
+        }
         val paired = pairing.executePairing(payload, android.os.Build.MODEL ?: "Android").getOrElse {
-            return it.message ?: "Pairing failed"
+            return it.message?.takeIf(String::isNotBlank) ?: context.getString(R.string.settings_host_pair_failed)
         }
         val rec = RemoteHostRecord(
             id = paired.id,
@@ -167,11 +170,13 @@ internal class SettingsHostActions(
         if (wasActive) {
             val localId = HostDescriptor.Local().id
             val switched = app.switchToHost(localId, d.workspace.absolutePath)
-            if (switched.isSuccess) {
-                d.ui.activeHostId = localId
-                d.ui.selectedSessionId = null
-                d.runtimeUi.hostAuthFailed = false
+            if (switched.isFailure) {
+                app.detachToLocalPlaceholder(localId)
+                d.runtimeUi.localHostBound = false
             }
+            d.ui.activeHostId = localId
+            d.ui.selectedSessionId = null
+            d.runtimeUi.hostAuthFailed = false
         }
     }
 
@@ -227,7 +232,7 @@ internal class SettingsHostActions(
 
     suspend fun sshStartForward(hostId: String, localPort: Int, remotePort: Int): Result<SshTunnelUi> {
         val record = app.remoteHostRegistry.find(hostId)
-            ?: return Result.failure(IllegalArgumentException("SSH host not found"))
+            ?: return Result.failure(IllegalArgumentException(context.getString(R.string.settings_ssh_host_not_found)))
         val res = app.sshPortForwarder.startForward(hostId, record.sshHost, localPort, remotePort).map {
             SshTunnelUi(id = it.id, hostId = it.hostId, localPort = it.localPort, remotePort = it.remotePort)
         }
@@ -277,7 +282,7 @@ internal class SettingsHostActions(
 
     suspend fun wipeAll() {
         runSuspendCatching { d.runtimeManager.stop() }
-        ApiKeyVault.clearAll()
+        withContext(Dispatchers.IO) { ApiKeyVault.clearAll() }
         // Системная очистка данных приложения: сессии, ключи, Linux. Приложение закроется.
         (context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager).clearApplicationUserData()
     }
@@ -448,7 +453,8 @@ internal fun buildSettingsActions(
 }
 
 /** Правило одобрения из пресетов Host: true — правки в папке без вопросов. */
-internal fun approveState(): Boolean? {
+internal fun approveState(hostId: String? = null): Boolean? {
+    PendingAutoApprove.pending?.takeIf { hostId == null || it.first == hostId }?.let { return it.second }
     val current = HostPermissionPreset.current ?: return null
     if (HostPermissionPreset.options.isEmpty()) return null
     return "workspace" in current || ("write" in current && "danger" !in current)
@@ -473,19 +479,21 @@ internal fun shortFingerprint(fp: String): String {
 /** Баланс DeepSeek: `GET /user/balance`. Возвращает состояние ключа и (сумма, знак валюты). */
 internal suspend fun fetchDeepSeekBalance(key: String): Pair<KeyState, Pair<Double, String>?> = withContext(Dispatchers.IO) {
     runSuspendCatching {
-        val c = (java.net.URL("https://api.deepseek.com/user/balance").openConnection() as java.net.HttpURLConnection).apply {
-            connectTimeout = 10_000; readTimeout = 15_000
-            setRequestProperty("Authorization", "Bearer $key")
-        }
-        try {
-            when (c.responseCode) {
-                401, 403 -> KeyState.Bad to null
-                in 200..299 -> {
-                    val amount = com.dsh.core.model.parseDeepSeekBalance(c.inputStream.bufferedReader().use { it.readText() })
+        val req = okhttp3.Request.Builder()
+            .url("https://api.deepseek.com/user/balance")
+            .header("Authorization", "Bearer ${key.trim()}")
+            .get()
+            .build()
+        keyClient.newCall(req).execute().use { response ->
+            when {
+                response.code == 401 || response.code == 403 -> KeyState.Bad to null
+                response.isSuccessful -> {
+                    val body = readBoundedResponseText(response.body, MAX_KEY_CHECK_BODY_BYTES)
+                    val amount = body?.let { com.dsh.core.model.parseDeepSeekBalance(it) }
                     KeyState.Ok to amount?.let { it.amount.toDouble() to it.currency }
                 }
                 else -> KeyState.Offline to null
             }
-        } finally { c.disconnect() }
+        }
     }.getOrElse { KeyState.Offline to null }
 }

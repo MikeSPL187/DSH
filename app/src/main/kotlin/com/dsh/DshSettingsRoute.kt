@@ -109,19 +109,50 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
         if (exportState.busy) toast.show(context.getString(com.dsh.feature.settings.R.string.st_export_preparing))
     }
 
-    // Ключ, баланс и расход.
-    var keyState by remember { mutableStateOf(if (ApiKeyVault.has(DEEPSEEK_VAULT_REF)) KeyState.Unknown else KeyState.None) }
+    // Ключ, баланс и расход (Keystore / SharedPreferences читаются на Dispatchers.IO).
+    var keyState by remember { mutableStateOf(KeyState.None) }
+    var keyLast4 by remember { mutableStateOf<String?>(null) }
+    var keyAdded by remember { mutableStateOf<String?>(null) }
     var balance by remember { mutableStateOf<Pair<Double, String>?>(null) }
     var usage by remember { mutableStateOf(com.dsh.feature.settings.logic.UsageLedger.Summary(0, 0)) }
     LaunchedEffect(tick) {
-        val result = ApiKeyVault.use(DEEPSEEK_VAULT_REF) { key -> fetchDeepSeekBalance(key) }
-        keyState = when {
-            !ApiKeyVault.has(DEEPSEEK_VAULT_REF) -> if (d.oauthManager.accountFlow.value.hasApiKey) KeyState.Unknown else KeyState.None
-            result == null -> KeyState.Unknown
-            else -> result.first
+        val initial = withContext(Dispatchers.IO) {
+            DeepSeekVaultSnap(
+                hasKey = ApiKeyVault.has(DEEPSEEK_VAULT_REF),
+                lost = ApiKeyVault.lost(DEEPSEEK_VAULT_REF),
+                last4 = ApiKeyVault.last4(DEEPSEEK_VAULT_REF),
+                added = ApiKeyVault.addedAt(DEEPSEEK_VAULT_REF)?.let { shortDate(it) },
+                balanceResult = null,
+            )
         }
-        if (ApiKeyVault.lost(DEEPSEEK_VAULT_REF)) toast.show(context.getString(R.string.key_lost_reenter))
-        balance = result?.second
+        keyLast4 = initial.last4
+        keyAdded = initial.added
+        if (!initial.hasKey) {
+            keyState = if (d.oauthManager.accountFlow.value.hasApiKey) KeyState.Unknown else KeyState.None
+            balance = null
+            if (initial.lost) toast.show(context.getString(R.string.key_lost_reenter))
+            return@LaunchedEffect
+        }
+        if (keyState == KeyState.None) keyState = KeyState.Unknown
+        val snap = withContext(Dispatchers.IO) {
+            val res = ApiKeyVault.use(DEEPSEEK_VAULT_REF) { key -> fetchDeepSeekBalance(key) }
+            DeepSeekVaultSnap(
+                hasKey = ApiKeyVault.has(DEEPSEEK_VAULT_REF),
+                lost = ApiKeyVault.lost(DEEPSEEK_VAULT_REF),
+                last4 = ApiKeyVault.last4(DEEPSEEK_VAULT_REF),
+                added = ApiKeyVault.addedAt(DEEPSEEK_VAULT_REF)?.let { shortDate(it) },
+                balanceResult = res,
+            )
+        }
+        keyLast4 = snap.last4
+        keyAdded = snap.added
+        keyState = when {
+            !snap.hasKey -> if (d.oauthManager.accountFlow.value.hasApiKey) KeyState.Unknown else KeyState.None
+            snap.balanceResult == null -> KeyState.Unknown
+            else -> snap.balanceResult.first
+        }
+        if (snap.lost) toast.show(context.getString(R.string.key_lost_reenter))
+        balance = snap.balanceResult?.second
     }
     val usageDayTick = rememberDayBoundaryTick()
     LaunchedEffect(usageDayTick) {
@@ -138,33 +169,40 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
         HostPermissionPreset.refresh()
         HostTheme.refresh()
     }
-    val directModelNames = remember(tick) { DirectProfileResolver.availableDirectModels().map { it.displayName } }
+    val directModels by androidx.compose.runtime.produceState(emptyList<com.dsh.core.protocol.DirectLlmProfile>(), tick) {
+        value = withContext(Dispatchers.IO) { DirectProfileResolver.availableDirectModels() }
+    }
+    val directModelNames = remember(directModels) { directModels.map { it.displayName } }
     val effectiveAvailableModels = remember(d.availableModels, directModelNames) {
         if (d.availableModels.isNotEmpty()) d.availableModels else directModelNames
     }
     val modelCatalog by d.repository.hostSettings.modelCatalogFlow.collectAsState()
-    val subagentModelIds = remember(modelCatalog, providers, tick) {
+    val subagentModelIds = remember(modelCatalog, providers, directModels) {
         (modelCatalog.groups.flatMap { grp -> grp.models.map { it.id } } +
             providers.flatMap { it.models } +
-            DirectProfileResolver.availableDirectModels().map { it.modelId })
+            directModels.map { it.modelId })
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .distinct()
     }
     val custom = providers.filter { it.configured && !isDeepSeek(it) }
-    val vaultFallbackProviders = remember(tick, custom) {
-        buildDirectOnlyProviderRows(context, custom)
-    }
-    val effectiveCustomProviders = remember(custom, vaultFallbackProviders) {
-        val mapped = custom.map { p ->
-            val last4 = ApiKeyVault.last4(p.keyRef)
-            ProviderRow(
-                p.id, p.name, last4?.let { context.getString(R.string.settings_key_dots, it) } ?: p.baseUrl.removePrefix("https://"),
-                if (p.keyConfigured) true else null, last4 = last4, models = p.models.size.takeIf { it > 0 }, catalog = ProviderCatalog.spec(p.id) != null,
-            )
+    val effectiveCustomProviders by androidx.compose.runtime.produceState<List<ProviderRow>>(emptyList(), tick, custom) {
+        value = withContext(Dispatchers.IO) {
+            val mapped = custom.map { p ->
+                val rawLast4 = ApiKeyVault.last4(p.keyRef)
+                val isPlaceholderLocal = (p.id == "ollama-local" && rawLast4 == "lama") ||
+                    (p.id == "lmstudio-local" && rawLast4 == "udio")
+                val last4 = rawLast4?.takeUnless { isPlaceholderLocal }
+                ProviderRow(
+                    p.id, p.name,
+                    last4?.let { context.getString(R.string.settings_key_dots, it) }
+                        ?: p.baseUrl.removePrefix("https://").removePrefix("http://"),
+                    if (p.keyConfigured) true else null, last4 = last4, models = p.models.size.takeIf { it > 0 }, catalog = ProviderCatalog.spec(p.id) != null,
+                )
+            }
+            val existingIds = mapped.mapTo(HashSet()) { it.id }
+            mapped + buildDirectOnlyProviderRows(context, custom).filter { it.id !in existingIds }
         }
-        val existingIds = mapped.mapTo(HashSet()) { it.id }
-        mapped + vaultFallbackProviders.filter { it.id !in existingIds }
     }
     val memory by com.dsh.core.data.AgentMemory.state.collectAsState()
     val memProject by com.dsh.core.data.AgentMemory.project.collectAsState()
@@ -325,36 +363,39 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
             }
         }
     }
+    val remoteTokenLast4 by androidx.compose.runtime.produceState<Map<String, String?>>(emptyMap(), hostRegistryState.hosts, tick) {
+        value = withContext(Dispatchers.IO) { hostRegistryState.hosts.associate { it.id to app.remoteHostRegistry.tokenLast4(it.id) } }
+    }
     val pluginRows by d.repository.plugins.pluginRowsFlow.collectAsState()
     val isRemoteNonSsh = hostRegistryState.hosts.firstOrNull { it.id == hostId }
-        ?.let { it.transport != com.dsh.core.model.RemoteHostTransport.SSH } == true ||
-        settings.remoteHostUrl.isNotBlank()
-    val hostUp = if (isRemoteNonSsh) !d.runtimeUi.hostAuthFailed else status?.phase == RuntimePhase.RUNNING
-    LaunchedEffect(hostId, hostUp, limitsTick) {
-        val read = if (hostUp) runSuspendCatching { d.repository.hostSettings.agentSettings(hostId) }.getOrNull() else null
+        ?.let { it.transport != com.dsh.core.model.RemoteHostTransport.SSH } == true
+    val localHostRunning = status?.phase == RuntimePhase.RUNNING
+    val activeHostUp = if (isRemoteNonSsh) !d.runtimeUi.hostAuthFailed else localHostRunning
+    LaunchedEffect(hostId, activeHostUp, limitsTick) {
+        val read = if (activeHostUp) runSuspendCatching { d.repository.hostSettings.agentSettings(hostId) }.getOrNull() else null
         limits = read?.first.orEmpty()
         webSearch = read?.second
     }
 
-    // Host: время работы, память и процессор.
-    val running = hostUp
+    // Локальный Host: время работы, память и процессор (независимо от активного удалённого хоста).
     var runningSince by remember { mutableLongStateOf(0L) }
     var mcpChecksCompleted by remember { mutableStateOf(false) }
-    LaunchedEffect(hostId, running, runningSince, mcpTick) {
+    LaunchedEffect(hostId, activeHostUp, runningSince, mcpTick) {
         mcpChecksCompleted = false
-        if (!running) return@LaunchedEffect
+        if (!activeHostUp) return@LaunchedEffect
         repeat(12) { runSuspendCatching { d.repository.plugins.refreshPluginInventory(hostId) }; delay(2500) }
         mcpChecksCompleted = true
     }
-    LaunchedEffect(running) { runningSince = if (running) (status?.updatedAtMillis?.takeIf { it > 0 } ?: System.currentTimeMillis()) else 0L }
+    LaunchedEffect(localHostRunning) { runningSince = if (localHostRunning) (status?.updatedAtMillis?.takeIf { it > 0 } ?: System.currentTimeMillis()) else 0L }
     val stats = remember { HostStats() }
     var mem by remember { mutableStateOf<Long?>(null) }
     var cpu by remember { mutableStateOf<Int?>(null) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(status?.pid, running, currentPage == StPage.Host) {
+    LaunchedEffect(status?.pid, localHostRunning, currentPage == StPage.Host) {
+        if (!localHostRunning) { mem = null; cpu = null; return@LaunchedEffect }
         if (currentPage != StPage.Host) return@LaunchedEffect
         val pid = status?.pid ?: return@LaunchedEffect
-        while (running) {
+        while (localHostRunning) {
             withContext(Dispatchers.IO) { stats.sample(pid) }?.let { mem = it.rssBytes; cpu = it.cpuPercent }
             now = System.currentTimeMillis()
             delay(3_000)
@@ -419,13 +460,20 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
     val reasoningLabels = reasoningLevels.map { context.getString(it.labelResId) }
     val reasoningIndex = reasoningLevels.indexOfFirst { it.name == settings.defaultReasoningLevel }.coerceAtLeast(0)
 
-    val launchBackupRestore = rememberSettingsBackupRestoreLauncher(
+    val backupRestore = rememberSettingsBackupRestoreLauncher(
         context = context,
         scope = scope,
         backup = d.backup,
         runtimeManager = d.runtimeManager,
         workspace = d.workspace,
         showToast = { toast.show(it) },
+        onRestored = {
+            tick++; limitsTick++; instTick++; mcpTick++; subagentsTick++; hooksTick++; skillsTick++; lspTick++; sshTick++
+            app.applicationScope.launch {
+                runSuspendCatching { d.modelProviders.refresh(hostId) }
+                runSuspendCatching { d.repository.hostSettings.refreshModelCatalog(hostId) }
+            }
+        },
     )
 
     val rootfs = remember(d.runtimeUi.installedRootfsVersion) { com.dsh.runtime.host.RootfsVersion.parse(d.runtimeUi.installedRootfsVersion) }
@@ -441,8 +489,11 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
         }
     }
 
+    val autoDefault = automationDefault(d.automationModel, settings, modelCatalog)
+    val autoModelDisplay = autoDefault.first.ifBlank { effectiveAvailableModels.firstOrNull().orEmpty() }
     val ui = SettingsUi(
         exportBusy = exportState.busy,
+        restoreBusy = backupRestore.busy,
         appVersion = appMeta.first,
         appBuild = appMeta.second,
         hostVersion = rootfs?.dsh,
@@ -452,8 +503,8 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
         sourceRevision = BuildConfig.SOURCE_REVISION,
         accountName = d.oauthManager.accountFlow.collectAsState().value.profile?.name,
         keyState = keyState,
-        keyLast4 = ApiKeyVault.last4(DEEPSEEK_VAULT_REF),
-        keyAdded = ApiKeyVault.addedAt(DEEPSEEK_VAULT_REF)?.let { shortDate(it) },
+        keyLast4 = keyLast4,
+        keyAdded = keyAdded,
         balance = balance?.let { money(it.first) },
         today = usage.todayCost.display(),
         monthSpent = usage.monthCost.display(),
@@ -464,15 +515,15 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
         customProviders = effectiveCustomProviders,
         defaultModel = settings.defaultModel.ifBlank { effectiveAvailableModels.firstOrNull().orEmpty() },
         reasoning = reasoningLabels.getOrElse(reasoningIndex) { "" },
-        automationModel = d.automationModel.let { (m, r) -> listOf(m.ifBlank { effectiveAvailableModels.firstOrNull().orEmpty() }, reasoningLabels.getOrElse(r) { "" }).filter { it.isNotBlank() }.joinToString(" · ") },
+        automationModel = listOf(autoModelDisplay, reasoningLabels.getOrElse(autoDefault.second) { "" }).filter { it.isNotBlank() }.joinToString(" · "),
         models = effectiveAvailableModels,
         reasoningLevels = reasoningLabels,
         reasoningIndex = reasoningIndex,
-        autoModelName = automationDefault(d.automationModel, settings, d.repository.hostSettings.modelCatalogFlow.collectAsState().value).first,
-        autoReasoningIndex = d.automationModel.second,
+        autoModelName = autoModelDisplay,
+        autoReasoningIndex = autoDefault.second,
         pluginsOn = d.pluginsOn,
         automationsOn = d.automationsOn,
-        autoApprove = approveState(),
+        autoApprove = approveState(hostId),
         clipboard = clipboard,
         thirdPartyPlugins = thirdPartyPlugins,
         networkFull = networkFull,
@@ -481,7 +532,7 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
         workspaceShared = sharedWs,
         limits = limits,
         webSearch = webSearch,
-        mcp = mcpUi(mcpList, pluginRows, hostUp = hostUp, restartNeeded = mcpRestartNeeded, settled = mcpChecksCompleted, projectMcp = projectMcp, pendingSecretSyncs = pendingSecretSyncs),
+        mcp = mcpUi(mcpList, pluginRows, hostUp = activeHostUp, restartNeeded = mcpRestartNeeded, settled = mcpChecksCompleted, projectMcp = projectMcp, pendingSecretSyncs = pendingSecretSyncs),
         lsp = lspUi,
         subagents = subagentsUi,
         hooks = hooksUi,
@@ -507,22 +558,22 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
             )
         },
         theme = HostTheme.preference,
-        language = language.takeIf { it in setOf("ru", "en") } ?: Locale.getDefault().language,
+        language = language.takeIf { it in setOf("ru", "en") } ?: if (Locale.getDefault().language == "ru") "ru" else "en",
         codeSize = DshUserPrefs.codeSize,
         haptics = DshUserPrefs.haptics,
         showCodingView = settings.showCodingView,
         directSearchProvider = settings.directSearchProvider,
         directSearchCustomUrl = settings.directSearchCustomUrl,
         imageGenProvider = settings.imageGenProvider,
-        hostRunning = running,
+        hostRunning = localHostRunning,
         hostStopReason = when (status?.stopReason) {
-            com.dsh.runtime.host.HostStopReason.IDLE -> com.dsh.core.model.Tr.t("Sleeping after inactivity", "Спит после простоя")
-            com.dsh.runtime.host.HostStopReason.UI_CLOSED -> com.dsh.core.model.Tr.t("Stopped after closing the app", "Остановлен после закрытия приложения")
-            com.dsh.runtime.host.HostStopReason.TASKS_FINISHED -> com.dsh.core.model.Tr.t("Background tasks finished", "Фоновые задачи завершены")
-            com.dsh.runtime.host.HostStopReason.USER -> com.dsh.core.model.Tr.t("Stopped by you", "Остановлен вами")
+            com.dsh.runtime.host.HostStopReason.IDLE -> context.getString(R.string.settings_host_stop_idle)
+            com.dsh.runtime.host.HostStopReason.UI_CLOSED -> context.getString(R.string.settings_host_stop_ui_closed)
+            com.dsh.runtime.host.HostStopReason.TASKS_FINISHED -> context.getString(R.string.settings_host_stop_tasks_finished)
+            com.dsh.runtime.host.HostStopReason.USER -> context.getString(R.string.settings_host_stop_user)
             else -> null
         },
-        hostUptime = if (running && runningSince > 0) uptime(context, now - runningSince) else null,
+        hostUptime = if (localHostRunning && runningSince > 0) uptime(context, now - runningSince) else null,
         hostMemory = mem?.let { com.dsh.feature.settings.ui.formatBytes(it, context.resources.getStringArray(com.dsh.feature.settings.R.array.st_units)) },
         hostMemoryFraction = mem?.let { (it.toDouble() / totalRam).toFloat() } ?: 0f,
         hostCpu = cpu,
@@ -538,10 +589,10 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
             RemoteHostRow(
                 id = rec.id, name = rec.name, fingerprint = fpText, online = active && !d.runtimeUi.hostAuthFailed,
                 transport = rec.transport, active = active, authRequired = active && d.runtimeUi.hostAuthFailed,
-                tokenLast4 = app.remoteHostRegistry.tokenLast4(rec.id),
+                tokenLast4 = remoteTokenLast4[rec.id],
                 subtitle = when (rec.transport) {
                     com.dsh.core.model.RemoteHostTransport.SSH -> "SSH · ${rec.sshHost} · ${rec.sshWorkspace}"
-                    com.dsh.core.model.RemoteHostTransport.CLOUD -> "Cloud · $fpText"
+                    com.dsh.core.model.RemoteHostTransport.CLOUD -> context.getString(com.dsh.feature.settings.R.string.st_host_sub_cloud, fpText)
                     com.dsh.core.model.RemoteHostTransport.GATEWAY_HTTPS -> "HTTPS · $fpText"
                 },
                 sshHost = rec.sshHost, sshWorkspace = rec.sshWorkspace,
@@ -563,9 +614,8 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
     )
 
     fun saveSettings(transform: (com.dsh.core.model.AppSettings) -> com.dsh.core.model.AppSettings) {
-        val next = transform(d.ui.currentAppSettings)
-        d.ui.currentAppSettings = next
-        scope.launch { d.settingsRepository.updateSettings { next } }
+        d.ui.currentAppSettings = transform(d.ui.currentAppSettings)
+        scope.launch { d.settingsRepository.updateSettings(transform) }
     }
 
     val actions = buildSettingsActions(
@@ -579,7 +629,7 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
             providers = { providers }, currentMemory = { memory }, currentMemProject = { memProject },
             currentWebSearch = { webSearch }, currentInstFiles = { instFiles },
             onKeyTick = { tick++ },
-            onKeyDeleted = { balance = null; usage = com.dsh.feature.settings.logic.UsageLedger.Summary(0, 0); keyState = KeyState.None },
+            onKeyDeleted = { balance = null; keyState = KeyState.None; tick++ },
             onLimitsTick = { limitsTick++ }, onGhTick = { ghTick++ }, onInstTick = { instTick++ },
             onSubagentsTick = { subagentsTick++ }, onHooksTick = { hooksTick++ }, onSkillsTick = { skillsTick++ },
         ),
@@ -592,8 +642,11 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
             context = context, app = app, d = d, scope = scope, exportController = exportController,
             saveSettings = ::saveSettings, onRunningSinceUpdated = { runningSince = it },
             onStorageCleaned = { tick++ },
-            onRestoreRequested = launchBackupRestore,
-            onAwaitingSharedAccess = { awaitingSharedAccess = true },
+            onRestoreRequested = backupRestore.launch,
+            onAwaitingSharedAccess = {
+                awaitingSharedAccess = true
+                toast.show(context.getString(com.dsh.feature.settings.R.string.st_ws_shared_toast))
+            },
             onSharedWorkspaceChanged = { sharedWs = it },
             onClipboardChanged = { clipboard = it },
             onThirdPartyPluginsChanged = { thirdPartyPlugins = it },
@@ -614,64 +667,10 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
     )
 }
 
-private fun buildDirectOnlyProviderRows(
-    context: Context,
-    hostCustom: List<com.dsh.feature.settings.ModelProviderUi>,
-): List<ProviderRow> = buildList {
-    for (spec in ProviderCatalog.all) {
-        val ref = catalogVaultRefFor(spec.id)
-        if (ApiKeyVault.has(ref)) {
-            val last4 = ApiKeyVault.last4(ref)
-            add(
-                ProviderRow(
-                    id = spec.id,
-                    name = spec.name,
-                    sub = last4?.let { context.getString(R.string.settings_key_dots, it) } ?: spec.site,
-                    ok = true,
-                    last4 = last4,
-                    catalog = true,
-                ),
-            )
-        }
-    }
-    if (DshUserPrefs.ollamaEnabled || ApiKeyVault.has("OLLAMA_API_KEY")) {
-        add(
-            ProviderRow(
-                id = "ollama-local",
-                name = "Ollama",
-                sub = DshUserPrefs.ollamaBaseUrl.removePrefix("http://"),
-                ok = true,
-                last4 = null,
-                catalog = false,
-            ),
-        )
-    }
-    if (DshUserPrefs.lmStudioEnabled || ApiKeyVault.has("LMSTUDIO_API_KEY")) {
-        add(
-            ProviderRow(
-                id = "lmstudio-local",
-                name = "LM Studio",
-                sub = DshUserPrefs.lmStudioBaseUrl.removePrefix("http://"),
-                ok = true,
-                last4 = null,
-                catalog = false,
-            ),
-        )
-    }
-    if (DshUserPrefs.customDirectBaseUrl.isNotBlank() && ApiKeyVault.has("CUSTOM_API_API_KEY") &&
-        hostCustom.none { it.id == "custom-api" }
-    ) {
-        val last4 = ApiKeyVault.last4("CUSTOM_API_API_KEY")
-        add(
-            ProviderRow(
-                id = "custom-api",
-                name = "Custom API",
-                sub = last4?.let { context.getString(R.string.settings_key_dots, it) }
-                    ?: DshUserPrefs.customDirectBaseUrl.removePrefix("https://"),
-                ok = true,
-                last4 = last4,
-                catalog = false,
-            ),
-        )
-    }
-}
+private data class DeepSeekVaultSnap(
+    val hasKey: Boolean,
+    val lost: Boolean,
+    val last4: String?,
+    val added: String?,
+    val balanceResult: Pair<KeyState, Pair<Double, String>?>?,
+)

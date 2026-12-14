@@ -21,4 +21,15 @@
     <string name="settings_uptime_m">%1$d мин</string>
     <string name="theme_sync_pending">Тема применена на телефоне. Синхронизация с Host ожидает подключения.</string>
     <string name="usage_tokens">%1$d токенов</string>
+    <string name="settings_local_host_auth_failed">Ошибка авторизации локального Host</string>
+    <string name="settings_ssh_host_auth_failed">Ошибка авторизации SSH Host</string>
+    <string name="settings_host_persist_failed">Не удалось сохранить активный хост</string>
+    <string name="settings_host_not_found">Хост не найден: %1$s</string>
+    <string name="settings_host_qr_invalid">Некорректные данные QR-кода</string>
+    <string name="settings_host_pair_failed">Не удалось выполнить сопряжение</string>
+    <string name="settings_ssh_host_not_found">SSH-хост не найден</string>
+    <string name="settings_host_stop_idle">Спит после простоя</string>
+    <string name="settings_host_stop_ui_closed">Остановлен после закрытия приложения</string>
+    <string name="settings_host_stop_tasks_finished">Фоновые задачи завершены</string>
+    <string name="settings_host_stop_user">Остановлен вами</string>
 </resources>

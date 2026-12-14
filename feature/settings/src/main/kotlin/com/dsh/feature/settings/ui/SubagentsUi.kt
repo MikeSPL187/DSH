@@ -14,8 +14,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -23,6 +27,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -31,6 +37,9 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -107,7 +116,11 @@ internal fun SubagentsPage(
     val projectItems = ui.items.filter { it.scope == ConfigScope.PROJECT }
     val globalItems = ui.items.filter { it.scope == ConfigScope.GLOBAL }
     FsView {
-        GLabel(stringResource(R.string.st_scope_project_named, ui.projectName.ifBlank { "project" }), top = 4.dp)
+        GLabel(
+            if (ui.projectName.isBlank()) stringResource(R.string.st_scope_project)
+            else stringResource(R.string.st_scope_project_named, ui.projectName),
+            top = 4.dp,
+        )
         if (projectItems.isEmpty()) {
             FsEmpty(stringResource(R.string.st_subagents_empty_project))
         } else {
@@ -174,16 +187,28 @@ internal fun ColumnScope.SubagentEditorSheet(
 ) {
     val c = Dsh.colors
     val scope = rememberCoroutineScope()
-    var id by remember(editing) { mutableStateOf(editing?.id.orEmpty()) }
-    var targetScope by remember(editing) { mutableStateOf(editing?.scope ?: ConfigScope.PROJECT) }
-    var name by remember(editing) { mutableStateOf(editing?.name.orEmpty()) }
-    var description by remember(editing) { mutableStateOf(editing?.description.orEmpty()) }
-    var selectedModel by remember(editing) { mutableStateOf(SubagentsStore.normalizeModel(editing?.model.orEmpty())) }
-    var allowedTools by remember(editing) { mutableStateOf(editing?.tools?.toSet() ?: setOf("fs", "search")) }
-    var disallowedTools by remember(editing) { mutableStateOf(editing?.disallowedTools?.toSet().orEmpty()) }
-    var prompt by remember(editing) { mutableStateOf(editing?.prompt.orEmpty()) }
-    var busy by remember { mutableStateOf(false) }
-    var armedDelete by remember(editing) { mutableStateOf(false) }
+    val setSaver = remember { listSaver<Set<String>, String>(save = { it.toList() }, restore = { it.toSet() }) }
+    var id by rememberSaveable(editing?.scope, editing?.fileName) { mutableStateOf(editing?.id.orEmpty()) }
+    var targetScopeName by rememberSaveable(editing?.scope, editing?.fileName) {
+        mutableStateOf((editing?.scope ?: ConfigScope.PROJECT).name)
+    }
+    val targetScope = runCatching { ConfigScope.valueOf(targetScopeName) }.getOrDefault(ConfigScope.PROJECT)
+    var name by rememberSaveable(editing?.scope, editing?.fileName) { mutableStateOf(editing?.name.orEmpty()) }
+    var description by rememberSaveable(editing?.scope, editing?.fileName) { mutableStateOf(editing?.description.orEmpty()) }
+    var selectedModel by rememberSaveable(editing?.scope, editing?.fileName) {
+        mutableStateOf(SubagentsStore.normalizeModel(editing?.model.orEmpty()))
+    }
+    var allowedTools by rememberSaveable(editing?.scope, editing?.fileName, stateSaver = setSaver) {
+        mutableStateOf(editing?.tools?.toSet() ?: setOf("fs", "search"))
+    }
+    var disallowedTools by rememberSaveable(editing?.scope, editing?.fileName, stateSaver = setSaver) {
+        mutableStateOf(editing?.disallowedTools?.toSet().orEmpty())
+    }
+    var prompt by rememberSaveable(editing?.scope, editing?.fileName) { mutableStateOf(editing?.prompt.orEmpty()) }
+    var saving by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf(false) }
+    val busy = saving || deleting
+    var armedDelete by remember(editing?.scope, editing?.fileName) { mutableStateOf(false) }
 
     val cleanId = id.trim().lowercase()
     val idValid = SubagentsStore.validId(cleanId)
@@ -199,10 +224,13 @@ internal fun ColumnScope.SubagentEditorSheet(
     val savedMsg = stringResource(R.string.st_subagents_saved)
     val failedMsg = stringResource(R.string.st_subagents_save_failed)
     val deletedMsg = stringResource(R.string.st_subagents_deleted)
-    val conflictMsg = com.dsh.core.model.Tr.t(
-        "A subagent with this ID already exists in this scope.",
-        "Субагент с таким ID уже существует в этой области.",
-    )
+    val deleteFailedMsg = stringResource(R.string.st_subagents_delete_failed)
+    val conflictMsg = stringResource(R.string.st_subagents_conflict)
+    val badIdMsg = stringResource(R.string.st_subagents_bad_id)
+    val toolStateAllowed = stringResource(R.string.st_tool_state_allowed)
+    val toolStateDenied = stringResource(R.string.st_tool_state_denied)
+    val toolStateDefault = stringResource(R.string.st_tool_state_default)
+    val promptLabel = stringResource(R.string.st_subagents_prompt)
 
     Column(
         modifier = Modifier.fillMaxWidth().imePadding(),
@@ -211,13 +239,14 @@ internal fun ColumnScope.SubagentEditorSheet(
         SheetTitle(stringResource(if (editing == null) R.string.st_subagents_new else R.string.st_subagents_edit))
         if (editing == null) {
             StChips(
-                listOf(stringResource(R.string.st_scope_project), stringResource(R.string.st_scope_global)),
+                listOf(stringResource(R.string.st_scope_project), stringResource(R.string.st_scope_global_short)),
                 if (targetScope == ConfigScope.PROJECT) 0 else 1,
-                { targetScope = if (it == 0) ConfigScope.PROJECT else ConfigScope.GLOBAL },
+                { targetScopeName = (if (it == 0) ConfigScope.PROJECT else ConfigScope.GLOBAL).name },
             )
             ObField(stringResource(R.string.st_subagents_id), id, { id = it.lowercase().take(32) }, "code-reviewer", mono = true)
-            if (hasConflict) {
-                Text(conflictMsg, style = small(12.sp, 16.sp), color = c.danger)
+            when {
+                cleanId.isNotEmpty() && !idValid -> Text(badIdMsg, style = small(12.sp, 16.sp), color = c.danger)
+                hasConflict -> Text(conflictMsg, style = small(12.sp, 16.sp), color = c.danger)
             }
         } else {
             Text(
@@ -228,14 +257,18 @@ internal fun ColumnScope.SubagentEditorSheet(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        ObField(stringResource(R.string.st_subagents_name), name, { name = it.take(64) }, "Code Reviewer")
-        ObField(stringResource(R.string.st_subagents_desc), description, { description = it.take(200) }, "Audits diffs for security and regressions")
+        ObField(stringResource(R.string.st_subagents_name), name, { name = it.take(64) }, stringResource(R.string.st_subagents_name_ph))
+        ObField(stringResource(R.string.st_subagents_desc), description, { description = it.take(200) }, stringResource(R.string.st_subagents_desc_ph))
 
         Text(stringResource(R.string.w6_st_subagents_model), style = small(12.5.sp, 17.sp), color = c.t2)
         val modelChoices = remember(availableModels) {
             availableModels.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(12)
         }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        FlowRow(
+            modifier = Modifier.selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
             val inheritSelected = SubagentsStore.normalizeModel(selectedModel).isEmpty()
             Box(
                 Modifier
@@ -243,7 +276,7 @@ internal fun ColumnScope.SubagentEditorSheet(
                     .clip(RoundedCornerShape(12.dp))
                     .background(if (inheritSelected) c.accentSoft else c.s2)
                     .border(1.dp, if (inheritSelected) c.accent.copy(alpha = 0.4f) else c.line, RoundedCornerShape(12.dp))
-                    .clickable(role = Role.RadioButton) { selectedModel = "" }
+                    .selectable(selected = inheritSelected, role = Role.RadioButton) { selectedModel = "" }
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -261,7 +294,7 @@ internal fun ColumnScope.SubagentEditorSheet(
                         .clip(RoundedCornerShape(12.dp))
                         .background(if (isSelected) c.accentSoft else c.s2)
                         .border(1.dp, if (isSelected) c.accent.copy(alpha = 0.4f) else c.line, RoundedCornerShape(12.dp))
-                        .clickable(role = Role.RadioButton) { selectedModel = m }
+                        .selectable(selected = isSelected, role = Role.RadioButton) { selectedModel = m }
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -306,12 +339,18 @@ internal fun ColumnScope.SubagentEditorSheet(
                     isAllowed -> "✓ "
                     else -> ""
                 }
+                val toolState = when {
+                    isBlocked -> toolStateDenied
+                    isAllowed -> toolStateAllowed
+                    else -> toolStateDefault
+                }
                 Box(
                     Modifier
                         .heightIn(min = 40.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(bg)
                         .border(1.dp, if (isAllowed || isBlocked) fg.copy(alpha = 0.35f) else c.line, RoundedCornerShape(12.dp))
+                        .semantics { stateDescription = toolState }
                         .clickable(role = Role.Button) {
                             when {
                                 !isAllowed && !isBlocked -> allowedTools = allowedTools + tool
@@ -330,7 +369,7 @@ internal fun ColumnScope.SubagentEditorSheet(
             }
         }
 
-        Text(stringResource(R.string.st_subagents_prompt), style = small(12.5.sp, 17.sp), color = c.t2)
+        Text(promptLabel, style = small(12.5.sp, 17.sp), color = c.t2)
         Box(
             Modifier
                 .fillMaxWidth()
@@ -348,7 +387,11 @@ internal fun ColumnScope.SubagentEditorSheet(
                 onValueChange = { prompt = it },
                 textStyle = TextStyle(fontFamily = DshFonts.body, fontSize = 14.sp, lineHeight = 20.sp, color = c.t1),
                 cursorBrush = SolidColor(c.accent),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 72.dp)
+                    .verticalScroll(rememberScrollState())
+                    .semantics { contentDescription = promptLabel },
             )
         }
 
@@ -358,14 +401,14 @@ internal fun ColumnScope.SubagentEditorSheet(
                     stringResource(if (armedDelete) R.string.st_mcp_delete_confirm else R.string.st_mcp_delete),
                     {
                         if (!armedDelete) { armedDelete = true; return@KBtn }
-                        busy = true
+                        deleting = true
                         scope.launch {
                             val ok = try {
                                 a.deleteSubagent(editing.id, editing.scope, editing.fileName)
                             } finally {
-                                busy = false
+                                deleting = false
                             }
-                            if (ok) { close(); toast.show(deletedMsg) } else toast.show(failedMsg)
+                            if (ok) { close(); toast.show(deletedMsg) } else toast.show(deleteFailedMsg)
                         }
                     },
                     Modifier.weight(1f),
@@ -373,8 +416,9 @@ internal fun ColumnScope.SubagentEditorSheet(
                     ink = c.danger,
                     height = 50.dp,
                     radius = 16.dp,
+                    horizontal = 10.dp,
                     enabled = !busy,
-                    busy = busy,
+                    busy = deleting,
                 )
             }
             KBtn(
@@ -384,7 +428,7 @@ internal fun ColumnScope.SubagentEditorSheet(
                         toast.show(conflictMsg)
                         return@KBtn
                     }
-                    busy = true
+                    saving = true
                     scope.launch {
                         val ok = try {
                             val spec = SubagentSpec(
@@ -401,7 +445,7 @@ internal fun ColumnScope.SubagentEditorSheet(
                             )
                             a.saveSubagent(spec)
                         } finally {
-                            busy = false
+                            saving = false
                         }
                         if (ok) { close(); toast.show(savedMsg) } else toast.show(failedMsg)
                     }
@@ -411,7 +455,7 @@ internal fun ColumnScope.SubagentEditorSheet(
                 height = 50.dp,
                 radius = 16.dp,
                 enabled = idValid && !hasConflict && !busy,
-                busy = busy,
+                busy = saving,
             )
         }
     }

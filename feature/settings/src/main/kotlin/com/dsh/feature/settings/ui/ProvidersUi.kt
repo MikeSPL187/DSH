@@ -54,10 +54,10 @@ import com.dsh.core.designsystem.kit.StRow
 import com.dsh.core.designsystem.kit.StToggle
 import com.dsh.core.designsystem.kit.ToastState
 import com.dsh.core.designsystem.kit.body
+import com.dsh.core.designsystem.kit.rememberToast
 import com.dsh.core.designsystem.kit.small
 import com.dsh.feature.settings.R
 import com.dsh.feature.settings.logic.ApiKeyVault
-import com.dsh.feature.settings.logic.DshUserPrefs
 import com.dsh.feature.settings.logic.ProviderCatalog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -148,6 +148,7 @@ internal fun ProviderAddPage(
     onOllama: () -> Unit = {},
     onLmStudio: () -> Unit = {},
     onToggleAllowLan: (Boolean) -> Unit = {},
+    toast: ToastState = rememberToast(),
 ) {
     val c = Dsh.colors
     var searchKeyDialog by remember { mutableStateOf<SearchKeyPreset?>(null) }
@@ -164,6 +165,7 @@ internal fun ProviderAddPage(
             SearchProviderKeySheet(
                 preset = activePreset,
                 existingLast4 = searchKeyLast4[activePreset.id],
+                toast = toast,
                 onChanged = { refreshTick++; searchKeyDialog = null },
                 onDismiss = { searchKeyDialog = null },
             )
@@ -201,14 +203,10 @@ internal fun ProviderAddPage(
                 )
             }
             row {
-                val lanEnabled = ui.allowLanLocalModels || DshUserPrefs.allowLanLocalModels
                 StToggle(
                     title = stringResource(R.string.w6_st_pv_allow_lan),
-                    checked = lanEnabled,
-                    onChange = { on ->
-                        DshUserPrefs.allowLanLocalModels = on
-                        onToggleAllowLan(on)
-                    },
+                    checked = ui.allowLanLocalModels,
+                    onChange = onToggleAllowLan,
                     icon = DshGlyphs.Globe,
                     tile = Si.c7,
                     sub = stringResource(R.string.w6_st_pv_allow_lan_sub),
@@ -251,6 +249,7 @@ internal fun ProviderAddPage(
 private fun ColumnScope.SearchProviderKeySheet(
     preset: SearchKeyPreset,
     existingLast4: String?,
+    toast: ToastState,
     onChanged: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -259,9 +258,15 @@ private fun ColumnScope.SearchProviderKeySheet(
     val clipboard = LocalClipboardManager.current
     var key by remember(preset.id) { mutableStateOf("") }
     var shown by remember(preset.id) { mutableStateOf(false) }
-    var saving by remember(preset.id) { mutableStateOf(false) }
+    var activeAction by remember(preset.id) { mutableStateOf<String?>(null) }
+    var armedDelete by remember(preset.id) { mutableStateOf(false) }
+    var saveError by remember(preset.id) { mutableStateOf<String?>(null) }
+    val busy = activeAction != null
     val trimmed = key.trim()
     val isSubscription = ProviderCatalog.isSubscriptionToken(trimmed)
+    val savedToast = stringResource(R.string.st_key_saved)
+    val saveFailedToast = stringResource(R.string.w6_st_pv_search_save_failed)
+    val removedToast = stringResource(R.string.st_pv_removed, preset.name)
     SheetTitle(preset.name)
     Text(
         stringResource(R.string.w6_st_pv_search_lead),
@@ -272,13 +277,13 @@ private fun ColumnScope.SearchProviderKeySheet(
     ObField(
         stringResource(R.string.st_key_field),
         key,
-        { key = it },
+        { key = it; saveError = null },
         preset.placeholder,
         mono = true,
         icon = DshGlyphs.Key,
         secret = !shown,
         keyboard = KeyboardType.Password,
-        verdict = if (isSubscription) false else null,
+        verdict = if (isSubscription || saveError != null) false else null,
     ) {
         val label = stringResource(if (shown) R.string.st_key_hide else R.string.st_key_show)
         Box(
@@ -287,44 +292,94 @@ private fun ColumnScope.SearchProviderKeySheet(
         ) { Icon(DshGlyphs.Eye, null, tint = if (shown) c.accent else c.t3, modifier = Modifier.size(18.dp)) }
         KBtn(
             stringResource(R.string.st_key_paste),
-            { clipboard.getText()?.text?.trim()?.takeIf { it.isNotEmpty() }?.let { key = it; clipboard.setText(AnnotatedString("")) } },
-            height = 40.dp, radius = 12.dp, fontSize = 14.sp, horizontal = 14.dp, ink = c.accent,
+            { clipboard.getText()?.text?.trim()?.takeIf { it.isNotEmpty() }?.let { key = it; saveError = null; clipboard.setText(AnnotatedString("")) } },
+            height = 40.dp, radius = 12.dp, fontSize = 14.sp, horizontal = 12.dp, ink = c.accent,
         )
+    }
+    val inlineError = when {
+        isSubscription -> stringResource(R.string.st_pv_sub_other)
+        saveError != null -> saveError
+        else -> null
+    }
+    if (inlineError != null) {
+        Row(
+            Modifier.padding(start = 4.dp, end = 4.dp, top = 8.dp).semantics { liveRegion = LiveRegionMode.Assertive },
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Icon(DshGlyphs.Alert, null, tint = c.danger, modifier = Modifier.padding(top = 2.dp).size(15.dp))
+            Text(inlineError, style = small(12.5.sp, 18.sp), color = c.danger)
+        }
     }
     Text(preset.site, style = small(12.5.sp, 17.sp), color = c.t3, modifier = Modifier.padding(start = 4.dp, top = 8.dp))
-    Row(Modifier.fillMaxWidth().padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (existingLast4 != null) {
+    val leftLabel = if (existingLast4 != null) {
+        stringResource(if (armedDelete) R.string.st_pv_delete_confirm else R.string.st_pv_delete)
+    } else {
+        stringResource(R.string.st_cancel)
+    }
+    val saveLabel = stringResource(R.string.st_save)
+    AdaptiveButtonPair(
+        firstLabel = leftLabel,
+        secondLabel = saveLabel,
+        modifier = Modifier.padding(top = 14.dp),
+        firstWeight = 1f,
+        secondWeight = 1.2f,
+        fontSize = 15.sp,
+        horizontalPadding = 10.dp,
+        first = { mod ->
+            if (existingLast4 != null) {
+                KBtn(
+                    leftLabel,
+                    {
+                        if (busy) return@KBtn
+                        if (!armedDelete) { armedDelete = true; return@KBtn }
+                        activeAction = "delete"
+                        scope.launch {
+                            try {
+                                withContext(Dispatchers.IO) { ApiKeyVault.delete(preset.vaultRef) }
+                            } finally {
+                                activeAction = null
+                                armedDelete = false
+                            }
+                            toast.show(removedToast)
+                            onChanged()
+                        }
+                    },
+                    mod, kind = BtnKind.Ghost, ink = c.danger, height = 48.dp, radius = 14.dp, fontSize = 15.sp, horizontal = 10.dp,
+                    enabled = !busy, busy = activeAction == "delete",
+                )
+            } else {
+                KBtn(leftLabel, onDismiss, mod, height = 48.dp, radius = 14.dp, fontSize = 15.sp, horizontal = 10.dp, enabled = !busy)
+            }
+        },
+        second = { mod ->
             KBtn(
-                stringResource(R.string.st_pv_delete),
+                saveLabel,
                 {
-                    if (saving) return@KBtn
-                    saving = true
+                    if (busy || trimmed.isBlank() || isSubscription) return@KBtn
+                    activeAction = "save"
+                    saveError = null
                     scope.launch {
-                        withContext(Dispatchers.IO) { ApiKeyVault.delete(preset.vaultRef) }
-                        saving = false
-                        onChanged()
+                        val ok = try {
+                            withContext(Dispatchers.IO) { ApiKeyVault.save(preset.vaultRef, trimmed) }
+                        } finally {
+                            activeAction = null
+                        }
+                        if (ok) {
+                            key = ""
+                            toast.show(savedToast)
+                            onChanged()
+                        } else {
+                            saveError = saveFailedToast
+                            toast.show(saveFailedToast)
+                        }
                     }
                 },
-                Modifier.weight(1f), kind = BtnKind.Ghost, ink = c.danger, height = 48.dp, radius = 14.dp, enabled = !saving,
+                mod, kind = BtnKind.Primary, height = 48.dp, radius = 14.dp, fontSize = 15.sp, horizontal = 10.dp,
+                enabled = trimmed.isNotBlank() && !isSubscription && !busy, busy = activeAction == "save",
             )
-        } else {
-            KBtn(stringResource(R.string.st_cancel), onDismiss, Modifier.weight(1f), height = 48.dp, radius = 14.dp)
-        }
-        KBtn(
-            stringResource(R.string.st_save),
-            {
-                if (saving || trimmed.isBlank() || isSubscription) return@KBtn
-                saving = true
-                scope.launch {
-                    withContext(Dispatchers.IO) { ApiKeyVault.save(preset.vaultRef, trimmed) }
-                    saving = false
-                    onChanged()
-                }
-            },
-            Modifier.weight(1.2f), kind = BtnKind.Primary, height = 48.dp, radius = 14.dp,
-            enabled = trimmed.isNotBlank() && !isSubscription && !saving, busy = saving,
-        )
-    }
+        },
+    )
 }
 
 /**
@@ -452,35 +507,59 @@ internal fun ColumnScope.ProviderSheet(row: ProviderRow, a: SettingsActions, toa
     val scope = rememberCoroutineScope()
     var armed by remember(row.id) { mutableStateOf(false) }
     var busy by remember(row.id) { mutableStateOf(false) }
-    val removed = stringResource(R.string.st_pv_removed, row.name)
-    val failed = stringResource(R.string.st_pv_remove_failed)
     val spec = if (isCustomProviderId(row.id)) null else ProviderCatalog.spec(row.id)
+    val isCatalog = spec != null
+    val isKeylessCustom = !isCatalog && row.last4 == null
+    val removed = stringResource(if (isKeylessCustom) R.string.st_pv_provider_removed else R.string.st_pv_removed, row.name)
+    val failed = stringResource(R.string.st_pv_remove_failed)
     SheetTitle(row.name)
     Column(Modifier.padding(bottom = 12.dp).fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(c.s2).padding(horizontal = 14.dp, vertical = 2.dp)) {
         KvRow(stringResource(R.string.st_pv_key), row.last4?.let { "••••$it" } ?: stringResource(R.string.st_key_none))
         row.models?.let { Line(); KvRow(stringResource(R.string.st_pv_models), "$it") }
         Line()
-        KvRow(stringResource(R.string.st_pv_billing), spec?.site ?: row.sub)
+        KvRow(stringResource(if (isCatalog) R.string.st_pv_billing else R.string.st_pv_address), spec?.site ?: row.sub)
     }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        KBtn(
-            stringResource(if (armed) R.string.st_pv_delete_confirm else R.string.st_pv_delete), {
-                if (!armed) { armed = true; return@KBtn }
-                busy = true
-                scope.launch {
-                    val ok = try {
-                        a.removeProvider(row.id)
-                    } finally {
-                        busy = false
+    val deleteLabel = stringResource(
+        when {
+            armed -> R.string.st_pv_delete_confirm
+            isKeylessCustom -> R.string.st_pv_remove_provider
+            else -> R.string.st_pv_delete
+        },
+    )
+    val secondaryLabel = stringResource(if (onReplace != null) R.string.st_pv_replace else R.string.st_done)
+    AdaptiveButtonPair(
+        firstLabel = deleteLabel,
+        secondLabel = secondaryLabel,
+        firstWeight = 1f,
+        secondWeight = 1.2f,
+        fontSize = 15.sp,
+        horizontalPadding = 10.dp,
+        first = { mod ->
+            KBtn(
+                deleteLabel,
+                {
+                    if (!armed) { armed = true; return@KBtn }
+                    busy = true
+                    scope.launch {
+                        val ok = try {
+                            a.removeProvider(row.id)
+                        } finally {
+                            busy = false
+                        }
+                        if (ok) { close(); toast.show(removed) } else toast.show(failed)
                     }
-                    if (ok) { close(); toast.show(removed) } else toast.show(failed)
-                }
-            },
-            Modifier.weight(1f), kind = BtnKind.Ghost, ink = c.danger, height = 52.dp, radius = 16.dp, fontSize = 16.sp, horizontal = 10.dp, enabled = !busy, busy = busy,
-        )
-        if (onReplace != null) KBtn(stringResource(R.string.st_pv_replace), onReplace, Modifier.weight(1.2f), kind = BtnKind.Primary, height = 52.dp, radius = 16.dp, fontSize = 16.sp)
-        else KBtn(stringResource(R.string.st_done), close, Modifier.weight(1.2f), kind = BtnKind.Primary, height = 52.dp, radius = 16.dp, fontSize = 16.sp)
-    }
+                },
+                mod, kind = BtnKind.Ghost, ink = c.danger, height = 52.dp, radius = 16.dp, fontSize = 15.sp, horizontal = 10.dp, enabled = !busy, busy = busy,
+            )
+        },
+        second = { mod ->
+            KBtn(
+                secondaryLabel,
+                onReplace ?: close,
+                mod, kind = BtnKind.Primary, height = 52.dp, radius = 16.dp, fontSize = 15.sp, horizontal = 10.dp, enabled = !busy,
+            )
+        },
+    )
 }
 
 /** Строка подключённого провайдера на «Моделях и ключах». */

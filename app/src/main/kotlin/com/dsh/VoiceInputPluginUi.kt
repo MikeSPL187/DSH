@@ -1,6 +1,7 @@
 package com.dsh
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.height
@@ -144,6 +145,14 @@ private fun VoicePreparationSection(speech: SpeechHooks) {
     val current = catalog
     if (current == null) {
         com.dsh.core.designsystem.kit.SubNote(loadError ?: stringResource(R.string.voice_reading), top = 0.dp)
+        if (loadError != null) {
+            com.dsh.core.designsystem.kit.KBtn(
+                stringResource(R.string.plr_retry),
+                { loadError = null; reload += 1 },
+                Modifier.padding(top = 8.dp),
+                height = 40.dp,
+            )
+        }
         return
     }
     val provider = current.selected
@@ -152,7 +161,9 @@ private fun VoicePreparationSection(speech: SpeechHooks) {
         return
     }
     // Привязываем выбранный источник загрузки к provider.id (DSH-151).
-    var downloadSource by remember(provider.id) { mutableStateOf("") }
+    var downloadSource by remember(provider.id, provider.downloadSources) {
+        mutableStateOf(provider.downloadSources.singleOrNull().orEmpty())
+    }
 
     com.dsh.core.designsystem.kit.GLabel(stringResource(R.string.voice_service))
     ChoiceChipFlow(
@@ -208,9 +219,9 @@ private fun VoicePreparationSection(speech: SpeechHooks) {
             provider.setupEstimate?.let { estimate ->
                 Text(
                     stringResource(
-                        R.string.voice_estimate,
-                        estimate.recommendedDiskBytes / 1_000_000_000,
-                        estimate.expectedMemoryBytes / 1_000_000_000,
+                        R.string.plr_voice_estimate_fmt,
+                        formatEstimateSize(context, estimate.recommendedDiskBytes),
+                        formatEstimateSize(context, estimate.expectedMemoryBytes),
                         estimate.minimumMinutes,
                         estimate.maximumMinutes,
                     ),
@@ -222,11 +233,13 @@ private fun VoicePreparationSection(speech: SpeechHooks) {
             val completed = preparation.completedBytes
             if (total > 0 && completed != null) {
                 val fraction = (completed.toFloat() / total).coerceIn(0f, 1f)
-                com.dsh.core.designsystem.kit.Meter(
-                    stringResource(R.string.voice_progress, completed / 1_000_000, total / 1_000_000, (fraction * 100).toInt()),
-                    "${(fraction * 100).toInt()}%",
-                    fraction,
-                )
+                Box(Modifier.padding(top = 10.dp)) {
+                    com.dsh.core.designsystem.kit.Meter(
+                        stringResource(R.string.plr_voice_progress_mb, completed / 1_000_000, total / 1_000_000),
+                        "${(fraction * 100).toInt()}%",
+                        fraction,
+                    )
+                }
             }
         }
         preparation?.steps?.takeIf { it.isNotEmpty() }?.let { steps ->
@@ -308,4 +321,13 @@ private fun VoicePreparationSection(speech: SpeechHooks) {
             )
         }
     }
+}
+
+private fun formatEstimateSize(context: android.content.Context, bytes: Long): String {
+    if (bytes < 1_000_000_000L) {
+        val mb = ((bytes + 500_000L) / 1_000_000L).coerceAtLeast(1L)
+        return context.getString(R.string.plr_size_mb, mb)
+    }
+    val gb = java.text.DecimalFormat("0.#").format(bytes / 1_000_000_000.0)
+    return context.getString(R.string.plr_size_gb, gb)
 }

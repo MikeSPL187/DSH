@@ -32,6 +32,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dsh.core.data.AgentLimit
@@ -173,16 +174,21 @@ internal fun ColumnScope.AgentLimitSheet(
     val f = face(v.limit)
     val steps = remember(v) { AgentLimitSteps.of(v) }
     var draft by remember(v) { mutableStateOf(v.value) }
-    var busy by remember { mutableStateOf(false) }
+    var activeAction by remember(v) { mutableStateOf<String?>(null) }
+    val busy = activeAction != null
     val scope = rememberCoroutineScope()
     val msgSaved = stringResource(R.string.st_limit_saved)
     val msgRestored = stringResource(R.string.st_limit_restored)
     val msgFailed = stringResource(R.string.st_limit_failed)
-    fun commit(value: Long?, ok: String) {
-        busy = true
+    fun commit(action: String, value: Long?, ok: String) {
+        if (busy) return
+        activeAction = action
         scope.launch {
-            val done = save(v, value)
-            busy = false
+            val done = try {
+                com.dsh.core.model.runSuspendCatching { save(v, value) }.getOrDefault(false)
+            } finally {
+                activeAction = null
+            }
             toast.show(if (done) ok else msgFailed)
             close()
         }
@@ -197,7 +203,20 @@ internal fun ColumnScope.AgentLimitSheet(
     ) {
         StepButton("−", stringResource(R.string.st_limit_less), enabled = draft > steps.first()) { draft = AgentLimitSteps.next(steps, draft, -1) }
         Column(Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite }, horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(limitText(v.limit, draft), style = display(32.sp, 35.sp), color = c.t1, textAlign = TextAlign.Center, maxLines = 1)
+            val valueText = limitText(v.limit, draft)
+            val valueFontSize = when {
+                valueText.length > 9 -> 20.sp
+                valueText.length > 6 -> 24.sp
+                else -> 32.sp
+            }
+            Text(
+                valueText,
+                style = display(valueFontSize, valueFontSize * 1.15f),
+                color = c.t1,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
             Text(stringResource(f.unit), style = small(13.sp, 17.sp), color = c.t3)
         }
         StepButton("+", stringResource(R.string.st_limit_more), enabled = draft < steps.last()) { draft = AgentLimitSteps.next(steps, draft, +1) }
@@ -206,16 +225,30 @@ internal fun ColumnScope.AgentLimitSheet(
         stringResource(R.string.st_limit_default, limitText(v.limit, v.base)), style = small(13.sp, 17.sp), color = c.t3, textAlign = TextAlign.Center,
         modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 10.dp, bottom = 16.dp),
     )
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        KBtn(
-            stringResource(R.string.st_limit_reset), { commit(null, msgRestored) }, Modifier.weight(1f),
-            kind = BtnKind.Ghost, height = 52.dp, radius = 16.dp, fontSize = 16.sp, enabled = !busy && (v.user || draft != v.base),
-        )
-        KBtn(
-            stringResource(R.string.st_limit_save), { if (draft == v.base) commit(null, msgSaved) else commit(draft, msgSaved) }, Modifier.weight(1.35f),
-            kind = BtnKind.Primary, height = 52.dp, radius = 16.dp, fontSize = 16.sp, enabled = !busy,
-        )
-    }
+    val resetLabel = stringResource(R.string.st_limit_reset)
+    val saveLabel = stringResource(R.string.st_limit_save)
+    AdaptiveButtonPair(
+        firstLabel = resetLabel,
+        secondLabel = saveLabel,
+        firstWeight = 1f,
+        secondWeight = 1.35f,
+        fontSize = 15.sp,
+        horizontalPadding = 10.dp,
+        first = { mod ->
+            KBtn(
+                resetLabel, { commit("reset", null, msgRestored) }, mod,
+                kind = BtnKind.Ghost, height = 52.dp, radius = 16.dp, fontSize = 15.sp, horizontal = 10.dp,
+                enabled = !busy && (v.user || draft != v.base), busy = activeAction == "reset",
+            )
+        },
+        second = { mod ->
+            KBtn(
+                saveLabel, { if (draft == v.base) commit("save", null, msgSaved) else commit("save", draft, msgSaved) }, mod,
+                kind = BtnKind.Primary, height = 52.dp, radius = 16.dp, fontSize = 15.sp, horizontal = 10.dp,
+                enabled = !busy, busy = activeAction == "save",
+            )
+        },
+    )
 }
 
 /** Кнопка степпера 52 × 52, радиус 16, фон s1, знак 26/500; на краю — прозрачность 0,4. */

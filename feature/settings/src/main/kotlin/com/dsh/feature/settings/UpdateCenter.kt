@@ -119,9 +119,13 @@ object UpdateCenter {
                         }
                         try {
                             if (connection.responseCode !in 200..299) {
-                                error(com.dsh.core.model.Tr.t("GitHub returned HTTP ${connection.responseCode}", "GitHub вернул HTTP ${connection.responseCode}"))
+                                error(context.getString(R.string.st_update_http_error, connection.responseCode))
                             }
-                            val body = readBoundedUtf8(connection.inputStream, MAX_RELEASES_RESPONSE_BYTES)
+                            val body = readBoundedUtf8(
+                                connection.inputStream,
+                                MAX_RELEASES_RESPONSE_BYTES,
+                                context.getString(R.string.st_update_too_large),
+                            )
                             val root = org.json.JSONArray(body)
                             // Источник обновлений — только выпущенные релизы самого приложения; rootfs-*, черновики
                             // и предрелизы пропускаются, из всех страниц выбирается старшая semver-версия (DSH-093).
@@ -157,15 +161,14 @@ object UpdateCenter {
             } catch (ce: kotlinx.coroutines.CancellationException) {
                 throw ce
             } catch (t: Throwable) {
-                _update.value = null
-                _error.value = t.message ?: com.dsh.core.model.Tr.t("Update check failed", "Не удалось проверить обновления")
+                _error.value = t.message?.takeIf { it.isNotBlank() } ?: context.getString(R.string.st_update_check_failed)
             } finally {
                 _checking.value = false
             }
         }
     }
 
-    private fun readBoundedUtf8(input: java.io.InputStream, maxBytes: Int): String {
+    private fun readBoundedUtf8(input: java.io.InputStream, maxBytes: Int, tooLargeMessage: String): String {
         val out = java.io.ByteArrayOutputStream(minOf(maxBytes, 16 * 1024))
         val buf = ByteArray(8 * 1024)
         var total = 0
@@ -175,7 +178,7 @@ object UpdateCenter {
                 if (n < 0) break
                 total += n
                 if (total > maxBytes) {
-                    throw java.io.IOException("Update metadata exceeds $maxBytes bytes")
+                    throw java.io.IOException(tooLargeMessage)
                 }
                 out.write(buf, 0, n)
             }

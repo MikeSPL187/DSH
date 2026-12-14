@@ -110,14 +110,14 @@ internal fun AgentPage(
             if (!ui.networkFull) ui.networkBlocked.take(MAX_NET_ROWS).forEach { host ->
                 row {
                     StRow(shortHost(host), icon = DshGlyphs.Slash, tile = Si.c5, sub = stringResource(R.string.st_net_blocked)) {
-                        KBtn(stringResource(R.string.st_net_allow), { a.allowNetworkHost(host) }, height = 36.dp, radius = 12.dp, fontSize = 14.sp, horizontal = 14.dp)
+                        KBtn(stringResource(R.string.st_net_allow), { a.allowNetworkHost(host) }, height = 40.dp, radius = 12.dp, fontSize = 14.sp, horizontal = 14.dp)
                     }
                 }
             }
             ui.networkAllowed.take(MAX_NET_ROWS).forEach { host ->
                 row {
                     StRow(shortHost(host), icon = DshGlyphs.Check, tile = Si.c3, sub = stringResource(R.string.st_net_allowed)) {
-                        KBtn(stringResource(R.string.st_net_remove), { a.removeNetworkHost(host) }, height = 36.dp, radius = 12.dp, fontSize = 14.sp, horizontal = 14.dp)
+                        KBtn(stringResource(R.string.st_net_remove), { a.removeNetworkHost(host) }, height = 40.dp, radius = 12.dp, fontSize = 14.sp, horizontal = 14.dp)
                     }
                 }
             }
@@ -186,8 +186,12 @@ private fun DirectWebSearchGroup(ui: SettingsUi, a: SettingsActions, toast: Toas
             row {
                 Rad(stringResource(titleRes), null, provider == id) {
                     provider = id
+                    val clean = customUrl.trim()
                     if (id != "CUSTOM_SEARXNG") {
-                        a.setDirectWebSearch(id, customUrl.trim())
+                        a.setDirectWebSearch(id, clean)
+                        toast.show(saved)
+                    } else if (isValidDirectSearchUrl(clean)) {
+                        a.setDirectWebSearch(id, clean)
                         toast.show(saved)
                     }
                 }
@@ -286,22 +290,57 @@ internal fun HostPage(
                     ui.hostCpu?.let { Meter(stringResource(R.string.st_host_cpu), "$it%", it / 100f) }
                 }
             }
-            Row(Modifier.fillMaxWidth().padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                KBtn(
-                    stringResource(if (restarting) R.string.st_host_restarting else R.string.st_host_restart),
-                    { restarting = true; scope.launch { toast.show(if (a.restartHost()) msgRestarted else msgFailed); restarting = false } },
-                    Modifier.weight(1f), icon = DshGlyphs.Redo, radius = 13.dp, fontSize = 14.sp, horizontal = 6.dp, enabled = ui.hostRunning, busy = restarting, ink = if (ui.hostRunning) null else Dsh.colors.t3,
-                )
-                KBtn(
-                    stringResource(if (ui.hostRunning) R.string.st_host_stop else R.string.st_host_start),
-                    {
-                        toggling = true
-                        val run = !ui.hostRunning
-                        scope.launch { toast.show(if (a.setHostRunning(run)) (if (run) msgStarted else msgStopped) else msgFailed); toggling = false }
-                    },
-                    Modifier.weight(1f), icon = if (ui.hostRunning) DshGlyphs.Stop else DshGlyphs.Play, radius = 13.dp, fontSize = 14.sp, horizontal = 6.dp, busy = toggling,
-                )
-            }
+            val hostBusy = restarting || toggling
+            val restartLabel = stringResource(if (restarting) R.string.st_host_restarting else R.string.st_host_restart)
+            val toggleLabel = stringResource(if (ui.hostRunning) R.string.st_host_stop else R.string.st_host_start)
+            AdaptiveButtonPair(
+                firstLabel = restartLabel,
+                secondLabel = toggleLabel,
+                modifier = Modifier.padding(top = 14.dp),
+                fontSize = 14.sp,
+                horizontalPadding = 8.dp,
+                firstHasIcon = true,
+                secondHasIcon = true,
+                first = { mod ->
+                    KBtn(
+                        restartLabel,
+                        {
+                            if (hostBusy) return@KBtn
+                            restarting = true
+                            scope.launch {
+                                val ok = try {
+                                    runSuspendCatching { a.restartHost() }.getOrDefault(false)
+                                } finally {
+                                    restarting = false
+                                }
+                                toast.show(if (ok) msgRestarted else msgFailed)
+                            }
+                        },
+                        mod, icon = DshGlyphs.Redo, radius = 13.dp, fontSize = 14.sp, horizontal = 8.dp,
+                        enabled = ui.hostRunning && !hostBusy, busy = restarting, ink = if (ui.hostRunning) null else Dsh.colors.t3,
+                    )
+                },
+                second = { mod ->
+                    KBtn(
+                        toggleLabel,
+                        {
+                            if (hostBusy) return@KBtn
+                            toggling = true
+                            val run = !ui.hostRunning
+                            scope.launch {
+                                val ok = try {
+                                    runSuspendCatching { a.setHostRunning(run) }.getOrDefault(false)
+                                } finally {
+                                    toggling = false
+                                }
+                                toast.show(if (ok) (if (run) msgStarted else msgStopped) else msgFailed)
+                            }
+                        },
+                        mod, icon = if (ui.hostRunning) DshGlyphs.Stop else DshGlyphs.Play, radius = 13.dp, fontSize = 14.sp, horizontal = 8.dp,
+                        enabled = !hostBusy, busy = toggling,
+                    )
+                },
+            )
         }
         GLabel(stringResource(R.string.st_battery))
         Gl {
@@ -338,7 +377,6 @@ internal fun HostPage(
 internal fun StoragePage(ui: SettingsUi, a: SettingsActions, toast: ToastState) {
     val s = ui.storage
     val colors = listOf(Color(0xFF5A4CF0), Color(0xFF2F7DE1), Color(0xFFD97706), Color(0xFF6B7280))
-    val asked = stringResource(R.string.st_ws_shared_toast)
     FsView {
         StCard {
             BigWithNote(s?.let { bytes(it.total) } ?: "…", if (s != null && s.device > 0) stringResource(R.string.st_of_device, bytes(s.device)) else null)
@@ -368,12 +406,29 @@ internal fun StoragePage(ui: SettingsUi, a: SettingsActions, toast: ToastState) 
         GLabel(stringResource(R.string.st_workspace))
         Gl(Modifier.selectableGroup()) {
             row { Rad(stringResource(R.string.st_ws_private), stringResource(R.string.st_ws_private_sub), !ui.workspaceShared) { a.setWorkspaceShared(false) } }
-            row { Rad(stringResource(R.string.st_ws_shared), stringResource(R.string.st_ws_shared_sub), ui.workspaceShared) { if (!ui.workspaceShared) toast.show(asked); a.setWorkspaceShared(true) } }
+            row { Rad(stringResource(R.string.st_ws_shared), stringResource(R.string.st_ws_shared_sub), ui.workspaceShared) { a.setWorkspaceShared(true) } }
         }
         GLabel(stringResource(R.string.st_backup))
         Gl {
-            row { StRow(if (ui.exportBusy) stringResource(R.string.st_export_preparing) else stringResource(R.string.st_export), icon = DshGlyphs.Share, tile = Si.c3, sub = stringResource(R.string.st_export_sub), chevron = !ui.exportBusy, onClick = { if (!ui.exportBusy) a.exportSessions() }) }
-            row { StRow(stringResource(R.string.st_restore), icon = DshGlyphs.Down, tile = Si.c6, chevron = true, onClick = a::restoreBackup) }
+            row {
+                StRow(
+                    if (ui.exportBusy) stringResource(R.string.st_export_preparing) else stringResource(R.string.st_export),
+                    icon = DshGlyphs.Share,
+                    tile = Si.c3,
+                    sub = stringResource(R.string.st_export_sub),
+                    chevron = !ui.exportBusy,
+                    onClick = if (ui.exportBusy) null else a::exportSessions,
+                ) { if (ui.exportBusy) Spinner(Dsh.colors.t3) }
+            }
+            row {
+                StRow(
+                    if (ui.restoreBusy) stringResource(R.string.st_restore_preparing) else stringResource(R.string.st_restore),
+                    icon = DshGlyphs.Down,
+                    tile = Si.c6,
+                    chevron = !ui.restoreBusy,
+                    onClick = if (ui.restoreBusy) null else a::restoreBackup,
+                ) { if (ui.restoreBusy) Spinner(Dsh.colors.t3) }
+            }
         }
     }
 }
@@ -393,9 +448,22 @@ private fun CleanRow(title: String, sub: String, size: Long?, kind: String, a: S
         }
         KBtn(
             if (busy) "" else label,
-            { busy = true; scope.launch { val f = a.clean(kind); busy = false; done = true; toast.show(resources.getString(R.string.st_freed, formatBytes(f, units))) } },
+            {
+                if (busy) return@KBtn
+                busy = true
+                scope.launch {
+                    val f = try {
+                        a.clean(kind)
+                    } finally {
+                        busy = false
+                    }
+                    done = true
+                    toast.show(resources.getString(R.string.st_freed, formatBytes(f, units)))
+                }
+            },
             height = 40.dp, radius = 10.dp, fontSize = 13.5.sp, horizontal = 12.dp,
-            ink = if (done) Dsh.colors.ok else Dsh.colors.accent, busy = busy, enabled = !done && (size ?: 0) > 0,
+            ink = if (done) Dsh.colors.ok else if ((size ?: 0) > 0) Dsh.colors.accent else Dsh.colors.t3,
+            busy = busy, enabled = !done && (size ?: 0) > 0,
         )
     }
 }
@@ -467,6 +535,7 @@ internal fun NotifPage(ui: SettingsUi, a: SettingsActions) {
 internal fun AboutPage(ui: SettingsUi, a: SettingsActions, toast: ToastState) {
     val scope = rememberCoroutineScope()
     var checking by remember { mutableStateOf(false) }
+    var checkFailed by remember { mutableStateOf(false) }
     var update by remember(ui.updateAvailable) { mutableStateOf(ui.updateAvailable) }
     val latest = stringResource(R.string.st_latest_toast)
     FsView {
@@ -486,16 +555,35 @@ internal fun AboutPage(ui: SettingsUi, a: SettingsActions, toast: ToastState) {
             row {
                 StRow(
                     stringResource(R.string.st_check_updates), icon = DshGlyphs.Redo, tile = Si.c3,
-                    value = if (checking) null else update?.let { stringResource(R.string.st_update_to, it) } ?: stringResource(R.string.st_up_to_date),
-                    valueColor = if (update != null) Dsh.colors.accent else Dsh.colors.t3,
+                    value = when {
+                        checking -> null
+                        update != null -> stringResource(R.string.st_update_to, update!!)
+                        checkFailed -> stringResource(R.string.st_update_failed_short)
+                        else -> stringResource(R.string.st_up_to_date)
+                    },
+                    valueColor = when {
+                        update != null -> Dsh.colors.accent
+                        checkFailed -> Dsh.colors.warn
+                        else -> Dsh.colors.t3
+                    },
                     onClick = {
+                        if (checking) return@StRow
                         checking = true
+                        checkFailed = false
                         scope.launch {
-                            update = a.checkUpdates()
-                            checking = false
+                            val res = try {
+                                runSuspendCatching { a.checkUpdates() }.getOrNull()
+                            } finally {
+                                checking = false
+                            }
                             val err = com.dsh.feature.settings.UpdateCenter.error.value
-                            if (err != null) toast.show(err)
-                            else if (update == null) toast.show(latest)
+                            if (err != null) {
+                                checkFailed = true
+                                toast.show(err)
+                            } else {
+                                update = res
+                                if (res == null) toast.show(latest)
+                            }
                         }
                     },
                 ) { if (checking) Spinner(Dsh.colors.t3) }

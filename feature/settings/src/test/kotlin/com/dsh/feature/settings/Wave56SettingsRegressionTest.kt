@@ -68,4 +68,52 @@ class Wave56SettingsRegressionTest {
         assertFalse("User-declared custom provider must remain editable/non-builtin", custom.declared)
         assertEquals("DEEPSEEK_API_KEY", deepseek.keyRef)
     }
+
+    @Test
+    fun `parseModelProviders handles JsonNull fields without literal null strings and uses Locale ROOT`() {
+        val providersRaw = """
+            {
+              "result": {
+                "value": [
+                  {"provider":"openai","displayName":"OpenAI","declared":false,"defaultBaseURL":null,"settingsNs":"llm-pi-ai","settingsPath":["providers","openai"]},
+                  {"provider":"anthropic","displayName":null,"declared":false,"settingsNs":"llm-pi-ai","settingsPath":["providers","anthropic"]}
+                ]
+              }
+            }
+        """.trimIndent()
+        val settingsRaw = """
+            {
+              "result": {
+                "value": {
+                  "namespaces": [
+                    {
+                      "ns": "llm-pi-ai",
+                      "value": {
+                        "providers": {
+                          "openai": {"apiKeyEnv": null, "baseURL": null, "models": [null, {"name": null, "id": "gpt-4.1"}]},
+                          "anthropic": {"apiKeyEnv": null, "baseURL": "https://api.anthropic.com"}
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+        """.trimIndent()
+        val prevLocale = java.util.Locale.getDefault()
+        try {
+            java.util.Locale.setDefault(java.util.Locale("tr", "TR"))
+            val parsed = parseModelProviders(providersRaw, settingsRaw, credentialsRaw = null)
+            val openai = parsed.single { it.id == "openai" }
+            val anthropic = parsed.single { it.id == "anthropic" }
+            assertEquals("OPENAI_API_KEY", openai.keyRef)
+            assertEquals("", openai.baseUrl)
+            assertEquals("", openai.defaultBaseUrl)
+            assertEquals(listOf("gpt-4.1"), openai.models)
+            assertEquals("ANTHROPIC_API_KEY", anthropic.keyRef)
+            assertEquals("anthropic", anthropic.name)
+        } finally {
+            java.util.Locale.setDefault(prevLocale)
+        }
+    }
 }

@@ -26,4 +26,24 @@
     <string name="plr_call_ok">Done</string>
     <string name="plr_create_prefill">"Create a plugin that "</string>
     <string name="plr_call_err">Error</string>
+    <string name="plr_status_host_stopped">Linux Host is stopped. Switch to Agent mode or start Host in Settings to manage Host plugins.</string>
+    <string name="plr_status_catalog_retrying">Catalog unavailable. Retrying…</string>
+    <string name="plr_status_catalog_loading">Loading Host catalog…</string>
+    <string name="plr_status_market_partial">Some market updates couldn\'t be checked</string>
+    <string name="plr_setting_save_failed">Couldn\'t save plugin setting</string>
+    <string name="plr_apk_launch_failed">Couldn\'t open Android package installer</string>
+    <string name="plr_ui_unavailable">Plugin page is unavailable</string>
+    <string name="plr_companion_js_install_failed">Companion JS package install failed</string>
+    <string name="plr_companion_install_failed_detail">Couldn\'t install companion plugin (%1$s): %2$s</string>
+    <string name="plr_uninstall_dialog_failed">Couldn\'t open uninstall dialog for %1$s: %2$s</string>
+    <string name="plr_inspector_devtools_mobile_hint">Chrome DevTools connected to local Host</string>
+    <string name="plr_retry">Retry</string>
+    <string name="plr_size_mb">%1$d MB</string>
+    <string name="plr_size_gb">%1$s GB</string>
+    <string name="plr_voice_estimate_fmt">About %1$s disk · about %2$s memory · first preparation takes %3$d–%4$d minutes</string>
+    <string name="plr_voice_progress_mb">Downloading: %1$d / %2$d MB</string>
+    <plurals name="plr_agent_team_more_tasks">
+        <item quantity="one">+%d more task</item>
+        <item quantity="other">+%d more tasks</item>
+    </plurals>
 </resources>

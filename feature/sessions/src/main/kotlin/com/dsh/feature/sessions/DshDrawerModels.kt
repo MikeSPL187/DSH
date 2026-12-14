@@ -55,6 +55,14 @@ data class DrawerHostItem(
     val authRequired: Boolean = false,
 )
 
+/** Структурированный результат удалённого поиска по сессиям (`session/search`). */
+@Immutable
+data class DrawerSearchHit(
+    val sessionId: String,
+    val title: String,
+    val snippet: String,
+)
+
 /**
  * Набор Wave 6 параметров для [DshDrawerContent] (папки чатов, избранное, оффлайн FTS4-поиск,
  * инкогнито и режим «Хамелеон» [isCodingMode]). Все поля имеют значения по умолчанию.
@@ -74,6 +82,7 @@ data class DrawerWave6Props(
     val onOpenBookmark: (BookmarkInfo) -> Unit = {},
     val onRemoveBookmark: (BookmarkInfo) -> Unit = {},
     val ftsHits: List<FtsSearchHit> = emptyList(),
+    val ftsLoading: Boolean = false,
     val onOpenFtsHit: (FtsSearchHit) -> Unit = {},
     val onNewIncognito: (() -> Unit)? = null,
     val incognitoActive: Boolean = false,
@@ -87,3 +96,24 @@ internal fun filterDrawerSessionsByFolder(
     if (folderId.isNullOrBlank()) return sessions
     return sessions.filter { it.folderId == folderId }
 }
+
+/** Локальный поиск по названию и тегам сессии (поддерживает префикс `#`). */
+internal fun matchesDrawerSearchQuery(
+    session: DrawerSession,
+    query: String,
+): Boolean {
+    val q = query.trim().lowercase()
+    if (q.isEmpty()) return true
+    if (session.title.lowercase().contains(q)) return true
+    val tagQuery = q.removePrefix("#")
+    return tagQuery.isNotEmpty() && session.tags.any { tag ->
+        tag.trimStart('#').lowercase().contains(tagQuery)
+    }
+}
+
+/** Разбирает и нормализует список тегов через запятую, удаляя ведущие `#` и дубли. */
+internal fun normalizeSessionTags(raw: String): List<String> =
+    raw.split(',')
+        .map { it.trim().trimStart('#').trim() }
+        .filter { it.isNotEmpty() }
+        .distinct()

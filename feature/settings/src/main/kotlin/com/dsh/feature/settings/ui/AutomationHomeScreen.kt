@@ -1,6 +1,5 @@
 package com.dsh.feature.settings.ui
 
-import androidx.compose.ui.graphics.compositeOver
 import com.dsh.core.designsystem.kit.*
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
@@ -22,45 +21,39 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringArrayResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
@@ -70,17 +63,15 @@ import com.dsh.core.designsystem.DshGlyphs
 import com.dsh.core.designsystem.DshSwitch
 import com.dsh.feature.settings.R
 import com.dsh.feature.settings.logic.AutoFreq
-import com.dsh.feature.settings.logic.AutoRun
 import com.dsh.feature.settings.logic.Automation
 import com.dsh.feature.settings.logic.AutomationStore
 import kotlinx.coroutines.delay
-import java.time.Instant
-import java.time.ZoneId
 
 /** Действия «Автоматизации». */
 interface AutomationActions {
     fun scheduleStatus(id: String): String = ""
     fun save(a: Automation): Boolean = true
+    fun updateExisting(a: Automation): Boolean = save(a)
     fun delete(id: String) {}
     fun runNow(id: String) {}
     fun openSession(sessionId: String) {}
@@ -123,14 +114,58 @@ fun AutomationHomeScreen(
     toast: ToastState = rememberToast(),
 ) {
     val templates = templates()
-    val stack = remember { PageStack<AuPage>(AuPage.List).also { if (initialEdit != null) it.push(AuPage.Edit(initialEdit)) } }
-    var draft by remember { mutableStateOf<Automation?>(null) }
+    val stack = rememberSaveable(
+        saver = listSaver<PageStack<AuPage>, String>(
+            save = { st ->
+                st.entries.map { page ->
+                    when (page) {
+                        AuPage.List -> "list"
+                        AuPage.New -> "new"
+                        is AuPage.Edit -> "edit:${page.id}"
+                    }
+                }
+            },
+            restore = { encoded ->
+                fun decode(raw: String): AuPage = when {
+                    raw == "new" -> AuPage.New
+                    raw.startsWith("edit:") -> AuPage.Edit(raw.removePrefix("edit:"))
+                    else -> AuPage.List
+                }
+                val pages = encoded.map(::decode).ifEmpty { listOf(AuPage.List) }
+                PageStack(pages.first()).also { st -> pages.drop(1).forEach(st::push) }
+            },
+        ),
+    ) { PageStack<AuPage>(AuPage.List).also { if (initialEdit != null) it.push(AuPage.Edit(initialEdit)) } }
+    val draftSaver = remember {
+        Saver<MutableState<Automation?>, String>(
+            save = { st -> st.value?.let { item -> AutomationStore.encode(listOf(item)).toString() } ?: "" },
+            restore = { raw ->
+                mutableStateOf(
+                    if (raw.isEmpty()) null
+                    else runCatching { AutomationStore.decode(org.json.JSONArray(raw)).firstOrNull() }.getOrNull(),
+                )
+            },
+        )
+    }
+    var draft by rememberSaveable(saver = draftSaver) { mutableStateOf<Automation?>(null) }
     LaunchedEffect(initialTemplate) {
-        initialTemplate?.let { t -> draft = fromTemplate(templates[t], t, projects, defaultModel); stack.push(AuPage.New) }
+        if (initialTemplate != null && draft == null && stack.top == AuPage.List) {
+            templates.getOrNull(initialTemplate)?.let { tpl ->
+                draft = fromTemplate(tpl, initialTemplate, projects, defaultModel)
+                stack.push(AuPage.New)
+            }
+        }
+    }
+    // Автоматизацию удалили извне — уходим со страницы редактирования, которой больше нет.
+    LaunchedEffect(items.map { it.id }) {
+        val top = stack.top
+        if (top is AuPage.Edit && items.none { it.id == top.id }) {
+            stack.resetTo(AuPage.List)
+        }
     }
     var clock by remember { mutableLongStateOf(now ?: System.currentTimeMillis()) }
     LaunchedEffect(now) { if (now == null) while (true) { delay(30_000); clock = System.currentTimeMillis() } }
-    var sheet by remember { mutableStateOf<String?>(null) }
+    var sheet by rememberSaveable { mutableStateOf<String?>(null) }
     var rise by remember { mutableStateOf(true) }
     var fresh by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) { delay(900); rise = false }
@@ -139,7 +174,7 @@ fun AutomationHomeScreen(
     val whenFmt = whenText()
 
     fun current(): Automation? = when (val t = stack.top) { AuPage.New -> draft; is AuPage.Edit -> items.find { it.id == t.id }; else -> null }
-    fun update(a: Automation) { if (stack.top == AuPage.New) draft = a else actions.save(a) }
+    fun update(a: Automation) { if (stack.top == AuPage.New) draft = a else actions.updateExisting(a) }
 
     DshStackScreen(
         stack = stack,
@@ -194,6 +229,7 @@ fun AutomationHomeScreen(
                 is AuPage.Edit -> items.find { it.id == p.id }?.let { a ->
                     var editDraft by remember(a.id) { mutableStateOf(a) }
                     var lastPersisted by remember(a.id) { mutableStateOf(a) }
+                    var deleted by remember(a.id) { mutableStateOf(false) }
                     LaunchedEffect(a) {
                         // Подтягиваем внешние обновления (история запусков, переключатель on, модель/проект из шита),
                         // сохраняя несохранённый локальный ввод имени/промпта.
@@ -208,15 +244,17 @@ fun AutomationHomeScreen(
                         }
                     }
                     fun flushPending(target: Automation = editDraft) {
+                        if (deleted) return
                         val trimmedName = target.name.trim()
                         if (trimmedName.isEmpty()) return
                         val normalized = target.copy(name = trimmedName)
                         if (normalized != lastPersisted) {
-                            if (actions.save(normalized)) lastPersisted = normalized
+                            if (actions.updateExisting(normalized)) lastPersisted = normalized
                         }
                     }
                     val latestDraft by rememberUpdatedState(editDraft)
                     val latestPersisted by rememberUpdatedState(lastPersisted)
+                    val latestDeleted by rememberUpdatedState(deleted)
                     LaunchedEffect(editDraft.name, editDraft.prompt) {
                         if (editDraft.name == lastPersisted.name && editDraft.prompt == lastPersisted.prompt) return@LaunchedEffect
                         delay(500)
@@ -224,10 +262,11 @@ fun AutomationHomeScreen(
                     }
                     DisposableEffect(a.id) {
                         onDispose {
+                            if (latestDeleted) return@onDispose
                             val trimmed = latestDraft.name.trim()
                             if (trimmed.isNotEmpty()) {
                                 val normalized = latestDraft.copy(name = trimmed)
-                                if (normalized != latestPersisted) actions.save(normalized)
+                                if (normalized != latestPersisted) actions.updateExisting(normalized)
                             }
                         }
                     }
@@ -251,6 +290,7 @@ fun AutomationHomeScreen(
                         onDuplicate = { copy -> flushPending(); draft = copy; stack.replaceTop(AuPage.New) },
                         onDeleted = { stack.pop() },
                         onBeforeRun = { flushPending() },
+                        onBeforeDelete = { deleted = true },
                     )
                 }
             }
@@ -258,104 +298,7 @@ fun AutomationHomeScreen(
     }
 }
 
-// ---------- Шаблоны ----------
-
-private data class Tpl(val icon: String, val tone: String, val name: String, val sub: String, val freq: AutoFreq, val time: String, val perm: String, val notify: String, val charge: Boolean, val prompt: String)
-
-@Composable
-private fun templates(): List<Tpl> {
-    val n = stringArrayResource(R.array.au_tpl_names)
-    val s = stringArrayResource(R.array.au_tpl_subs)
-    val p = stringArrayResource(R.array.au_tpl_prompts)
-    return listOf(
-        Tpl("msg", "b", n[0], s[0], AutoFreq.Work, "09:00", "read", "always", false, p[0]),
-        Tpl("check", "g", n[1], s[1], AutoFreq.Daily, "02:00", "read", "err", true, p[1]),
-        Tpl("shield", "o", n[2], s[2], AutoFreq.Week, "10:00", "read", "changes", false, p[2]),
-        Tpl("flow", "", n[3], s[3], AutoFreq.Daily, "09:00", "read", "err", false, ""),
-    )
-}
-
-private fun fromTemplate(t: Tpl, index: Int, projects: List<AutoProject>, model: Pair<String, Int>) = Automation(
-    id = "au" + System.currentTimeMillis(), name = if (index == 3) "" else t.name, icon = t.icon, tone = t.tone, freq = t.freq, time = t.time,
-    days = if (t.freq == AutoFreq.Work) listOf(0, 1, 2, 3, 4) else listOf(0), charge = t.charge, perm = t.perm, notify = t.notify,
-    project = projects.firstOrNull()?.path.orEmpty(), model = model.first, reasoning = model.second, prompt = t.prompt,
-)
-
-// ---------- Подписи ----------
-
-/** «Каждый день в 03:00», «По будням в 08:45», «По понедельникам в 09:00», «Каждый час». */
-@Composable
-private fun whenText(): (Automation) -> String {
-    val hour = stringResource(R.string.au_when_hour)
-    val daily = stringResource(R.string.au_when_daily)
-    val work = stringResource(R.string.au_when_work)
-    val week = stringArrayResource(R.array.au_when_week)
-    return { a ->
-        when (a.freq) {
-            AutoFreq.Hour -> hour
-            AutoFreq.Daily -> daily.format(a.time)
-            AutoFreq.Work -> work.format(a.time)
-            AutoFreq.Week -> week[(a.days.firstOrNull() ?: 0).coerceIn(0, 6)].format(a.time)
-        }
-    }
-}
-
-@Composable
-private fun whenShort(a: Automation): String {
-    val days = stringArrayResource(R.array.au_days)
-    return when (a.freq) {
-        AutoFreq.Hour -> stringResource(R.string.au_when_hour)
-        AutoFreq.Daily -> stringResource(R.string.au_short_daily, a.time)
-        AutoFreq.Work -> stringResource(R.string.au_short_work, a.time)
-        AutoFreq.Week -> days[(a.days.firstOrNull() ?: 0).coerceIn(0, 6)] + " " + a.time
-    }
-}
-
-@Composable
-private fun conds(a: Automation, short: Boolean): String = listOfNotNull(
-    if (a.charge) stringResource(if (short) R.string.au_c_charge_s else R.string.au_c_charge) else null,
-    if (a.wifi) stringResource(if (short) R.string.au_c_wifi_s else R.string.au_c_wifi) else null,
-).joinToString(", ")
-
-/** «завтра в 03:00», «пн в 08:45», «сегодня в 15:00». */
-@Composable
-private fun nextLabel(at: Long, now: Long, short: Boolean = false): String {
-    val zone = ZoneId.systemDefault()
-    val d = Instant.ofEpochMilli(at).atZone(zone)
-    val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
-    val time = "%02d:%02d".format(d.hour, d.minute)
-    val day = when (d.toLocalDate()) {
-        today -> stringResource(R.string.au_today)
-        today.plusDays(1) -> stringResource(R.string.au_tomorrow)
-        else -> stringArrayResource(R.array.au_days)[d.dayOfWeek.value - 1].lowercase()
-    }
-    return stringResource(if (short) R.string.au_day_time else R.string.au_day_at, day, time)
-}
-
-@Composable
-private fun leftLabel(at: Long, now: Long): String {
-    val m = ((at - now) / 60_000).coerceAtLeast(1)
-    return if (m >= 60) stringResource(R.string.au_in_hm, m / 60, m % 60) else stringResource(R.string.au_in_m, m)
-}
-
 // ---------- Список ----------
-
-@Composable
-private fun AutoIc(icon: String, tone: String, off: Boolean = false) {
-    val c = Dsh.colors
-    val blue = Color(0xFF2F7DE1)
-    val (bg, fg) = when (tone) {
-        "g" -> c.okSoft.compositeOver(c.s1) to c.ok
-        "o" -> c.warnSoft.compositeOver(c.s1) to c.warn
-        "b" -> mix(blue, 0.14f, c.s1) to mix(blue, 0.65f, c.t1)
-        else -> c.accentSoft.compositeOver(c.s1) to c.accent
-    }
-    val gray = { x: Color -> val l = 0.2126f * x.red + 0.7152f * x.green + 0.0722f * x.blue; Color(l, l, l, x.alpha) }
-    Box(
-        Modifier.size(40.dp).graphicsLayer { alpha = if (off) 0.55f else 1f }.clip(RoundedCornerShape(12.dp)).background(if (off) gray(bg) else bg),
-        contentAlignment = Alignment.Center,
-    ) { Icon(DshGlyphs.get(icon), null, tint = if (off) gray(fg) else fg, modifier = Modifier.size(18.dp)) }
-}
 
 @Composable
 private fun AutoList(
@@ -399,7 +342,7 @@ private fun AutoList(
         if (agentTasks.isNotEmpty()) {
             FsSec(stringResource(R.string.au_agent_tasks), count = agentTasks.size.toString())
             val cancelled = stringResource(R.string.au_cancelled)
-            val cancelFailed = com.dsh.core.model.Tr.t("Couldn't cancel task", "Не удалось отменить задачу")
+            val cancelFailed = stringResource(R.string.au_cancel_failed)
             val cancelScope = rememberCoroutineScope()
             var cancellingIds by remember { mutableStateOf(emptySet<String>()) }
             Gl {
@@ -487,7 +430,7 @@ private fun AutoRow(x: Automation, now: Long, fresh: Boolean, a: AutomationActio
                 style = small(12.5.sp, 16.sp), color = c.t3,
             )
         }
-        Tsw(x.on, { on -> a.save(x.copy(on = on)); toast.show(if (on) onMsg else offMsg) }, stringResource(R.string.au_enable, x.name))
+        Tsw(x.on, { on -> if (a.updateExisting(x.copy(on = on))) toast.show(if (on) onMsg else offMsg) }, stringResource(R.string.au_enable, x.name))
     }
 }
 
@@ -507,6 +450,7 @@ private fun AutoEdit(
     onDuplicate: (Automation) -> Unit,
     onDeleted: () -> Unit,
     onBeforeRun: () -> Unit = {},
+    onBeforeDelete: () -> Unit = {},
 ) {
     val c = Dsh.colors
     val arm = rememberArm()
@@ -553,14 +497,36 @@ private fun AutoEdit(
         }
         GLabel(stringResource(R.string.au_when))
         val freqs = listOf(AutoFreq.Daily, AutoFreq.Work, AutoFreq.Week, AutoFreq.Hour)
-        Segm(
-            stringArrayResource(R.array.au_freqs).toList(), freqs.indexOf(x.freq),
-            { i ->
-                val f = freqs[i]
-                onChange(x.copy(freq = f, days = when (f) { AutoFreq.Work -> listOf(0, 1, 2, 3, 4); AutoFreq.Week -> if (x.days.size == 1) x.days else listOf(0); else -> x.days }))
-            },
-            fontSize = 13.sp,
-        )
+        val freqLabels = stringArrayResource(R.array.au_freqs).toList()
+        val selectFreq: (Int) -> Unit = { i ->
+            val f = freqs[i]
+            onChange(x.copy(freq = f, days = when (f) { AutoFreq.Work -> listOf(0, 1, 2, 3, 4); AutoFreq.Week -> if (x.days.size == 1) x.days else listOf(0); else -> x.days }))
+        }
+        if (androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.2f) {
+            FlowRow(
+                Modifier.fillMaxWidth().selectableGroup(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                freqLabels.forEachIndexed { i, label ->
+                    val on = freqs[i] == x.freq
+                    Box(
+                        Modifier
+                            .heightIn(min = 40.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (on) c.s1 else c.s2)
+                            .border(1.dp, if (on) c.accent.copy(alpha = 0.45f) else c.line, RoundedCornerShape(12.dp))
+                            .selectable(on, role = Role.RadioButton) { selectFreq(i) }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(label, style = body(13.5.sp, 18.sp, if (on) FontWeight.Medium else FontWeight.Normal), color = if (on) c.t1 else c.t2)
+                    }
+                }
+            }
+        } else {
+            Segm(freqLabels, freqs.indexOf(x.freq), selectFreq, fontSize = 12.5.sp)
+        }
         if (x.freq == AutoFreq.Week) {
             val days = stringArrayResource(R.array.au_days)
             Row(Modifier.fillMaxWidth().padding(top = 8.dp).selectableGroup(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -626,7 +592,7 @@ private fun AutoEdit(
                 KBtn(stringResource(R.string.au_duplicate), { onDuplicate(x.copy(id = "au" + System.currentTimeMillis(), name = (x.name + copySuffix).take(40), history = emptyList(), createdAt = System.currentTimeMillis())) }, Modifier.weight(1f), kind = BtnKind.Surface, icon = DshGlyphs.Copy, height = 46.dp, fontSize = 14.sp, horizontal = 6.dp)
                 KBtn(
                     stringResource(if (arm.armed) R.string.au_delete_arm else R.string.au_delete),
-                    { arm.tap { a.delete(x.id); toast.show(doneMsg); onDeleted() } },
+                    { arm.tap { onBeforeDelete(); a.delete(x.id); toast.show(doneMsg); onDeleted() } },
                     Modifier.weight(1f), kind = BtnKind.Surface, icon = DshGlyphs.Trash, height = 46.dp, fontSize = 14.sp, ink = c.danger, horizontal = 6.dp,
                 )
             }

@@ -64,14 +64,29 @@ internal fun DshAutomationRoute(
             if (id in activeRunIds) return context.getString(R.string.au_run_working)
             return scheduleStatuses[id].orEmpty()
         }
+        private fun resolveForSave(a: Automation): Automation? {
+            val resolved = resolveAutomationModel(a, modelCatalog, default)
+            if (resolved != null) return resolved
+            if (!a.on) return a
+            toast.show(context.getString(R.string.au_run_no_model))
+            return null
+        }
         override fun save(a: Automation): Boolean {
-            val selected = resolveAutomationModel(a, modelCatalog, default) ?: run {
-                toast.show(context.getString(R.string.au_run_no_model))
-                return false
-            }
+            val selected = resolveForSave(a) ?: return false
             AutomationStore.upsert(selected)
             app.applicationScope.launch(Dispatchers.IO) {
                 AutomationScheduler.schedule(context, selected)
+                AutomationScheduler.refreshStatuses(context)
+            }
+            return true
+        }
+        override fun updateExisting(a: Automation): Boolean {
+            val selected = resolveForSave(a) ?: return false
+            val updated = AutomationStore.updateIfPresent(a.id) { current ->
+                selected.copy(history = current.history)
+            } ?: return false
+            app.applicationScope.launch(Dispatchers.IO) {
+                AutomationScheduler.schedule(context, updated)
                 AutomationScheduler.refreshStatuses(context)
             }
             return true

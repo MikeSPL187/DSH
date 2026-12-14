@@ -10,6 +10,9 @@ import com.dsh.feature.settings.logic.ApiKeyVault
 import com.dsh.feature.settings.parseModelProviders
 import com.dsh.runtime.host.AgentNetworkPolicy
 import com.dsh.runtime.host.hostOf
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
@@ -27,23 +30,45 @@ internal class ModelProviders(
     private val repository: DshRepository,
     private val saveLocalKey: (String, String) -> Boolean = ApiKeyVault::save,
 ) {
+    private data class CacheEntry(
+        val p: String?,
+        val s: String?,
+        val c: String?,
+        val ns: Set<String>,
+        val result: List<ModelProviderUi>,
+    )
+
     private var providersRaw by mutableStateOf<String?>(null)
     private var settingsRaw by mutableStateOf<String?>(null)
     private var credentialsRaw by mutableStateOf<String?>(null)
     private var lastHostId: String? = null
+    @Volatile
+    private var cache: CacheEntry? = null
 
     /** Загружен ли каталог настраиваемых провайдеров с текущего Host (не синтетический fallback). */
     val hasRefreshed: Boolean get() = providersRaw != null
 
     /** Провайдеры для экрана; [officialNamespaces] отделяют официальных от провайдеров плагинов. */
-    fun list(officialNamespaces: Set<String>): List<ModelProviderUi> =
-        runCatching { parseModelProviders(providersRaw, settingsRaw, credentialsRaw, officialNamespaces) }
-            .getOrDefault(emptyList())
-            // Адреса настроенных провайдеров нужны агенту — сеть агента их пропускает (G-50).
-            .also { providers -> AgentNetworkPolicy.addDynamic(providers.flatMap { listOf(it.baseUrl, it.defaultBaseUrl) }) }
+    fun list(officialNamespaces: Set<String>): List<ModelProviderUi> {
+        val p = providersRaw
+        val s = settingsRaw
+        val c = credentialsRaw
+        val cached = cache
+        if (cached != null && cached.p == p && cached.s == s && cached.c == c && cached.ns == officialNamespaces) {
+            return cached.result
+        }
+        val parsed = runCatching { parseModelProviders(p, s, c, officialNamespaces) }.getOrDefault(emptyList())
+        cache = CacheEntry(p, s, c, officialNamespaces.toSet(), parsed)
+        return parsed
+    }
 
     /** Провайдер DeepSeek из каталога Host (свой API-ключ). */
     fun deepSeek(officialNamespaces: Set<String>): ModelProviderUi? = list(officialNamespaces).firstOrNull(::isDeepSeek)
+
+    private fun syncDynamicNetworkHosts(officialNamespaces: Set<String>) {
+        // Адреса настроенных провайдеров нужны агенту — сеть агента их пропускает (G-50).
+        AgentNetworkPolicy.addDynamic(list(officialNamespaces).flatMap { listOf(it.baseUrl, it.defaultBaseUrl) })
+    }
 
     /** Перечитать каталог, настройки и состояние ключей всех провайдеров. */
     suspend fun refresh(hostId: String) {
@@ -51,13 +76,16 @@ internal class ModelProviders(
             providersRaw = null
             settingsRaw = null
             credentialsRaw = null
+            cache = null
         }
         lastHostId = hostId
         val settings = repository.hostSettings
         settings.describeSettingsRaw(hostId)?.let { settingsRaw = it }
         settings.configurableProvidersRaw(hostId)?.let { providersRaw = it }
-        val refs = list(repository.plugins.officialSettingsNamespaces()).map { it.keyRef }.distinct()
+        val officialNamespaces = repository.plugins.officialSettingsNamespaces()
+        val refs = list(officialNamespaces).map { it.keyRef }.distinct()
         settings.describeCredentialsRaw(hostId, refs)?.let { credentialsRaw = it }
+        syncDynamicNetworkHosts(officialNamespaces)
     }
 
     /**
@@ -76,7 +104,7 @@ internal class ModelProviders(
         if (com.dsh.feature.settings.logic.ProviderCatalog.isSubscriptionToken(key)) return false
         if (com.dsh.feature.settings.logic.ProviderCatalog.blocked(provider.id)) return false
         val vaultRef = vaultRefOf(provider)
-        val previousKey = if (key.isNotBlank()) ApiKeyVault.use(vaultRef) { it } else null
+        val previousKey = if (key.isNotBlank()) withContext(Dispatchers.IO) { ApiKeyVault.use(vaultRef) { it } } else null
         val values = if (provider.settingsNs.isNotBlank()) {
             val path = provider.settingsPath
             buildList<Pair<List<String>, JsonElement>> {
@@ -106,9 +134,9 @@ internal class ModelProviders(
             if (key.isNotBlank()) {
                 val credOk = repository.plugins.setCredential(hostId, provider.keyRef, key)
                 stagedRemoteCred = credOk
-                val localOk = credOk && saveLocalKey(vaultRef, key)
+                val localOk = credOk && withContext(Dispatchers.IO) { saveLocalKey(vaultRef, key) }
                 if (!credOk || !localOk) {
-                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                    withContext(NonCancellable) {
                         if (credOk) {
                             if (previousKey != null) {
                                 repository.plugins.setCredential(hostId, provider.keyRef, previousKey)
@@ -127,13 +155,15 @@ internal class ModelProviders(
             }
             // При отказе setSettings откатываем ключ под NonCancellable; saveLocalKey — только после успешного отката в Host (DSH-172, P1-4).
             if (!ok && key.isNotBlank()) {
-                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                withContext(NonCancellable) {
                     if (previousKey != null) {
                         if (repository.plugins.setCredential(hostId, provider.keyRef, previousKey)) {
-                            saveLocalKey(vaultRef, previousKey)
+                            withContext(Dispatchers.IO) { saveLocalKey(vaultRef, previousKey) }
                         }
                     } else if (!provider.configured) {
-                        if (repository.plugins.unsetCredential(hostId, provider.keyRef)) ApiKeyVault.delete(vaultRef)
+                        if (repository.plugins.unsetCredential(hostId, provider.keyRef)) {
+                            withContext(Dispatchers.IO) { ApiKeyVault.delete(vaultRef) }
+                        }
                     }
                 }
             }
@@ -145,14 +175,16 @@ internal class ModelProviders(
             stagedRemoteCred = false
             ok
         } catch (ce: kotlinx.coroutines.CancellationException) {
-            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+            withContext(NonCancellable) {
                 if (stagedRemoteCred && key.isNotBlank()) {
                     if (previousKey != null) {
                         if (repository.plugins.setCredential(hostId, provider.keyRef, previousKey)) {
-                            saveLocalKey(vaultRef, previousKey)
+                            withContext(Dispatchers.IO) { saveLocalKey(vaultRef, previousKey) }
                         }
                     } else if (!provider.configured) {
-                        if (repository.plugins.unsetCredential(hostId, provider.keyRef)) ApiKeyVault.delete(vaultRef)
+                        if (repository.plugins.unsetCredential(hostId, provider.keyRef)) {
+                            withContext(Dispatchers.IO) { ApiKeyVault.delete(vaultRef) }
+                        }
                     }
                 }
                 if (preAppliedSettings) rollbackProviderSettings(hostId, provider, baseUrl, models)
@@ -198,7 +230,7 @@ internal class ModelProviders(
             repository.hostSettings.refreshModelCatalog(hostId)
             return false
         }
-        ApiKeyVault.delete(vaultRefOf(provider))
+        withContext(Dispatchers.IO) { ApiKeyVault.delete(vaultRefOf(provider)) }
         refresh(hostId)
         repository.hostSettings.refreshModelCatalog(hostId)
         return true
@@ -211,10 +243,86 @@ internal class ModelProviders(
      */
     suspend fun deleteKey(hostId: String, provider: ModelProviderUi?): Boolean {
         if (provider != null && !repository.plugins.unsetCredential(hostId, provider.keyRef)) return false
-        ApiKeyVault.delete(if (provider == null) DEEPSEEK_VAULT_REF else vaultRefOf(provider))
+        withContext(Dispatchers.IO) {
+            ApiKeyVault.delete(if (provider == null) DEEPSEEK_VAULT_REF else vaultRefOf(provider))
+        }
         refresh(hostId)
         repository.hostSettings.refreshModelCatalog(hostId)
         return true
+    }
+}
+
+internal fun normalizedProviderBaseUrl(url: String): String =
+    url.trim().trimEnd('/').lowercase(java.util.Locale.ROOT)
+
+/** Строки провайдеров из локального Keystore/Prefs, пока Host не запущен или не синхронизирован. */
+internal fun buildDirectOnlyProviderRows(
+    context: android.content.Context,
+    hostCustom: List<ModelProviderUi>,
+): List<com.dsh.feature.settings.ui.ProviderRow> = buildList {
+    for (spec in com.dsh.feature.settings.logic.ProviderCatalog.all) {
+        val ref = catalogVaultRefFor(spec.id)
+        if (ApiKeyVault.has(ref)) {
+            val last4 = ApiKeyVault.last4(ref)
+            add(
+                com.dsh.feature.settings.ui.ProviderRow(
+                    id = spec.id,
+                    name = spec.name,
+                    sub = last4?.let { context.getString(R.string.settings_key_dots, it) } ?: spec.site,
+                    ok = true,
+                    last4 = last4,
+                    catalog = true,
+                ),
+            )
+        }
+    }
+    val ollamaNorm = normalizedProviderBaseUrl(com.dsh.feature.settings.logic.DshUserPrefs.ollamaBaseUrl)
+    if ((com.dsh.feature.settings.logic.DshUserPrefs.ollamaEnabled || ApiKeyVault.has("OLLAMA_API_KEY")) &&
+        hostCustom.none { it.id == "ollama-local" || it.id == "ollama" || normalizedProviderBaseUrl(it.baseUrl) == ollamaNorm }
+    ) {
+        add(
+            com.dsh.feature.settings.ui.ProviderRow(
+                id = "ollama-local",
+                name = "Ollama",
+                sub = com.dsh.feature.settings.logic.DshUserPrefs.ollamaBaseUrl.removePrefix("http://"),
+                ok = true,
+                last4 = null,
+                catalog = false,
+            ),
+        )
+    }
+    val lmNorm = normalizedProviderBaseUrl(com.dsh.feature.settings.logic.DshUserPrefs.lmStudioBaseUrl)
+    if ((com.dsh.feature.settings.logic.DshUserPrefs.lmStudioEnabled || ApiKeyVault.has("LMSTUDIO_API_KEY")) &&
+        hostCustom.none { it.id == "lmstudio-local" || it.id == "lmstudio" || normalizedProviderBaseUrl(it.baseUrl) == lmNorm }
+    ) {
+        add(
+            com.dsh.feature.settings.ui.ProviderRow(
+                id = "lmstudio-local",
+                name = "LM Studio",
+                sub = com.dsh.feature.settings.logic.DshUserPrefs.lmStudioBaseUrl.removePrefix("http://"),
+                ok = true,
+                last4 = null,
+                catalog = false,
+            ),
+        )
+    }
+    val directCustomUrl = com.dsh.feature.settings.logic.DshUserPrefs.customDirectBaseUrl.trim()
+    val normDirectUrl = normalizedProviderBaseUrl(directCustomUrl)
+    if (directCustomUrl.isNotBlank() && ApiKeyVault.has("CUSTOM_API_API_KEY") &&
+        hostCustom.none { it.id == "custom-api" || normalizedProviderBaseUrl(it.baseUrl) == normDirectUrl }
+    ) {
+        val last4 = ApiKeyVault.last4("CUSTOM_API_API_KEY")
+        add(
+            com.dsh.feature.settings.ui.ProviderRow(
+                id = "custom-api",
+                name = "Custom API",
+                sub = last4?.let { context.getString(R.string.settings_key_dots, it) }
+                    ?: directCustomUrl.removePrefix("https://").removePrefix("http://"),
+                ok = true,
+                last4 = last4,
+                catalog = false,
+            ),
+        )
     }
 }
 

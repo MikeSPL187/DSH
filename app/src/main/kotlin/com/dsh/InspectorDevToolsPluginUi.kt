@@ -12,12 +12,14 @@ import android.webkit.WebViewClient
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -33,7 +35,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -56,7 +58,7 @@ import java.io.InputStream
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-internal fun NodeJsDevToolsPane() {
+internal fun NodeJsDevToolsPane(modifier: Modifier = Modifier) {
     val colors = LocalDshPanelColors.current
     val context = LocalContext.current
     val app = context.applicationContext as? DshApplication
@@ -66,28 +68,25 @@ internal fun NodeJsDevToolsPane() {
     var crashCount by remember { mutableIntStateOf(0) }
     var renderCrashed by remember { mutableStateOf(false) }
 
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(stringResource(R.string.inspector_node_diagnostics), color = colors.labelPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                Text(
-                    text = stringResource(R.string.inspector_devtools_hint),
-                    color = colors.labelTertiary,
-                    fontSize = 11.sp,
-                    lineHeight = 16.sp,
-                )
-            }
+    Column(modifier = modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.End,
+        ) {
             Box(
                 modifier = Modifier
+                    .heightIn(min = 40.dp)
                     .clip(RoundedCornerShape(9.dp))
                     .background(colors.bgModulePlatform)
                     .border(0.5.dp, colors.borderL2, RoundedCornerShape(9.dp))
-                    .clickable {
+                    .clickable(role = Role.Button) {
                         crashCount = 0
                         renderCrashed = false
                         reloadKey += 1
                     }
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                contentAlignment = Alignment.Center,
             ) {
                 Text(stringResource(R.string.inspector_reload), color = colors.labelSecondary, fontSize = 12.sp)
             }
@@ -102,11 +101,11 @@ internal fun NodeJsDevToolsPane() {
             renderCrashed -> Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(420.dp)
+                    .weight(1f)
                     .clip(RoundedCornerShape(10.dp))
                     .background(colors.bgModulePlatform)
                     .border(0.5.dp, colors.borderL2, RoundedCornerShape(10.dp))
-                    .clickable {
+                    .clickable(role = Role.Button) {
                         crashCount = 0
                         renderCrashed = false
                         renderGeneration += 1
@@ -127,7 +126,7 @@ internal fun NodeJsDevToolsPane() {
                     AndroidView(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(420.dp)
+                            .weight(1f)
                             .clip(RoundedCornerShape(10.dp))
                             .border(0.5.dp, colors.borderL2, RoundedCornerShape(10.dp)),
                         factory = { viewContext ->

@@ -213,7 +213,7 @@ class DshMigrationTest {
             val ruHits = dao.searchMessagesFts("\"Документация\"*")
             assertEquals(1, ruHits.size)
             assertEquals("m3", ruHits[0].messageId)
-            assertTrue(ruHits[0].snippet.contains("«Документация»"))
+            assertTrue(ruHits[0].snippet.contains("\uE000Документация\uE001"))
 
             val enHits = dao.searchMessagesFts("\"FTS4\"*")
             assertEquals(1, enHits.size)

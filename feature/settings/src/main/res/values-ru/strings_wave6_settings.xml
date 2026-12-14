@@ -17,8 +17,8 @@
     <string name="w6_st_ds_saved">Провайдер поиска обновлён</string>
 
     <string name="w6_st_imggen">Генерация изображений</string>
-    <string name="w6_st_imggen_openai">OpenAI Images</string>
-    <string name="w6_st_imggen_gemini">Gemini Imagen</string>
+    <string name="w6_st_imggen_openai">OpenAI</string>
+    <string name="w6_st_imggen_gemini">Gemini</string>
     <string name="w6_st_imggen_openrouter">OpenRouter</string>
 
     <string name="w6_st_pv_ollama">Ollama (127.0.0.1:11434)</string>
@@ -101,4 +101,9 @@
     <string name="w6_st_subagents_model">Модель</string>
     <string name="w6_st_subagents_model_default">Модель сессии</string>
     <string name="w6_st_subagents_model_custom">ID модели (пусто — наследовать модель сессии)</string>
+    <string name="w6_st_pv_search_save_failed">Не удалось сохранить ключ в Android Keystore</string>
+    <string name="w6_st_ssh_key_gen_failed">Не удалось создать SSH-ключ</string>
+    <string name="w6_st_ssh_key_import_failed">Некорректный закрытый ключ OpenSSH Ed25519</string>
+    <string name="w6_st_ssh_key_delete_failed">Не удалось удалить SSH-ключ</string>
+    <string name="w6_st_ssh_fwd_failed">Не удалось запустить проброс порта</string>
 </resources>

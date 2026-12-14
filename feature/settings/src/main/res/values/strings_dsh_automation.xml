@@ -74,6 +74,7 @@
     <string name="au_agent_tasks_note">The agent set these up when you asked in a chat. They run in their own session.</string>
     <string name="au_cancel">Cancel</string>
     <string name="au_cancelled">Task cancelled</string>
+    <string name="au_cancel_failed">Couldn\'t cancel task</string>
     <string name="au_delete_arm">Once more</string>
     <plurals name="au_active">
         <item quantity="one">%d active</item>

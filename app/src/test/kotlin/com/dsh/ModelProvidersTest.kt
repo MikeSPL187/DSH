@@ -131,4 +131,75 @@ class ModelProvidersTest {
         assertEquals("openrouter-custom-2", customProviderId("OpenRouter", setOf("openrouter", "openrouter-custom")))
         assertEquals("custom-api", customProviderId("!!!", emptySet()))
     }
+
+    @Test
+    fun `buildDirectOnlyProviderRows deduplicates mirrored custom provider by normalized baseUrl`() {
+        com.dsh.feature.settings.logic.DshUserPrefs.init(context)
+        com.dsh.feature.settings.logic.DshUserPrefs.customDirectBaseUrl = "https://api.together.xyz/v1"
+        com.dsh.feature.settings.logic.DshUserPrefs.ollamaEnabled = false
+        com.dsh.feature.settings.logic.DshUserPrefs.lmStudioEnabled = false
+        seedKey("CUSTOM_API_API_KEY")
+        try {
+            val existing = listOf(provider(id = "together").copy(baseUrl = "https://API.TOGETHER.XYZ/v1/"))
+            val fallback = buildDirectOnlyProviderRows(context, existing)
+            assertFalse("Named custom provider must not produce a duplicate Custom API row", fallback.any { it.id == "custom-api" })
+        } finally {
+            com.dsh.feature.settings.logic.DshUserPrefs.customDirectBaseUrl = ""
+            ApiKeyVault.delete("CUSTOM_API_API_KEY")
+        }
+    }
+
+    @Test
+    fun `list memoizes parsed providers across repeated calls`() {
+        val mp = providers(emptyMap())
+        val first = mp.list(setOf("llm-pi-ai"))
+        val second = mp.list(setOf("llm-pi-ai"))
+        assertTrue("Repeated list() calls without raw updates must return cached list", first === second)
+    }
+
+    @Test
+    fun `LocalProviderKeySync deduplicates custom baseUrl and syncs local Ollama`() = runBlocking {
+        com.dsh.feature.settings.logic.DshUserPrefs.init(context)
+        com.dsh.feature.settings.logic.DshUserPrefs.customDirectBaseUrl = "https://api.together.xyz/v1"
+        com.dsh.feature.settings.logic.DshUserPrefs.ollamaEnabled = true
+        com.dsh.feature.settings.logic.DshUserPrefs.ollamaBaseUrl = "http://127.0.0.1:11434/v1"
+        com.dsh.feature.settings.logic.DshUserPrefs.ollamaModels = "llama3.2"
+        com.dsh.feature.settings.logic.DshUserPrefs.lmStudioEnabled = false
+        try {
+            val providersRaw = """{"result":{"value":[{"provider":"together","displayName":"Together","declared":true,"settingsNs":"llm-pi-ai","settingsPath":["providers","together"]}]}}"""
+            val settingsRaw = """{"result":{"value":{"namespaces":[{"ns":"llm-pi-ai","value":{"providers":{"together":{"apiKeyEnv":"TOGETHER_API_KEY","baseURL":"https://api.together.xyz/v1/"}}}}]}}}"""
+            val replies = mapOf(
+                "llm/listConfigurableProviders" to RemoteResult.Success(providersRaw),
+                "settings/describe" to RemoteResult.Success(settingsRaw),
+                "credentials/describe" to RemoteResult.Success("""{"result":{"value":{"TOGETHER_API_KEY":{"configured":true,"writable":true}}}}"""),
+            )
+            val client = Proxy.newProxyInstance(DshClientProtocol::class.java.classLoader, arrayOf(DshClientProtocol::class.java)) { _, m, args ->
+                when (m.name) {
+                    "rpcRaw" -> (args[1] as String).let { method ->
+                        calls += method
+                        replies[method] ?: RemoteResult.Success("""{"result":{"ok":true,"value":{}}}""")
+                    }
+                    "getModelCatalog" -> RemoteResult.Success(ModelCatalogInfo(emptyList(), emptyList(), ""))
+                    else -> RemoteResult.Success(Unit)
+                }
+            } as DshClientProtocol
+            val dao = Proxy.newProxyInstance(DshDao::class.java.classLoader, arrayOf(DshDao::class.java)) { _, _, _ -> Unit } as DshDao
+            val repo = DshRepository(dao, client, scope)
+            val mp = ModelProviders(repo) { _, _ -> true }
+
+            val synced = LocalProviderKeySync.syncToLocalHost(
+                hostId = com.dsh.core.model.HostDescriptor.Local().id,
+                repository = repo,
+                modelProviders = mp,
+                hasKey = { it == "CUSTOM_API_API_KEY" || it == "OLLAMA_API_KEY" },
+                useKey = { ref, block -> block(if (ref == "OLLAMA_API_KEY") "ollama" else "sk-together-synthetic") },
+            )
+            // custom-api is skipped (matches together's baseUrl), only ollama-local is synced.
+            assertEquals(1, synced)
+        } finally {
+            com.dsh.feature.settings.logic.DshUserPrefs.customDirectBaseUrl = ""
+            com.dsh.feature.settings.logic.DshUserPrefs.ollamaEnabled = false
+            com.dsh.feature.settings.logic.DshUserPrefs.ollamaModels = ""
+        }
+    }
 }

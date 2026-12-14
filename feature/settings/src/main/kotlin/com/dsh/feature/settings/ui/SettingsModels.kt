@@ -88,6 +88,7 @@ data class StorageUsage(
 @Immutable
 data class SettingsUi(
     val exportBusy: Boolean = false,
+    val restoreBusy: Boolean = false,
     val appVersion: String = "",
     val appBuild: Long = 0,
     val hostVersion: String? = null,

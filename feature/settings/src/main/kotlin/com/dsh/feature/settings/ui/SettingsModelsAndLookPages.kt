@@ -66,7 +66,6 @@ import com.dsh.core.designsystem.kit.*
 import com.dsh.core.model.PublicNetGuard
 import com.dsh.core.model.runSuspendCatching
 import com.dsh.feature.settings.R
-import com.dsh.feature.settings.logic.DshUserPrefs
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -117,14 +116,10 @@ internal fun ModelsPage(
             ui.customProviders.forEach { p -> row { ProviderListRow(p) { onSheet(PROV_SHEET + p.id) } } }
             row { StRow(stringResource(R.string.st_pv_add), icon = DshGlyphs.Plus, tile = Si.c6, sub = stringResource(R.string.st_pv_add_sub), chevron = true, onClick = onAddProvider) }
             row {
-                val lanChecked = ui.allowLanLocalModels || DshUserPrefs.allowLanLocalModels
                 StToggle(
                     title = stringResource(R.string.w6_st_pv_allow_lan),
-                    checked = lanChecked,
-                    onChange = { on ->
-                        DshUserPrefs.allowLanLocalModels = on
-                        a.setAllowLanLocalModels(on)
-                    },
+                    checked = ui.allowLanLocalModels,
+                    onChange = a::setAllowLanLocalModels,
                     icon = DshGlyphs.Globe,
                     tile = Si.c7,
                     sub = stringResource(R.string.w6_st_pv_allow_lan_sub),
@@ -177,7 +172,8 @@ internal fun KeySheet(
     toast: ToastState,
     initialName: String = "",
     initialUrl: String = "https://",
-    allowLan: Boolean = DshUserPrefs.allowLanLocalModels,
+    allowLan: Boolean = false,
+    hasExistingKey: Boolean = true,
     close: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -193,6 +189,12 @@ internal fun KeySheet(
     var checked by remember { mutableStateOf<Pair<String?, String>?>(null) }
     var committedUrl by rememberSaveable(initialUrl) { mutableStateOf(if (initialUrl != "https://") initialUrl.trim() else "") }
     val isLocalOrLan = custom && isAllowedLocalOrLanModelUrl(url, allowLan)
+    LaunchedEffect(url, allowLan, custom) {
+        val trimmed = url.trim()
+        if (!custom || trimmed == committedUrl || !isAllowedLocalOrLanModelUrl(trimmed, allowLan)) return@LaunchedEffect
+        delay(400)
+        committedUrl = trimmed
+    }
     LaunchedEffect(key, url, committedUrl, allowLan) {
         state = null
         checked = null
@@ -212,8 +214,28 @@ internal fun KeySheet(
         checked = input
         state = result
     }
-    SheetTitle(stringResource(if (custom) R.string.st_custom else R.string.st_key_replace))
-    Text(stringResource(if (custom) R.string.st_custom_lead else R.string.st_key_lead), style = body(14.5.sp, 21.sp), color = Dsh.colors.t2, modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 14.dp))
+    SheetTitle(
+        stringResource(
+            when {
+                custom -> R.string.st_custom
+                hasExistingKey -> R.string.st_key_replace
+                else -> R.string.st_key_add_full
+            },
+        ),
+    )
+    Text(
+        stringResource(
+            when {
+                isLocalOrLan -> R.string.st_local_provider_lead
+                custom -> R.string.st_custom_lead
+                hasExistingKey -> R.string.st_key_lead
+                else -> R.string.st_key_add_lead
+            },
+        ),
+        style = body(14.5.sp, 21.sp),
+        color = Dsh.colors.t2,
+        modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 14.dp),
+    )
     if (custom) {
         Field(name, { name = it }, stringResource(R.string.st_custom_name))
         Spacer(Modifier.height(8.dp))
@@ -224,12 +246,17 @@ internal fun KeySheet(
         key, { key = it },
         stringResource(if (isLocalOrLan) R.string.w6_st_pv_ollama_hint else R.string.st_key_field),
         secret = !shown, keyboard = KeyboardType.Password,
-        onCommit = { keyboard?.hide() },
+        onCommit = {
+            if (custom) committedUrl = url.trim()
+            keyboard?.hide()
+        },
         trailing = {
             IconBtn(DshGlyphs.Eye, stringResource(if (shown) R.string.st_key_hide else R.string.st_key_show), size = 40.dp, iconSize = 18.dp, tint = Dsh.colors.t3) { shown = !shown }
             KBtn(stringResource(R.string.st_key_paste), {
+                if (custom) committedUrl = url.trim()
+                focus.clearFocus()
                 clipboard.getText()?.text?.trim()?.takeIf { it.isNotEmpty() }?.let { key = it; clipboard.setText(AnnotatedString("")) }
-            }, height = 36.dp, radius = 10.dp, fontSize = 13.sp, horizontal = 10.dp, ink = Dsh.colors.accent)
+            }, height = 40.dp, radius = 10.dp, fontSize = 13.sp, horizontal = 10.dp, ink = Dsh.colors.accent)
         },
     )
     val (msg, color) = when {
@@ -317,7 +344,7 @@ internal fun Field(
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-            if (value.isEmpty()) Text(placeholder, style = body(15.sp), color = c.t3, maxLines = 1)
+            if (value.isEmpty()) Text(placeholder, style = body(15.sp), color = c.t3, maxLines = 1, overflow = TextOverflow.Ellipsis)
             ProtectedTextField(
                 value, onChange, singleLine = true,
                 textStyle = (if (secret || keyboard == KeyboardType.Password) mono(14.sp, FontWeight.Normal) else body(15.sp)).copy(color = c.t1),
@@ -350,7 +377,8 @@ internal fun BigWithNote(big: String, note: String?) {
 @Composable
 internal fun LookPage(ui: SettingsUi, a: SettingsActions, toast: ToastState) {
     val scope = rememberCoroutineScope()
-    var size by remember(ui.codeSize) { mutableStateOf(ui.codeSize.toFloat()) }
+    var size by remember { mutableStateOf(ui.codeSize.toFloat()) }
+    LaunchedEffect(ui.codeSize) { size = ui.codeSize.toFloat() }
     var codingView by remember(ui.showCodingView) { mutableStateOf(ui.showCodingView) }
     val modeSaved = stringResource(R.string.w6_st_coding_saved)
     FsView {

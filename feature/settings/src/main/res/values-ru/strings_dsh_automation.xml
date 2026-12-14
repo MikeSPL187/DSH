@@ -74,6 +74,7 @@
     <string name="au_agent_tasks_note">Эти задачи агент поставил сам по вашей просьбе в чате. Они выполняются в своей сессии.</string>
     <string name="au_cancel">Отменить</string>
     <string name="au_cancelled">Задача отменена</string>
+    <string name="au_cancel_failed">Не удалось отменить задачу</string>
     <string name="au_delete_arm">Ещё раз</string>
     <plurals name="au_active">
         <item quantity="one">%d активна</item>
@@ -100,7 +101,7 @@
         <item>По воскресеньям в %1$s</item>
     </string-array>
     <string-array name="au_freqs">
-        <item>Ежедневно</item>
+        <item>День</item>
         <item>Будни</item>
         <item>Неделя</item>
         <item>Час</item>

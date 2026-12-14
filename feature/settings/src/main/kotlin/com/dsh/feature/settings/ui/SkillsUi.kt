@@ -11,8 +11,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -20,12 +22,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -87,7 +92,11 @@ internal fun SkillsPage(
     val projectItems = ui.items.filter { it.scope == ConfigScope.PROJECT }
     val globalItems = ui.items.filter { it.scope == ConfigScope.GLOBAL }
     FsView {
-        GLabel(stringResource(R.string.st_scope_project_named, ui.projectName.ifBlank { "project" }), top = 4.dp)
+        GLabel(
+            if (ui.projectName.isBlank()) stringResource(R.string.st_scope_project)
+            else stringResource(R.string.st_scope_project_named, ui.projectName),
+            top = 4.dp,
+        )
         if (projectItems.isEmpty()) {
             FsEmpty(stringResource(R.string.st_skills_empty_project))
         } else {
@@ -152,15 +161,20 @@ internal fun ColumnScope.SkillEditorSheet(
 ) {
     val c = Dsh.colors
     val scope = rememberCoroutineScope()
-    var id by remember(editing) { mutableStateOf(editing?.id.orEmpty()) }
-    var targetScope by remember(editing) { mutableStateOf(editing?.scope ?: ConfigScope.PROJECT) }
-    var name by remember(editing) { mutableStateOf(editing?.name.orEmpty()) }
-    var description by remember(editing) { mutableStateOf(editing?.description.orEmpty()) }
-    var whenToUse by remember(editing) { mutableStateOf(editing?.whenToUse.orEmpty()) }
-    var modelInvocable by remember(editing) { mutableStateOf(editing?.modelInvocable ?: true) }
-    var bodyText by remember(editing) { mutableStateOf(editing?.body.orEmpty()) }
-    var busy by remember { mutableStateOf(false) }
-    var armedDelete by remember(editing) { mutableStateOf(false) }
+    var id by rememberSaveable(editing?.scope, editing?.fileName) { mutableStateOf(editing?.id.orEmpty()) }
+    var targetScopeName by rememberSaveable(editing?.scope, editing?.fileName) {
+        mutableStateOf((editing?.scope ?: ConfigScope.PROJECT).name)
+    }
+    val targetScope = runCatching { ConfigScope.valueOf(targetScopeName) }.getOrDefault(ConfigScope.PROJECT)
+    var name by rememberSaveable(editing?.scope, editing?.fileName) { mutableStateOf(editing?.name.orEmpty()) }
+    var description by rememberSaveable(editing?.scope, editing?.fileName) { mutableStateOf(editing?.description.orEmpty()) }
+    var whenToUse by rememberSaveable(editing?.scope, editing?.fileName) { mutableStateOf(editing?.whenToUse.orEmpty()) }
+    var modelInvocable by rememberSaveable(editing?.scope, editing?.fileName) { mutableStateOf(editing?.modelInvocable ?: true) }
+    var bodyText by rememberSaveable(editing?.scope, editing?.fileName) { mutableStateOf(editing?.body.orEmpty()) }
+    var saving by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf(false) }
+    val busy = saving || deleting
+    var armedDelete by remember(editing?.scope, editing?.fileName) { mutableStateOf(false) }
 
     val cleanId = id.trim().lowercase()
     val idValid = SkillsStore.validId(cleanId)
@@ -176,10 +190,10 @@ internal fun ColumnScope.SkillEditorSheet(
     val savedMsg = stringResource(R.string.st_skills_saved)
     val failedMsg = stringResource(R.string.st_skills_save_failed)
     val deletedMsg = stringResource(R.string.st_skills_deleted)
-    val conflictMsg = com.dsh.core.model.Tr.t(
-        "A skill with this ID already exists in this scope.",
-        "Навык с таким ID уже существует в этой области.",
-    )
+    val deleteFailedMsg = stringResource(R.string.st_skills_delete_failed)
+    val conflictMsg = stringResource(R.string.st_skills_conflict)
+    val badIdMsg = stringResource(R.string.st_skills_bad_id)
+    val bodyLabel = stringResource(R.string.st_skills_body)
 
     Column(
         modifier = Modifier.fillMaxWidth().imePadding(),
@@ -188,13 +202,14 @@ internal fun ColumnScope.SkillEditorSheet(
         SheetTitle(stringResource(if (editing == null) R.string.st_skills_new else R.string.st_skills_edit))
         if (editing == null) {
             StChips(
-                listOf(stringResource(R.string.st_scope_project), stringResource(R.string.st_scope_global)),
+                listOf(stringResource(R.string.st_scope_project), stringResource(R.string.st_scope_global_short)),
                 if (targetScope == ConfigScope.PROJECT) 0 else 1,
-                { targetScope = if (it == 0) ConfigScope.PROJECT else ConfigScope.GLOBAL },
+                { targetScopeName = (if (it == 0) ConfigScope.PROJECT else ConfigScope.GLOBAL).name },
             )
             ObField(stringResource(R.string.st_skills_id), id, { id = it.lowercase().take(48) }, "release-check", mono = true)
-            if (hasConflict) {
-                Text(conflictMsg, style = small(12.sp, 16.sp), color = c.danger)
+            when {
+                cleanId.isNotEmpty() && !idValid -> Text(badIdMsg, style = small(12.sp, 16.sp), color = c.danger)
+                hasConflict -> Text(conflictMsg, style = small(12.sp, 16.sp), color = c.danger)
             }
         } else {
             Text(
@@ -205,9 +220,9 @@ internal fun ColumnScope.SkillEditorSheet(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        ObField(stringResource(R.string.st_skills_name), name, { name = it.take(64) }, "Release Check")
-        ObField(stringResource(R.string.st_skills_desc), description, { description = it.take(200) }, "Verify changelog, lint and build before release")
-        ObField(stringResource(R.string.st_skills_when), whenToUse, { whenToUse = it.take(200) }, "When preparing a release or PR")
+        ObField(stringResource(R.string.st_skills_name), name, { name = it.take(64) }, stringResource(R.string.st_skills_name_ph))
+        ObField(stringResource(R.string.st_skills_desc), description, { description = it.take(200) }, stringResource(R.string.st_skills_desc_ph))
+        ObField(stringResource(R.string.st_skills_when), whenToUse, { whenToUse = it.take(200) }, stringResource(R.string.st_skills_when_ph))
         Gl {
             row {
                 StToggle(
@@ -219,7 +234,7 @@ internal fun ColumnScope.SkillEditorSheet(
                 )
             }
         }
-        Text(stringResource(R.string.st_skills_body), style = small(12.5.sp, 17.sp), color = c.t2)
+        Text(bodyLabel, style = small(12.5.sp, 17.sp), color = c.t2)
         Box(
             Modifier
                 .fillMaxWidth()
@@ -237,7 +252,11 @@ internal fun ColumnScope.SkillEditorSheet(
                 onValueChange = { bodyText = it },
                 textStyle = TextStyle(fontFamily = DshFonts.mono, fontSize = 13.sp, lineHeight = 19.sp, color = c.t1),
                 cursorBrush = SolidColor(c.accent),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 72.dp)
+                    .verticalScroll(rememberScrollState())
+                    .semantics { contentDescription = bodyLabel },
             )
         }
 
@@ -247,14 +266,14 @@ internal fun ColumnScope.SkillEditorSheet(
                     stringResource(if (armedDelete) R.string.st_mcp_delete_confirm else R.string.st_mcp_delete),
                     {
                         if (!armedDelete) { armedDelete = true; return@KBtn }
-                        busy = true
+                        deleting = true
                         scope.launch {
                             val ok = try {
                                 a.deleteSkill(editing.id, editing.scope, editing.fileName)
                             } finally {
-                                busy = false
+                                deleting = false
                             }
-                            if (ok) { close(); toast.show(deletedMsg) } else toast.show(failedMsg)
+                            if (ok) { close(); toast.show(deletedMsg) } else toast.show(deleteFailedMsg)
                         }
                     },
                     Modifier.weight(1f),
@@ -262,8 +281,9 @@ internal fun ColumnScope.SkillEditorSheet(
                     ink = c.danger,
                     height = 50.dp,
                     radius = 16.dp,
+                    horizontal = 10.dp,
                     enabled = !busy,
-                    busy = busy,
+                    busy = deleting,
                 )
             }
             KBtn(
@@ -273,7 +293,7 @@ internal fun ColumnScope.SkillEditorSheet(
                         toast.show(conflictMsg)
                         return@KBtn
                     }
-                    busy = true
+                    saving = true
                     scope.launch {
                         val ok = try {
                             val spec = SkillSpec(
@@ -289,7 +309,7 @@ internal fun ColumnScope.SkillEditorSheet(
                             )
                             a.saveSkill(spec)
                         } finally {
-                            busy = false
+                            saving = false
                         }
                         if (ok) { close(); toast.show(savedMsg) } else toast.show(failedMsg)
                     }
@@ -299,7 +319,7 @@ internal fun ColumnScope.SkillEditorSheet(
                 height = 50.dp,
                 radius = 16.dp,
                 enabled = idValid && !hasConflict && !busy,
-                busy = busy,
+                busy = saving,
             )
         }
     }

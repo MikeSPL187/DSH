@@ -5,4 +5,27 @@
     <string name="agent_update_plugin_popup_title">Доступно обновление bridge-плагина</string>
     <string name="agent_update_plugin_popup_desc">Установленный клиентский плагин общается с этим Host. Обновление удерживает обе стороны на одной версии протокола bridge.</string>
     <string name="agent_update_plugin_popup_later">Позже</string>
+
+    <string name="st_unknown_error">ошибка</string>
+    <string name="st_scope_global_short">Глобально</string>
+    <string name="st_mcp_save_failed">Не удалось сохранить MCP-сервер</string>
+    <string name="st_mcp_project_trust_failed">Не удалось доверить .mcp.json</string>
+    <string name="st_mcp_project_revoke_failed">Не удалось отозвать доверие .mcp.json</string>
+    <string name="st_mcp_oauth_signin_short">Войти</string>
+    <string name="st_subagents_conflict">Субагент с таким ID уже существует в этой области.</string>
+    <string name="st_subagents_name_ph">Ревьюер кода</string>
+    <string name="st_subagents_desc_ph">Проверяет диффы на безопасность и регрессии</string>
+    <string name="st_subagents_delete_failed">Не удалось удалить субагента</string>
+    <string name="st_subagents_bad_id">Используйте 1–32 латинские буквы, цифры, «-» или «_»</string>
+    <string name="st_tool_state_allowed">Разрешён</string>
+    <string name="st_tool_state_denied">Запрещён</string>
+    <string name="st_tool_state_default">По умолчанию</string>
+    <string name="st_hooks_delete_failed">Не удалось удалить хук</string>
+    <string name="st_skills_conflict">Навык с таким ID уже существует в этой области.</string>
+    <string name="st_skills_name_ph">Проверка релиза</string>
+    <string name="st_skills_desc_ph">Проверяет changelog, lint и сборку перед релизом</string>
+    <string name="st_skills_when_ph">При подготовке релиза или PR</string>
+    <string name="st_skills_delete_failed">Не удалось удалить навык</string>
+    <string name="st_skills_bad_id">Используйте 1–48 латинские буквы, цифры, «-» или «_»</string>
+    <string name="st_inst_read_failed">Не удалось прочитать файл. Проверьте доступ к рабочей папке.</string>
 </resources>

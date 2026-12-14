@@ -82,6 +82,7 @@
     <string name="pl_delete">Delete plugin</string>
     <string name="pl_delete_arm">Tap again to delete</string>
     <string name="pl_removed">%1$s deleted</string>
+    <string name="pl_uninstall_confirm_android">Confirm uninstall in the Android dialog</string>
     <string name="pl_log_recent">Recent calls</string>
     <string name="pl_log_empty">The agent hasn\'t called this plugin yet</string>
     <string name="pl_fix">Look into the error with the agent</string>

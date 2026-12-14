@@ -82,6 +82,7 @@
     <string name="pl_delete">Удалить плагин</string>
     <string name="pl_delete_arm">Нажмите ещё раз, чтобы удалить</string>
     <string name="pl_removed">%1$s удалён</string>
+    <string name="pl_uninstall_confirm_android">Подтвердите удаление в системном окне Android</string>
     <string name="pl_log_recent">Последние вызовы</string>
     <string name="pl_log_empty">Агент ещё не вызывал этот плагин</string>
     <string name="pl_fix">Разобрать ошибку с агентом</string>

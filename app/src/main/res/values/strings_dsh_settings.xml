@@ -21,4 +21,15 @@
     <string name="settings_uptime_m">%1$d min</string>
     <string name="theme_sync_pending">Theme applied on this phone. Host sync is pending; retry when Host is connected.</string>
     <string name="usage_tokens">%1$d tokens</string>
+    <string name="settings_local_host_auth_failed">Local Host authentication failed</string>
+    <string name="settings_ssh_host_auth_failed">SSH Host authentication failed</string>
+    <string name="settings_host_persist_failed">Failed to persist active host</string>
+    <string name="settings_host_not_found">Host not found: %1$s</string>
+    <string name="settings_host_qr_invalid">Invalid QR payload</string>
+    <string name="settings_host_pair_failed">Pairing failed</string>
+    <string name="settings_ssh_host_not_found">SSH host not found</string>
+    <string name="settings_host_stop_idle">Sleeping after inactivity</string>
+    <string name="settings_host_stop_ui_closed">Stopped after closing the app</string>
+    <string name="settings_host_stop_tasks_finished">Background tasks finished</string>
+    <string name="settings_host_stop_user">Stopped by you</string>
 </resources>

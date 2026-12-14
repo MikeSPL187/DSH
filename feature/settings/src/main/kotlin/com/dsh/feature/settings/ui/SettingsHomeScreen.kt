@@ -42,6 +42,7 @@ import com.dsh.core.designsystem.Dsh
 import com.dsh.core.designsystem.DshGlyphs
 import com.dsh.core.designsystem.kit.*
 import com.dsh.feature.settings.R
+import com.dsh.feature.settings.logic.InstructionScope
 import com.dsh.feature.settings.logic.ProviderCatalog
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -171,26 +172,103 @@ fun SettingsHomeScreen(
         }
     }
     LaunchedEffect(stack.top) { onPageChanged(stack.top) }
-    val editor = remember { InstructionEditor() }
+    val editor = rememberSaveable(
+        saver = listSaver<InstructionEditor, String>(
+            save = {
+                val totalChars = (it.saved?.length ?: 0) + (it.draft?.length ?: 0)
+                if (totalChars <= 100_000) {
+                    listOf(
+                        it.scope.name,
+                        it.saved?.let { s -> "1:$s" } ?: "0",
+                        it.draft?.let { d -> "1:$d" } ?: "0",
+                        if (it.loaded) "1" else "0",
+                        if (it.failed) "1" else "0",
+                        if (it.preview) "1" else "0",
+                    )
+                } else {
+                    listOf(it.scope.name, "0", "0", "0", "0", if (it.preview) "1" else "0")
+                }
+            },
+            restore = { vals ->
+                val targetScope = runCatching { InstructionScope.valueOf(vals[0]) }.getOrDefault(InstructionScope.GLOBAL)
+                InstructionEditor().apply {
+                    open(targetScope)
+                    saved = vals.getOrNull(1)?.takeIf { it.startsWith("1:") }?.drop(2)
+                    draft = vals.getOrNull(2)?.takeIf { it.startsWith("1:") }?.drop(2)
+                    loaded = vals.getOrNull(3) == "1"
+                    failed = vals.getOrNull(4) == "1"
+                    preview = vals.getOrNull(5) == "1"
+                }
+            },
+        ),
+    ) { InstructionEditor() }
     val scope = rememberCoroutineScope()
     val resources = LocalContext.current.resources
     val savedMsg = stringResource(R.string.st_inst_saved)
     val failedMsg = stringResource(R.string.st_inst_failed)
     val signedOutMsg = stringResource(R.string.st_gh_signed_out)
     var sheet by rememberSaveable { mutableStateOf(initialSheet) }
-    var editingMcp by remember { mutableStateOf<McpRow?>(null) }
-    var oauthMcpTarget by remember { mutableStateOf<Triple<String, String, Boolean>?>(null) }
-    var editingSubagent by remember { mutableStateOf<SubagentRow?>(null) }
-    var editingHook by remember { mutableStateOf<HookRow?>(null) }
-    var editingSkill by remember { mutableStateOf<SkillRow?>(null) }
+    var editingMcpName by rememberSaveable { mutableStateOf<String?>(null) }
+    var oauthMcpName by rememberSaveable { mutableStateOf<String?>(null) }
+    var oauthMcpUrl by rememberSaveable { mutableStateOf("") }
+    var oauthMcpEdit by rememberSaveable { mutableStateOf(false) }
+    val oauthMcpTarget = oauthMcpName?.let { Triple(it, oauthMcpUrl, oauthMcpEdit) }
+    var editingSubagentKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var editingHookKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var editingSkillKey by rememberSaveable { mutableStateOf<String?>(null) }
     var provSel by rememberSaveable { mutableStateOf(initialProvider) }
     var rise by remember { mutableStateOf(true) }
     LaunchedEffect(Unit) { delay(900); rise = false }
 
+    val editingMcp = editingMcpName?.let { name -> ui.mcp.servers.firstOrNull { it.name == name } }
+    val editingSubagent = editingSubagentKey?.let { key -> ui.subagents.items.firstOrNull { "${it.scope.name}|${it.id}|${it.fileName.orEmpty()}" == key } }
+    val editingHook = editingHookKey?.let { key -> ui.hooks.rules.firstOrNull { "${it.scope.name}|${it.fingerprint}|${it.occurrence}" == key } }
+    val editingSkill = editingSkillKey?.let { key -> ui.skills.items.firstOrNull { "${it.scope.name}|${it.id}|${it.fileName.orEmpty()}" == key } }
+
+    val limitName = sheet?.removePrefix(LIMIT_SHEET)?.takeIf { sheet?.startsWith(LIMIT_SHEET) == true }
+    var lastLimit by remember { mutableStateOf<com.dsh.core.data.AgentLimitValue?>(null) }
+    ui.limits.firstOrNull { it.limit.name == limitName }?.let { lastLimit = it }
+
+    val mcpName = sheet?.removePrefix(MCP_SHEET)?.takeIf { sheet?.startsWith(MCP_SHEET) == true }
+    var lastMcp by remember { mutableStateOf<McpRow?>(null) }
+    ui.mcp.servers.firstOrNull { it.name == mcpName }?.let { lastMcp = it }
+
+    val lspId = sheet?.removePrefix(LSP_SHEET)?.takeIf { sheet?.startsWith(LSP_SHEET) == true }
+    var lastLsp by remember { mutableStateOf<LspRow?>(null) }
+    ui.lsp.servers.firstOrNull { it.id == lspId }?.let { lastLsp = it }
+
+    val provId = sheet?.removePrefix(PROV_SHEET)?.takeIf { sheet?.startsWith(PROV_SHEET) == true }
+    var lastProv by remember { mutableStateOf<ProviderRow?>(null) }
+    ui.customProviders.firstOrNull { it.id == provId }?.let { lastProv = it }
+
+    val memKey = sheet?.removePrefix(MEM_SHEET)?.takeIf { sheet?.startsWith(MEM_SHEET) == true }
+    var lastMem by remember { mutableStateOf<MemoryRow?>(null) }
+    if (memKey != null) lastMem = ui.memory.rows.firstOrNull { it.id.toString() == memKey }
+    var memForProject by remember { mutableStateOf(false) }
+    if (memKey != null) memForProject = memKey == "newp"
+
+    val hostKey = sheet?.removePrefix(HOST_SHEET)?.takeIf { sheet?.startsWith(HOST_SHEET) == true }
+    var lastHost by remember { mutableStateOf<RemoteHostRow?>(null) }
+    ui.remotes.firstOrNull { it.id == hostKey }?.let { lastHost = it }
+
+    val limitSheetOpen = limitName != null && lastLimit != null
+    val mcpSheetOpen = mcpName != null && lastMcp != null
+    val oauthSheetOpen = sheet == MCP_OAUTH_SHEET && oauthMcpTarget != null
+    val subagentSheetOpen = sheet == SUBAGENT_SHEET && (editingSubagentKey == null || editingSubagent != null)
+    val hookSheetOpen = sheet == HOOK_SHEET && (editingHookKey == null || editingHook != null)
+    val skillSheetOpen = sheet == SKILL_SHEET && (editingSkillKey == null || editingSkill != null)
+    val lspSheetOpen = lspId != null && lastLsp != null
+    val provSheetOpen = provId != null && lastProv != null
+    val memSheetOpen = memKey != null && (memKey == "new" || memKey == "newp" || lastMem != null)
+    val hostSheetOpen = hostKey != null && lastHost != null
+    val anySheetOpen = sheet in setOf("key", "provider", "ollama", "lmstudio", "model", "automodel", "github", "discard") ||
+        limitSheetOpen || mcpSheetOpen || oauthSheetOpen || subagentSheetOpen || hookSheetOpen ||
+        skillSheetOpen || lspSheetOpen || provSheetOpen || memSheetOpen || hostSheetOpen
+
     DshStackScreen(
         stack = stack,
         onClose = onClose,
-        sheetOpen = sheet != null,
+        sheetOpen = anySheetOpen,
         bar = { p, back ->
             if (p == StPage.Instructions) {
                 val r = ui.instructions.firstOrNull { it.scope == editor.scope }
@@ -201,9 +279,10 @@ fun SettingsHomeScreen(
             } else SBar(pageTitle(p), pageSub(p, ui), back, backDescription = stringResource(R.string.st_back))
         },
         overlay = {
-            ToastHost(toast)
-            val effectiveAllowLan = ui.allowLanLocalModels || com.dsh.feature.settings.logic.DshUserPrefs.allowLanLocalModels
-            KSheet(sheet == "key", onDismiss = { sheet = null }) { KeySheet(custom = false, actions, toast) { sheet = null } }
+            val effectiveAllowLan = ui.allowLanLocalModels
+            KSheet(sheet == "key", onDismiss = { sheet = null }) {
+                KeySheet(custom = false, actions, toast, hasExistingKey = ui.keyLast4 != null) { sheet = null }
+            }
             KSheet(sheet == "provider", onDismiss = { sheet = null }) {
                 KeySheet(custom = true, actions, toast, allowLan = effectiveAllowLan) { sheet = null }
             }
@@ -219,10 +298,7 @@ fun SettingsHomeScreen(
             KSheet(sheet == "automodel", onDismiss = { sheet = null }) {
                 ModelSheet(stringResource(R.string.st_for_auto), ui.models, ui.autoModelName, ui.reasoningLevels, ui.autoReasoningIndex) { m, r -> actions.setAutomationModel(m, r); sheet = null }
             }
-            val limitName = sheet?.removePrefix(LIMIT_SHEET)?.takeIf { sheet?.startsWith(LIMIT_SHEET) == true }
-            var lastLimit by remember { mutableStateOf<com.dsh.core.data.AgentLimitValue?>(null) }
-            ui.limits.firstOrNull { it.limit.name == limitName }?.let { lastLimit = it }
-            KSheet(limitName != null, onDismiss = { sheet = null }) {
+            KSheet(limitSheetOpen, onDismiss = { sheet = null }) {
                 lastLimit?.let { v -> AgentLimitSheet(v, actions::setAgentLimit, toast) { sheet = null } }
             }
             KSheet(sheet == "github", onDismiss = { sheet = null }) {
@@ -230,45 +306,50 @@ fun SettingsHomeScreen(
                     begin = actions::gitHubBegin,
                     await = actions::gitHubAwait,
                     errorOf = actions::gitHubErrorOf,
-                    onSignedIn = { login -> sheet = null; toast.show(resources.getString(R.string.st_gh_signed, login)) },
+                    onSignedIn = { login ->
+                        sheet = null
+                        val clean = login.trim()
+                        val msg = if (clean.isEmpty()) resources.getString(R.string.st_gh_signed_unknown) else resources.getString(R.string.st_gh_signed, clean)
+                        toast.show(msg)
+                    },
                     onToast = { toast.show(it) },
                 )
             }
-            val mcpName = sheet?.removePrefix(MCP_SHEET)?.takeIf { sheet?.startsWith(MCP_SHEET) == true }
-            var lastMcp by remember { mutableStateOf<McpRow?>(null) }
-            ui.mcp.servers.firstOrNull { it.name == mcpName }?.let { lastMcp = it }
-            KSheet(mcpName != null, onDismiss = { sheet = null }) {
+            KSheet(mcpSheetOpen, onDismiss = { sheet = null }) {
                 lastMcp?.let { r ->
                     McpSheet(
                         row = r,
                         a = actions,
                         toast = toast,
-                        onEdit = { target -> editingMcp = target; stack.push(StPage.McpAdd) },
+                        onEdit = { target -> editingMcpName = target.name; stack.push(StPage.McpAdd) },
                         onOAuth = { target ->
-                            oauthMcpTarget = Triple(target.name, target.where, true)
+                            oauthMcpName = target.name
+                            oauthMcpUrl = target.where
+                            oauthMcpEdit = true
                             sheet = MCP_OAUTH_SHEET
                         },
                     ) { sheet = null }
                 }
             }
-            KSheet(sheet == MCP_OAUTH_SHEET, onDismiss = { sheet = null }) {
+            KSheet(oauthSheetOpen, onDismiss = { sheet = null }) {
                 oauthMcpTarget?.let { (oName, oUrl, oEdit) ->
                     McpOAuthSheet(
                         initialServerName = oName,
                         initialServerUrl = oUrl,
                         existingEditing = oEdit,
+                        existingNames = ui.mcp.servers.map { it.name },
                         a = actions,
                         toast = toast,
                         onSignedIn = {
                             if (stack.top == StPage.McpAdd) {
-                                editingMcp = null
+                                editingMcpName = null
                                 stack.pop()
                             }
                         },
                     ) { sheet = null }
                 }
             }
-            KSheet(sheet == SUBAGENT_SHEET, onDismiss = { sheet = null }) {
+            KSheet(subagentSheetOpen, onDismiss = { sheet = null }) {
                 SubagentEditorSheet(
                     editing = editingSubagent,
                     a = actions,
@@ -277,36 +358,22 @@ fun SettingsHomeScreen(
                     availableModels = ui.subagents.availableModels.ifEmpty { ui.models },
                 ) { sheet = null }
             }
-            KSheet(sheet == HOOK_SHEET, onDismiss = { sheet = null }) {
+            KSheet(hookSheetOpen, onDismiss = { sheet = null }) {
                 HookEditorSheet(editingHook, actions, toast) { sheet = null }
             }
-            KSheet(sheet == SKILL_SHEET, onDismiss = { sheet = null }) {
+            KSheet(skillSheetOpen, onDismiss = { sheet = null }) {
                 SkillEditorSheet(editingSkill, actions, toast, ui.skills.items) { sheet = null }
             }
-            val lspId = sheet?.removePrefix(LSP_SHEET)?.takeIf { sheet?.startsWith(LSP_SHEET) == true }
-            var lastLsp by remember { mutableStateOf<LspRow?>(null) }
-            ui.lsp.servers.firstOrNull { it.id == lspId }?.let { lastLsp = it }
-            KSheet(lspId != null, onDismiss = { sheet = null }) {
+            KSheet(lspSheetOpen, onDismiss = { sheet = null }) {
                 lastLsp?.let { r -> LspSheet(r, actions, toast, rootfsReady = ui.lsp.rootfsReady) { sheet = null } }
             }
-            val provId = sheet?.removePrefix(PROV_SHEET)?.takeIf { sheet?.startsWith(PROV_SHEET) == true }
-            var lastProv by remember { mutableStateOf<ProviderRow?>(null) }
-            ui.customProviders.firstOrNull { it.id == provId }?.let { lastProv = it }
-            KSheet(provId != null, onDismiss = { sheet = null }) {
+            KSheet(provSheetOpen, onDismiss = { sheet = null }) {
                 lastProv?.let { r ->
                     ProviderSheet(r, actions, toast, onReplace = if (isCatalogProviderRow(r)) ({ sheet = null; provSel = r.id; stack.push(StPage.ProvKey) }) else null) { sheet = null }
                 }
             }
-            val memKey = sheet?.removePrefix(MEM_SHEET)?.takeIf { sheet?.startsWith(MEM_SHEET) == true }
-            var lastMem by remember { mutableStateOf<MemoryRow?>(null) }
-            if (memKey != null) lastMem = ui.memory.rows.firstOrNull { it.id.toString() == memKey }
-            var memForProject by remember { mutableStateOf(false) }
-            if (memKey != null) memForProject = memKey == "newp"
-            KSheet(memKey != null, onDismiss = { sheet = null }) { MemorySheet(ui.memory, lastMem, memForProject, actions, toast) { sheet = null } }
-            val hostKey = sheet?.removePrefix(HOST_SHEET)?.takeIf { sheet?.startsWith(HOST_SHEET) == true }
-            var lastHost by remember { mutableStateOf<RemoteHostRow?>(null) }
-            ui.remotes.firstOrNull { it.id == hostKey }?.let { lastHost = it }
-            KSheet(hostKey != null, onDismiss = { sheet = null }) {
+            KSheet(memSheetOpen, onDismiss = { sheet = null }) { MemorySheet(ui.memory, lastMem, memForProject, actions, toast) { sheet = null } }
+            KSheet(hostSheetOpen, onDismiss = { sheet = null }) {
                 lastHost?.let { r -> HostDetailSheet(r, actions, toast) { sheet = null } }
             }
             KSheet(sheet == "discard", onDismiss = { sheet = null }) {
@@ -321,6 +388,7 @@ fun SettingsHomeScreen(
                     },
                 )
             }
+            ToastHost(toast)
         },
     ) { p ->
         CompositionLocalProvider(LocalRise provides (rise && p == StPage.Root)) {
@@ -329,6 +397,7 @@ fun SettingsHomeScreen(
                 StPage.Models -> ModelsPage(ui, actions, toast, onSheet = { sheet = it }, onDeleted = { stack.pop() }, onAddProvider = { stack.push(StPage.ProvAdd) })
                 StPage.ProvAdd -> ProviderAddPage(
                     ui = ui,
+                    toast = toast,
                     onPick = { provSel = it; stack.push(StPage.ProvKey) },
                     onCustom = { sheet = "provider" },
                     onOllama = { sheet = "ollama" },
@@ -344,20 +413,36 @@ fun SettingsHomeScreen(
                 StPage.Security -> SecurityPage(ui, actions, toast, stack::push)
                 StPage.Notif -> NotifPage(ui, actions)
                 StPage.About -> AboutPage(ui, actions, toast)
-                StPage.Mcp -> McpPage(ui.mcp, actions, toast, onOpen = { sheet = MCP_SHEET + it }) { editingMcp = null; stack.push(StPage.McpAdd) }
+                StPage.Mcp -> McpPage(ui.mcp, actions, toast, onOpen = { sheet = MCP_SHEET + it }) { editingMcpName = null; stack.push(StPage.McpAdd) }
                 StPage.McpAdd -> McpAddPage(
                     ui = ui.mcp,
                     a = actions,
                     toast = toast,
                     editing = editingMcp,
                     onOpenOAuth = { oName, oUrl, oEdit ->
-                        oauthMcpTarget = Triple(oName, oUrl, oEdit)
+                        oauthMcpName = oName
+                        oauthMcpUrl = oUrl
+                        oauthMcpEdit = oEdit
                         sheet = MCP_OAUTH_SHEET
                     },
-                ) { editingMcp = null; stack.pop() }
-                StPage.Subagents -> SubagentsPage(ui = ui.subagents, onEdit = { editingSubagent = it; sheet = SUBAGENT_SHEET }, onAdd = { editingSubagent = null; sheet = SUBAGENT_SHEET })
-                StPage.Hooks -> HooksPage(ui = ui.hooks, onEdit = { editingHook = it; sheet = HOOK_SHEET }, onAdd = { editingHook = null; sheet = HOOK_SHEET }, a = actions, toast = toast)
-                StPage.Skills -> SkillsPage(ui = ui.skills, onEdit = { editingSkill = it; sheet = SKILL_SHEET }, onAdd = { editingSkill = null; sheet = SKILL_SHEET })
+                ) { editingMcpName = null; stack.pop() }
+                StPage.Subagents -> SubagentsPage(
+                    ui = ui.subagents,
+                    onEdit = { editingSubagentKey = "${it.scope.name}|${it.id}|${it.fileName.orEmpty()}"; sheet = SUBAGENT_SHEET },
+                    onAdd = { editingSubagentKey = null; sheet = SUBAGENT_SHEET },
+                )
+                StPage.Hooks -> HooksPage(
+                    ui = ui.hooks,
+                    onEdit = { editingHookKey = "${it.scope.name}|${it.fingerprint}|${it.occurrence}"; sheet = HOOK_SHEET },
+                    onAdd = { editingHookKey = null; sheet = HOOK_SHEET },
+                    a = actions,
+                    toast = toast,
+                )
+                StPage.Skills -> SkillsPage(
+                    ui = ui.skills,
+                    onEdit = { editingSkillKey = "${it.scope.name}|${it.id}|${it.fileName.orEmpty()}"; sheet = SKILL_SHEET },
+                    onAdd = { editingSkillKey = null; sheet = SKILL_SHEET },
+                )
                 StPage.Lsp -> LspPage(ui.lsp, actions, toast, onOpen = { sheet = LSP_SHEET + it }) { stack.push(StPage.LspAdd) }
                 StPage.LspAdd -> LspAddPage(ui.lsp, actions, toast) { stack.pop() }
                 StPage.Memory -> MemoryPage(ui.memory, actions, toast) { id, here -> sheet = MEM_SHEET + (id?.toString() ?: if (here) "newp" else "new") }
@@ -447,10 +532,14 @@ private fun approveLabel(auto: Boolean?) = when (auto) {
 /** Профиль `.st-prof`: аватар 52 с буквой, имя 18/600 и способ подключения. */
 @Composable
 private fun Profile(ui: SettingsUi, modifier: Modifier, onClick: () -> Unit) {
-    val name = ui.accountName ?: ui.provider
-    val sub = when (ui.keyState) {
-        KeyState.None -> stringResource(R.string.st_prof_nokey)
-        else -> stringResource(R.string.st_prof_key, ui.provider)
+    val hasAnyProvider = ui.keyState != KeyState.None || ui.customProviders.isNotEmpty()
+    val name = ui.accountName?.takeIf { it.isNotBlank() }
+        ?: if (ui.keyState == KeyState.None && ui.customProviders.size == 1) ui.customProviders.first().name else ui.provider.ifBlank { "DSH" }
+    val sub = when {
+        ui.keyState != KeyState.None -> stringResource(R.string.st_prof_key, ui.provider)
+        ui.customProviders.size == 1 -> stringResource(R.string.st_prof_provider_one, ui.customProviders.first().name)
+        ui.customProviders.size > 1 -> pluralStringResource(R.plurals.st_prof_providers_n, ui.customProviders.size, ui.customProviders.size)
+        else -> stringResource(R.string.st_prof_nokey)
     }
     val shape = RoundedCornerShape(22.dp)
     Row(
@@ -461,10 +550,10 @@ private fun Profile(ui: SettingsUi, modifier: Modifier, onClick: () -> Unit) {
         Box(
             Modifier.size(52.dp).clip(CircleShape).background(Brush.linearGradient(listOf(Color(0xFFB05A1A), Color(0xFFB4384C)))),
             contentAlignment = Alignment.Center,
-        ) { Text(name.take(1).uppercase(), style = body(20.sp, 24.sp, FontWeight.SemiBold), color = Color.White) }
+        ) { Text(name.trim().take(1).uppercase().ifEmpty { "D" }, style = body(20.sp, 24.sp, FontWeight.SemiBold), color = Color.White) }
         Column(Modifier.weight(1f)) {
             Text(name, style = display(18.sp, 23.sp), color = Dsh.colors.t1, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(sub, style = small(13.sp, 17.sp), color = if (ui.keyState == KeyState.None) Dsh.colors.warn else Dsh.colors.t2)
+            Text(sub, style = small(13.sp, 17.sp), color = if (!hasAnyProvider) Dsh.colors.warn else Dsh.colors.t2)
         }
         Icon(DshGlyphs.Right, null, tint = Dsh.colors.t3, modifier = Modifier.size(18.dp))
     }

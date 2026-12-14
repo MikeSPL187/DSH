@@ -16,6 +16,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
@@ -70,16 +71,23 @@ data class MemoryRow(val id: Long, val text: String, val date: String, val fromC
 @Immutable
 data class MemoryUi(val on: Boolean = true, val auto: Boolean = false, val rows: List<MemoryRow> = emptyList(), val projectName: String? = null)
 
-/** Причина отказа для листа факта: те же правила, что при сохранении ([AgentMemory.issue]); [here] — в проект. */
-internal fun memoryIssue(ui: MemoryUi, text: String, except: Long?, here: Boolean): MemoryFieldIssue? {
+/** Причина отказа для листа факта: те же правила, что при сохранении ([AgentMemory.issue]). */
+internal fun memoryIssue(ui: MemoryUi, text: String, except: Long?, targetScope: MemoryTarget): MemoryFieldIssue? {
     // Область факта для проверки повтора: «*» — текущий проект, имя — другой, null — все проекты.
     fun key(r: MemoryRow) = if (r.here) "*" else r.project
-    val target = if (here) "*" else if (except != null) ui.rows.firstOrNull { it.id == except }?.takeIf { it.project != null && !it.here }?.project else null
+    val target = when (targetScope) {
+        MemoryTarget.ALL -> null
+        MemoryTarget.HERE -> "*"
+        MemoryTarget.KEEP -> except?.let { id -> ui.rows.firstOrNull { it.id == id }?.project }
+    }
     val facts = ui.rows.map { MemoryFact(it.id, it.text, 0, project = key(it)) }
     val why = AgentMemory.issue(text, facts, except, target)
         ?: if (except == null && facts.size >= AgentMemory.MAX_FACTS) com.dsh.core.data.MemoryIssue.TOO_LONG else null
     return why?.let { MemoryFieldIssue.valueOf(it.name) }
 }
+
+internal fun memoryIssue(ui: MemoryUi, text: String, except: Long?, here: Boolean): MemoryFieldIssue? =
+    memoryIssue(ui, text, except, if (here) MemoryTarget.HERE else MemoryTarget.ALL)
 
 /** Значение строки корня «Память»: «4 факта», «пусто» или «выключена». */
 @Composable
@@ -108,6 +116,9 @@ internal fun MemoryPage(ui: MemoryUi, a: SettingsActions, toast: ToastState, onO
     val scope = rememberCoroutineScope()
     val arm = rememberArm()
     var query by rememberSaveable { mutableStateOf("") }
+    LaunchedEffect(ui.rows.isEmpty()) {
+        if (ui.rows.isEmpty() && query.isNotEmpty()) query = ""
+    }
     FsView {
         Gl {
             row {
@@ -136,7 +147,7 @@ internal fun MemoryPage(ui: MemoryUi, a: SettingsActions, toast: ToastState, onO
         if (ui.rows.isEmpty()) {
             EmptyMemory { onOpen(null, false) }
         } else {
-            if (ui.rows.size > 6) FsSearch(query, { query = it }, stringResource(R.string.st_mem_search), Modifier.padding(top = 16.dp))
+            if (ui.rows.size > 6 || query.isNotEmpty()) FsSearch(query, { query = it }, stringResource(R.string.st_mem_search), Modifier.padding(top = 16.dp))
             val q = query.trim().lowercase()
             val hits = if (q.isEmpty()) ui.rows else ui.rows.filter { it.text.lowercase().contains(q) }
             if (hits.isEmpty()) {
@@ -241,12 +252,17 @@ internal fun ColumnScope.MemorySheet(ui: MemoryUi, row: MemoryRow?, forProject: 
     val scopes = projectLabel?.let { listOf(stringResource(com.dsh.core.designsystem.R.string.ds_mem_scope_all), it) }.orEmpty()
     val initialScope = if (row?.project != null || (row == null && forProject && ui.projectName != null)) 1 else 0
     val foreign = row?.project != null && !row.here
+    fun resolveTarget(scopeIdx: Int): MemoryTarget = when {
+        scopeIdx == 0 -> MemoryTarget.ALL
+        foreign -> MemoryTarget.KEEP
+        else -> MemoryTarget.HERE
+    }
     MemoryFactSheet(
         initial = row?.text.orEmpty(), isNew = row == null,
-        issue = { text, scopeIdx -> memoryIssue(ui, text, row?.id, here = scopeIdx == 1 && !foreign) },
+        issue = { text, scopeIdx -> memoryIssue(ui, text, row?.id, targetScope = resolveTarget(scopeIdx)) },
         onSave = { text, scopeIdx ->
             // 0 — все проекты; 1 — текущий проект, а у факта чужого проекта — тот же проект.
-            val target = when { scopeIdx == 0 -> MemoryTarget.ALL; foreign -> MemoryTarget.KEEP; else -> MemoryTarget.HERE }
+            val target = resolveTarget(scopeIdx)
             scope.launch {
                 if (a.saveMemory(row?.id, text, target)) {
                     close()

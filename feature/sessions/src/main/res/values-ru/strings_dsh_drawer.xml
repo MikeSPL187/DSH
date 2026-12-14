@@ -50,4 +50,13 @@
     <string name="dw_host_switch">Переключить хост</string>
     <string name="dw_host_add">Добавить удалённый хост или SSH</string>
     <string name="dw_host_auth_req">Нужен вход</string>
+    <string name="dw_close">Закрыть панель</string>
+    <string name="dw_searching">Поиск…</string>
+    <string name="dw_session_actions">Действия с сессией</string>
+    <string name="dw_session_action_failed">Не удалось обновить сессию. Проверьте, что Host запущен.</string>
+    <string name="dw_project_move_failed">Не удалось изменить порядок проектов. Проверьте, что Host запущен.</string>
+    <string name="dw_foot_provider">Настройки · провайдер подключён</string>
+    <string name="dw_foot_account">Настройки · аккаунт DeepSeek</string>
+    <string name="dw_delete_session">Удалить чат</string>
+    <string name="dw_delete_session_confirm">Удалить этот чат и все сообщения безвозвратно?</string>
 </resources>

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -65,6 +66,7 @@ internal fun ColumnScope.McpOAuthSheet(
     a: SettingsActions,
     toast: ToastState,
     onSignedIn: (() -> Unit)? = null,
+    existingNames: List<String> = emptyList(),
     close: () -> Unit,
 ) {
     val c = Dsh.colors
@@ -85,7 +87,28 @@ internal fun ColumnScope.McpOAuthSheet(
 
     val discoveredMsg = stringResource(R.string.w6_st_mcp_oauth_discovered)
     val launchFailedMsg = stringResource(R.string.w6_st_mcp_oauth_launch_failed)
-    val saveFailedMsg = stringResource(R.string.st_mcp_add_failed)
+    val saveFailedMsg = stringResource(R.string.st_mcp_save_failed)
+
+    fun clearErrors() {
+        localError = ""
+        if (McpOAuthClient.state.value is McpOAuthClient.AuthFlowState.Failed) {
+            McpOAuthClient.cancelPending()
+        }
+    }
+
+    LaunchedEffect(initialServerName) {
+        if (McpOAuthClient.state.value is McpOAuthClient.AuthFlowState.Failed) {
+            McpOAuthClient.cancelPending()
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            if (McpOAuthClient.state.value is McpOAuthClient.AuthFlowState.Failed) {
+                McpOAuthClient.cancelPending()
+            }
+        }
+    }
 
     LaunchedEffect(Unit) {
         McpOAuthClient.incomingCallbacks.collect { rawCallback ->
@@ -130,9 +153,21 @@ internal fun ColumnScope.McpOAuthSheet(
     val cleanAuth = authUrl.trim()
     val cleanToken = tokenUrl.trim()
     val cleanClient = clientId.trim()
+    val duplicateName = !existingEditing && cleanName.isNotEmpty() && existingNames.any { nameKey(it) == nameKey(cleanName) }
+    fun matchesServer(stName: String?): Boolean =
+        stName == null || (cleanName.isNotEmpty() && stName.equals(cleanName, ignoreCase = true))
+    val validationError = when {
+        !existingEditing && cleanName.isNotEmpty() && !McpServers.validName(cleanName) ->
+            stringResource(R.string.st_mcp_bad_name)
+        duplicateName -> stringResource(R.string.st_mcp_taken)
+        !existingEditing && cleanUrl.isNotEmpty() && !McpServers.validUrl(cleanUrl) ->
+            stringResource(R.string.st_mcp_bad_url)
+        else -> ""
+    }
     val canDiscover = McpServers.validUrl(cleanUrl) && !discovering
-    val isExchanging = flowState is McpOAuthClient.AuthFlowState.Exchanging || savingCompleted
+    val isExchanging = (flowState as? McpOAuthClient.AuthFlowState.Exchanging)?.let { matchesServer(it.serverName) } == true || savingCompleted
     val canLaunch = McpServers.validName(cleanName) &&
+        !duplicateName &&
         McpServers.validUrl(cleanUrl) &&
         cleanAuth.isNotEmpty() &&
         cleanToken.isNotEmpty() &&
@@ -147,15 +182,23 @@ internal fun ColumnScope.McpOAuthSheet(
         SheetTitle(stringResource(R.string.w6_st_mcp_oauth_title))
 
         if (!existingEditing) {
-            ObField(stringResource(R.string.st_mcp_name), serverName, { serverName = it.take(32); localError = "" }, "github")
+            ObField(stringResource(R.string.st_mcp_name), serverName, { serverName = it.take(32); clearErrors() }, "github")
             ObField(
                 stringResource(R.string.st_mcp_url),
                 serverUrl,
-                { serverUrl = it; localError = "" },
+                { serverUrl = it; clearErrors() },
                 "https://example.com/mcp",
                 mono = true,
                 keyboard = KeyboardType.Uri,
             )
+            if (validationError.isNotEmpty()) {
+                Text(
+                    text = validationError,
+                    style = small(12.5.sp, 17.sp),
+                    color = c.danger,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Assertive },
+                )
+            }
         } else {
             Text(
                 text = "$cleanName · $cleanUrl",
@@ -167,7 +210,7 @@ internal fun ColumnScope.McpOAuthSheet(
         KBtn(
             stringResource(if (discovering) R.string.w6_st_mcp_oauth_discovering else R.string.w6_st_mcp_oauth_discover),
             {
-                localError = ""
+                clearErrors()
                 discovering = true
                 scope.launch {
                     val res = try {
@@ -187,7 +230,7 @@ internal fun ColumnScope.McpOAuthSheet(
                         onFailure = { err ->
                             localError = resources.getString(
                                 R.string.w6_st_mcp_oauth_discover_failed,
-                                err.message ?: "error",
+                                err.message ?: resources.getString(R.string.st_unknown_error),
                             )
                         },
                     )
@@ -205,7 +248,7 @@ internal fun ColumnScope.McpOAuthSheet(
         ObField(
             stringResource(R.string.w6_st_mcp_oauth_auth_url),
             authUrl,
-            { authUrl = it; localError = "" },
+            { authUrl = it; clearErrors() },
             "https://example.com/oauth/authorize",
             mono = true,
             keyboard = KeyboardType.Uri,
@@ -213,7 +256,7 @@ internal fun ColumnScope.McpOAuthSheet(
         ObField(
             stringResource(R.string.w6_st_mcp_oauth_token_url),
             tokenUrl,
-            { tokenUrl = it; localError = "" },
+            { tokenUrl = it; clearErrors() },
             "https://example.com/oauth/token",
             mono = true,
             keyboard = KeyboardType.Uri,
@@ -221,7 +264,7 @@ internal fun ColumnScope.McpOAuthSheet(
         ObField(
             stringResource(R.string.w6_st_mcp_oauth_client_id),
             clientId,
-            { clientId = it; localError = "" },
+            { clientId = it; clearErrors() },
             "dsh-mobile-client",
             mono = true,
         )
@@ -233,14 +276,18 @@ internal fun ColumnScope.McpOAuthSheet(
             mono = true,
         )
 
-        val statusBanner: Pair<String, Boolean>? = when (val st = flowState) {
-            is McpOAuthClient.AuthFlowState.Authorizing ->
-                stringResource(R.string.w6_st_mcp_oauth_status_wait) to false
-            is McpOAuthClient.AuthFlowState.Exchanging ->
-                stringResource(R.string.w6_st_mcp_oauth_status_exchange) to false
-            is McpOAuthClient.AuthFlowState.Failed ->
-                st.message to true
-            else -> localError.takeIf { it.isNotBlank() }?.let { it to true }
+        val statusBanner: Pair<String, Boolean>? = if (localError.isNotBlank()) {
+            localError to true
+        } else {
+            when (val st = flowState) {
+                is McpOAuthClient.AuthFlowState.Authorizing ->
+                    if (matchesServer(st.serverName)) stringResource(R.string.w6_st_mcp_oauth_status_wait) to false else null
+                is McpOAuthClient.AuthFlowState.Exchanging ->
+                    if (matchesServer(st.serverName)) stringResource(R.string.w6_st_mcp_oauth_status_exchange) to false else null
+                is McpOAuthClient.AuthFlowState.Failed ->
+                    if (matchesServer(st.serverName)) st.message to true else null
+                else -> null
+            }
         }
         statusBanner?.let { (text, isErr) ->
             Row(
@@ -273,15 +320,16 @@ internal fun ColumnScope.McpOAuthSheet(
                     McpOAuthClient.cancelPending()
                     close()
                 },
-                Modifier.weight(0.75f),
+                Modifier.weight(1f),
                 kind = BtnKind.Ghost,
                 height = 50.dp,
                 radius = 16.dp,
+                horizontal = 10.dp,
             )
             KBtn(
-                stringResource(R.string.w6_st_mcp_oauth_signin),
+                stringResource(R.string.st_mcp_oauth_signin_short),
                 {
-                    localError = ""
+                    clearErrors()
                     val scopes = scopesRaw.split(' ', ',', '\t', '\n').map { it.trim() }.filter { it.isNotEmpty() }
                     val authRes = McpOAuthClient.beginAuthorization(
                         serverName = cleanName,
@@ -304,10 +352,11 @@ internal fun ColumnScope.McpOAuthSheet(
                         },
                     )
                 },
-                Modifier.weight(1.45f),
+                Modifier.weight(1.2f),
                 kind = BtnKind.Primary,
                 height = 50.dp,
                 radius = 16.dp,
+                horizontal = 10.dp,
                 enabled = canLaunch,
                 busy = isExchanging,
             )

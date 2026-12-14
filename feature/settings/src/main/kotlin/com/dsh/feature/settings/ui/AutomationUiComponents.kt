@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -19,6 +20,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -29,7 +31,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.res.stringArrayResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -42,7 +48,9 @@ import com.dsh.core.designsystem.Dsh
 import com.dsh.core.designsystem.DshGlyphs
 import com.dsh.core.designsystem.kit.*
 import com.dsh.feature.settings.R
+import com.dsh.feature.settings.logic.AutoFreq
 import com.dsh.feature.settings.logic.AutoRun
+import com.dsh.feature.settings.logic.Automation
 import java.time.Instant
 import java.time.ZoneId
 
@@ -116,9 +124,9 @@ internal fun TimePill(time: String, onChange: (String) -> Unit) {
     val h = time.take(2).toIntOrNull() ?: 9
     val m = time.takeLast(2).toIntOrNull() ?: 0
     Row(Modifier.height(44.dp).clip(RoundedCornerShape(12.dp)).background(c.s2).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-        TimePart("%02d".format(h), (0..23).map { "%02d".format(it) }, stringResource(R.string.au_hours)) { onChange("$it:%02d".format(m)) }
+        TimePart("%02d".format(java.util.Locale.ROOT, h), (0..23).map { "%02d".format(java.util.Locale.ROOT, it) }, stringResource(R.string.au_hours)) { onChange("$it:%02d".format(java.util.Locale.ROOT, m)) }
         Text(":", style = body(17.sp, 22.sp, FontWeight.SemiBold), color = c.t3)
-        TimePart("%02d".format(m), listOf("00", "15", "30", "45"), stringResource(R.string.au_minutes)) { onChange("%02d:$it".format(h)) }
+        TimePart("%02d".format(java.util.Locale.ROOT, m), listOf("00", "15", "30", "45"), stringResource(R.string.au_minutes)) { onChange("%02d:$it".format(java.util.Locale.ROOT, h)) }
     }
 }
 
@@ -154,4 +162,110 @@ internal fun ModelPickSheet(title: String, models: List<String>, current: String
         Segm(levels, r, { r = it })
     }
     KBtn(stringResource(R.string.st_done), { onPick(m, r) }, Modifier.fillMaxWidth().padding(top = 16.dp), kind = BtnKind.Primary, height = 50.dp, radius = 16.dp, enabled = m.isNotBlank())
+}
+
+// ---------- Шаблоны и подписи ----------
+
+internal data class Tpl(
+    val icon: String,
+    val tone: String,
+    val name: String,
+    val sub: String,
+    val freq: AutoFreq,
+    val time: String,
+    val perm: String,
+    val notify: String,
+    val charge: Boolean,
+    val prompt: String,
+)
+
+@Composable
+internal fun templates(): List<Tpl> {
+    val n = stringArrayResource(R.array.au_tpl_names)
+    val s = stringArrayResource(R.array.au_tpl_subs)
+    val p = stringArrayResource(R.array.au_tpl_prompts)
+    return listOf(
+        Tpl("msg", "b", n[0], s[0], AutoFreq.Work, "09:00", "read", "always", false, p[0]),
+        Tpl("check", "g", n[1], s[1], AutoFreq.Daily, "02:00", "read", "err", true, p[1]),
+        Tpl("shield", "o", n[2], s[2], AutoFreq.Week, "10:00", "read", "changes", false, p[2]),
+        Tpl("flow", "", n[3], s[3], AutoFreq.Daily, "09:00", "read", "err", false, ""),
+    )
+}
+
+internal fun fromTemplate(t: Tpl, index: Int, projects: List<AutoProject>, model: Pair<String, Int>) = Automation(
+    id = "au" + System.currentTimeMillis(), name = if (index == 3) "" else t.name, icon = t.icon, tone = t.tone, freq = t.freq, time = t.time,
+    days = if (t.freq == AutoFreq.Work) listOf(0, 1, 2, 3, 4) else listOf(0), charge = t.charge, perm = t.perm, notify = t.notify,
+    project = projects.firstOrNull()?.path.orEmpty(), model = model.first, reasoning = model.second, prompt = t.prompt,
+)
+
+/** «Каждый день в 03:00», «По будням в 08:45», «По понедельникам в 09:00», «Каждый час». */
+@Composable
+internal fun whenText(): (Automation) -> String {
+    val hour = stringResource(R.string.au_when_hour)
+    val daily = stringResource(R.string.au_when_daily)
+    val work = stringResource(R.string.au_when_work)
+    val week = stringArrayResource(R.array.au_when_week)
+    return { a ->
+        when (a.freq) {
+            AutoFreq.Hour -> hour
+            AutoFreq.Daily -> daily.format(a.time)
+            AutoFreq.Work -> work.format(a.time)
+            AutoFreq.Week -> week[(a.days.firstOrNull() ?: 0).coerceIn(0, 6)].format(a.time)
+        }
+    }
+}
+
+@Composable
+internal fun whenShort(a: Automation): String {
+    val days = stringArrayResource(R.array.au_days)
+    return when (a.freq) {
+        AutoFreq.Hour -> stringResource(R.string.au_when_hour)
+        AutoFreq.Daily -> stringResource(R.string.au_short_daily, a.time)
+        AutoFreq.Work -> stringResource(R.string.au_short_work, a.time)
+        AutoFreq.Week -> days[(a.days.firstOrNull() ?: 0).coerceIn(0, 6)] + " " + a.time
+    }
+}
+
+@Composable
+internal fun conds(a: Automation, short: Boolean): String = listOfNotNull(
+    if (a.charge) stringResource(if (short) R.string.au_c_charge_s else R.string.au_c_charge) else null,
+    if (a.wifi) stringResource(if (short) R.string.au_c_wifi_s else R.string.au_c_wifi) else null,
+).joinToString(", ")
+
+/** «завтра в 03:00», «пн в 08:45», «сегодня в 15:00». */
+@Composable
+internal fun nextLabel(at: Long, now: Long, short: Boolean = false): String {
+    val zone = ZoneId.systemDefault()
+    val d = Instant.ofEpochMilli(at).atZone(zone)
+    val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+    val time = "%02d:%02d".format(d.hour, d.minute)
+    val day = when (d.toLocalDate()) {
+        today -> stringResource(R.string.au_today)
+        today.plusDays(1) -> stringResource(R.string.au_tomorrow)
+        else -> stringArrayResource(R.array.au_days)[d.dayOfWeek.value - 1].lowercase()
+    }
+    return stringResource(if (short) R.string.au_day_time else R.string.au_day_at, day, time)
+}
+
+@Composable
+internal fun leftLabel(at: Long, now: Long): String {
+    val m = ((at - now) / 60_000).coerceAtLeast(1)
+    return if (m >= 60) stringResource(R.string.au_in_hm, m / 60, m % 60) else stringResource(R.string.au_in_m, m)
+}
+
+@Composable
+internal fun AutoIc(icon: String, tone: String, off: Boolean = false) {
+    val c = Dsh.colors
+    val blue = Color(0xFF2F7DE1)
+    val (bg, fg) = when (tone) {
+        "g" -> c.okSoft.compositeOver(c.s1) to c.ok
+        "o" -> c.warnSoft.compositeOver(c.s1) to c.warn
+        "b" -> mix(blue, 0.14f, c.s1) to mix(blue, 0.65f, c.t1)
+        else -> c.accentSoft.compositeOver(c.s1) to c.accent
+    }
+    val gray = { x: Color -> val l = 0.2126f * x.red + 0.7152f * x.green + 0.0722f * x.blue; Color(l, l, l, x.alpha) }
+    Box(
+        Modifier.size(40.dp).graphicsLayer { alpha = if (off) 0.55f else 1f }.clip(RoundedCornerShape(12.dp)).background(if (off) gray(bg) else bg),
+        contentAlignment = Alignment.Center,
+    ) { Icon(DshGlyphs.get(icon), null, tint = if (off) gray(fg) else fg, modifier = Modifier.size(18.dp)) }
 }

@@ -58,6 +58,7 @@ import com.dsh.core.designsystem.kit.BtnKind
 import com.dsh.core.designsystem.kit.Gl
 import com.dsh.core.designsystem.kit.KBtn
 import com.dsh.core.designsystem.kit.Si
+import com.dsh.core.designsystem.kit.Spinner
 import com.dsh.core.designsystem.kit.StRow
 import com.dsh.core.designsystem.kit.SubNote
 import com.dsh.core.designsystem.kit.ToastState
@@ -157,13 +158,14 @@ class InstructionEditor {
     var draft by mutableStateOf<String?>(null)
     var loaded by mutableStateOf(false)
     var failed by mutableStateOf(false)
+    var failedTooBig by mutableStateOf(false)
     var preview by mutableStateOf(false)
     var deleteArmed by mutableStateOf(false)
 
     val dirty: Boolean get() = loaded && draft != null && draft != (saved ?: "")
 
     fun open(target: InstructionScope) {
-        scope = target; saved = null; draft = null; loaded = false; failed = false; preview = false; deleteArmed = false
+        scope = target; saved = null; draft = null; loaded = false; failed = false; failedTooBig = false; preview = false; deleteArmed = false
     }
 }
 
@@ -186,21 +188,28 @@ internal fun InstructionsPage(
     val msgSaved = stringResource(R.string.st_inst_saved)
     val msgDeleted = stringResource(R.string.st_inst_deleted)
     val msgFailed = stringResource(R.string.st_inst_failed)
+    var saving by remember(editor.scope) { mutableStateOf(false) }
+    var deleting by remember(editor.scope) { mutableStateOf(false) }
+    val busy = saving || deleting
     LaunchedEffect(editor.scope) {
         if (editor.loaded) return@LaunchedEffect
         val text = a.readInstruction(editor.scope)
         editor.failed = text.isFailure
+        editor.failedTooBig = text.exceptionOrNull()?.message == "too large"
         editor.saved = text.getOrNull()
         editor.draft = editor.saved
         editor.loaded = true
     }
     Column(Modifier.fillMaxSize().background(c.bg).navigationBarsPadding().imePadding().padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 12.dp)) {
         when {
-            !editor.loaded -> Unit
-            editor.failed -> SubNote(stringResource(R.string.st_inst_too_big))
+            !editor.loaded -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Spinner(c.accent, 24.dp)
+            }
+            editor.failed -> SubNote(stringResource(if (editor.failedTooBig) R.string.st_inst_too_big else R.string.st_inst_read_failed))
             editor.draft == null -> EmptyInstructions(
                 onTemplate = { editor.draft = template },
                 onBlank = { editor.draft = "" },
+                modifier = Modifier.weight(1f),
             )
             else -> {
                 val draft = editor.draft.orEmpty()
@@ -215,7 +224,8 @@ internal fun InstructionsPage(
                     } else {
                         val name = rows.firstOrNull { it.scope == editor.scope }?.name.orEmpty()
                         BasicTextField(
-                            draft, { editor.draft = it; editor.deleteArmed = false },
+                            draft, { if (!busy) { editor.draft = it; editor.deleteArmed = false } },
+                            readOnly = busy,
                             textStyle = androidx.compose.ui.text.TextStyle(fontFamily = DshFonts.mono, fontSize = 13.5.sp, lineHeight = 21.sp, color = c.t1),
                             cursorBrush = SolidColor(c.accent),
                             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
@@ -246,23 +256,37 @@ internal fun InstructionsPage(
                     )
                     KBtn(
                         stringResource(R.string.st_inst_save), {
+                            if (busy) return@KBtn
+                            saving = true
+                            val snapshot = draft
                             scope.launch {
-                                if (a.saveInstruction(editor.scope, draft)) { editor.saved = draft; toast.show(msgSaved) } else toast.show(msgFailed)
+                                val ok = try {
+                                    a.saveInstruction(editor.scope, snapshot)
+                                } finally {
+                                    saving = false
+                                }
+                                if (ok) { editor.saved = snapshot; toast.show(msgSaved) } else toast.show(msgFailed)
                             }
                         },
-                        kind = BtnKind.Primary, height = 48.dp, radius = 14.dp, horizontal = 22.dp, enabled = editor.dirty && !tooBig,
+                        kind = BtnKind.Primary, height = 48.dp, radius = 14.dp, horizontal = 22.dp, enabled = editor.dirty && !tooBig && !busy, busy = saving,
                     )
                 }
                 if (editor.saved != null) {
                     Box(Modifier.fillMaxWidth().padding(top = 10.dp), contentAlignment = Alignment.Center) {
                         Text(
                             stringResource(if (editor.deleteArmed) R.string.st_inst_delete_confirm else R.string.st_inst_delete),
-                            style = body(14.5.sp, 19.sp, FontWeight.Medium), color = c.danger,
+                            style = body(14.5.sp, 19.sp, FontWeight.Medium), color = if (busy) c.t3 else c.danger,
                             modifier = Modifier.heightIn(min = 44.dp).clip(RoundedCornerShape(12.dp))
-                                .clickable(role = Role.Button) {
+                                .clickable(enabled = !busy, role = Role.Button) {
                                     if (!editor.deleteArmed) { editor.deleteArmed = true; return@clickable }
+                                    deleting = true
                                     scope.launch {
-                                        if (a.deleteInstruction(editor.scope)) { editor.saved = null; editor.draft = null; toast.show(msgDeleted); onDeleted() }
+                                        val ok = try {
+                                            a.deleteInstruction(editor.scope)
+                                        } finally {
+                                            deleting = false
+                                        }
+                                        if (ok) { editor.saved = null; editor.draft = null; toast.show(msgDeleted); onDeleted() }
                                         else toast.show(msgFailed)
                                     }
                                 }
@@ -284,16 +308,19 @@ internal fun androidx.compose.foundation.layout.ColumnScope.DiscardSheet(onDrop:
         modifier = Modifier.offset(y = (-6).dp).padding(start = 4.dp, end = 4.dp, bottom = 10.dp),
     )
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        KBtn(stringResource(R.string.st_inst_discard), onDrop, Modifier.weight(1f), kind = BtnKind.Ghost, height = 52.dp, radius = 16.dp, fontSize = 16.sp)
-        KBtn(stringResource(R.string.st_inst_save), onKeep, Modifier.weight(1.35f), kind = BtnKind.Primary, height = 52.dp, radius = 16.dp, fontSize = 16.sp)
+        KBtn(stringResource(R.string.st_inst_discard), onDrop, Modifier.weight(1f), kind = BtnKind.Ghost, height = 52.dp, radius = 16.dp, fontSize = 15.sp, horizontal = 10.dp)
+        KBtn(stringResource(R.string.st_inst_save), onKeep, Modifier.weight(1f), kind = BtnKind.Primary, height = 52.dp, radius = 16.dp, fontSize = 15.sp, horizontal = 10.dp)
     }
 }
 
 /** `.in-empty`: плитка 56, «Файла пока нет», пояснение, «Начать с шаблона» и «Пустой файл» по 50 dp. */
 @Composable
-private fun EmptyInstructions(onTemplate: () -> Unit, onBlank: () -> Unit) {
+private fun EmptyInstructions(onTemplate: () -> Unit, onBlank: () -> Unit, modifier: Modifier = Modifier) {
     val c = Dsh.colors
-    Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 28.dp, bottom = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(
+        modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 28.dp, bottom = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
         Box(Modifier.size(56.dp).clip(RoundedCornerShape(18.dp)).background(Si.c1), contentAlignment = Alignment.Center) {
             Icon(DshGlyphs.Text, null, tint = Color.White, modifier = Modifier.size(26.dp))
         }

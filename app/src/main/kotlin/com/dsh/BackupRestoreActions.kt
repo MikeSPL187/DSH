@@ -4,9 +4,12 @@ import android.content.Context
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import com.dsh.core.model.runSuspendCatching
 import com.dsh.runtime.host.HostRuntimeManager
@@ -15,6 +18,7 @@ import com.dsh.runtime.host.RuntimeBackupAndDiagnostics
 import com.dsh.runtime.host.RuntimePhase
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -29,6 +33,13 @@ internal data class RestoreApplyOutcome(
     val restartFailed: Boolean = false,
 )
 
+internal data class BackupRestoreHandle(
+    val launch: () -> Unit,
+    val busy: Boolean,
+)
+
+private val activeBackupRestoreBusy = MutableStateFlow(false)
+
 /** Composable-контроллер выбора, предпросмотра и безопасного применения резервной копии в Настройках. */
 @Composable
 internal fun rememberSettingsBackupRestoreLauncher(
@@ -38,22 +49,40 @@ internal fun rememberSettingsBackupRestoreLauncher(
     runtimeManager: HostRuntimeManager,
     workspace: File,
     showToast: (String) -> Unit,
-): () -> Unit {
+    onRestored: () -> Unit = {},
+): BackupRestoreHandle {
+    val appContext = context.applicationContext
     var restorePlan by remember { mutableStateOf<RestorePlan?>(null) }
-    var restoreBusy by remember { mutableStateOf(false) }
+    var preparing by remember { mutableStateOf(false) }
+    val applying by activeBackupRestoreBusy.collectAsState()
+    val restoreBusy = preparing || applying
+    val inSettings = remember { java.util.concurrent.atomic.AtomicBoolean(true) }
+    val latestOnRestored by rememberUpdatedState(onRestored)
+    val latestShowToast by rememberUpdatedState(showToast)
+
+    DisposableEffect(Unit) {
+        onDispose {
+            inSettings.set(false)
+            restorePlan?.let { pending ->
+                restorePlan = null
+                discardRestoreAsync(appContext, scope, backup, pending)
+            }
+        }
+    }
+
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri == null || restoreBusy) return@rememberLauncherForActivityResult
-        restoreBusy = true
+        if (uri == null || preparing || activeBackupRestoreBusy.value) return@rememberLauncherForActivityResult
+        preparing = true
         scope.launch {
             try {
                 withContext(Dispatchers.IO) {
                     runSuspendCatching { context.contentResolver.openInputStream(uri)!!.use { backup.prepareRestore(it).getOrThrow() } }
                 }.onSuccess { nextPlan ->
-                    restorePlan?.let { prev -> discardRestoreAsync(context, scope, backup, prev) }
+                    restorePlan?.let { prev -> discardRestoreAsync(appContext, scope, backup, prev) }
                     restorePlan = nextPlan
-                }.onFailure { showToast(context.getString(R.string.settings_restore_failed)) }
+                }.onFailure { latestShowToast(context.getString(R.string.settings_restore_failed)) }
             } finally {
-                restoreBusy = false
+                preparing = false
             }
         }
     }
@@ -62,33 +91,45 @@ internal fun rememberSettingsBackupRestoreLauncher(
             plan = plan,
             onCancel = {
                 restorePlan = null
-                discardRestoreAsync(context, scope, backup, plan)
+                discardRestoreAsync(appContext, scope, backup, plan)
             },
             onConfirm = {
-                if (restoreBusy) return@RestoreConfirmDialog
+                if (preparing || activeBackupRestoreBusy.value) return@RestoreConfirmDialog
                 restorePlan = null
-                restoreBusy = true
-                val appScope = (context.applicationContext as? DshApplication)?.applicationScope ?: scope
+                activeBackupRestoreBusy.value = true
+                val appScope = (appContext as? DshApplication)?.applicationScope ?: scope
                 appScope.launch(Dispatchers.Main.immediate) {
                     try {
                         val outcome = applyBackupRestoreSafely(runtimeManager, backup, workspace, plan)
                         val msg = when {
-                            outcome.stopFailed -> context.getString(R.string.settings_restore_stop_failed)
+                            outcome.stopFailed -> appContext.getString(R.string.settings_restore_stop_failed)
                             outcome.restoredFiles == null && outcome.restartFailed ->
-                                context.getString(R.string.settings_restore_apply_and_restart_failed)
-                            outcome.restoredFiles == null -> context.getString(R.string.settings_restore_apply_failed)
-                            outcome.restartFailed -> context.getString(R.string.settings_restore_restart_failed, outcome.restoredFiles)
-                            else -> context.getString(R.string.settings_restore_done, outcome.restoredFiles)
+                                appContext.getString(R.string.settings_restore_apply_and_restart_failed)
+                            outcome.restoredFiles == null -> appContext.getString(R.string.settings_restore_apply_failed)
+                            outcome.restartFailed -> appContext.getString(R.string.settings_restore_restart_failed, outcome.restoredFiles)
+                            else -> appContext.getString(R.string.settings_restore_done, outcome.restoredFiles)
                         }
-                        showToast(msg)
+                        if (outcome.restoredFiles != null) {
+                            runCatching { latestOnRestored() }
+                        }
+                        if (inSettings.get()) {
+                            latestShowToast(msg)
+                        } else {
+                            android.widget.Toast.makeText(appContext, msg, android.widget.Toast.LENGTH_LONG).show()
+                        }
                     } finally {
-                        restoreBusy = false
+                        activeBackupRestoreBusy.value = false
                     }
                 }
             },
         )
     }
-    return { if (!restoreBusy) launcher.launch(arrayOf("application/zip", "application/octet-stream")) }
+    return BackupRestoreHandle(
+        launch = {
+            if (!restoreBusy) launcher.launch(arrayOf("application/zip", "application/octet-stream"))
+        },
+        busy = restoreBusy,
+    )
 }
 
 /** Удалить staging восстановления строго в фоне (`Dispatchers.IO`), не блокируя UI (DSH-013). */

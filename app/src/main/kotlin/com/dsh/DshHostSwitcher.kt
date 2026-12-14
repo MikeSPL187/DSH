@@ -41,23 +41,27 @@ internal suspend fun DshApplication.switchToHostImpl(hostId: String, workspacePa
                     need
                 }
                 val startRes = com.dsh.core.model.runSuspendCatching {
+                    val runnerStatus = hostRunner.statusFlow.value
+                    val livePort = if (runnerStatus.phase == com.dsh.runtime.host.RuntimePhase.RUNNING) runnerStatus.port else null
+                    val liveToken = if (runnerStatus.phase == com.dsh.runtime.host.RuntimePhase.RUNNING) {
+                        runnerStatus.token ?: localHostToken
+                    } else null
+                    suspend fun startAndBindLocal() {
+                        val started = runtimeManager.start(workspacePath).getOrThrow()
+                        val port = started.port ?: localHostPort
+                        check(port > 1 && bindLocalHost(port, started.token ?: localHostToken, localId)) {
+                            getString(R.string.settings_local_host_auth_failed)
+                        }
+                    }
                     if (hadSsh) {
                         com.dsh.core.model.runSuspendCatching { runtimeManager.stop() }
-                        val started = runtimeManager.start(workspacePath).getOrThrow()
-                        val port = started.port ?: localHostPort
-                        check(port > 1 && bindLocalHost(port, started.token ?: localHostToken, localId)) {
-                            "Local Host authentication failed"
-                        }
-                    } else if (localHostPort > 1) {
-                        check(bindLocalHost(localHostPort, localHostToken, localId)) {
-                            "Local Host authentication failed"
+                        startAndBindLocal()
+                    } else if (livePort != null && livePort > 1) {
+                        if (!bindLocalHost(livePort, liveToken, localId)) {
+                            startAndBindLocal()
                         }
                     } else {
-                        val started = runtimeManager.start(workspacePath).getOrThrow()
-                        val port = started.port ?: localHostPort
-                        check(port > 1 && bindLocalHost(port, started.token ?: localHostToken, localId)) {
-                            "Local Host authentication failed"
-                        }
+                        startAndBindLocal()
                     }
                 }
                 if (startRes.isFailure) {
@@ -82,12 +86,12 @@ internal suspend fun DshApplication.switchToHostImpl(hostId: String, workspacePa
                         }
                     }
                     restorePreviousClient()
-                    error("Failed to persist active host")
+                    error(getString(R.string.settings_host_persist_failed))
                 }
                 return@runSuspendCatching
             }
             val record = remoteHostRegistry.find(hostId)
-                ?: error("Host not found: $hostId")
+                ?: error(getString(R.string.settings_host_not_found, hostId))
             com.dsh.core.model.runSuspendCatching { sshPortForwarder.stopAll() }
             if (record.transport == com.dsh.core.model.RemoteHostTransport.SSH) {
                 val fp = withContext(Dispatchers.IO) {
@@ -98,7 +102,7 @@ internal suspend fun DshApplication.switchToHostImpl(hostId: String, workspacePa
                     val started = runtimeManager.start(workspacePath).getOrThrow()
                     val port = started.port ?: localHostPort
                     check(port > 1 && bindLocalHost(port, started.token ?: localHostToken, record.id)) {
-                        "SSH Host authentication failed"
+                        getString(R.string.settings_ssh_host_auth_failed)
                     }
                 }
                 suspend fun rollbackSshRuntime() {
@@ -127,18 +131,34 @@ internal suspend fun DshApplication.switchToHostImpl(hostId: String, workspacePa
                 withContext(Dispatchers.IO) { sshWorkspaces.markApplied(fp) }
                 if (!remoteHostRegistry.setActiveHost(record.id)) {
                     rollbackSshRuntime()
-                    error("Failed to persist active host")
+                    error(getString(R.string.settings_host_persist_failed))
                 }
             } else {
                 bindRemoteHost(record, force = true).getOrThrow()
                 if (!remoteHostRegistry.setActiveHost(record.id)) {
                     restorePreviousClient()
-                    error("Failed to persist active host")
+                    error(getString(R.string.settings_host_persist_failed))
                 }
                 withContext(Dispatchers.IO) { sshKeyManager.wipeAllMaterializedKeys() }
             }
         }
     }
+
+/**
+ * Принудительно отвязать клиент и мост от удалённого хоста (например, после удаления активного
+ * удалённого хоста, когда локальный Linux не может запуститься), вернув заглушку `127.0.0.1:1`.
+ */
+internal suspend fun DshApplication.detachToLocalPlaceholder(
+    localId: String = com.dsh.core.model.HostDescriptor.Local().id,
+) = hostSwitchMutex.withLock {
+    withContext(NonCancellable) {
+        val placeholderUrl = "http://127.0.0.1:1"
+        defaultClient.rebind(placeholderUrl, okHttpClient, localId)
+        dshRepository.plugins.bindBridge(com.dsh.core.bridge.BridgeRegistry(placeholderUrl, okHttpClient))
+        boundRemoteKey = null
+        com.dsh.core.model.runSuspendCatching { remoteHostRegistry.setActiveHost(localId) }
+    }
+}
 
 /**
  * Проверяет, относится ли необработанное `EOFException` именно к WebSocket-потоку OkHttp

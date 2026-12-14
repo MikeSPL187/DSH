@@ -163,13 +163,13 @@ class NativePluginsController internal constructor(
                                 installedNewPackage = true
                             } else {
                                 installError = installRes.exceptionOrNull()?.message
-                                    ?: com.dsh.core.model.Tr.t("Companion JS package install failed", "Не удалось установить парный JS-плагин")
+                                    ?: context.getString(R.string.plr_companion_js_install_failed)
                             }
                         }
                     } catch (e: kotlinx.coroutines.CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        installError = e.message ?: com.dsh.core.model.Tr.t("Companion JS package install failed", "Не удалось установить парный JS-плагин")
+                        installError = e.message ?: context.getString(R.string.plr_companion_js_install_failed)
                     }
                 }
                 if (installError != null) {
@@ -177,10 +177,7 @@ class NativePluginsController internal constructor(
                     withContext(Dispatchers.Main) {
                         android.widget.Toast.makeText(
                             context,
-                            com.dsh.core.model.Tr.t(
-                                "Couldn't install companion plugin ($jsPackage): $installError",
-                                "Не удалось установить парный плагин ($jsPackage): $installError",
-                            ),
+                            context.getString(R.string.plr_companion_install_failed_detail, jsPackage.orEmpty(), installError),
                             android.widget.Toast.LENGTH_LONG,
                         ).show()
                         rescan()
@@ -351,7 +348,7 @@ internal fun rememberNativePlugins(
         }
     }
     // Запускаем системные диалоги ACTION_DELETE строго последовательно, дожидаясь результата предыдущего (DSH-197, DSH-198).
-    var activeUninstallPkg by remember { androidx.compose.runtime.mutableStateOf<String?>(null) }
+    var activeUninstallPkg by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf<String?>(null) }
     val uninstallLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult(),
     ) {
@@ -377,10 +374,7 @@ internal fun rememberNativePlugins(
             controller.onApkUninstallCancelled(next)
             android.widget.Toast.makeText(
                 context,
-                com.dsh.core.model.Tr.t(
-                    "Couldn't open uninstall dialog for $next: ${err.message}",
-                    "Не удалось открыть окно удаления $next: ${err.message}",
-                ),
+                context.getString(R.string.plr_uninstall_dialog_failed, next, err.message.orEmpty()),
                 android.widget.Toast.LENGTH_LONG,
             ).show()
         }

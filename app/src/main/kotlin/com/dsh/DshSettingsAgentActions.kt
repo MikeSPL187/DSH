@@ -1,6 +1,9 @@
 package com.dsh
 
 import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import com.dsh.core.data.AgentLimitValue
 import com.dsh.core.data.AgentMemory
 import com.dsh.core.data.MemoryState
@@ -77,7 +80,9 @@ internal class SettingsAgentActions(
             return true
         }
         if (hostReady && provider != null) return false
-        val saved = com.dsh.feature.settings.logic.ApiKeyVault.save(DEEPSEEK_VAULT_REF, key.trim())
+        val saved = withContext(Dispatchers.IO) {
+            com.dsh.feature.settings.logic.ApiKeyVault.save(DEEPSEEK_VAULT_REF, key.trim())
+        }
         if (saved) {
             d.oauthManager.signInWithApiKey(key.trim())
             onKeyTick()
@@ -88,44 +93,116 @@ internal class SettingsAgentActions(
     suspend fun addProvider(name: String, baseUrl: String, key: String): Boolean {
         val cleanUrl = baseUrl.trim().trimEnd('/')
         val cleanKey = key.trim()
+        if (cleanKey.isNotEmpty() && ProviderCatalog.isSubscriptionToken(cleanKey)) return false
         val allowLan = com.dsh.feature.settings.logic.DshUserPrefs.allowLanLocalModels
         val isLocalOrLan = com.dsh.core.model.PublicNetGuard.validateLanOrRemoteHttpUrl(
             url = cleanUrl,
             allowLoopback = true,
             allowLan = allowLan,
         )?.let { com.dsh.feature.runtime.isLocalOrLanModelBaseUrl(it, allowLan = allowLan) } == true
+        val localHostId = com.dsh.core.model.HostDescriptor.Local().id
+        val hostReady = d.runtimeUi.localHostBound || hostId != localHostId
         if (isLocalOrLan) {
             val normalizedUrl = if (cleanUrl.endsWith("/v1")) cleanUrl else "$cleanUrl/v1"
             val discoveredModels = (checkApiKey(OnboardingProvider.CUSTOM, normalizedUrl, cleanKey) as? KeyCheck.Ok)
                 ?.models.orEmpty()
+            val parsedUri = runCatching { java.net.URI(normalizedUrl) }.getOrNull()
+            val parsedHost = parsedUri?.host?.takeIf { it.isNotBlank() } ?: "127.0.0.1"
+            val parsedPort = parsedUri?.port ?: -1
             val isLmStudio = name.contains("lm studio", ignoreCase = true) ||
                 name.contains("lmstudio", ignoreCase = true) ||
-                cleanUrl.contains(":1234")
-            if (isLmStudio) {
-                com.dsh.feature.settings.logic.DshUserPrefs.lmStudioBaseUrl = normalizedUrl
-                com.dsh.feature.settings.logic.DshUserPrefs.lmStudioEnabled = true
-                if (discoveredModels.isNotEmpty()) {
-                    com.dsh.feature.settings.logic.DshUserPrefs.lmStudioModels = discoveredModels.joinToString(",")
+                (parsedPort == 1234 && !name.contains("ollama", ignoreCase = true))
+            val isOllama = !isLmStudio && (name.contains("ollama", ignoreCase = true) || parsedPort == 11434)
+            if (isLmStudio || isOllama) {
+                val presetId = if (isLmStudio) "lmstudio-local" else "ollama-local"
+                val presetName = if (isLmStudio) "LM Studio" else "Ollama"
+                val vaultRef = if (isLmStudio) "LMSTUDIO_API_KEY" else "OLLAMA_API_KEY"
+                val effectiveKey = cleanKey.ifBlank { if (isLmStudio) "lm-studio" else "ollama" }
+                val vaultSaved = withContext(Dispatchers.IO) {
+                    com.dsh.feature.settings.logic.ApiKeyVault.save(vaultRef, effectiveKey)
                 }
-                com.dsh.feature.settings.logic.ApiKeyVault.save("LMSTUDIO_API_KEY", cleanKey.ifBlank { "lm-studio" })
-            } else {
-                com.dsh.feature.settings.logic.DshUserPrefs.ollamaBaseUrl = normalizedUrl
-                com.dsh.feature.settings.logic.DshUserPrefs.ollamaEnabled = true
-                if (discoveredModels.isNotEmpty()) {
-                    com.dsh.feature.settings.logic.DshUserPrefs.ollamaModels = discoveredModels.joinToString(",")
+                if (cleanKey.isNotBlank() && !vaultSaved) return false
+                if (isLmStudio) {
+                    com.dsh.feature.settings.logic.DshUserPrefs.lmStudioBaseUrl = normalizedUrl
+                    com.dsh.feature.settings.logic.DshUserPrefs.lmStudioEnabled = true
+                    if (discoveredModels.isNotEmpty()) {
+                        com.dsh.feature.settings.logic.DshUserPrefs.lmStudioModels = discoveredModels.joinToString(",")
+                    }
+                } else {
+                    com.dsh.feature.settings.logic.DshUserPrefs.ollamaBaseUrl = normalizedUrl
+                    com.dsh.feature.settings.logic.DshUserPrefs.ollamaEnabled = true
+                    if (discoveredModels.isNotEmpty()) {
+                        com.dsh.feature.settings.logic.DshUserPrefs.ollamaModels = discoveredModels.joinToString(",")
+                    }
                 }
-                com.dsh.feature.settings.logic.ApiKeyVault.save("OLLAMA_API_KEY", cleanKey.ifBlank { "ollama" })
+                com.dsh.runtime.host.AgentNetworkPolicy.allowHost(parsedHost)
+                // Синхронизируем локальный/LAN провайдер с локальным Host для режима Агента (никогда не шлём на удалённый хост).
+                if (hostId == localHostId && d.runtimeUi.localHostBound) {
+                    val existing = providers().firstOrNull { it.id == presetId }
+                    val localProvider = ModelProviderUi(
+                        id = presetId,
+                        name = presetName,
+                        models = discoveredModels,
+                        keyRef = vaultRef,
+                        keyConfigured = existing?.keyConfigured == true,
+                        settingsNs = "llm-pi-ai",
+                        settingsPath = listOf("providers", presetId),
+                        baseUrl = normalizedUrl,
+                        declared = false,
+                        configured = existing?.configured == true,
+                    )
+                    runSuspendCatching {
+                        d.modelProviders.save(hostId, localProvider, effectiveKey, normalizedUrl, discoveredModels)
+                    }
+                }
+                onKeyTick()
+                return true
             }
-            val parsedHost = runCatching { java.net.URI(normalizedUrl).host }.getOrNull()?.takeIf { it.isNotBlank() } ?: "127.0.0.1"
+            // Произвольный локальный/LAN OpenAI-совместимый сервер (например vLLM / llama.cpp) — под своим ID, не затирая Ollama.
+            val effectiveKey = cleanKey.ifBlank { "local" }
             com.dsh.runtime.host.AgentNetworkPolicy.allowHost(parsedHost)
-            onKeyTick()
-            return true
+            if (hostId == localHostId && d.runtimeUi.localHostBound) {
+                val id = customProviderId(name, providers().map { it.id }.toSet())
+                val provider = ModelProviderUi(
+                    id = id,
+                    name = name,
+                    models = discoveredModels,
+                    keyRef = id.uppercase(Locale.ROOT).replace('-', '_') + "_API_KEY",
+                    keyConfigured = false,
+                    settingsNs = "llm-pi-ai",
+                    settingsPath = listOf("providers", id),
+                    baseUrl = normalizedUrl,
+                    declared = false,
+                    configured = false,
+                )
+                if (d.modelProviders.save(hostId, provider, effectiveKey, normalizedUrl, discoveredModels)) {
+                    if (com.dsh.feature.settings.logic.DshUserPrefs.customDirectBaseUrl.isBlank()) {
+                        val mirrored = withContext(Dispatchers.IO) {
+                            com.dsh.feature.settings.logic.ApiKeyVault.save("CUSTOM_API_API_KEY", effectiveKey)
+                        }
+                        if (mirrored) {
+                            com.dsh.feature.settings.logic.DshUserPrefs.customDirectBaseUrl = normalizedUrl
+                            com.dsh.feature.settings.logic.DshUserPrefs.customDirectModels = discoveredModels.joinToString(",")
+                        }
+                    }
+                    onKeyTick()
+                    return true
+                }
+                return false
+            }
+            val ok = withContext(Dispatchers.IO) {
+                com.dsh.feature.settings.logic.ApiKeyVault.save("CUSTOM_API_API_KEY", effectiveKey)
+            }
+            if (ok) {
+                com.dsh.feature.settings.logic.DshUserPrefs.customDirectBaseUrl = normalizedUrl
+                com.dsh.feature.settings.logic.DshUserPrefs.customDirectModels = discoveredModels.joinToString(",")
+                onKeyTick()
+            }
+            return ok
         }
         val safeRemoteUrl = com.dsh.core.model.PublicNetGuard.validateRemoteHttpUrl(cleanUrl, allowLoopback = false)
             ?: return false
-        if (ProviderCatalog.isSubscriptionToken(cleanKey)) return false
         val models = (checkApiKey(OnboardingProvider.CUSTOM, safeRemoteUrl, cleanKey) as? KeyCheck.Ok)?.models.orEmpty()
-        val hostReady = d.runtimeUi.localHostBound || hostId != com.dsh.core.model.HostDescriptor.Local().id
         if (hostReady) {
             val id = customProviderId(name, providers().map { it.id }.toSet())
             val provider = ModelProviderUi(
@@ -143,19 +220,27 @@ internal class SettingsAgentActions(
             if (d.modelProviders.save(hostId, provider, cleanKey, safeRemoteUrl, models)) {
                 // Зеркалим в Direct-профиль, чтобы провайдер работал и в 0ms Direct Chat.
                 if (com.dsh.feature.settings.logic.DshUserPrefs.customDirectBaseUrl.isBlank()) {
-                    com.dsh.feature.settings.logic.DshUserPrefs.customDirectBaseUrl = safeRemoteUrl
-                    com.dsh.feature.settings.logic.DshUserPrefs.customDirectModels = models.joinToString(",")
-                    com.dsh.feature.settings.logic.ApiKeyVault.save("CUSTOM_API_API_KEY", cleanKey)
+                    val mirrored = withContext(Dispatchers.IO) {
+                        com.dsh.feature.settings.logic.ApiKeyVault.save("CUSTOM_API_API_KEY", cleanKey)
+                    }
+                    if (mirrored) {
+                        com.dsh.feature.settings.logic.DshUserPrefs.customDirectBaseUrl = safeRemoteUrl
+                        com.dsh.feature.settings.logic.DshUserPrefs.customDirectModels = models.joinToString(",")
+                    }
                 }
                 onKeyTick()
                 return true
             }
             return false
         }
-        com.dsh.feature.settings.logic.DshUserPrefs.customDirectBaseUrl = safeRemoteUrl
-        com.dsh.feature.settings.logic.DshUserPrefs.customDirectModels = models.joinToString(",")
-        val ok = com.dsh.feature.settings.logic.ApiKeyVault.save("CUSTOM_API_API_KEY", cleanKey)
-        if (ok) onKeyTick()
+        val ok = withContext(Dispatchers.IO) {
+            com.dsh.feature.settings.logic.ApiKeyVault.save("CUSTOM_API_API_KEY", cleanKey)
+        }
+        if (ok) {
+            com.dsh.feature.settings.logic.DshUserPrefs.customDirectBaseUrl = safeRemoteUrl
+            com.dsh.feature.settings.logic.DshUserPrefs.customDirectModels = models.joinToString(",")
+            onKeyTick()
+        }
         return ok
     }
 
@@ -177,45 +262,62 @@ internal class SettingsAgentActions(
         } else null
         if (provider != null) {
             if (d.modelProviders.save(hostId, provider, key.trim())) {
-                com.dsh.feature.settings.logic.ApiKeyVault.save(catalogVaultRefFor(id), key.trim())
+                withContext(Dispatchers.IO) {
+                    com.dsh.feature.settings.logic.ApiKeyVault.save(catalogVaultRefFor(id), key.trim())
+                }
                 onKeyTick()
                 return true
             }
             return false
         }
         if (hostReady || hostId != com.dsh.core.model.HostDescriptor.Local().id) return false
-        val saved = com.dsh.feature.settings.logic.ApiKeyVault.save(catalogVaultRefFor(id), key.trim())
+        val saved = withContext(Dispatchers.IO) {
+            com.dsh.feature.settings.logic.ApiKeyVault.save(catalogVaultRefFor(id), key.trim())
+        }
         if (saved) onKeyTick()
         return saved
     }
 
     suspend fun removeProvider(id: String): Boolean {
+        val hostReady = d.runtimeUi.localHostBound || hostId != com.dsh.core.model.HostDescriptor.Local().id
         if (id == "ollama-local") {
+            if (hostReady) {
+                d.modelProviders.list(d.officialNamespaces).firstOrNull { it.id == id }?.let { hostProv ->
+                    if (!d.modelProviders.remove(hostId, hostProv)) return false
+                }
+            }
             com.dsh.feature.settings.logic.DshUserPrefs.ollamaEnabled = false
             com.dsh.feature.settings.logic.DshUserPrefs.ollamaModels = ""
-            com.dsh.feature.settings.logic.ApiKeyVault.delete("OLLAMA_API_KEY")
+            withContext(Dispatchers.IO) { com.dsh.feature.settings.logic.ApiKeyVault.delete("OLLAMA_API_KEY") }
             onKeyTick()
             return true
         }
         if (id == "lmstudio-local") {
+            if (hostReady) {
+                d.modelProviders.list(d.officialNamespaces).firstOrNull { it.id == id }?.let { hostProv ->
+                    if (!d.modelProviders.remove(hostId, hostProv)) return false
+                }
+            }
             com.dsh.feature.settings.logic.DshUserPrefs.lmStudioEnabled = false
             com.dsh.feature.settings.logic.DshUserPrefs.lmStudioModels = ""
-            com.dsh.feature.settings.logic.ApiKeyVault.delete("LMSTUDIO_API_KEY")
+            withContext(Dispatchers.IO) { com.dsh.feature.settings.logic.ApiKeyVault.delete("LMSTUDIO_API_KEY") }
             onKeyTick()
             return true
         }
-        val hostReady = d.runtimeUi.localHostBound || hostId != com.dsh.core.model.HostDescriptor.Local().id
         val provider = if (hostReady) d.modelProviders.list(d.officialNamespaces).firstOrNull { it.id == id } else null
         if (provider != null) {
             val ok = d.modelProviders.remove(hostId, provider)
             if (ok) {
                 if (ProviderCatalog.spec(id) != null) {
-                    com.dsh.feature.settings.logic.ApiKeyVault.delete(catalogVaultRefFor(id))
+                    withContext(Dispatchers.IO) { com.dsh.feature.settings.logic.ApiKeyVault.delete(catalogVaultRefFor(id)) }
                 }
-                if (id == "custom-api") {
+                val directUrl = com.dsh.feature.settings.logic.DshUserPrefs.customDirectBaseUrl
+                val matchesMirroredDirect = directUrl.isNotBlank() &&
+                    normalizedProviderBaseUrl(provider.baseUrl) == normalizedProviderBaseUrl(directUrl)
+                if (id == "custom-api" || matchesMirroredDirect) {
                     com.dsh.feature.settings.logic.DshUserPrefs.customDirectBaseUrl = ""
                     com.dsh.feature.settings.logic.DshUserPrefs.customDirectModels = ""
-                    com.dsh.feature.settings.logic.ApiKeyVault.delete("CUSTOM_API_API_KEY")
+                    withContext(Dispatchers.IO) { com.dsh.feature.settings.logic.ApiKeyVault.delete("CUSTOM_API_API_KEY") }
                 }
                 onKeyTick()
             }
@@ -224,12 +326,12 @@ internal class SettingsAgentActions(
         if (id == "custom-api") {
             com.dsh.feature.settings.logic.DshUserPrefs.customDirectBaseUrl = ""
             com.dsh.feature.settings.logic.DshUserPrefs.customDirectModels = ""
-            com.dsh.feature.settings.logic.ApiKeyVault.delete("CUSTOM_API_API_KEY")
+            withContext(Dispatchers.IO) { com.dsh.feature.settings.logic.ApiKeyVault.delete("CUSTOM_API_API_KEY") }
             onKeyTick()
             return true
         }
         if (ProviderCatalog.spec(id) != null) {
-            com.dsh.feature.settings.logic.ApiKeyVault.delete(catalogVaultRefFor(id))
+            withContext(Dispatchers.IO) { com.dsh.feature.settings.logic.ApiKeyVault.delete(catalogVaultRefFor(id)) }
             onKeyTick()
             return true
         }
@@ -243,7 +345,7 @@ internal class SettingsAgentActions(
             return false
         }
         if (!hostReady) {
-            com.dsh.feature.settings.logic.ApiKeyVault.delete(DEEPSEEK_VAULT_REF)
+            withContext(Dispatchers.IO) { com.dsh.feature.settings.logic.ApiKeyVault.delete(DEEPSEEK_VAULT_REF) }
         }
         d.oauthManager.signInWithApiKey("")
         onKeyDeleted()
@@ -267,9 +369,13 @@ internal class SettingsAgentActions(
 
     fun setAutoApprove(auto: Boolean) {
         val options = HostPermissionPreset.options.map { it.value }
-        val pick = if (auto) options.firstOrNull { "workspace" in it || ("write" in it && "danger" !in it) }
-        else options.firstOrNull { "read" in it || "ask" in it || "default" in it || "untrusted" in it }
-        if (pick != null) HostPermissionPreset.set(pick)
+        val pick = PendingAutoApprove.pickPreset(options, auto)
+        if (pick != null) {
+            PendingAutoApprove.pending = null
+            HostPermissionPreset.set(pick)
+        } else {
+            PendingAutoApprove.pending = hostId to auto
+        }
     }
 
     suspend fun setAgentLimit(current: AgentLimitValue, value: Long?): Boolean {
@@ -484,6 +590,25 @@ internal class SettingsAgentActions(
         }
         onSkillsTick()
         return ok
+    }
+}
+
+/** Отложенный выбор режима одобрения правок до ответа Host с каталогом пресетов. */
+internal object PendingAutoApprove {
+    var pending by mutableStateOf<Pair<String, Boolean>?>(null)
+
+    fun pickPreset(options: List<String>, auto: Boolean): String? =
+        if (auto) options.firstOrNull { "workspace" in it || ("write" in it && "danger" !in it) }
+        else options.firstOrNull { "read" in it || "ask" in it || "default" in it || "untrusted" in it }
+
+    fun applyIfReady(hostId: String) {
+        val entry = pending ?: return
+        if (entry.first != hostId) return
+        val options = HostPermissionPreset.options.map { it.value }
+        if (options.isEmpty()) return
+        val pick = pickPreset(options, entry.second)
+        pending = null
+        if (pick != null) HostPermissionPreset.set(pick)
     }
 }
 

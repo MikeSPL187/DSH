@@ -12,7 +12,7 @@ import okhttp3.Request
 import okhttp3.ResponseBody
 import java.io.ByteArrayOutputStream
 
-internal const val MAX_KEY_CHECK_BODY_BYTES = 256 * 1024
+internal const val MAX_KEY_CHECK_BODY_BYTES = 1024 * 1024
 
 /** Потоково читает тело ответа с жёстким лимитом байт против OOM; возвращает null при превышении лимита. */
 internal fun readBoundedResponseText(body: ResponseBody?, maxBytes: Int = MAX_KEY_CHECK_BODY_BYTES): String? {
@@ -65,7 +65,7 @@ internal suspend fun checkCatalogKey(id: String, key: String): KeyCheck = withCo
                 !response.isSuccessful -> if (response.code >= 500 || response.code == 429) KeyCheck.Offline else KeyCheck.Bad
                 else -> {
                     val body = readBoundedResponseText(response.body, MAX_KEY_CHECK_BODY_BYTES)
-                        ?: return@withContext KeyCheck.Bad
+                        ?: return@withContext KeyCheck.Ok(models = emptyList())
                     KeyCheck.Ok(models = catalogModels(id, body))
                 }
             }

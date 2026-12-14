@@ -21,9 +21,9 @@
     <string name="st_nothing">Ничего не нашлось</string>
     <string-array name="st_index">
         <item>API-ключ DeepSeek провайдер баланс расход модель по умолчанию</item>
-        <item>тема светлая тёмная язык русский english шрифт кода размер вибрация</item>
-        <item>github гитхаб вход отправить push коммит запрос на слияние pull request одобрение правки разрешения буфер обмена clipboard глубина рассуждения инструкции agents.md claude.md правила проекта пределы таймаут субагенты веб-поиск</item>
-        <item>host linux debian сон засыпать батарея фон удалённый сопряжение перезапуск терминал</item>
+        <item>тема светлая тёмная язык русский english шрифт кода размер вибрация режим разработки developer coding ide</item>
+        <item>одобрение правки разрешения буфер обмена clipboard глубина рассуждения инструкции agents.md claude.md правила проекта пределы таймаут субагенты веб-поиск</item>
+        <item>host linux debian сон засыпать батарея фон удалённый сопряжение перезапуск терминал ssh туннель проброс порт ключ known_hosts облако</item>
         <item>место кэш rootfs логи журналы резервная копия экспорт очистить рабочая папка</item>
         <item>буфер обмена плагины доверие сертификат биометрия отпечаток блокировка шифрование keystore удалить данные</item>
         <item>уведомления задачи автоматизация</item>
@@ -499,9 +499,9 @@
     <string name="st_host_auth_req">Нужен вход</string>
     <string name="st_host_auth_banner">Удалённый хост отклонил авторизацию (401/403). Откройте карточку хоста и замените токен.</string>
     <string name="st_host_pin_note">Удалённые HTTPS-подключения требуют закреплённый SHA-256 отпечаток сертификата. Токены шифруются в Android Keystore.</string>
-    <string name="st_host_tab_https">Удалённый ПК / Облако</string>
+    <string name="st_host_tab_https">ПК / Облако</string>
     <string name="st_host_tab_ssh">SSH-воркспейс</string>
-    <string name="st_host_kind_pc">Удалённый ПК (HTTPS)</string>
+    <string name="st_host_kind_pc">ПК (HTTPS)</string>
     <string name="st_host_kind_cloud">Облако (HTTPS)</string>
     <string name="st_host_qr_label">Данные QR-кода сопряжения (необязательно)</string>
     <string name="st_host_qr_hint">Вставьте JSON из QR-кода шлюза DSH или заполните поля HTTPS ниже.</string>
@@ -673,4 +673,33 @@
     <string name="st_mcp_edit">Изменить</string>
     <string name="st_mcp_updated">MCP-сервер обновлён</string>
     <string name="st_mcp_bad_cmd">Некорректная команда или незакрытые кавычки</string>
+    <string name="st_prof_provider_one">Подключён · %1$s</string>
+    <plurals name="st_prof_providers_n">
+        <item quantity="one">Подключён %d провайдер</item>
+        <item quantity="few">Подключено %d провайдера</item>
+        <item quantity="many">Подключено %d провайдеров</item>
+        <item quantity="other">Подключено %d провайдера</item>
+    </plurals>
+    <string name="st_key_add_lead">Вставьте API-ключ с platform.deepseek.com. DSH проверит его перед сохранением.</string>
+    <string name="st_local_provider_lead">Укажите локальный (http://127.0.0.1) или LAN-адрес. API-ключ необязателен; DSH проверит /models.</string>
+    <string name="st_pv_address">Адрес</string>
+    <string name="st_pv_remove_provider">Удалить провайдера</string>
+    <string name="st_pv_provider_removed">%1$s удалён</string>
+    <string name="st_host_add_sub">HTTPS (QR или вручную) и SSH-воркспейсы</string>
+    <string name="st_host_sub_cloud">Облако · %1$s</string>
+    <string name="st_host_name_placeholder">Рабочий ПК</string>
+    <string name="st_ssh_name_placeholder">Сервер SSH</string>
+    <string name="st_ssh_hash_placeholder">64 hex-символа SHA-256</string>
+    <string name="st_ssh_err_not_ssh">Это не конфигурация SSH-хоста</string>
+    <string name="st_ssh_err_host">Укажите корректный алиас хоста OpenSSH (например, user@devbox)</string>
+    <string name="st_ssh_err_workspace">Путь рабочей папки на сервере должен быть абсолютным</string>
+    <string name="st_ssh_err_helper">Путь к хелперу на сервере должен быть абсолютным</string>
+    <string name="st_ssh_err_hash">SHA-256 хелпера должен содержать 64 hex-символа</string>
+    <string name="st_ssh_err_launch">Режим запуска должен быть node-script или executable</string>
+    <string name="st_ssh_err_node">Путь к Node на сервере должен быть абсолютным</string>
+    <string name="st_restore_preparing">Восстановление копии…</string>
+    <string name="st_update_failed_short">ошибка проверки</string>
+    <string name="st_update_http_error">GitHub вернул HTTP %1$d</string>
+    <string name="st_update_check_failed">Не удалось проверить обновления</string>
+    <string name="st_update_too_large">Слишком большой ответ метаданных обновления</string>
 </resources>

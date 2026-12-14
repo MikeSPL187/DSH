@@ -10,11 +10,14 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.layout.layout
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -55,11 +58,19 @@ import com.dsh.core.designsystem.kit.body
 import com.dsh.core.designsystem.kit.rowClick
 import com.dsh.core.designsystem.kit.small
 import com.dsh.feature.settings.R
-import com.dsh.feature.settings.logic.DshUserPrefs
 import com.dsh.runtime.host.LspServerInstaller
 import com.dsh.runtime.host.LspServers
 import com.dsh.runtime.host.McpServers
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+
+/** Область корутин, переживающая закрытие шита/страницы LSP, чтобы долгие установки не отменялись. */
+private val lspInstallScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+private val lspActiveInstallIds = MutableStateFlow<Set<String>>(emptySet())
 
 /** Строка списка LSP-серверов в настройках. */
 @Immutable
@@ -126,11 +137,11 @@ internal fun LspPage(
     val c = Dsh.colors
     val scope = rememberCoroutineScope()
     var restarting by remember { mutableStateOf(false) }
-    var localInstallingIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val activeInstallIds by lspActiveInstallIds.collectAsState()
     val restarted = stringResource(R.string.st_mcp_restarted)
     val failed = stringResource(R.string.st_mcp_restart_failed)
     val needRootfsMsg = stringResource(R.string.w6_st_lsp_need_rootfs)
-    val context = androidx.compose.ui.platform.LocalContext.current.resources
+    val appResources = androidx.compose.ui.platform.LocalContext.current.applicationContext.resources
     FsView {
         if (ui.restartNeeded || restarting) {
             Row(
@@ -173,14 +184,10 @@ internal fun LspPage(
         GLabel(stringResource(R.string.w6_st_lsp_agent_group))
         Gl {
             row {
-                val autoFeedChecked = ui.autoFeedErrors || DshUserPrefs.lspAutoFeedErrors
                 StToggle(
                     title = stringResource(R.string.w6_st_lsp_autofeed),
-                    checked = autoFeedChecked,
-                    onChange = { on ->
-                        DshUserPrefs.lspAutoFeedErrors = on
-                        a.setLspAutoFeedErrors(on)
-                    },
+                    checked = ui.autoFeedErrors,
+                    onChange = { on -> a.setLspAutoFeedErrors(on) },
                     icon = DshGlyphs.Bug,
                     tile = Si.c4,
                     sub = stringResource(R.string.w6_st_lsp_autofeed_sub),
@@ -194,7 +201,7 @@ internal fun LspPage(
             Gl {
                 ui.servers.forEach { s ->
                     val canInstall = !s.installed && (s.installable || LspServerInstaller.isInstallable(s.id))
-                    val isInstalling = s.installing || s.id in localInstallingIds
+                    val isInstalling = s.installing || s.id in activeInstallIds
                     row {
                         LspServerRow(
                             row = s,
@@ -205,19 +212,21 @@ internal fun LspPage(
                                     toast.show(needRootfsMsg)
                                     return@LspServerRow
                                 }
-                                localInstallingIds = localInstallingIds + s.id
-                                scope.launch {
+                                if (s.id in lspActiveInstallIds.value) return@LspServerRow
+                                lspActiveInstallIds.update { it + s.id }
+                                lspInstallScope.launch {
                                     val res = try {
                                         a.lspInstall(s.id)
                                     } finally {
-                                        localInstallingIds = localInstallingIds - s.id
+                                        lspActiveInstallIds.update { it - s.id }
                                     }
                                     res.fold(
                                         onSuccess = {
-                                            toast.show(context.getString(R.string.w6_st_lsp_installed_toast, s.name))
+                                            toast.show(appResources.getString(R.string.w6_st_lsp_installed_toast, s.name))
                                         },
                                         onFailure = { err ->
-                                            toast.show(context.getString(R.string.w6_st_lsp_install_failed, err.message ?: "error"))
+                                            val reason = err.message ?: appResources.getString(R.string.st_unknown_error)
+                                            toast.show(appResources.getString(R.string.w6_st_lsp_install_failed, reason))
                                         },
                                     )
                                 }
@@ -274,21 +283,30 @@ private fun LspServerRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (showInstallButton && onInstall != null) {
+                KBtn(
+                    stringResource(if (installing) R.string.w6_st_lsp_installing else R.string.w6_st_lsp_install),
+                    onInstall,
+                    modifier = Modifier.padding(top = 8.dp),
+                    kind = BtnKind.Primary,
+                    height = 40.dp,
+                    radius = 12.dp,
+                    fontSize = 13.sp,
+                    horizontal = 12.dp,
+                    enabled = !installing,
+                    busy = installing,
+                )
+            }
         }
-        if (showInstallButton && onInstall != null) {
-            KBtn(
-                stringResource(if (installing) R.string.w6_st_lsp_installing else R.string.w6_st_lsp_install),
-                onInstall,
-                kind = BtnKind.Primary,
-                height = 40.dp,
-                radius = 12.dp,
-                fontSize = 13.sp,
-                horizontal = 12.dp,
-                enabled = !installing,
-                busy = installing,
+        if (!(showInstallButton && onInstall != null)) {
+            Text(
+                state,
+                style = body(13.5.sp, 18.sp),
+                color = lspStatusColor(row),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 112.dp),
             )
-        } else {
-            Text(state, style = body(13.5.sp, 18.sp), color = lspStatusColor(row), maxLines = 1)
         }
         Icon(DshGlyphs.Right, null, tint = c.t3, modifier = Modifier.size(18.dp))
     }
@@ -305,10 +323,18 @@ internal fun ColumnScope.LspSheet(
 ) {
     val c = Dsh.colors
     val scope = rememberCoroutineScope()
-    val resources = androidx.compose.ui.platform.LocalContext.current.resources
+    val appResources = androidx.compose.ui.platform.LocalContext.current.applicationContext.resources
+    val activeInstallIds by lspActiveInstallIds.collectAsState()
+    var sheetActive by remember(row.id) { mutableStateOf(true) }
+    DisposableEffect(row.id) {
+        sheetActive = true
+        onDispose { sheetActive = false }
+    }
     var armed by remember(row.id) { mutableStateOf(false) }
-    var busy by remember(row.id) { mutableStateOf(false) }
-    var installing by remember(row.id) { mutableStateOf(false) }
+    var toggling by remember(row.id) { mutableStateOf(false) }
+    var deleting by remember(row.id) { mutableStateOf(false) }
+    val busy = toggling || deleting
+    val activeInstall = row.installing || row.id in activeInstallIds
     val enabledMsg = stringResource(R.string.st_lsp_enabled_toast)
     val disabledMsg = stringResource(R.string.st_lsp_disabled_toast)
     val toggleFailed = stringResource(R.string.st_lsp_toggle_failed)
@@ -348,7 +374,6 @@ internal fun ColumnScope.LspSheet(
     }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (canInstall) {
-            val activeInstall = installing || row.installing
             KBtn(
                 stringResource(if (activeInstall) R.string.w6_st_lsp_installing else R.string.w6_st_lsp_install),
                 {
@@ -356,20 +381,22 @@ internal fun ColumnScope.LspSheet(
                         toast.show(needRootfsMsg)
                         return@KBtn
                     }
-                    installing = true
-                    scope.launch {
+                    if (row.id in lspActiveInstallIds.value) return@KBtn
+                    lspActiveInstallIds.update { it + row.id }
+                    lspInstallScope.launch {
                         val res = try {
                             a.lspInstall(row.id)
                         } finally {
-                            installing = false
+                            lspActiveInstallIds.update { it - row.id }
                         }
                         res.fold(
                             onSuccess = {
-                                close()
-                                toast.show(resources.getString(R.string.w6_st_lsp_installed_toast, row.name))
+                                if (sheetActive) close()
+                                toast.show(appResources.getString(R.string.w6_st_lsp_installed_toast, row.name))
                             },
                             onFailure = { err ->
-                                toast.show(resources.getString(R.string.w6_st_lsp_install_failed, err.message ?: "error"))
+                                val reason = err.message ?: appResources.getString(R.string.st_unknown_error)
+                                toast.show(appResources.getString(R.string.w6_st_lsp_install_failed, reason))
                             },
                         )
                     }
@@ -386,11 +413,14 @@ internal fun ColumnScope.LspSheet(
         KBtn(
             stringResource(if (row.enabled) R.string.st_lsp_disable else R.string.st_lsp_enable),
             {
-                busy = true
+                toggling = true
                 scope.launch {
                     val target = !row.enabled
-                    val ok = a.lspSetEnabled(row.id, target)
-                    busy = false
+                    val ok = try {
+                        a.lspSetEnabled(row.id, target)
+                    } finally {
+                        toggling = false
+                    }
                     if (ok) {
                         close()
                         toast.show(if (target) enabledMsg else disabledMsg)
@@ -404,8 +434,8 @@ internal fun ColumnScope.LspSheet(
             height = 52.dp,
             radius = 16.dp,
             fontSize = 16.sp,
-            enabled = !busy,
-            busy = busy,
+            enabled = !busy && !activeInstall,
+            busy = toggling,
         )
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (!row.builtin) {
@@ -416,10 +446,13 @@ internal fun ColumnScope.LspSheet(
                             armed = true
                             return@KBtn
                         }
-                        busy = true
+                        deleting = true
                         scope.launch {
-                            val ok = a.lspRemove(row.id)
-                            busy = false
+                            val ok = try {
+                                a.lspRemove(row.id)
+                            } finally {
+                                deleting = false
+                            }
                             if (ok) {
                                 close()
                                 toast.show(removedMsg)
@@ -435,7 +468,8 @@ internal fun ColumnScope.LspSheet(
                     radius = 16.dp,
                     fontSize = 16.sp,
                     horizontal = 10.dp,
-                    enabled = !busy,
+                    enabled = !busy && !activeInstall,
+                    busy = deleting,
                 )
             }
             KBtn(
