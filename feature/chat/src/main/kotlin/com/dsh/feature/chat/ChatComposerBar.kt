@@ -56,6 +56,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -185,6 +186,7 @@ internal fun ChatComposerArea(
     val activeCommandHint = activeCommandToken?.let { token -> commandHintRes(token)?.let { stringResource(it) } }
     val c = Dsh.colors
     val localContext = LocalContext.current
+    val compactHeight = LocalConfiguration.current.screenHeightDp < 480
     val isScreenLocked = LocalScreenLocked.current
     val defaultQuickChips = remember(localContext) { defaultQuickPromptChips(localContext) }
     val resolvedQuickChips = if (wave6State.quickPromptChips.isNotEmpty()) wave6State.quickPromptChips else defaultQuickChips
@@ -218,7 +220,8 @@ internal fun ChatComposerArea(
             .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars).only(WindowInsetsSides.Vertical)),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Box(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 10.dp)) {
+        val showJumpOrReader = readerSpeaking || (showJump && hasMessages)
+        Box(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = if (showJumpOrReader) 10.dp else 0.dp)) {
             androidx.compose.animation.AnimatedVisibility(
                 visible = readerSpeaking,
                 modifier = Modifier.align(Alignment.CenterStart),
@@ -250,7 +253,7 @@ internal fun ChatComposerArea(
         }
         if (wave6State.isCodingMode && (goal != null || todos.isNotEmpty())) PlanDock(goal, todos, onGoalAction)
         AnimatedVisibility(
-            visible = wave6State.isCodingMode && !composerFocused,
+            visible = wave6State.isCodingMode && !composerFocused && !compactHeight,
             enter = fadeIn() + scaleIn(DshMotion.snappy(), initialScale = 0.94f) + slideInVertically { it / 3 },
             exit = fadeOut() + scaleOut(DshMotion.snappy(), targetScale = 0.94f) + slideOutVertically { it / 3 },
         ) {
@@ -264,7 +267,7 @@ internal fun ChatComposerArea(
                 modifier = Modifier.padding(bottom = 10.dp),
             )
         }
-        Box(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, bottom = 10.dp)) {
+        Box(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, bottom = if (compactHeight) 6.dp else 10.dp)) {
             AnimatedContent(
                 targetState = if (destructive) pendingApproval else null,
                 transitionSpec = {
@@ -292,20 +295,22 @@ internal fun ChatComposerArea(
                     }
                     if (wave6State.isCodingMode && planMode) PlanModeBar(onExit = { onPlanModeChange(false) })
                     if (wave6State.isCodingMode) ClaudeCodeModsPluginUi.BandView(snapshot = bandSnapshot, pressing = bandPressing, onPress = onBandPress)
-                    ChatWave6ComposerStrip(
-                        state = wave6State,
-                        hasMessages = hasMessages,
-                        actions = wave6Actions,
-                        onOpenArenaPicker = onOpenArenaPicker,
-                        onOpenImageGen = onOpenImageGen,
-                        modifier = Modifier.padding(bottom = 4.dp),
-                        voiceEnabled = voiceEnabled && wave6State.isCodingMode,
-                    )
+                    if (!compactHeight || !hasMessages) {
+                        ChatWave6ComposerStrip(
+                            state = wave6State,
+                            hasMessages = hasMessages,
+                            actions = wave6Actions,
+                            onOpenArenaPicker = onOpenArenaPicker,
+                            onOpenImageGen = onOpenImageGen,
+                            modifier = Modifier.padding(bottom = 4.dp),
+                            voiceEnabled = voiceEnabled && wave6State.isCodingMode,
+                        )
+                    }
                     val filteredQuickChips = remember(resolvedQuickChips, wave6State.isCodingMode) {
                         if (wave6State.isCodingMode) resolvedQuickChips
                         else resolvedQuickChips.filterNot { it.id in setOf("diff", "fix", "tests") }
                     }
-                    if (mention == null && !composerFocused && !isThinking) {
+                    if (mention == null && !composerFocused && !isThinking && !compactHeight) {
                         QuickPromptChipsBar(
                             enabled = wave6State.quickPromptsEnabled,
                             chips = filteredQuickChips,

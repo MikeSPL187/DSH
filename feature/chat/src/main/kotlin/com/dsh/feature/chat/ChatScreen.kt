@@ -46,6 +46,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -362,7 +363,8 @@ fun ModernChatScreen(
         animationSpec = DshMotion.smooth(),
         label = "banner",
     )
-    val threadTop = maxOf(112.dp, statusTop + 70.dp) + bannerExtra
+    val compactHeight = LocalConfiguration.current.screenHeightDp < 480
+    val threadTop = maxOf(if (compactHeight) 72.dp else 112.dp, statusTop + if (compactHeight) 56.dp else 70.dp) + bannerExtra
     var composerTop by remember { mutableIntStateOf(0) }
     val bottomInset = maxOf(WindowInsets.ime.getBottom(density), WindowInsets.navigationBars.getBottom(density))
     val threadBottom = 16.dp

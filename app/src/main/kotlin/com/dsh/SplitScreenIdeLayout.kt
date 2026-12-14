@@ -184,7 +184,8 @@ internal fun IdeHardwareShortcutsBox(
 }
 
 /**
- * Адаптивный двухпанельный Split-Screen IDE для планшетов, складных экранов, альбомного режима и DeX (`>= 600.dp`).
+ * Адаптивный двухпанельный Split-Screen IDE для планшетов, складных экранов и DeX (`>= 600.dp × >= 480.dp`).
+ * Не включается на низких телефонных экранах в ландшафте (`< 480.dp`), чтобы лента чата не сжималась до нуля.
  * Строго скрыт в режимах Direct/Incognito (`!ui.effectiveCodingMode`, «Хамелеон»).
  */
 @Composable
@@ -203,6 +204,7 @@ internal fun AdaptiveIdeWorkspaceHost(
 ) {
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val canSplit = maxWidth >= 600.dp &&
+            maxHeight >= 480.dp &&
             ui.effectiveCodingMode &&
             (ui.activePage == ActivePage.CHAT || ui.activePage == ActivePage.FILES || ui.activePage == ActivePage.TERMINAL)
 
