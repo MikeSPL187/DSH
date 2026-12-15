@@ -186,6 +186,7 @@ fun AutomationHomeScreen(
     }
 
     // Синхронизируем поднятый черновик с открытой страницей редактирования и внешними обновлениями (history/on).
+    var sheet by rememberSaveable { mutableStateOf<String?>(null) }
     val editTop = stack.top as? AuPage.Edit
     LaunchedEffect(editTop?.id, items) {
         if (editTop == null) return@LaunchedEffect
@@ -248,7 +249,6 @@ fun AutomationHomeScreen(
 
     var clock by remember { mutableLongStateOf(now ?: System.currentTimeMillis()) }
     LaunchedEffect(now) { if (now == null) while (true) { delay(30_000); clock = System.currentTimeMillis() } }
-    var sheet by rememberSaveable { mutableStateOf<String?>(null) }
     var inspectedRun by remember { mutableStateOf<Pair<String, AutoRun>?>(null) }
     var inspectedAutoId by remember { mutableStateOf<String?>(null) }
     var rise by remember { mutableStateOf(true) }

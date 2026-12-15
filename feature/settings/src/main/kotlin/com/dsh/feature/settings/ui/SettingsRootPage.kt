@@ -91,7 +91,7 @@ internal fun accessibilitySummary(ui: SettingsUi): String {
 
 @Composable
 internal fun toolsSummary(ui: SettingsUi): String {
-    val mcpOn = ui.mcp.servers.count { it.liveStatus == "connected" || it.on }
+    val mcpOn = ui.mcp.servers.count { it.status == McpStatus.OK }
     val lspOn = ui.lsp.servers.count { it.enabled }
     val pluginsOn = ui.pluginsOn ?: 0
     val total = mcpOn + lspOn + pluginsOn

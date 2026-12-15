@@ -35,7 +35,7 @@ internal fun ToolsOverviewPage(
 ) {
     val c = Dsh.colors
     val mcpTotal = ui.mcp.servers.size
-    val mcpActive = ui.mcp.servers.count { it.liveStatus == "connected" || it.on }
+    val mcpActive = ui.mcp.servers.count { it.status == McpStatus.OK }
     val lspEnabled = ui.lsp.servers.count { it.enabled }
 
     FsView {
