@@ -2,9 +2,11 @@ package com.dsh.core.designsystem
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -17,9 +19,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -47,6 +47,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
@@ -71,17 +72,12 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import kotlinx.coroutines.launch
 
-// Окна приложения — один системный лист снизу (`.sheet` прототипа), отдельным окном Android,
-// чтобы перекрывать всё, включая другие листы.
-
 /** Ряд кнопок внизу листа: каждая [DshDialogButton] берёт равную долю ширины. */
 private val LocalSheetFooter = staticCompositionLocalOf<RowScope?> { null }
 
 /**
  * Признак активной блокировки экрана (биометрия / PIN).
- *
- * Пока экран заблокирован, модальные окна `Dialog(...)` не монтируются, чтобы отдельные окна Android
- * не перекрывали экран блокировки поверх основного окна приложения.
+ * Пока экран заблокирован, модальные окна `Dialog(...)` не монтируются.
  */
 val LocalScreenLocked = compositionLocalOf { false }
 
@@ -91,8 +87,11 @@ object ScreenLockState {
 }
 
 /**
- * Лист поверх всего окна: затемнение, карточка снизу (радиус 34, s1, «ручка»), въезд пружиной.
- * Закрывают затемнение, смахивание вниз и «Назад» — с анимацией ухода.
+ * Единый bottom-docked лист Дизайн-системы 2.0 (`.sheet`):
+ * - верхний радиус `28dp`, без боковых зазоров на телефоне (`maxWidth 560dp` на планшете);
+ * - затемнение `#0A122D52`, ручка `40×4dp`, открытие `240ms` (`0ms` при reduced motion);
+ * - без сжатия экрана под листом;
+ * - сохраняет `LocalScreenLocked || ScreenLockState.locked`.
  */
 @Composable
 private fun DshModalSheet(
@@ -103,6 +102,7 @@ private fun DshModalSheet(
 ) {
     if (LocalScreenLocked.current || ScreenLockState.locked) return
     val c = Dsh.colors
+    val reduced = rememberAnimationsReduced()
     val scope = rememberCoroutineScope()
     val currentOnDismiss by rememberUpdatedState(onDismiss)
     val progress = remember { Animatable(0f) }
@@ -110,26 +110,25 @@ private fun DshModalSheet(
     val scrollState = rememberScrollState()
     var height by remember { mutableIntStateOf(1) }
     var leaving by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { progress.animateTo(1f, DshMotion.smooth()) }
+    LaunchedEffect(Unit) { progress.animateTo(1f, DshMotion.sheetSpec(reduced)) }
     fun close() {
         if (leaving) return
         leaving = true
         scope.launch {
             try {
-                progress.animateTo(0f, DshMotion.snappy())
+                progress.animateTo(0f, DshMotion.swapSpec(reduced))
                 currentOnDismiss()
-                // Даём композиции кадр на снятие листа; если onDismiss отказал в закрытии и лист
-                // остался на экране, возвращаем видимость, сбрасываем смещение смахивания и leaving = false.
                 withFrameNanos { }
                 leaving = false
-                launch { drag.animateTo(0f, DshMotion.snappy()) }
-                progress.animateTo(1f, DshMotion.smooth())
+                launch { drag.animateTo(0f, DshMotion.swapSpec(reduced)) }
+                progress.animateTo(1f, DshMotion.sheetSpec(reduced))
             } finally {
                 leaving = false
             }
         }
     }
     val nested = rememberSheetDismissNestedScroll(scrollState, drag, { height }, { close() }, scope)
+    val sheetShape = RoundedCornerShape(topStart = DshSpace.sheetRadius, topEnd = DshSpace.sheetRadius)
     Dialog(
         onDismissRequest = { close() },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
@@ -153,29 +152,34 @@ private fun DshModalSheet(
                     .align(Alignment.BottomCenter)
                     .statusBarsPadding()
                     .imePadding()
-                    .navigationBarsPadding()
-                    .padding(start = 8.dp, end = 8.dp, bottom = 8.dp)
                     .widthIn(max = 560.dp)
-                    .heightIn(max = maxHeight * 0.9f)
+                    .fillMaxWidth()
+                    .heightIn(max = maxHeight * 0.92f)
                     .onSizeChanged { height = it.height }
-                    .graphicsLayer { translationY = (1f - progress.value) * height * 1.05f + drag.value }
-                    .shadow(28.dp, RoundedCornerShape(34.dp), ambientColor = Color.Black.copy(alpha = 0.18f), spotColor = Color.Black.copy(alpha = 0.18f))
-                    .clip(RoundedCornerShape(34.dp))
-                    .background(c.s1)
+                    .graphicsLayer { translationY = (1f - progress.value) * height + drag.value }
+                    .shadow(16.dp, sheetShape, ambientColor = Color.Black.copy(alpha = 0.12f), spotColor = Color.Black.copy(alpha = 0.12f))
+                    .clip(sheetShape)
+                    .background(c.bg)
                     .semantics { isTraversalGroup = true }
                     .pointerInput(Unit) { detectTapGestures { } }
                     .nestedScroll(nested)
                     .verticalScroll(scrollState)
-                    .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 18.dp),
+                    .navigationBarsPadding()
+                    .padding(start = DshSpace.screenMargin, end = DshSpace.screenMargin, top = 8.dp, bottom = 20.dp),
             ) {
                 SheetGrabHandle(drag, { height }, { close() }, scope, Modifier.padding(bottom = 4.dp), closeLabel = closeLabel)
-                CompositionLocalProvider(LocalContentColor provides c.t1) { content() }
+                CompositionLocalProvider(
+                    LocalContentColor provides c.ink,
+                    LocalSheetDismiss provides { close() },
+                ) {
+                    content()
+                }
             }
         }
     }
 }
 
-/** Лист для панелей плагинов (surface) — тот же системный лист. */
+/** Лист для панелей плагинов (surface) — единый лист 2.0. */
 @Composable
 fun DshSheetPanel(onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) = DshModalSheet(onDismiss, content = content)
 
@@ -184,10 +188,8 @@ fun DshSheetPanel(onDismiss: () -> Unit, content: @Composable ColumnScope.() -> 
 fun DshHeadlessModal(onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) = DshModalSheet(onDismiss, content = content)
 
 /**
- * Окно приложения листом: заголовок `.sheet h3`, пояснение, содержимое и ряд кнопок на всю ширину.
- *
- * @param closeLabel как закрыть — для озвучивания (крестика у листа нет: закрывают фон и «ручка»).
- * @param footer кнопки [DshDialogButton] — делят ширину поровну.
+ * Модальный лист приложения 2.0: заголовок `24sp` + кнопка закрытия `X` (`48×48dp`),
+ * описание, содержимое и кнопки `52dp` (`15dp` радиус).
  */
 @Composable
 fun DshDialog(
@@ -199,21 +201,21 @@ fun DshDialog(
     footer: (@Composable RowScope.() -> Unit)? = null,
 ) {
     val c = Dsh.colors
-    DshModalSheet(onDismiss, paneTitle = title, closeLabel = closeLabel) {
-        DshSheetTitle(title)
+    DshModalSheet(onDismiss, paneTitle = title, closeLabel = null) {
+        DshSheetTitle(title, closeDescription = closeLabel)
         if (description != null) {
             Text(
-                description,
-                style = TextStyle(fontFamily = DshFonts.body, fontSize = 14.5.sp, lineHeight = 21.sp),
-                color = c.t2,
-                modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 14.dp).offset(y = (-6).dp),
+                text = description,
+                style = Dsh.type.body,
+                color = c.soft,
+                modifier = Modifier.padding(bottom = 14.dp),
             )
         }
         if (content != null) Column(Modifier.fillMaxWidth(), content = content)
         if (footer != null) {
             Row(
-                Modifier.fillMaxWidth().padding(top = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                Modifier.fillMaxWidth().padding(top = 18.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) { CompositionLocalProvider(LocalSheetFooter provides this) { footer() } }
         }
@@ -221,8 +223,7 @@ fun DshDialog(
 }
 
 /**
- * Кнопка листа, как `.btn`: высота 48, радиус 14; главная — индиго, вторая — s2,
- * [danger] — красная (необратимое действие). В ряду [DshDialog] кнопки делят ширину поровну.
+ * Кнопка листа 2.0: высота `52dp`, радиус `15dp`, Primary `#1D4BFA` + белый, Danger `#C33230` + белый, Ghost `low` + `ink`.
  */
 @Composable
 fun DshDialogButton(
@@ -235,27 +236,32 @@ fun DshDialogButton(
 ) {
     val c = Dsh.colors
     val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
     val row = LocalSheetFooter.current
     val share = if (row != null) with(row) { Modifier.weight(1f) } else Modifier
     val (fill, ink) = when {
-        !enabled -> c.s3 to c.t3
-        danger -> c.dangerFill to Color.White
-        primary -> c.accent to c.onAccent
-        else -> c.s2 to c.t1
+        !enabled -> c.line to c.muted
+        danger -> c.dangerBtn to Color.White
+        primary -> c.primaryBtn to Color.White
+        else -> c.low to c.ink
     }
+    val shape = RoundedCornerShape(DshSpace.buttonRadius)
+    val focusColor = if (fill == c.accent) c.ink else c.accent
+    val focusRing = if (focused) Modifier.border(3.dp, focusColor, shape) else Modifier
     Box(
         modifier
             .then(share)
-            .heightIn(min = 48.dp)
+            .heightIn(min = DshSpace.buttonHeight)
             .pressScale(interaction)
-            .clip(RoundedCornerShape(14.dp))
+            .then(focusRing)
+            .clip(shape)
             .background(fill)
             .clickable(interaction, ripple(), enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            text,
+            text = text,
             style = TextStyle(fontFamily = DshFonts.body, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, lineHeight = 20.sp),
             color = ink,
             textAlign = TextAlign.Center,
@@ -266,11 +272,8 @@ fun DshDialogButton(
 }
 
 /**
- * Поле ввода в листе: s2, радиус 16, высота от 52.
- *
- *
- * Для ключей и токенов не подходит: у поля ключа должны быть точки и кнопка «Показать»
- * (см. поля ключа в «Настройках» и на первом запуске).
+ * Поле ввода `.field` Дизайн-системы 2.0: высота `51dp`, радиус `13dp`, `low` + `1dp line` обводка (кобальт при фокусе).
+ * Для ключей и токенов использовать [ProtectedTextField].
  */
 @Composable
 fun DshTextInput(
@@ -280,28 +283,43 @@ fun DshTextInput(
     modifier: Modifier = Modifier,
 ) {
     val c = Dsh.colors
+    var focused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(DshSpace.inputRadius)
+    val borderColor = if (focused) c.accent else c.line
+    val borderWidth = if (focused) 1.5.dp else 1.dp
     Box(
-        modifier.heightIn(min = 52.dp).clip(RoundedCornerShape(16.dp)).background(c.s2).padding(horizontal = 14.dp, vertical = 12.dp),
+        modifier
+            .heightIn(min = DshSpace.inputHeight)
+            .clip(shape)
+            .background(c.low)
+            .border(borderWidth, borderColor, shape)
+            .padding(horizontal = 15.dp, vertical = 13.dp),
         contentAlignment = Alignment.CenterStart,
     ) {
-        if (value.isEmpty()) Text(placeholder, style = TextStyle(fontFamily = DshFonts.body, fontSize = 15.sp, lineHeight = 20.sp), color = c.t3, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (value.isEmpty()) {
+            Text(
+                text = placeholder,
+                style = Dsh.type.body,
+                color = c.muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
         BasicTextField(
             value = value,
             onValueChange = onValueChange,
             singleLine = true,
             cursorBrush = SolidColor(c.accent),
-            textStyle = TextStyle(
-                fontFamily = DshFonts.body,
-                color = c.t1,
-                fontSize = 15.sp,
-                lineHeight = 20.sp,
-            ),
-            modifier = Modifier.fillMaxWidth().semantics { contentDescription = placeholder },
+            textStyle = Dsh.type.body.copy(color = c.ink),
+            modifier = Modifier
+                .fillMaxWidth()
+                .onFocusChanged { focused = it.isFocused }
+                .semantics { contentDescription = placeholder },
         )
     }
 }
 
-/** Убрать затемнение окна диалога: фон рисует сам лист. Окно появляется после первой композиции. */
+/** Убрать системное затемнение окна диалога: фон рисует сам лист. */
 @Composable
 private fun NoWindowDim() {
     val view = LocalView.current

@@ -93,7 +93,7 @@ fun ColumnScope.DeviceSignInSheetBody(
     val shown = code?.code ?: "····-····"
     val codeLabel = stringResource(R.string.ds_gh_code)
     Box(
-        Modifier.padding(top = 4.dp, bottom = 16.dp).fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(c.s2)
+        Modifier.padding(top = 4.dp, bottom = 16.dp).fillMaxWidth().clip(RoundedCornerShape(19.dp)).background(c.low)
             .padding(vertical = 18.dp, horizontal = 10.dp).semantics { contentDescription = "$codeLabel: ${code?.code.orEmpty()}" },
         contentAlignment = Alignment.Center,
     ) {
@@ -103,16 +103,16 @@ fun ColumnScope.DeviceSignInSheetBody(
         )
     }
     if (error == null) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             KBtn(
                 stringResource(R.string.ds_gh_copy), { code?.let { clipboard.setText(AnnotatedString(it.code)); onToast(copied) } },
-                Modifier.weight(1f), kind = BtnKind.Ghost, height = 52.dp, radius = 16.dp, fontSize = 14.5.sp, enabled = code != null, horizontal = 8.dp,
+                Modifier.weight(1f), kind = BtnKind.Ghost, height = 52.dp, radius = 15.dp, fontSize = 14.5.sp, enabled = code != null, horizontal = 8.dp,
             )
             KBtn(
                 stringResource(R.string.ds_gh_open), {
                     code?.let { clipboard.setText(AnnotatedString(it.code)); onToast(copied); runCatching { uri.openUri(it.url) } }
                 },
-                Modifier.weight(1.25f), kind = BtnKind.Primary, height = 52.dp, radius = 16.dp, fontSize = 14.5.sp, enabled = code != null, horizontal = 8.dp,
+                Modifier.weight(1.25f), kind = BtnKind.Primary, height = 52.dp, radius = 15.dp, fontSize = 14.5.sp, enabled = code != null, horizontal = 8.dp,
             )
         }
         Row(
@@ -145,7 +145,7 @@ fun ColumnScope.DeviceSignInSheetBody(
         if (e != DeviceSignInError.NotConfigured) {
             KBtn(
                 stringResource(R.string.ds_gh_again), { attempt++ }, Modifier.fillMaxWidth().padding(top = 14.dp),
-                kind = BtnKind.Primary, height = 52.dp, radius = 16.dp, fontSize = 16.sp,
+                kind = BtnKind.Primary, height = 52.dp, radius = 15.dp, fontSize = 15.sp,
             )
         }
     }

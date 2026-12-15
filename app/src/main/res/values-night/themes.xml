@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.DSH" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#13151B</item>
+        <item name="android:statusBarColor">#13151B</item>
+        <item name="android:navigationBarColor">#13151B</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+
+    <style name="Theme.DSH.TranslucentOverlay" parent="@android:style/Theme.Translucent.NoTitleBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:backgroundDimEnabled">true</item>
+        <item name="android:backgroundDimAmount">0.38</item>
+    </style>
+</resources>

@@ -6,37 +6,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 
 /**
- * DeepSeek Harness surface tokens consumed by menus, panels and dialogs.
- *
- * Values mirror the web client's `ui-theme` design platform
- * (`design-platform.css`): menu material fills, label inks, hairlines, hover
- * fills and the danger family. Theme selection follows the phone's dark mode,
- * exactly like the client's `data-ds-dark-theme` switch.
- *
- * @property isDark whether these values describe the dark palette.
- * @property labelPrimary primary text and menu row label ink.
- * @property labelSecondary secondary text (dialog descriptions, menu icons on some surfaces).
- * @property labelTertiary tertiary text (menu section labels and trailing values).
- * @property labelCaption caption ink (shortcut keys).
- * @property labelPrimaryForeground text/icon ink on a primary-filled control.
- * @property menuIcon leading icon ink inside menu rows.
- * @property bgBase page background.
- * @property bgLayer2 dialog/secondary layer background.
- * @property bgMask1 modal mask fill.
- * @property borderL1 menu elevation stroke (hairline).
- * @property borderL2 separators (menu separator, footer hairline).
- * @property borderL3 outlined controls.
- * @property borderL4 stronger outlines.
- * @property interactiveHover pointer/keyboard highlight fill.
- * @property interactiveHoverDanger destructive row highlight fill.
- * @property interactiveActive pressed fill.
- * @property stateErrorPrimary destructive label/icon ink.
- * @property menuSurfaceFill translucent menu material.
- * @property menuGroupHeaderFill sticky menu group heading fill.
- * @property skeleton loading skeleton fill.
- * @property buttonPrimaryFill primary button fill (brand primary).
- * @property buttonPrimaryHover primary button pressed/hover fill.
- * @property dialogFill dialog card fill (bg-layer-2).
+ * Панельные токены Дизайн-системы DSH 2.0 для меню, панелей плагинов и диалогов.
  */
 data class DshPanelColors(
     val isDark: Boolean,
@@ -66,45 +36,44 @@ data class DshPanelColors(
     val buttonPrimaryHover: Color,
     val switchThumb: Color,
 ) {
-    /** Dialog card fill: the secondary layer. */
     val dialogFill: Color get() = bgLayer2
 }
 
-/** Панельные токены, выведенные из палитры DSH (см. [DshColors]). */
-private fun panelFrom(c: DshColors) = DshPanelColors(
+/** Панельные токены 2.0, выведенные из палитры [DshColors]. */
+internal fun panelColorsFor(c: DshColors) = DshPanelColors(
     isDark = c.isDark,
-    labelPrimary = c.t1,
-    labelSecondary = c.t2,
-    labelTertiary = c.t3,
-    labelCaption = c.t3,
-    labelPrimaryForeground = c.onAccent,
-    menuIcon = c.t2,
+    labelPrimary = c.ink,
+    labelSecondary = c.soft,
+    labelTertiary = c.muted,
+    labelCaption = c.muted,
+    labelPrimaryForeground = Color.White,
+    menuIcon = c.soft,
     bgBase = c.bg,
-    bgLayer2 = c.s1,
-    bgLayer3 = c.s2,
-    bgModulePlatform = c.s2,
+    bgLayer2 = c.bg,
+    bgLayer3 = c.low,
+    bgModulePlatform = c.low,
     bgMask1 = c.scrim,
     borderL1 = c.line,
     borderL2 = c.line,
-    borderL3 = c.s3,
-    borderL4 = c.t3.copy(alpha = 0.4f),
-    interactiveHover = c.t1.copy(alpha = 0.05f),
+    borderL3 = c.line,
+    borderL4 = c.muted.copy(alpha = 0.45f),
+    interactiveHover = c.ink.copy(alpha = 0.05f),
     interactiveHoverDanger = c.dangerSoft,
-    interactiveActive = c.t1.copy(alpha = 0.09f),
+    interactiveActive = c.ink.copy(alpha = 0.09f),
     stateErrorPrimary = c.danger,
     menuSurfaceFill = c.glass,
-    menuGroupHeaderFill = c.s1.copy(alpha = 0.94f),
-    skeleton = c.s2,
-    buttonPrimaryFill = c.accent,
+    menuGroupHeaderFill = c.bg.copy(alpha = 0.96f),
+    skeleton = c.low,
+    buttonPrimaryFill = c.primaryBtn,
     buttonPrimaryHover = c.accent2,
-    switchThumb = androidx.compose.ui.graphics.Color.White,
+    switchThumb = Color.White,
 )
 
-/** Light-theme panel tokens. */
-val DshLightPanelColors = panelFrom(DshPorcelain)
+/** Light-theme panel tokens (DS 2.0). */
+val DshLightPanelColors = panelColorsFor(DshLight)
 
-/** Dark-theme panel tokens. */
-val DshDarkPanelColors = panelFrom(DshGraphite)
+/** Dark-theme panel tokens (DS 2.0). */
+val DshDarkPanelColors = panelColorsFor(DshDark)
 
 /** Resolve the panel tokens for the current light/dark mode. */
 @Composable

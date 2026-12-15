@@ -2,44 +2,48 @@ package com.dsh.core.designsystem
 
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
-import androidx.compose.material3.Typography
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.Density
 
-/** Material-схема из токенов DSH: существующие экраны сразу получают новую палитру. */
+/** Material-схема из токенов DSH 2.0: все модули и плагины наследуют единую палитру. */
 private fun materialScheme(c: DshColors) = if (c.isDark) {
     darkColorScheme(
-        primary = c.accent, onPrimary = c.onAccent, primaryContainer = c.accentSoft, onPrimaryContainer = c.t1,
-        secondary = c.t2, onSecondary = c.bg, secondaryContainer = c.s2, onSecondaryContainer = c.t1,
-        tertiary = c.ok, onTertiary = c.bg, tertiaryContainer = c.okSoft, onTertiaryContainer = c.t1,
-        background = c.bg, onBackground = c.t1, surface = c.bg, onSurface = c.t1,
-        surfaceVariant = c.s2, onSurfaceVariant = c.t2, surfaceTint = Color.Transparent,
-        surfaceContainerLowest = c.bg, surfaceContainerLow = c.s1, surfaceContainer = c.s1,
-        surfaceContainerHigh = c.s2, surfaceContainerHighest = c.s3, surfaceBright = c.s2, surfaceDim = c.bg,
-        outline = c.t3, outlineVariant = c.s3, error = c.danger, onError = c.bg,
-        errorContainer = c.dangerSoft, onErrorContainer = c.t1, inverseSurface = c.t1, inverseOnSurface = c.bg,
-        inversePrimary = c.accent2, scrim = Color.Black,
+        primary = c.accent, onPrimary = c.onAccent, primaryContainer = c.accentSoft, onPrimaryContainer = c.ink,
+        secondary = c.soft, onSecondary = c.bg, secondaryContainer = c.low, onSecondaryContainer = c.ink,
+        tertiary = c.ok, onTertiary = c.bg, tertiaryContainer = c.okSoft, onTertiaryContainer = c.ink,
+        background = c.bg, onBackground = c.ink, surface = c.bg, onSurface = c.ink,
+        surfaceVariant = c.low, onSurfaceVariant = c.soft, surfaceTint = Color.Transparent,
+        surfaceContainerLowest = c.bg, surfaceContainerLow = c.bg, surfaceContainer = c.low,
+        surfaceContainerHigh = c.low, surfaceContainerHighest = c.line, surfaceBright = c.low, surfaceDim = c.bg,
+        outline = c.muted, outlineVariant = c.line, error = c.danger, onError = c.bg,
+        errorContainer = c.dangerSoft, onErrorContainer = c.ink, inverseSurface = c.ink, inverseOnSurface = c.bg,
+        inversePrimary = c.primaryBtn, scrim = c.scrim,
     )
 } else {
     lightColorScheme(
-        primary = c.accent, onPrimary = c.onAccent, primaryContainer = c.accentSoft, onPrimaryContainer = c.t1,
-        secondary = c.t2, onSecondary = c.s1, secondaryContainer = c.s2, onSecondaryContainer = c.t1,
-        tertiary = c.ok, onTertiary = Color.White, tertiaryContainer = c.okSoft, onTertiaryContainer = c.t1,
-        background = c.bg, onBackground = c.t1, surface = c.bg, onSurface = c.t1,
-        surfaceVariant = c.s2, onSurfaceVariant = c.t2, surfaceTint = Color.Transparent,
-        surfaceContainerLowest = c.s1, surfaceContainerLow = c.s1, surfaceContainer = c.s1,
-        surfaceContainerHigh = c.s2, surfaceContainerHighest = c.s3, surfaceBright = c.s1, surfaceDim = c.s2,
-        outline = c.t3, outlineVariant = c.s3, error = c.danger, onError = Color.White,
-        errorContainer = c.dangerSoft, onErrorContainer = c.t1, inverseSurface = c.t1, inverseOnSurface = c.bg,
-        inversePrimary = c.accent2, scrim = Color.Black,
+        primary = c.accent, onPrimary = c.onAccent, primaryContainer = c.accentSoft, onPrimaryContainer = c.ink,
+        secondary = c.soft, onSecondary = c.bg, secondaryContainer = c.low, onSecondaryContainer = c.ink,
+        tertiary = c.ok, onTertiary = Color.White, tertiaryContainer = c.okSoft, onTertiaryContainer = c.ink,
+        background = c.bg, onBackground = c.ink, surface = c.bg, onSurface = c.ink,
+        surfaceVariant = c.low, onSurfaceVariant = c.soft, surfaceTint = Color.Transparent,
+        surfaceContainerLowest = c.bg, surfaceContainerLow = c.bg, surfaceContainer = c.low,
+        surfaceContainerHigh = c.low, surfaceContainerHighest = c.line, surfaceBright = c.bg, surfaceDim = c.low,
+        outline = c.muted, outlineVariant = c.line, error = c.danger, onError = c.bg,
+        errorContainer = c.dangerSoft, onErrorContainer = c.ink, inverseSurface = c.ink, inverseOnSurface = c.bg,
+        inversePrimary = c.accent2, scrim = c.scrim,
     )
 }
 
-/** Шрифты дизайн-системы для всех текстовых стилей Material. */
+/** Шрифты Дизайн-системы 2.0 (Noto Sans) для всех текстовых стилей Material. */
 private fun materialTypography(): Typography {
     val base = Typography()
     fun TextStyle.body() = copy(fontFamily = DshFonts.body)
@@ -55,39 +59,49 @@ private fun materialTypography(): Typography {
 
 /**
  * Размер текста ленты сессии (sp) из `ui-theme.fontSize` Host.
- *
- * «Размер текста» в настройках меняет только содержимое диалога, а не весь интерфейс, поэтому
- * он передаётся тексту чата через CompositionLocal, а не через общую density.
  */
-val LocalConversationFontSize = androidx.compose.runtime.compositionLocalOf { 14 }
+val LocalConversationFontSize = compositionLocalOf { 15 }
 
 /**
  * Тёмная ли тема сейчас (задаёт DshTheme).
- *
- * Раньше свои панели и настройки читали тему системы: при тёмной теме в Host и светлой
- * в телефоне цвета смешивались. Все собственные цвета берут это значение.
  */
-val LocalDshDarkTheme = androidx.compose.runtime.compositionLocalOf { false }
+val LocalDshDarkTheme = compositionLocalOf { false }
 
 @Composable
 fun DshTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(), // по умолчанию — тема системы
-    content: @Composable () -> Unit
+    darkTheme: Boolean = isSystemInDarkTheme(),
+    highContrast: Boolean = false,
+    reducedMotion: Boolean = false,
+    textScalePercent: Int = 100,
+    content: @Composable () -> Unit,
 ) {
-    val colors = if (darkTheme) DshGraphite else DshPorcelain
-    // Панели и меню берут те же токены, чтобы старые и новые экраны не расходились по цвету.
-    val panelColors = if (darkTheme) DshDarkPanelColors else DshLightPanelColors
+    val colors = when {
+        darkTheme && highContrast -> DshDarkHighContrast
+        darkTheme -> DshDark
+        highContrast -> DshLightHighContrast
+        else -> DshLight
+    }
+    val panelColors = remember(colors) { panelColorsFor(colors) }
+    val baseDensity = LocalDensity.current
+    val clampedScale = (textScalePercent.coerceIn(100, 200) / 100f)
+    val effectiveDensity = remember(baseDensity, clampedScale) {
+        if (clampedScale == 1f) baseDensity
+        else Density(baseDensity.density, (baseDensity.fontScale * clampedScale).coerceAtMost(2.5f))
+    }
 
-    androidx.compose.runtime.CompositionLocalProvider(
+    CompositionLocalProvider(
         LocalDshThemeProvided provides true,
         LocalDshPanelColors provides panelColors,
         LocalDshDarkTheme provides darkTheme,
         LocalDshColors provides colors,
+        LocalHighContrast provides highContrast,
+        LocalReducedMotion provides reducedMotion,
+        LocalDensity provides effectiveDensity,
     ) {
         MaterialTheme(
-            colorScheme = remember(darkTheme) { materialScheme(colors) },
+            colorScheme = remember(colors) { materialScheme(colors) },
             typography = remember { materialTypography() },
-            content = content
+            content = content,
         )
     }
 }

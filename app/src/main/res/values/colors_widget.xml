@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="dsh_widget_surface">#FFFFFF</color>
-    <color name="dsh_widget_btn">#EFEFF4</color>
-    <color name="dsh_widget_stroke">#1F181830</color>
-    <color name="dsh_widget_text">#14141B</color>
-    <color name="dsh_widget_sub">#4A4B58</color>
-    <color name="dsh_widget_accent">#5A4CF0</color>
+    <color name="dsh_widget_btn">#F5F6F8</color>
+    <color name="dsh_widget_stroke">#E6E8ED</color>
+    <color name="dsh_widget_text">#13151B</color>
+    <color name="dsh_widget_sub">#404550</color>
+    <color name="dsh_widget_accent">#1D4BFA</color>
 </resources>

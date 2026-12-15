@@ -12,12 +12,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Key
-import androidx.compose.material.icons.rounded.Notifications
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Storage
-import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -26,23 +20,30 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.dsh.core.designsystem.Dsh
 import com.dsh.core.designsystem.DshButton
 import com.dsh.core.designsystem.DshButtonKind
-import com.dsh.core.designsystem.DshCard
-import com.dsh.core.designsystem.DshDivider
-import com.dsh.core.designsystem.DshGroup
+import com.dsh.core.designsystem.DshCobaltPanel
+import com.dsh.core.designsystem.DshCodeBlock
+import com.dsh.core.designsystem.DshFlatRows
+import com.dsh.core.designsystem.DshGlyphs
+import com.dsh.core.designsystem.DshHeroHeading
 import com.dsh.core.designsystem.DshIconButton
-import com.dsh.core.designsystem.DshIconTile
-import com.dsh.core.designsystem.DshRow
+import com.dsh.core.designsystem.DshLogoWordmark
+import com.dsh.core.designsystem.DshNote
+import com.dsh.core.designsystem.DshNoteKind
+import com.dsh.core.designsystem.DshRow2
 import com.dsh.core.designsystem.DshSectionLabel
 import com.dsh.core.designsystem.DshSegmented
+import com.dsh.core.designsystem.DshSpace
 import com.dsh.core.designsystem.DshSwitch
+import com.dsh.core.designsystem.DshTabs
 import com.dsh.core.designsystem.DshTheme
-import com.dsh.core.designsystem.DshTileColors
-import com.dsh.core.designsystem.DshTopBar
+import com.dsh.core.designsystem.DshTopBar2
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -50,7 +51,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
-/** Витрина компонентов дизайн-системы в обеих темах и на узком экране. */
+/** Витрина компонентов Дизайн-системы DSH 2.0 в светлой, тёмной теме и на узком экране. */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [34], qualifiers = "ru-w411dp-h891dp-xxhdpi")
@@ -61,7 +62,7 @@ class DesignSystemGalleryTest {
 
     private fun render(name: String, dark: Boolean) {
         compose.mainClock.autoAdvance = false
-        compose.setContent { DshTheme(darkTheme = dark) { Showcase() } }
+        compose.setContent { DshTheme(darkTheme = dark) { Showcase2() } }
         compose.mainClock.advanceTimeBy(1_500)
         ScreenShots.capture(compose, name, compose.activity)
     }
@@ -75,45 +76,49 @@ class DesignSystemGalleryTest {
 }
 
 @Composable
-private fun Showcase() {
+private fun Showcase2() {
     var sleep by remember { mutableIntStateOf(1) }
+    var tab by remember { mutableIntStateOf(0) }
     var notify by remember { mutableStateOf(true) }
     Column(Modifier.fillMaxSize().background(Dsh.colors.bg)) {
-        DshTopBar(title = "Настройки", subtitle = "DSH 1.1.0", onBack = {}) {
-            DshIconButton(Icons.Rounded.Search, "Поиск", onClick = {})
-        }
-        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
-            DshCard {
-                Text("Баланс DeepSeek", style = Dsh.type.footnote, color = Dsh.colors.t3)
-                Text("12,40 $", style = Dsh.type.largeTitle, color = Dsh.colors.t1)
-                Text("≈ 30 дней при текущем расходе", style = Dsh.type.callout, color = Dsh.colors.t2)
+        DshTopBar2(
+            leading = { DshLogoWordmark() },
+            actions = { DshIconButton(DshGlyphs.Search, "Поиск", onClick = {}) },
+        )
+        Column(
+            Modifier
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = DshSpace.screenMargin, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            DshCobaltPanel {
+                Text("РАБОЧЕЕ ПРОСТРАНСТВО", style = Dsh.type.sectionLabel, color = Color(0xFFDEE7FF))
+                DshHeroHeading("Atlas", italicLine = "feat/search", color = Color.White, fontSize = 36.sp)
+                Text("Локальный Host · Подключён", style = Dsh.type.footnote, color = Color(0xFFDEE7FF))
             }
+            DshTabs(listOf("Обзор", "Изменения", "История"), tab, { tab = it })
             DshSectionLabel("Провайдеры")
-            DshGroup {
-                DshRow("DeepSeek", subtitle = "Ключ ••••9a65 · добавлен 12 окт", leading = { DshIconTile(Icons.Rounded.Key, DshTileColors.indigo) }, value = "работает", valueColor = Dsh.colors.ok)
-                DshDivider(inset = 56.dp)
-                DshRow("Хранилище", leading = { DshIconTile(Icons.Rounded.Storage, DshTileColors.gray) }, value = "3,1 ГБ", chevron = true, onClick = {})
-                DshDivider(inset = 56.dp)
-                DshRow("Оформление", leading = { DshIconTile(Icons.Rounded.Palette, DshTileColors.violet) }, value = "Фарфор", chevron = true, onClick = {})
+            DshFlatRows {
+                row { DshRow2("DeepSeek", subtitle = "Ключ ••••9a65 · добавлен 12 окт", icon = DshGlyphs.Key, trailingText = "работает", trailingColor = Dsh.colors.ok) }
+                row { DshRow2("Хранилище", icon = DshGlyphs.HardDrive, trailingText = "3,1 ГБ", chevron = true, onClick = {}) }
+                row { DshRow2("Оформление", icon = DshGlyphs.Palette, trailingText = if (Dsh.colors.isDark) "Тёмная" else "Светлая", chevron = true, onClick = {}) }
             }
             DshSectionLabel("Уведомления", trailing = "2")
-            DshGroup {
-                DshRow("Агент закончил задачу", subtitle = "Если приложение свёрнуто", leading = { DshIconTile(Icons.Rounded.Notifications, DshTileColors.green) }, trailing = { DshSwitch(notify, { notify = it }) })
-                DshDivider(inset = 56.dp)
-                DshRow("Агент ждёт решения", subtitle = "Одобрение правок и удаления", leading = { DshIconTile(Icons.Rounded.Notifications, DshTileColors.orange) }, trailing = { DshSwitch(false, {}) })
+            DshFlatRows {
+                row { DshRow2("Агент закончил задачу", subtitle = "Если приложение свёрнуто", icon = DshGlyphs.Bell, trailing = { DshSwitch(notify, { notify = it }) }) }
+                row { DshRow2("Агент ждёт решения", subtitle = "Одобрение правок и удаления", icon = DshGlyphs.Shield, trailing = { DshSwitch(false, {}) }) }
             }
+            DshNote("Резервная копия создана локально.", kind = DshNoteKind.Success)
+            DshCodeBlock("val theme = DshLight // #1D4BFA", title = "DshTokens.kt", language = "kotlin")
             DshSectionLabel("Засыпать без дела")
             DshSegmented(listOf("5 мин", "15 мин", "30 мин", "Никогда"), sleep, { sleep = it })
-            Spacer(Modifier.height(16.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 DshButton("Отклонить", {}, Modifier.weight(1f), kind = DshButtonKind.Ghost)
                 DshButton("Удалить 1,4 ГБ", {}, Modifier.weight(1.3f), kind = DshButtonKind.Danger)
             }
-            Spacer(Modifier.height(8.dp))
             DshButton("Продолжить", {}, Modifier.fillMaxWidth())
-            Spacer(Modifier.height(8.dp))
             DshButton("Ничего не выбрано", {}, Modifier.fillMaxWidth(), enabled = false)
-            Text("kotlin = \"2.0.21\"", style = Dsh.type.code, color = Dsh.colors.t1, modifier = Modifier.padding(vertical = 16.dp))
+            Spacer(Modifier.height(16.dp))
         }
     }
 }
