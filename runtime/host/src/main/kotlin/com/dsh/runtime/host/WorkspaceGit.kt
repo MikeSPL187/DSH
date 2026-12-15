@@ -22,6 +22,7 @@ class WorkspaceGit(private val layout: RuntimeLayout, private val workspaceRoot:
         val binary: Boolean = false,
         val staged: Boolean = false,
         val oldPath: String? = null,
+        val conflicted: Boolean = false,
     )
 
     internal data class PorcelainEntry(
@@ -68,9 +69,14 @@ class WorkspaceGit(private val layout: RuntimeLayout, private val workspaceRoot:
         val bare: Boolean = false,
         val detached: Boolean = false,
         val main: Boolean = false,
+        val dirtyCount: Int = -1,
     )
 
-    data class BranchList(val current: String, val branches: List<String>)
+    data class BranchList(
+        val current: String,
+        val branches: List<String>,
+        val remoteBranches: List<String> = emptyList(),
+    )
 
     sealed interface DiffLine {
         data class Hunk(val text: String) : DiffLine
@@ -112,17 +118,18 @@ class WorkspaceGit(private val layout: RuntimeLayout, private val workspaceRoot:
             val kind = entry.kind
             val stat = numstat[path]
             val isStaged = path in parsed.stagedPaths
+            val isConflicted = path in parsed.conflictedPaths
             when {
-                stat != null -> Change(path, kind, stat.first, stat.second, binary = stat.first < 0, staged = isStaged, oldPath = entry.oldPath)
+                stat != null -> Change(path, kind, stat.first, stat.second, binary = stat.first < 0, staged = isStaged, oldPath = entry.oldPath, conflicted = isConflicted)
                 kind == Kind.ADDED -> {
                     val file = WorkspacePathGuard.resolveInside(projectDir, path)
                     if (file != null && WorkspaceGitParsers.isBinaryFile(file)) {
-                        Change(path, kind, -1, -1, binary = true, staged = isStaged, oldPath = entry.oldPath)
+                        Change(path, kind, -1, -1, binary = true, staged = isStaged, oldPath = entry.oldPath, conflicted = isConflicted)
                     } else {
-                        Change(path, kind, file?.let(::countLines) ?: 0, 0, staged = isStaged, oldPath = entry.oldPath)
+                        Change(path, kind, file?.let(::countLines) ?: 0, 0, staged = isStaged, oldPath = entry.oldPath, conflicted = isConflicted)
                     }
                 }
-                else -> Change(path, kind, 0, 0, staged = isStaged, oldPath = entry.oldPath)
+                else -> Change(path, kind, 0, 0, staged = isStaged, oldPath = entry.oldPath, conflicted = isConflicted)
             }
         }
         StatusResult.Ready(Status(parsed.branch, changes))
@@ -306,7 +313,8 @@ class WorkspaceGit(private val layout: RuntimeLayout, private val workspaceRoot:
         val current = git(project, "symbolic-ref", "--short", "HEAD")?.trim().orEmpty()
         val raw = git(project, "branch", "--format=%(refname:short)") ?: return@withContext null
         val list = raw.lines().map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-        BranchList(current = current, branches = list)
+        val remotesRaw = git(project, "branch", "-r", "--format=%(refname:short)").orEmpty()
+        BranchList(current = current, branches = list, remoteBranches = WorkspaceGitParsers.parseRemoteBranches(remotesRaw))
     }
 
     suspend fun checkout(project: String, branch: String): Result<Unit> = withContext(Dispatchers.IO) {
@@ -315,7 +323,9 @@ class WorkspaceGit(private val layout: RuntimeLayout, private val workspaceRoot:
         val projectDir = resolveProjectDir(project) ?: return@withContext Result.failure(IllegalArgumentException("invalid project"))
         if (!isSafeRepoDir(projectDir)) return@withContext Result.failure(IllegalStateException("unsafe git config"))
         val base = listOf(GIT) + HARDENING + listOf("-c", "core.quotepath=off", "-C", "/workspace/$project")
-        val res = run(base + listOf("switch", branch))
+        val isRemoteTrack = '/' in branch && branches(project)?.let { branch !in it.branches && branch in it.remoteBranches } == true
+        val switchArgs = if (isRemoteTrack) listOf("switch", "--track", branch) else listOf("switch", branch)
+        val res = run(base + switchArgs)
         if (res.code != 0) Result.failure(IllegalStateException(lastLine(res.stderr.ifBlank { res.stdout }, "git switch"))) else Result.success(Unit)
     }
 
@@ -333,10 +343,26 @@ class WorkspaceGit(private val layout: RuntimeLayout, private val workspaceRoot:
         if (res.code != 0) Result.failure(IllegalStateException(lastLine(res.stderr.ifBlank { res.stdout }, "git checkout -b"))) else Result.success(Unit)
     }
 
+    private fun listWorktreesBasic(project: String): List<WorktreeInfo> {
+        if (!available()) return emptyList()
+        val raw = git(project, "worktree", "list", "--porcelain") ?: return emptyList()
+        return parseWorktreePorcelain(raw)
+    }
+
     suspend fun listWorktrees(project: String): List<WorktreeInfo> = withContext(Dispatchers.IO) {
-        if (!available()) return@withContext emptyList()
-        val raw = git(project, "worktree", "list", "--porcelain") ?: return@withContext emptyList()
-        parseWorktreePorcelain(raw)
+        val projectDir = resolveProjectDir(project) ?: return@withContext emptyList()
+        val items = listWorktreesBasic(project)
+        if (items.size > 8) return@withContext items
+        val prefix = "/workspace/$project/"
+        items.map { wt ->
+            if (wt.main || !wt.path.startsWith(prefix)) return@map wt
+            val rel = wt.path.removePrefix(prefix)
+            val wtFile = WorkspacePathGuard.resolveInside(projectDir, rel, allowRoot = false) ?: return@map wt
+            if (!wtFile.isDirectory || !GitConfigGuard.isDirectRepoSafe(wtFile, workspaceRoot)) return@map wt
+            val res = run(listOf(GIT) + HARDENING + listOf("-c", "core.quotepath=off", "-C", wt.path, "status", "--porcelain=v1"), timeoutSec = 5)
+            val dirty = if (res.code == 0 && !res.truncated) res.stdout.lineSequence().count { it.isNotBlank() } else -1
+            wt.copy(dirtyCount = dirty)
+        }
     }
 
     suspend fun createWorktree(project: String, name: String, from: String = "HEAD"): Result<WorktreeInfo> = withContext(Dispatchers.IO) {
@@ -371,7 +397,7 @@ class WorkspaceGit(private val layout: RuntimeLayout, private val workspaceRoot:
             run(base + listOf("worktree", "remove", "--force", "--", targetPath), timeoutSec = 30)
             return@withContext Result.failure(IllegalStateException(lastLine(coRes.stderr.ifBlank { coRes.stdout }, "git worktree checkout")))
         }
-        val created = listWorktrees(project).firstOrNull { it.path == targetPath || it.branch == name }
+        val created = listWorktreesBasic(project).firstOrNull { it.path == targetPath || it.branch == name }
             ?: WorktreeInfo(path = targetPath, branch = name, head = git(project, "rev-parse", "HEAD")?.trim().orEmpty())
         Result.success(created)
     }
@@ -380,7 +406,10 @@ class WorkspaceGit(private val layout: RuntimeLayout, private val workspaceRoot:
         if (!available()) return@withContext Result.failure(IllegalStateException("git"))
         val projectDir = resolveProjectDir(project) ?: return@withContext Result.failure(IllegalArgumentException("invalid project"))
         if (!isSafeRepoDir(projectDir)) return@withContext Result.failure(IllegalStateException("unsafe git config"))
-        val existing = listWorktrees(project)
+        if (!isRemovableWorktreePath(project, projectDir, path)) {
+            return@withContext Result.failure(IllegalArgumentException("worktree path outside project"))
+        }
+        val existing = listWorktreesBasic(project)
         val match = existing.firstOrNull { it.path == path }
             ?: return@withContext Result.failure(IllegalArgumentException("worktree not found"))
         if (match.main) return@withContext Result.failure(IllegalArgumentException("cannot remove main worktree"))
@@ -614,6 +643,13 @@ class WorkspaceGit(private val layout: RuntimeLayout, private val workspaceRoot:
         internal fun repoConfigSafe(dir: File, workspaceRoot: File? = null): Boolean =
             GitConfigGuard.isRepoSafe(dir, workspaceRoot)
 
+        internal fun isRemovableWorktreePath(project: String, projectDir: File, path: String): Boolean {
+            val prefix = "/workspace/$project/"
+            if (!path.startsWith(prefix)) return false
+            val rel = path.removePrefix(prefix)
+            return WorkspacePathGuard.resolveInside(projectDir, rel, allowRoot = false) != null
+        }
+
         private const val MAX_GIT_OUTPUT_BYTES = 4 * 1024 * 1024
         private const val MAX_GIT_STDERR_BYTES = 256 * 1024
         private val HASH = Regex("^[0-9a-f]{7,40}$")
@@ -628,6 +664,7 @@ class WorkspaceGit(private val layout: RuntimeLayout, private val workspaceRoot:
         fun parseNumstat(raw: String): Map<String, Pair<Int, Int>> = WorkspaceGitParsers.parseNumstat(raw)
         fun parseStagedPaths(raw: String): Set<String> = WorkspaceGitParsers.parseStagedPaths(raw)
         fun parseWorktreePorcelain(raw: String): List<WorktreeInfo> = WorkspaceGitParsers.parseWorktreePorcelain(raw)
+        fun parseRemoteBranches(raw: String): List<String> = WorkspaceGitParsers.parseRemoteBranches(raw)
         fun buildHunkPatch(path: String, hunk: List<DiffLine>): String = WorkspaceGitParsers.buildHunkPatch(path, hunk)
         fun parseUnified(raw: String): List<DiffLine> = WorkspaceGitParsers.parseUnified(raw)
     }

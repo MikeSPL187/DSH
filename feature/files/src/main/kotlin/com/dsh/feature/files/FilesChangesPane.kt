@@ -1,7 +1,6 @@
 package com.dsh.feature.files
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -37,7 +36,6 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -45,14 +43,21 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dsh.core.designsystem.Dsh
+import com.dsh.core.designsystem.DshBox
 import com.dsh.core.designsystem.DshButton
 import com.dsh.core.designsystem.DshButtonKind
+import com.dsh.core.designsystem.DshCircleBadge
+import com.dsh.core.designsystem.DshCobaltPanel
 import com.dsh.core.designsystem.DshFonts
 import com.dsh.core.designsystem.DshGlyphs
+import com.dsh.core.designsystem.DshNote
+import com.dsh.core.designsystem.DshNoteKind
+import com.dsh.core.designsystem.DshRow2
+import com.dsh.core.designsystem.DshTag
 import com.dsh.core.model.runSuspendCatching
 import kotlinx.coroutines.launch
 
-/** Вкладка «Изменения»: сводка с веткой, «Проверить с агентом», мультифайловый Diff Review, ветки/worktrees. */
+/** Вкладка «Изменения» (`19-1`, `19-4`, `76-1`) в Дизайн-системе 2.0. */
 @Composable
 internal fun ChangesView(
     info: GitInfo?,
@@ -63,6 +68,7 @@ internal fun ChangesView(
     onCommit: (GitInfo) -> Unit,
     onOpen: (String) -> Unit,
     pushing: Boolean = false,
+    pulling: Boolean = false,
     signedIn: Boolean = false,
     canPush: Boolean = false,
     onPush: () -> Unit = {},
@@ -74,6 +80,8 @@ internal fun ChangesView(
     onLog: () -> Unit = {},
     onOpenDiffReview: () -> Unit = {},
     onOpenBranchesWorktrees: () -> Unit = {},
+    onOpenConflict: ((String) -> Unit)? = null,
+    onPull: (() -> Unit)? = null,
 ) {
     val c = Dsh.colors
     val gitReady = git != null
@@ -81,6 +89,7 @@ internal fun ChangesView(
         value = runSuspendCatching { git?.log(0, HISTORY_SHOW + 1) }.getOrNull()
     }
     val files = info?.changes.orEmpty()
+    val conflicts = remember(files) { files.filter { it.conflicted } }
     var unpushed by remember { mutableStateOf<Pair<Int, String>?>(null) }
     var target by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(git, version, info) {
@@ -88,6 +97,19 @@ internal fun ChangesView(
         target = if (canPush) runSuspendCatching { git?.pushTarget() }.getOrNull() else null
     }
     Column(Modifier.fillMaxSize().background(c.bg).verticalScroll(rememberScrollState()).padding(ViewPadding)) {
+        if (info != null && gitReady) {
+            DshRow2(
+                title = info.branch.ifEmpty { "HEAD" },
+                subtitle = stringResource(R.string.fs_branches_worktrees_btn),
+                icon = DshGlyphs.Git,
+                iconTint = c.accent,
+                chevron = true,
+                dense = true,
+                onClick = onOpenBranchesWorktrees,
+            )
+            Box(Modifier.fillMaxWidth().height(1.dp).background(c.line))
+            Spacer(Modifier.height(10.dp))
+        }
         when {
             info == null -> when (statusResult) {
                 GitStatusResult.UnsafeConfig -> Empty(stringResource(R.string.fs_git_unsafe))
@@ -98,63 +120,61 @@ internal fun ChangesView(
             }
             files.isEmpty() -> {
                 Empty(stringResource(R.string.fs_no_changes), icon = DshGlyphs.Check)
-                if (gitReady) {
-                    DshButton(
-                        stringResource(R.string.fs_branches_worktrees_btn),
-                        onOpenBranchesWorktrees,
-                        Modifier.padding(top = 10.dp).fillMaxWidth().height(46.dp),
-                        kind = DshButtonKind.Ghost,
-                        icon = DshGlyphs.Git,
-                    )
-                }
             }
             else -> {
                 val plus = files.sumOf { it.added.coerceAtLeast(0) }
                 val minus = files.sumOf { it.deleted.coerceAtLeast(0) }
-                Column(Modifier.padding(top = 4.dp).fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(c.s1).border(1.dp, c.line, RoundedCornerShape(22.dp)).padding(16.dp)) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (info.branch.isNotEmpty()) {
-                            Row(
-                                Modifier.weight(1f, fill = false).heightIn(min = 26.dp).clip(RoundedCornerShape(8.dp)).background(c.s2).padding(horizontal = 9.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                Icon(DshGlyphs.xs("git"), null, tint = c.t1, modifier = Modifier.size(15.dp))
-                                Text(info.branch, style = Mono.copy(fontSize = 12.sp), color = c.t1, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-                        Text(stringResource(R.string.fs_uncommitted), style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.sp), color = c.t2, maxLines = 1)
+                if (conflicts.isNotEmpty()) {
+                    DshNote(
+                        text = stringResource(R.string.fs_mc_banner, conflicts.size),
+                        kind = DshNoteKind.Danger,
+                        icon = DshGlyphs.GitMerge,
+                        trailing = { Icon(DshGlyphs.Right, null, tint = c.danger, modifier = Modifier.size(16.dp)) },
+                        modifier = Modifier
+                            .padding(bottom = 12.dp)
+                            .clickable(role = Role.Button) {
+                                val first = conflicts.first().path
+                                onOpenConflict?.invoke(first) ?: onOpen(first)
+                            },
+                    )
+                }
+                DshCobaltPanel {
+                    Text(
+                        stringResource(R.string.fs_worktree_hero_label).uppercase(),
+                        style = Dsh.type.sectionLabel,
+                        color = Color.White.copy(alpha = 0.78f),
+                    )
+                    Text(
+                        pluralStringResource(R.plurals.fs_files_n, files.size, files.size),
+                        style = Dsh.type.bigNumber.copy(fontSize = 34.sp, lineHeight = 38.sp),
+                        color = Color.White,
+                    )
+                    if (plus > 0 || minus > 0) {
+                        Text(
+                            buildAnnotatedString {
+                                if (plus > 0) append("+$plus")
+                                if (plus > 0 && minus > 0) append("  ")
+                                if (minus > 0) append("−$minus")
+                            },
+                            style = Mono.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
+                            color = Color.White.copy(alpha = 0.92f),
+                        )
                     }
                     Text(
-                        buildAnnotatedString {
-                            append(pluralStringResource(R.plurals.fs_files_n, files.size, files.size))
-                            if (plus > 0 || minus > 0) {
-                                append(" · ")
-                                append(diffStat(plus, minus, c.ok, c.danger))
-                            }
-                        },
-                        style = TextStyle(fontFamily = DshFonts.display, fontWeight = FontWeight.SemiBold, fontSize = 21.sp, lineHeight = 26.sp),
-                        color = c.t1,
-                        modifier = Modifier.padding(top = 10.dp, bottom = 4.dp),
-                    )
-                    Text(
                         stringResource(R.string.fs_changed_list, files.take(3).joinToString(", ") { it.path.substringAfterLast('/') } + if (files.size > 3) "…" else ""),
-                        style = TextStyle(fontFamily = DshFonts.body, fontSize = 14.sp, lineHeight = 20.sp),
-                        color = c.t2,
+                        style = Dsh.type.callout,
+                        color = Color.White.copy(alpha = 0.84f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                    val review = stringResource(R.string.fs_review_prompt)
-                    Column(Modifier.padding(top = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        DshButton(stringResource(R.string.fs_review), { onReview(review) }, Modifier.fillMaxWidth().height(48.dp), icon = DshGlyphs.Spark)
-                        DshButton(stringResource(R.string.fs_diff_review_btn), onOpenDiffReview, Modifier.fillMaxWidth().height(46.dp), kind = DshButtonKind.Ghost, icon = DshGlyphs.Eye)
+                }
+                val review = stringResource(R.string.fs_review_prompt)
+                Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    DshButton(stringResource(R.string.fs_review), { onReview(review) }, Modifier.fillMaxWidth(), kind = DshButtonKind.Primary, icon = DshGlyphs.Spark)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        DshButton(stringResource(R.string.fs_diff_review_btn), onOpenDiffReview, Modifier.weight(1f), kind = DshButtonKind.Ghost, icon = DshGlyphs.Eye)
                         if (gitReady) {
-                            DshButton(
-                                stringResource(R.string.fs_cm_go), { onCommit(info) },
-                                Modifier.fillMaxWidth().height(46.dp), kind = DshButtonKind.Ghost, icon = DshGlyphs.xs("git"),
-                            )
-                            DshButton(
-                                stringResource(R.string.fs_branches_worktrees_btn), onOpenBranchesWorktrees,
-                                Modifier.fillMaxWidth().height(46.dp), kind = DshButtonKind.Ghost, icon = DshGlyphs.Flow,
-                            )
+                            DshButton(stringResource(R.string.fs_cm_go), { onCommit(info) }, Modifier.weight(1f), kind = DshButtonKind.Ghost, icon = DshGlyphs.GitCommit)
                         }
                     }
                 }
@@ -167,15 +187,21 @@ internal fun ChangesView(
                             dir = false,
                             first = i == 0,
                             change = ch,
-                            onClick = { onOpen(ch.path) },
+                            onClick = {
+                                if (ch.conflicted && onOpenConflict != null) onOpenConflict(ch.path) else onOpen(ch.path)
+                            },
                             onMore = null,
                             trailing = {
-                                Text(
-                                    buildAnnotatedString {
-                                        append(diffStat(ch.added.coerceAtLeast(0), ch.deleted, c.ok, c.danger))
-                                    },
-                                    style = Mono.copy(fontSize = 13.sp),
-                                )
+                                if (ch.conflicted) {
+                                    Badge("U", c.danger, c.redSoft)
+                                } else {
+                                    Text(
+                                        buildAnnotatedString {
+                                            append(diffStat(ch.added.coerceAtLeast(0), ch.deleted, c.ok, c.danger))
+                                        },
+                                        style = Mono.copy(fontSize = 13.sp),
+                                    )
+                                }
                             },
                         )
                     }
@@ -186,7 +212,17 @@ internal fun ChangesView(
             val ahead = unpushed?.takeIf { it.first > 0 }
             val onBase = branchState != null && branchState.branch == branchState.base
             if (ahead != null) {
-                UnpushedCard(ahead.first, ahead.second, target, pushing, signedIn, onPush, onNewBranch = if (onBase && target != null) ({ onNewBranch(ahead.second) }) else null)
+                UnpushedCard(
+                    ahead.first,
+                    ahead.second,
+                    target,
+                    pushing,
+                    signedIn,
+                    onPush,
+                    onNewBranch = if (onBase && target != null) ({ onNewBranch(ahead.second) }) else null,
+                    onPull = onPull,
+                    pulling = pulling,
+                )
             } else if (branchState != null && !onBase && branchState.onRemote) {
                 PullCard(branchState, { onCreatePull(branchState) }, onOpenPull)
             }
@@ -199,11 +235,11 @@ internal fun ChangesView(
                 if (commits.size > HISTORY_SHOW) {
                     Box(Modifier.fillMaxWidth().height(1.dp).background(c.line))
                     Row(
-                        Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = onLog).padding(start = 16.dp, end = 14.dp),
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = onLog).padding(horizontal = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(stringResource(R.string.fs_history_all), style = TextStyle(fontFamily = DshFonts.body, fontSize = 14.5.sp), color = c.accent, modifier = Modifier.weight(1f))
-                        Icon(DshGlyphs.Right, null, tint = c.t3, modifier = Modifier.size(18.dp))
+                        Text(stringResource(R.string.fs_history_all), style = Dsh.type.bodyMedium, color = c.accent, modifier = Modifier.weight(1f))
+                        Icon(DshGlyphs.Right, null, tint = c.muted, modifier = Modifier.size(18.dp))
                     }
                 }
             }
@@ -212,24 +248,24 @@ internal fun ChangesView(
     }
 }
 
-/** `.hc`: коммит в истории — тема (до двух строк), «хэш · автор · когда», «не отправлен» или стрелка. */
+/** Строка коммита в истории (`19-4`). */
 @Composable
 private fun CommitRow(ci: CommitInfo, first: Boolean, onClick: () -> Unit) {
     val c = Dsh.colors
     Column {
         if (!first) Box(Modifier.fillMaxWidth().height(1.dp).background(c.line))
         Row(
-            Modifier.fillMaxWidth().heightIn(min = 58.dp).clickable(role = Role.Button, onClick = onClick).padding(start = 12.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
+            Modifier.fillMaxWidth().heightIn(min = 58.dp).clickable(role = Role.Button, onClick = onClick).padding(vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             val fresh = ci.pushed == false
-            Box(Modifier.size(34.dp).clip(RoundedCornerShape(10.dp)).background(if (fresh) c.accentSoft else c.s2), contentAlignment = Alignment.Center) {
-                Icon(DshGlyphs.xs("git"), null, tint = if (fresh) c.accent else c.t2, modifier = Modifier.size(18.dp))
+            DshCircleBadge(size = 34.dp, bg = if (fresh) c.blueSoft else c.low, ink = if (fresh) c.accent else c.soft) {
+                Icon(DshGlyphs.GitCommit, null, modifier = Modifier.size(17.dp))
             }
-            Column(Modifier.weight(1f)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(ci.subject, style = TextStyle(fontFamily = DshFonts.body, fontWeight = FontWeight.Medium, fontSize = 15.sp, lineHeight = 19.5.sp), color = c.t1, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    Text(ci.subject, style = Dsh.type.rowTitle, color = c.ink, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                     if (ci.pushed == false) Box(Modifier.padding(top = 1.dp)) { UnpushedTag() }
                 }
                 Text(
@@ -237,27 +273,26 @@ private fun CommitRow(ci: CommitInfo, first: Boolean, onClick: () -> Unit) {
                         withStyle(SpanStyle(fontFamily = DshFonts.mono, fontSize = 12.sp)) { append(ci.short) }
                         append(" · ${ci.author} · ${relativeTime(ci.time)}")
                     },
-                    style = TextStyle(fontFamily = DshFonts.body, fontSize = 12.5.sp, lineHeight = 16.sp),
-                    color = c.t3,
+                    style = Dsh.type.footnote,
+                    color = c.muted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 2.dp),
                 )
             }
-            Icon(DshGlyphs.Right, null, tint = c.t3, modifier = Modifier.size(18.dp))
+            Icon(DshGlyphs.Right, null, tint = c.muted, modifier = Modifier.size(18.dp))
         }
     }
 }
 
-/** `.hc-tag`: «не отправлен». */
+/** Метка «не отправлен». */
 @Composable
 private fun UnpushedTag() {
     val c = Dsh.colors
     Text(
         stringResource(R.string.fs_unpushed_tag),
-        style = TextStyle(fontFamily = DshFonts.body, fontWeight = FontWeight.SemiBold, fontSize = 11.5.sp),
+        style = Dsh.type.caption.copy(fontWeight = FontWeight.SemiBold),
         color = c.warn,
-        modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(c.warnSoft).padding(horizontal = 6.dp, vertical = 2.dp),
+        modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(c.amberSoft).padding(horizontal = 6.dp, vertical = 2.dp),
     )
 }
 
@@ -292,9 +327,10 @@ internal fun LogView(git: FilesGit?, version: Int, onOpen: (CommitInfo) -> Unit)
                 if (more) DshButton(
                     stringResource(R.string.fs_history_more),
                     { if (!loading) scope.launch { page() } },
-                    Modifier.padding(top = 12.dp).fillMaxWidth().height(48.dp),
+                    Modifier.padding(top = 12.dp).fillMaxWidth(),
                     kind = DshButtonKind.Ghost,
                     enabled = !loading,
+                    busy = loading,
                 )
             }
         }
@@ -308,7 +344,7 @@ private sealed interface CommitFilesState {
     data class Loaded(val files: List<CommitFile>) : CommitFilesState
 }
 
-/** Коммит (`.cv-head`): хэш и где он, тема, тело, автор и время, всего строк; «Спросить DSH»; файлы → разница. */
+/** Экран коммита (`76-1`): карточка автора и хэша, тело, статистика, «Спросить DSH», файлы. */
 @Composable
 internal fun CommitView(ci: CommitInfo, git: FilesGit?, branch: String, onFile: (CommitFile) -> Unit, onAsk: () -> Unit) {
     val c = Dsh.colors
@@ -318,59 +354,46 @@ internal fun CommitView(ci: CommitInfo, git: FilesGit?, branch: String, onFile: 
     }
     val loadedFiles = (filesState as? CommitFilesState.Loaded)?.files.orEmpty()
     Column(Modifier.fillMaxSize().background(c.bg).verticalScroll(rememberScrollState()).padding(ViewPadding)) {
-        Column(Modifier.padding(top = 4.dp).fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(c.s1).border(1.dp, c.line, RoundedCornerShape(22.dp)).padding(16.dp)) {
+        DshBox(Modifier.padding(top = 4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    Modifier.height(26.dp).clip(RoundedCornerShape(8.dp)).background(c.s2).padding(horizontal = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    Icon(DshGlyphs.xs("git"), null, tint = c.t1, modifier = Modifier.size(15.dp))
-                    Text(ci.short, style = Mono.copy(fontSize = 12.sp), color = c.t1, maxLines = 1)
-                }
+                DshTag(text = ci.short, bg = c.blueSoft, ink = c.accent)
                 when {
                     ci.pushed == false -> UnpushedTag()
                     ci.pushed == true && branch.isNotEmpty() -> Text(
                         stringResource(R.string.fs_commit_on_remote, branch),
-                        style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.sp),
-                        color = c.t2,
+                        style = Dsh.type.footnote,
+                        color = c.soft,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
-            Text(
-                ci.subject,
-                style = TextStyle(fontFamily = DshFonts.display, fontWeight = FontWeight.SemiBold, fontSize = 19.sp, lineHeight = 25.sp),
-                color = c.t1,
-                modifier = Modifier.padding(top = 10.dp),
-            )
-            if (ci.body.isNotBlank()) Text(
-                unwrapBody(ci.body),
-                style = TextStyle(fontFamily = DshFonts.body, fontSize = 14.sp, lineHeight = 21.sp),
-                color = c.t2,
-                modifier = Modifier.padding(top = 8.dp),
-            )
+            Text(ci.subject, style = Dsh.type.title, color = c.ink)
+            if (ci.body.isNotBlank()) Text(unwrapBody(ci.body), style = Dsh.type.callout, color = c.soft)
             val list = loadedFiles
             val plus = list.sumOf { it.added.coerceAtLeast(0) }
             val minus = list.sumOf { it.deleted.coerceAtLeast(0) }
-            Text(
-                buildAnnotatedString {
-                    append("${ci.author} · ${relativeTime(ci.time)}")
-                    if (list.isNotEmpty()) {
-                        append(" · " + pluralStringResource(R.plurals.fs_files_n, list.size, list.size))
-                        if (plus > 0 || minus > 0) {
-                            append(" · ")
-                            withStyle(SpanStyle(fontFamily = DshFonts.mono)) { append(diffStat(plus, minus, c.ok, c.danger, gap = "\u00A0")) }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                DshCircleBadge(size = 28.dp, bg = c.blueSoft, ink = c.accent) {
+                    Text(ci.author.take(1).uppercase().ifEmpty { "G" }, style = Dsh.type.caption.copy(fontWeight = FontWeight.SemiBold))
+                }
+                Text(
+                    buildAnnotatedString {
+                        append("${ci.author} · ${relativeTime(ci.time)}")
+                        if (list.isNotEmpty()) {
+                            append(" · " + pluralStringResource(R.plurals.fs_files_n, list.size, list.size))
+                            if (plus > 0 || minus > 0) {
+                                append(" · ")
+                                withStyle(SpanStyle(fontFamily = DshFonts.mono)) { append(diffStat(plus, minus, c.ok, c.danger, gap = "\u00A0")) }
+                            }
                         }
-                    }
-                },
-                style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.sp, lineHeight = 18.sp),
-                color = c.t3,
-                modifier = Modifier.padding(top = 10.dp),
-            )
+                    },
+                    style = Dsh.type.footnote,
+                    color = c.muted,
+                )
+            }
         }
-        DshButton(stringResource(R.string.fs_commit_ask), onAsk, Modifier.padding(top = 14.dp).fillMaxWidth().height(48.dp), kind = DshButtonKind.Ghost, icon = DshGlyphs.Spark)
+        DshButton(stringResource(R.string.fs_commit_ask), onAsk, Modifier.padding(top = 12.dp).fillMaxWidth(), kind = DshButtonKind.Primary, icon = DshGlyphs.Spark)
         when (val st = filesState) {
             CommitFilesState.Loading -> Unit
             CommitFilesState.Failed -> Empty(stringResource(R.string.fs_commit_failed))
@@ -390,9 +413,9 @@ internal fun CommitView(ci: CommitInfo, git: FilesGit?, branch: String, onFile: 
                             onMore = null,
                             trailing = {
                                 when {
-                                    f.kind == ChangeKind.ADDED -> Badge(stringResource(R.string.fs_badge_new), c.ok, c.okSoft)
-                                    f.kind == ChangeKind.DELETED -> Badge(stringResource(R.string.fs_badge_del), c.danger, c.dangerSoft)
-                                    f.added < 0 -> Badge(stringResource(R.string.fs_badge_bin), c.t2, c.s2)
+                                    f.kind == ChangeKind.ADDED -> Badge(stringResource(R.string.fs_badge_new), c.ok, c.greenSoft)
+                                    f.kind == ChangeKind.DELETED -> Badge(stringResource(R.string.fs_badge_del), c.danger, c.redSoft)
+                                    f.added < 0 -> Badge(stringResource(R.string.fs_badge_bin), c.soft, c.low)
                                     else -> Text(
                                         buildAnnotatedString { append(diffStat(f.added, f.deleted, c.ok, c.danger)) },
                                         style = Mono.copy(fontSize = 13.sp),
@@ -408,12 +431,12 @@ internal fun CommitView(ci: CommitInfo, git: FilesGit?, branch: String, onFile: 
     }
 }
 
-/** `.chg`: метка вида файла. */
+/** Метка вида файла. */
 @Composable
 private fun Badge(text: String, ink: Color, bg: Color) {
     Text(
         text,
-        style = TextStyle(fontFamily = DshFonts.body, fontWeight = FontWeight.SemiBold, fontSize = 11.5.sp),
+        style = Dsh.type.caption.copy(fontWeight = FontWeight.SemiBold),
         color = ink,
         modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(bg).padding(horizontal = 6.dp, vertical = 2.dp),
     )

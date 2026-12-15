@@ -38,6 +38,8 @@ internal sealed interface Entry {
     data class Commit(val info: CommitInfo) : Entry
     /** Разница файла в коммите. */
     data class CommitDiff(val info: CommitInfo, val file: CommitFile) : Entry
+    /** Экран разрешения конфликтов слияния (`58-3`). */
+    data class MergeConflict(val path: String) : Entry
 }
 
 /** Черновик формы PR, сохраняемый при переходе на экран входа GitHub и обратно (DSH-166). */
@@ -101,7 +103,15 @@ internal class FilesStateHolder(
     private val resources: Resources,
 ) {
     var tab by mutableIntStateOf(initialTab)
-    var stack by mutableStateOf(listOf<Entry>(if (initialTab == 0) Entry.Dir("") else Entry.Changes))
+    var stack by mutableStateOf(
+        listOf<Entry>(
+            when (initialTab) {
+                0 -> Entry.Dir("")
+                2 -> Entry.Log
+                else -> Entry.Changes
+            },
+        ),
+    )
     var forward by mutableStateOf(true)
     var query by mutableStateOf("")
     var sheet by mutableStateOf<Sheet?>(null)
@@ -113,6 +123,8 @@ internal class FilesStateHolder(
     var pendingOpenSearch by mutableStateOf(false)
     var pendingOpenDiffReview by mutableStateOf(false)
     var reverting by mutableStateOf(false)
+    var staging by mutableStateOf(false)
+    var pulling by mutableStateOf(false)
     var outlineSymbols by mutableStateOf<List<OutlineSymbol>>(emptyList())
     var outlineBusy by mutableStateOf(false)
     var defBusy by mutableStateOf(false)
@@ -263,7 +275,13 @@ internal class FilesStateHolder(
         }
         tab = i
         forward = true
-        stack = listOf(if (i == 0) Entry.Dir("") else Entry.Changes)
+        stack = listOf(
+            when (i) {
+                0 -> Entry.Dir("")
+                2 -> Entry.Log
+                else -> Entry.Changes
+            },
+        )
     }
 
     fun openSearch(codeIntel: FilesCodeIntel?, force: Boolean = false) {
@@ -303,6 +321,7 @@ internal class FilesStateHolder(
                 is Entry.Doc -> rewritePathOnChange(entry.path, oldPath, newPath)?.let { Entry.Doc(it) }
                 is Entry.Diff -> rewritePathOnChange(entry.path, oldPath, newPath)?.let { Entry.Diff(it) }
                 is Entry.Edit -> rewritePathOnChange(entry.path, oldPath, newPath)?.let { Entry.Edit(it) }
+                is Entry.MergeConflict -> rewritePathOnChange(entry.path, oldPath, newPath)?.let { Entry.MergeConflict(it) }
                 else -> entry
             }
         }.ifEmpty { listOf(Entry.Dir("")) }

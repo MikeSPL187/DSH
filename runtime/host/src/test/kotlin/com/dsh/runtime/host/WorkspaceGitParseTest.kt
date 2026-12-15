@@ -1,6 +1,8 @@
 package com.dsh.runtime.host
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class WorkspaceGitParseTest {
@@ -177,6 +179,60 @@ class WorkspaceGitParseTest {
             assertEquals(2, WorkspaceGitParsers.countTextLines(longFile))
         } finally {
             dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun parsePorcelainV2UnmergedPopulatesConflictedAndExcludesStaged() {
+        val raw = listOf(
+            "# branch.oid 1234567890abcdef1234567890abcdef12345678",
+            "# branch.head feat/merge",
+            "1 M. N... 100644 100644 100644 aaaaaaa bbbbbbb staged.kt",
+            "u UU N... 100644 100644 100644 100644 aaaaaaa bbbbbbb ccccccc conflict.kt",
+            "? untracked.txt",
+        ).joinToString("\u0000") + "\u0000"
+
+        val parsed = WorkspaceGitParsers.parsePorcelainV2Status(raw)
+        assertEquals("feat/merge", parsed.branch)
+        assertTrue(parsed.hasHead)
+        assertTrue("staged.kt" in parsed.stagedPaths)
+        assertTrue("conflict.kt" in parsed.conflictedPaths)
+        assertFalse("Unmerged conflict must not be marked staged", "conflict.kt" in parsed.stagedPaths)
+        assertEquals(3, parsed.entries.size)
+    }
+
+    @Test
+    fun parseRemoteBranchesFiltersHeadAndDeduplicates() {
+        val raw = """
+            origin/HEAD
+            origin/main
+            origin/feat/search
+            origin/main
+            HEAD
+            upstream/HEAD
+            upstream/dev
+        """.trimIndent()
+        assertEquals(
+            listOf("origin/feat/search", "origin/main", "upstream/dev"),
+            WorkspaceGit.parseRemoteBranches(raw),
+        )
+    }
+
+    @Test
+    fun isRemovableWorktreePathRejectsPathsOutsideProject() {
+        val base = kotlin.io.path.createTempDirectory("dsh_wt_guard").toFile()
+        try {
+            val projectDir = java.io.File(base, "demo").apply { mkdirs() }
+            java.io.File(projectDir, ".agents/worktrees/feat").mkdirs()
+            java.io.File(base, "other").mkdirs()
+            assertTrue(WorkspaceGit.isRemovableWorktreePath("demo", projectDir, "/workspace/demo/.agents/worktrees/feat"))
+            assertFalse(WorkspaceGit.isRemovableWorktreePath("demo", projectDir, "/workspace/other"))
+            assertFalse(WorkspaceGit.isRemovableWorktreePath("demo", projectDir, "/workspace/other/.agents/worktrees/feat"))
+            assertFalse(WorkspaceGit.isRemovableWorktreePath("demo", projectDir, "/workspace/demo/../other"))
+            assertFalse(WorkspaceGit.isRemovableWorktreePath("demo", projectDir, "/workspace/demo"))
+            assertFalse(WorkspaceGit.isRemovableWorktreePath("demo", projectDir, "/workspace/demo/"))
+        } finally {
+            base.deleteRecursively()
         }
     }
 }

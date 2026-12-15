@@ -29,21 +29,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.layout.layout
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
@@ -59,26 +53,27 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dsh.core.designsystem.Dsh
+import com.dsh.core.designsystem.DshBox
+import com.dsh.core.designsystem.DshButton
+import com.dsh.core.designsystem.DshButtonKind
+import com.dsh.core.designsystem.DshCircleBadge
 import com.dsh.core.designsystem.DshFonts
 import com.dsh.core.designsystem.DshGlyphs
+import com.dsh.core.designsystem.DshNote
+import com.dsh.core.designsystem.DshNoteKind
+import com.dsh.core.designsystem.DshSectionLabel
 import com.dsh.core.designsystem.DshSheetTitle
-import com.dsh.core.designsystem.kit.BtnKind
-import com.dsh.core.designsystem.kit.GLabel
-import com.dsh.core.designsystem.kit.KBtn
+import com.dsh.core.designsystem.DshSpace
+import com.dsh.core.designsystem.DshSwitch
+import com.dsh.core.designsystem.DshTabs
+import com.dsh.core.designsystem.DshTag
 import com.dsh.core.model.runSuspendCatching
 import kotlinx.coroutines.launch
 
 /** Почта похожа на настоящую: что-то@что-то, без пробелов (git сам её не проверяет). */
 internal fun plausibleEmail(text: String): Boolean = Regex("""^[^@\s]+@[^@\s]+$""").matches(text.trim())
 
-/**
- * Лист «Коммит в <ветка>» (`#sheet-commit`): сообщение, «Написать по изменениям» (ИИ), сводка — все изменения
- * (`git add -A`), автор — один раз имя и почта, потом строка «От имени … · Изменить». «Закоммитить» доступна,
- * когда есть сообщение и автор.
- *
- * @param writeMessage сообщение по изменениям от ИИ; null — недоступно (нет ключа).
- * @param onCommitted коммит сделан: короткий хэш и тема.
- */
+/** Лист «Коммит в <ветка>» (`21-1`) в Дизайн-системе 2.0. */
 @Composable
 internal fun ColumnScope.CommitSheetBody(
     info: GitInfo,
@@ -99,6 +94,7 @@ internal fun ColumnScope.CommitSheetBody(
     var email by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     val stagedFiles = remember(info.changes) { info.changes.filter { it.staged } }
+    val conflictCount = remember(info.changes) { info.changes.count { it.conflicted } }
     var stagedOnly by remember(info.changes) { mutableStateOf(stagedFiles.isNotEmpty()) }
     LaunchedEffect(git) {
         known = runSuspendCatching { git.identity() }.getOrNull()
@@ -109,80 +105,67 @@ internal fun ColumnScope.CommitSheetBody(
     val commitFailedMsg = stringResource(R.string.fs_cm_failed)
     val askWho = known == null || editWho
     val activeFiles = if (stagedOnly) stagedFiles else info.changes
-    val ready = message.isNotBlank() && name.isNotBlank() && plausibleEmail(email) && activeFiles.isNotEmpty() && !busy
+    val ready = message.isNotBlank() && name.isNotBlank() && plausibleEmail(email) && activeFiles.isNotEmpty() && conflictCount == 0 && !busy
 
     DshSheetTitle(if (info.branch.isNotEmpty()) stringResource(R.string.fs_cm_title, info.branch) else stringResource(R.string.fs_cm_title_plain))
+    if (conflictCount > 0) {
+        DshNote(
+            text = stringResource(R.string.fs_mc_banner, conflictCount),
+            kind = DshNoteKind.Danger,
+            icon = DshGlyphs.GitMerge,
+            modifier = Modifier.padding(bottom = 12.dp),
+        )
+    }
     if (stagedFiles.isNotEmpty()) {
-        Row(
-            Modifier.padding(bottom = 10.dp).fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(c.s2).padding(3.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            listOf(
-                true to "${stringResource(R.string.fs_cm_scope_staged)} (${stagedFiles.size})",
-                false to "${stringResource(R.string.fs_cm_scope_all)} (${info.changes.size})",
-            ).forEach { (onlyStaged, label) ->
-                val on = stagedOnly == onlyStaged
-                Box(
-                    Modifier.weight(1f).height(40.dp).clip(RoundedCornerShape(10.dp))
-                        .then(if (on) Modifier.shadow(1.dp, RoundedCornerShape(10.dp)).background(c.s1) else Modifier)
-                        .clickable(role = Role.Tab) { stagedOnly = onlyStaged; error = null }
-                        .semantics { selected = on }
-                        .padding(horizontal = 6.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        label,
-                        style = TextStyle(fontFamily = DshFonts.body, fontWeight = FontWeight.Medium, fontSize = 13.sp),
-                        color = if (on) c.t1 else c.t2,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-        }
+        DshTabs(
+            tabs = listOf(
+                "${stringResource(R.string.fs_cm_scope_staged)} (${stagedFiles.size})",
+                "${stringResource(R.string.fs_cm_scope_all)} (${info.changes.size})",
+            ),
+            selectedIndex = if (stagedOnly) 0 else 1,
+            onSelect = { idx -> stagedOnly = idx == 0; error = null },
+            scrollable = false,
+            modifier = Modifier.padding(bottom = 12.dp),
+        )
     }
     CmField(
-        message, { if (!writing) { message = it; error = null } }, stringResource(R.string.fs_cm_ph), minHeight = 96.dp, singleLine = false,
-        description = stringResource(R.string.fs_cm_msg_label), capitalize = true, enabled = !writing,
+        message,
+        { if (!writing) { message = it; error = null } },
+        stringResource(R.string.fs_cm_ph),
+        minHeight = 96.dp,
+        singleLine = false,
+        description = stringResource(R.string.fs_cm_msg_label),
+        capitalize = true,
+        enabled = !writing,
     )
     if (writeMessage != null) {
-        Row(
-            Modifier.padding(top = 8.dp).height(40.dp).clip(RoundedCornerShape(12.dp)).background(c.accentSoft)
-                .clickable(enabled = !writing, role = Role.Button) {
-                    val beforeGenerate = message
-                    writing = true
-                    scope.launch {
-                        val scopeInfo = if (stagedOnly) info.copy(changes = stagedFiles) else info
-                        runSuspendCatching { writeMessage(scopeInfo) }
-                            .getOrElse { Result.failure(it) }
-                            .onSuccess { generated ->
-                                // Не перезаписываем текст, изменённый пользователем вручную (DSH-163).
-                                if (message == beforeGenerate) {
-                                    message = generated.trim()
-                                    error = null
-                                }
-                            }
-                            .onFailure { onToast(it.message?.ifBlank { null } ?: aiFailedMsg) }
-                        writing = false
-                    }
-                }
-                .padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        AiButton(
+            label = stringResource(if (writing) R.string.fs_commit_writing else R.string.fs_cm_ai),
+            enabled = !writing,
         ) {
-            val ink = androidx.compose.ui.graphics.lerp(c.t1, c.accent, 0.82f)
-            Icon(DshGlyphs.Spark, null, tint = ink, modifier = Modifier.size(18.dp))
-            Text(
-                stringResource(if (writing) R.string.fs_commit_writing else R.string.fs_cm_ai),
-                style = TextStyle(fontFamily = DshFonts.body, fontWeight = FontWeight.Medium, fontSize = 14.sp), color = ink,
-            )
+            val beforeGenerate = message
+            writing = true
+            scope.launch {
+                val scopeInfo = if (stagedOnly) info.copy(changes = stagedFiles) else info
+                runSuspendCatching { writeMessage(scopeInfo) }
+                    .getOrElse { Result.failure(it) }
+                    .onSuccess { generated ->
+                        // Не перезаписываем текст, изменённый пользователем вручную (DSH-163).
+                        if (message == beforeGenerate) {
+                            message = generated.trim()
+                            error = null
+                        }
+                    }
+                    .onFailure { onToast(it.message?.ifBlank { null } ?: aiFailedMsg) }
+                writing = false
+            }
         }
     }
     val files = activeFiles
     val plus = files.sumOf { it.added.coerceAtLeast(0) }
     val minus = files.sumOf { it.deleted.coerceAtLeast(0) }
-    Row(Modifier.padding(start = 4.dp, end = 4.dp, top = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Icon(DshGlyphs.File, null, tint = c.t2, modifier = Modifier.size(18.dp))
+    Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Icon(DshGlyphs.File, null, tint = c.soft, modifier = Modifier.size(18.dp))
         Text(
             buildAnnotatedString {
                 append(pluralStringResource(R.plurals.fs_files_n, files.size, files.size))
@@ -193,25 +176,33 @@ internal fun ColumnScope.CommitSheetBody(
                 }
                 append(stringResource(if (stagedOnly) R.string.fs_cm_staged else R.string.fs_cm_all))
             },
-            style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.5.sp, lineHeight = 18.sp), color = c.t2,
+            style = Dsh.type.callout,
+            color = c.soft,
         )
     }
-    GLabel(stringResource(R.string.fs_cm_author))
+    DshSectionLabel(stringResource(R.string.fs_cm_author))
     if (!askWho) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(start = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(
                 buildAnnotatedString {
                     append(stringResource(R.string.fs_cm_as))
                     append(" ")
-                    withStyle(SpanStyle(color = c.t1, fontWeight = FontWeight.Medium)) { append(name) }
+                    withStyle(SpanStyle(color = c.ink, fontWeight = FontWeight.Medium)) { append(name) }
                     append(" · $email")
                 },
-                style = TextStyle(fontFamily = DshFonts.body, fontSize = 14.sp, lineHeight = 19.sp), color = c.t2, modifier = Modifier.weight(1f),
+                style = Dsh.type.callout,
+                color = c.soft,
+                modifier = Modifier.weight(1f),
             )
             Text(
-                stringResource(R.string.fs_cm_change), style = TextStyle(fontFamily = DshFonts.body, fontWeight = FontWeight.Medium, fontSize = 14.sp),
-                color = androidx.compose.ui.graphics.lerp(c.t1, c.accent, 0.82f),
-                modifier = Modifier.heightIn(min = 40.dp).clip(RoundedCornerShape(10.dp)).clickable(role = Role.Button) { editWho = true }.padding(horizontal = 10.dp, vertical = 10.dp),
+                stringResource(R.string.fs_cm_change),
+                style = Dsh.type.callout.copy(fontWeight = FontWeight.Medium),
+                color = c.accent,
+                modifier = Modifier
+                    .heightIn(min = 40.dp)
+                    .clip(RoundedCornerShape(DshSpace.chipRadius))
+                    .clickable(role = Role.Button) { editWho = true }
+                    .padding(horizontal = 10.dp, vertical = 10.dp),
             )
         }
     } else {
@@ -220,11 +211,14 @@ internal fun ColumnScope.CommitSheetBody(
             CmField(email, { email = it }, stringResource(R.string.fs_cm_email), description = stringResource(R.string.fs_cm_email), keyboard = KeyboardType.Email)
         }
     }
-    error?.let { Text(it, style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.sp, lineHeight = 18.sp), color = c.danger, modifier = Modifier.padding(start = 4.dp, top = 10.dp)) }
-    Row(Modifier.padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        KBtn(stringResource(R.string.fs_cancel), onCancel, Modifier.weight(1f), kind = BtnKind.Ghost, height = 52.dp, radius = 16.dp, fontSize = 16.sp)
-        KBtn(
-            stringResource(if (busy) R.string.fs_cm_committing else R.string.fs_cm_go), {
+    error?.let {
+        DshNote(text = it, kind = DshNoteKind.Danger, modifier = Modifier.padding(top = 10.dp))
+    }
+    Row(Modifier.padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        DshButton(stringResource(R.string.fs_cancel), onCancel, Modifier.weight(1f), kind = DshButtonKind.Ghost)
+        DshButton(
+            stringResource(if (busy) R.string.fs_cm_committing else R.string.fs_cm_go),
+            {
                 busy = true
                 scope.launch {
                     val who = name.trim() to email.trim()
@@ -239,12 +233,15 @@ internal fun ColumnScope.CommitSheetBody(
                     busy = false
                 }
             },
-            Modifier.weight(1.35f), kind = BtnKind.Primary, height = 52.dp, radius = 16.dp, fontSize = 16.sp, enabled = ready,
+            Modifier.weight(1.35f),
+            kind = DshButtonKind.Primary,
+            enabled = ready,
+            busy = busy,
         )
     }
 }
 
-/** Поле листа коммита (`.cm-msg` / `.cm-in`): s1, рамка 1,5 dp line, в фокусе — акцент и мягкое свечение 4 dp. */
+/** Поле ввода 2.0 (`low`, `13dp` радиус, `1.5dp accent` в фокусе). */
 @Composable
 private fun CmField(
     value: String,
@@ -260,78 +257,107 @@ private fun CmField(
 ) {
     val c = Dsh.colors
     var focused by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(if (singleLine) 14.dp else 16.dp)
-    val style = if (mono) TextStyle(fontFamily = DshFonts.mono, fontSize = 14.sp, lineHeight = 21.sp, color = c.t1)
-    else TextStyle(fontFamily = DshFonts.body, fontSize = 15.sp, lineHeight = 22.5.sp, color = c.t1)
+    val shape = RoundedCornerShape(DshSpace.inputRadius)
+    val style = if (mono) TextStyle(fontFamily = DshFonts.mono, fontSize = 14.sp, lineHeight = 21.sp, color = c.ink)
+    else Dsh.type.body.copy(color = c.ink)
     Box(
-        Modifier.fillMaxWidth()
-            .drawBehind {
-                if (focused) {
-                    val r = (if (singleLine) 14.dp else 16.dp).toPx() + 2.dp.toPx()
-                    drawRoundRect(c.accentSoft, topLeft = androidx.compose.ui.geometry.Offset(-2.dp.toPx(), -2.dp.toPx()),
-                        size = androidx.compose.ui.geometry.Size(size.width + 4.dp.toPx(), size.height + 4.dp.toPx()),
-                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(r), style = Stroke(4.dp.toPx()))
-                }
-            }
-            .heightIn(min = minHeight).clip(shape).background(c.s1).border(1.5.dp, if (focused) c.accent else c.line, shape)
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = minHeight)
+            .clip(shape)
+            .background(c.low)
+            .border(if (focused) 1.5.dp else 1.dp, if (focused) c.accent else c.line, shape)
             .padding(horizontal = 14.dp, vertical = if (singleLine) 0.dp else 12.dp),
         contentAlignment = if (singleLine) Alignment.CenterStart else Alignment.TopStart,
     ) {
-        if (value.isEmpty()) Text(placeholder, style = style.copy(color = c.t3))
+        if (value.isEmpty()) Text(placeholder, style = style.copy(color = c.muted))
         BasicTextField(
-            value, onValue, enabled = enabled, singleLine = singleLine, textStyle = style, cursorBrush = SolidColor(c.accent),
+            value,
+            onValue,
+            enabled = enabled,
+            singleLine = singleLine,
+            textStyle = style,
+            cursorBrush = SolidColor(c.accent),
             keyboardOptions = KeyboardOptions(
                 capitalization = if (capitalize) KeyboardCapitalization.Sentences else KeyboardCapitalization.None,
-                autoCorrectEnabled = capitalize, keyboardType = keyboard, imeAction = if (singleLine) ImeAction.Next else ImeAction.Default,
+                autoCorrectEnabled = capitalize,
+                keyboardType = keyboard,
+                imeAction = if (singleLine) ImeAction.Next else ImeAction.Default,
             ),
-            modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused }.semantics { contentDescription = description }
+            modifier = Modifier
+                .fillMaxWidth()
+                .onFocusChanged { focused = it.isFocused }
+                .semantics { contentDescription = description }
                 .then(if (singleLine) Modifier.height(minHeight) else Modifier),
-            // Одна строка — по центру поля высотой [minHeight] (вся высота принимает касание).
             decorationBox = { inner -> Box(Modifier.fillMaxWidth(), contentAlignment = if (singleLine) Alignment.CenterStart else Alignment.TopStart) { inner() } },
         )
     }
 }
 
 /**
- * Карточка `.ch-push`: столько-то коммитов не отправлено, тема последнего и «Отправить в origin/<ветка>».
- * [onNewBranch] (на ветке по умолчанию) — ещё `.ch-alt` «В новую ветку и запрос на слияние».
+ * Карточка синхронизации (`21-2`): неотправленные коммиты, отправка в `origin/<ветка>`,
+ * опциональные FF pull и перенос в новую ветку + PR.
  */
 @Composable
-internal fun UnpushedCard(count: Int, subject: String, target: String?, pushing: Boolean, signedIn: Boolean, onPush: () -> Unit, onNewBranch: (() -> Unit)? = null) {
+internal fun UnpushedCard(
+    count: Int,
+    subject: String,
+    target: String?,
+    pushing: Boolean,
+    signedIn: Boolean,
+    onPush: () -> Unit,
+    onNewBranch: (() -> Unit)? = null,
+    onPull: (() -> Unit)? = null,
+    pulling: Boolean = false,
+) {
     val c = Dsh.colors
-    Column(
-        Modifier.padding(top = 12.dp).fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(c.s1).border(1.dp, c.line, RoundedCornerShape(20.dp))
-            .padding(start = 16.dp, end = 14.dp, top = 14.dp, bottom = 14.dp),
-    ) {
+    DshBox(Modifier.padding(top = 12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Box(Modifier.size(32.dp).clip(RoundedCornerShape(10.dp)).background(com.dsh.core.designsystem.kit.Si.c1), contentAlignment = Alignment.Center) {
-                Icon(DshGlyphs.xs("git"), null, tint = Color.White, modifier = Modifier.size(18.dp))
+            DshCircleBadge(size = 36.dp, bg = c.blueSoft, ink = c.accent) {
+                Icon(DshGlyphs.Git, null, modifier = Modifier.size(18.dp))
             }
-            Column(Modifier.weight(1f)) {
-                Text(pluralStringResource(R.plurals.fs_unpushed, count, count), style = TextStyle(fontFamily = DshFonts.body, fontWeight = FontWeight.Medium, fontSize = 15.sp, lineHeight = 20.sp), color = c.t1)
-                if (subject.isNotEmpty()) Text(subject, style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.sp, lineHeight = 18.2.sp), color = c.t3, modifier = Modifier.padding(top = 2.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(pluralStringResource(R.plurals.fs_unpushed, count, count), style = Dsh.type.rowTitle, color = c.ink)
+                if (subject.isNotEmpty()) Text(subject, style = Dsh.type.footnote, color = c.muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
         if (target != null) {
-            KBtn(
-                if (pushing) stringResource(R.string.fs_pushing) else stringResource(R.string.fs_push, target), onPush,
-                Modifier.padding(top = 12.dp).fillMaxWidth(), kind = BtnKind.Primary, icon = if (pushing) null else DshGlyphs.Up,
-                height = 48.dp, radius = 15.dp, enabled = !pushing, busy = pushing,
+            DshButton(
+                text = if (pushing) stringResource(R.string.fs_pushing) else stringResource(R.string.fs_push, target),
+                onClick = onPush,
+                modifier = Modifier.fillMaxWidth(),
+                kind = DshButtonKind.Primary,
+                icon = if (pushing) null else DshGlyphs.Up,
+                enabled = !pushing && !pulling,
+                busy = pushing,
             )
+            if (onPull != null && !pushing) {
+                DshButton(
+                    text = stringResource(R.string.fs_pull_btn),
+                    onClick = onPull,
+                    modifier = Modifier.fillMaxWidth(),
+                    kind = DshButtonKind.Ghost,
+                    icon = if (pulling) null else DshGlyphs.Down,
+                    enabled = !pulling,
+                    busy = pulling,
+                )
+            }
             if (onNewBranch != null && !pushing) {
-                val ink = androidx.compose.ui.graphics.lerp(c.t1, c.accent, 0.82f)
                 Row(
-                    Modifier.padding(top = 6.dp).fillMaxWidth().heightIn(min = 40.dp).clip(RoundedCornerShape(12.dp))
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 42.dp)
+                        .clip(RoundedCornerShape(DshSpace.chipRadius))
                         .clickable(role = Role.Button, onClick = onNewBranch)
                         .padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
                 ) {
-                    Icon(DshGlyphs.xs("git"), null, tint = ink, modifier = Modifier.size(18.dp))
+                    Icon(DshGlyphs.GitPullRequest, null, tint = c.accent, modifier = Modifier.size(17.dp))
                     Text(
                         stringResource(R.string.fs_new_branch_pr),
-                        style = TextStyle(fontFamily = DshFonts.body, fontWeight = FontWeight.Medium, fontSize = 14.sp, lineHeight = 18.sp),
-                        color = ink,
+                        style = Dsh.type.callout.copy(fontWeight = FontWeight.Medium),
+                        color = c.accent,
                         textAlign = TextAlign.Center,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
@@ -339,56 +365,50 @@ internal fun UnpushedCard(count: Int, subject: String, target: String?, pushing:
                 }
             }
             if (!signedIn) Text(
-                stringResource(R.string.fs_push_hint), style = TextStyle(fontFamily = DshFonts.body, fontSize = 12.5.sp, lineHeight = 17.sp), color = c.t3,
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                stringResource(R.string.fs_push_hint),
+                style = Dsh.type.footnote,
+                color = c.muted,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(),
             )
         }
     }
 }
 
-/**
- * Карточка ветки на GitHub (`.ch-push` без неотправленного): нет запроса — «Ветка на GitHub», `ветка → база` и
- * «Создать запрос на слияние»; есть — «Запрос на слияние #N», название и состояние, «Открыть на GitHub».
- */
+/** Карточка ветки и PR на GitHub (`21-4`) в Дизайн-системе 2.0. */
 @Composable
 internal fun PullCard(state: BranchState, onCreate: () -> Unit, onOpen: (String) -> Unit) {
     val c = Dsh.colors
     val pull = state.pull
-    Column(
-        Modifier.padding(top = 12.dp).fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(c.s1).border(1.dp, c.line, RoundedCornerShape(20.dp))
-            .padding(start = 16.dp, end = 14.dp, top = 14.dp, bottom = 14.dp),
-    ) {
+    DshBox(Modifier.padding(top = 12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Box(
-                Modifier.size(32.dp).clip(RoundedCornerShape(10.dp)).background(if (pull != null) com.dsh.core.designsystem.kit.Si.c3 else com.dsh.core.designsystem.kit.Si.c1),
-                contentAlignment = Alignment.Center,
-            ) { Icon(DshGlyphs.xs("git"), null, tint = Color.White, modifier = Modifier.size(18.dp)) }
-            Column(Modifier.weight(1f)) {
-                val head = TextStyle(fontFamily = DshFonts.body, fontWeight = FontWeight.Medium, fontSize = 15.sp, lineHeight = 20.sp)
+            DshCircleBadge(
+                size = 36.dp,
+                bg = if (pull != null) c.greenSoft else c.blueSoft,
+                ink = if (pull != null) c.ok else c.accent,
+            ) {
+                Icon(DshGlyphs.GitPullRequest, null, modifier = Modifier.size(18.dp))
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 if (pull != null) {
-                    Text(stringResource(R.string.fs_pr_n, pull.number), style = head, color = c.t1)
+                    Text(stringResource(R.string.fs_pr_n, pull.number), style = Dsh.type.rowTitle, color = c.ink)
                     val st = stringResource(if (pull.draft) R.string.fs_pr_state_draft else R.string.fs_pr_state_open)
-                    Text("${pull.title} · $st", style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.sp, lineHeight = 18.2.sp), color = c.t3, modifier = Modifier.padding(top = 2.dp))
+                    Text("${pull.title} · $st", style = Dsh.type.footnote, color = c.muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 } else {
-                    Text(stringResource(R.string.fs_pr_card), style = head, color = c.t1)
-                    Text("${state.branch} → ${state.base}", style = Mono.copy(fontSize = 12.sp, lineHeight = 17.sp), color = c.t3, modifier = Modifier.padding(top = 2.dp))
+                    Text(stringResource(R.string.fs_pr_card), style = Dsh.type.rowTitle, color = c.ink)
+                    Text("${state.branch} → ${state.base}", style = Mono.copy(fontSize = 12.sp), color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
-        if (pull != null) KBtn(
-            stringResource(R.string.fs_pr_open), { onOpen(pull.url) }, Modifier.padding(top = 12.dp).fillMaxWidth(),
-            kind = BtnKind.Ghost, icon = DshGlyphs.Link, height = 48.dp, radius = 15.dp,
-        ) else KBtn(
-            stringResource(R.string.fs_pr_create), onCreate, Modifier.padding(top = 12.dp).fillMaxWidth(),
-            kind = BtnKind.Primary, icon = DshGlyphs.Up, height = 48.dp, radius = 15.dp,
-        )
+        if (pull != null) {
+            DshButton(stringResource(R.string.fs_pr_open), { onOpen(pull.url) }, Modifier.fillMaxWidth(), kind = DshButtonKind.Ghost, icon = DshGlyphs.Link)
+        } else {
+            DshButton(stringResource(R.string.fs_pr_create), onCreate, Modifier.fillMaxWidth(), kind = DshButtonKind.Primary, icon = DshGlyphs.Up)
+        }
     }
 }
 
-/**
- * Лист «Новая ветка» (`#sheet-branch`): имя (по теме коммита), проверка по правилам git, «Отправить» — перенос
- * неотправленных коммитов в ветку; дальше вызывающий отправляет её и открывает лист запроса.
- */
+/** Лист «Новая ветка» (`20-4`) в Дизайн-системе 2.0. */
 @Composable
 internal fun ColumnScope.BranchSheetBody(suggested: String, base: String, git: FilesGit, onCancel: () -> Unit, onMoved: () -> Unit) {
     val c = Dsh.colors
@@ -407,18 +427,21 @@ internal fun ColumnScope.BranchSheetBody(suggested: String, base: String, git: F
     val exists = stringResource(R.string.fs_br_exists)
     DshSheetTitle(stringResource(R.string.fs_br_title))
     Text(
-        stringResource(R.string.fs_br_hint, base), style = TextStyle(fontFamily = DshFonts.body, fontSize = 14.sp, lineHeight = 20.3.sp), color = c.t2,
-        modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 16.dp).layoutUp(6),
+        stringResource(R.string.fs_br_hint, base),
+        style = Dsh.type.callout,
+        color = c.soft,
+        modifier = Modifier.padding(bottom = 12.dp),
     )
     CmField(name, { name = it.replace(" ", "-"); failure = null }, "dsh/…", description = stringResource(R.string.fs_br_label), mono = true)
-    Text(
-        problem ?: failure.orEmpty(), style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.sp, lineHeight = 18.sp), color = c.danger,
-        modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 8.dp).heightIn(min = 18.dp),
-    )
-    Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        KBtn(stringResource(R.string.fs_cancel), onCancel, Modifier.weight(1f), kind = BtnKind.Ghost, height = 52.dp, radius = 16.dp, fontSize = 16.sp)
-        KBtn(
-            stringResource(R.string.fs_br_go), {
+    val errMsg = problem ?: failure
+    if (!errMsg.isNullOrBlank()) {
+        DshNote(text = errMsg, kind = DshNoteKind.Danger, modifier = Modifier.padding(top = 10.dp))
+    }
+    Row(Modifier.padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        DshButton(stringResource(R.string.fs_cancel), onCancel, Modifier.weight(1f), kind = DshButtonKind.Ghost)
+        DshButton(
+            stringResource(R.string.fs_br_go),
+            {
                 busy = true
                 scope.launch {
                     runSuspendCatching { git.moveToBranch(n) }
@@ -434,16 +457,15 @@ internal fun ColumnScope.BranchSheetBody(suggested: String, base: String, git: F
                     busy = false
                 }
             },
-            Modifier.weight(1.35f), kind = BtnKind.Primary, height = 52.dp, radius = 16.dp, fontSize = 16.sp,
-            enabled = n.isNotEmpty() && problem == null && !busy, busy = busy,
+            Modifier.weight(1.35f),
+            kind = DshButtonKind.Primary,
+            enabled = n.isNotEmpty() && problem == null && !busy,
+            busy = busy,
         )
     }
 }
 
-/**
- * Лист «Запрос на слияние» (`#sheet-pr`): маршрут `ветка → база`, название (тема последнего коммита), описание,
- * «Написать по коммитам» (ИИ), «Черновик». Нужен вход — [onNeedLogin]; запрос уже есть — [onExists].
- */
+/** Лист «Запрос на слияние» (`21-3`) в Дизайн-системе 2.0. */
 @Composable
 internal fun ColumnScope.PullSheetBody(
     state: BranchState,
@@ -491,18 +513,22 @@ internal fun ColumnScope.PullSheetBody(
     )
 
     DshSheetTitle(stringResource(R.string.fs_pr_title))
-    // `.pr-route`: ветка (обрезается многоточием) → база.
-    Row(Modifier.padding(start = 4.dp, end = 4.dp, bottom = 14.dp).layoutUp(6), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        BranchChip(state.branch, Modifier.weight(1f, fill = false))
-        Icon(DshGlyphs.get("arrow"), null, tint = c.t3, modifier = Modifier.size(18.dp))
-        BranchChip(state.base)
+    Row(Modifier.padding(bottom = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        DshTag(text = state.branch, bg = c.low, ink = c.ink, modifier = Modifier.weight(1f, fill = false))
+        Icon(DshGlyphs.Arrow, null, tint = c.muted, modifier = Modifier.size(16.dp))
+        DshTag(text = state.base, bg = c.blueSoft, ink = c.accent)
     }
     CmField(title, { title = it; error = null; persistDraft(t = it) }, stringResource(R.string.fs_pr_name_ph), description = stringResource(R.string.fs_pr_name_ph), capitalize = true)
     Box(Modifier.padding(top = 8.dp)) {
         CmField(
-            body, { if (!writing) { body = it; persistDraft(b = it) } },
-            stringResource(R.string.fs_pr_body_ph), minHeight = 88.dp, singleLine = false,
-            description = stringResource(R.string.fs_pr_body_label), capitalize = true, enabled = !writing,
+            body,
+            { if (!writing) { body = it; persistDraft(b = it) } },
+            stringResource(R.string.fs_pr_body_ph),
+            minHeight = 88.dp,
+            singleLine = false,
+            description = stringResource(R.string.fs_pr_body_label),
+            capitalize = true,
+            enabled = !writing,
         )
     }
     if (writeText != null) AiButton(stringResource(if (writing) R.string.fs_pr_writing else R.string.fs_pr_ai), enabled = !writing && commitsLoaded && commits.isNotEmpty()) {
@@ -521,27 +547,33 @@ internal fun ColumnScope.PullSheetBody(
             writing = false
         }
     }
-    // `.pr-draft`: вся строка переключает (единый узел Switch в TalkBack без дублирования).
     Row(
-        Modifier.padding(top = 8.dp).fillMaxWidth().heightIn(min = 56.dp).clip(RoundedCornerShape(12.dp))
+        Modifier
+            .padding(top = 8.dp)
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .clip(RoundedCornerShape(DshSpace.chipRadius))
             .toggleable(value = draft, role = Role.Switch) { next -> draft = next; error = null; persistDraft(d = next) }
-            .padding(horizontal = 4.dp, vertical = 6.dp),
+            .padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Column(Modifier.weight(1f)) {
-            Text(stringResource(R.string.fs_pr_draft), style = TextStyle(fontFamily = DshFonts.body, fontSize = 15.sp, lineHeight = 19.5.sp), color = c.t1)
-            Text(stringResource(R.string.fs_pr_draft_hint), style = TextStyle(fontFamily = DshFonts.body, fontSize = 12.5.sp, lineHeight = 17.5.sp), color = c.t3, modifier = Modifier.padding(top = 2.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(stringResource(R.string.fs_pr_draft), style = Dsh.type.rowTitle, color = c.ink)
+            Text(stringResource(R.string.fs_pr_draft_hint), style = Dsh.type.footnote, color = c.muted)
         }
         Box(Modifier.clearAndSetSemantics { }.focusProperties { canFocus = false }) {
-            com.dsh.core.designsystem.DshSwitch(draft, { draft = it; error = null; persistDraft(d = it) }, contentDescription = null)
+            DshSwitch(draft, { draft = it; error = null; persistDraft(d = it) }, contentDescription = null)
         }
     }
-    error?.let { Text(it, style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.sp, lineHeight = 18.sp), color = c.danger, modifier = Modifier.padding(start = 4.dp, top = 6.dp)) }
-    Row(Modifier.padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        KBtn(stringResource(R.string.fs_cancel), onCancel, Modifier.weight(1f), kind = BtnKind.Ghost, height = 52.dp, radius = 16.dp, fontSize = 16.sp)
-        KBtn(
-            stringResource(if (busy) R.string.fs_pr_creating else R.string.fs_pr_go), {
+    error?.let {
+        DshNote(text = it, kind = DshNoteKind.Danger, modifier = Modifier.padding(top = 6.dp))
+    }
+    Row(Modifier.padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        DshButton(stringResource(R.string.fs_cancel), onCancel, Modifier.weight(1f), kind = DshButtonKind.Ghost)
+        DshButton(
+            stringResource(if (busy) R.string.fs_pr_creating else R.string.fs_pr_go),
+            {
                 busy = true
                 scope.launch {
                     runSuspendCatching {
@@ -568,46 +600,34 @@ internal fun ColumnScope.PullSheetBody(
                     busy = false
                 }
             },
-            Modifier.weight(1.35f), kind = BtnKind.Primary, height = 52.dp, radius = 16.dp, fontSize = 16.sp,
-            enabled = title.isNotBlank() && !busy, busy = busy,
+            Modifier.weight(1.35f),
+            kind = DshButtonKind.Primary,
+            enabled = title.isNotBlank() && !busy,
+            busy = busy,
         )
     }
 }
 
-/** Имя ветки `.pr-route .br`: моноширинное 12 sp на s2, одна строка с многоточием. */
-@Composable
-private fun BranchChip(name: String, modifier: Modifier = Modifier) {
-    val c = Dsh.colors
-    Box(modifier.height(26.dp).clip(RoundedCornerShape(8.dp)).background(c.s2).padding(horizontal = 9.dp), contentAlignment = Alignment.CenterStart) {
-        Text(name, style = Mono.copy(fontSize = 12.sp, lineHeight = 16.sp), color = c.t1, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-    }
-}
-
-/** `.cm-ai`: «Написать …» на мягком акценте. */
+/** Кнопка генерации ИИ на `blueSoft`. */
 @Composable
 private fun AiButton(label: String, enabled: Boolean, onClick: () -> Unit) {
     val c = Dsh.colors
-    val ink = if (enabled) androidx.compose.ui.graphics.lerp(c.t1, c.accent, 0.82f) else c.t3
+    val ink = if (enabled) c.accent else c.muted
     Row(
-        Modifier.padding(top = 8.dp).height(40.dp).clip(RoundedCornerShape(12.dp))
-            .background(if (enabled) c.accentSoft else c.s2)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick).padding(horizontal = 12.dp),
+        Modifier
+            .padding(top = 8.dp)
+            .height(40.dp)
+            .clip(RoundedCornerShape(DshSpace.chipRadius))
+            .background(if (enabled) c.blueSoft else c.low)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Icon(DshGlyphs.Spark, null, tint = ink, modifier = Modifier.size(18.dp))
-        Text(label, style = TextStyle(fontFamily = DshFonts.body, fontWeight = FontWeight.Medium, fontSize = 14.sp), color = ink)
+        Icon(DshGlyphs.Spark, null, tint = ink, modifier = Modifier.size(17.dp))
+        Text(label, style = Dsh.type.callout.copy(fontWeight = FontWeight.Medium), color = ink)
     }
 }
-
-/** Поднять на [dp] без зазора снизу (как отрицательный верхний отступ `margin: -6px …`). */
-private fun Modifier.layoutUp(dp: Int): Modifier = this.then(
-    Modifier.layout { m, cons ->
-        val p = m.measure(cons)
-        val up = dp.dp.roundToPx()
-        layout(p.width, (p.height - up).coerceAtLeast(0)) { p.place(0, -up) }
-    },
-)
 
 /** Тексты итогов отправки: успех и объяснение каждой причины отказа (без двухпроходного `.format`). */
 internal class PushMessages(

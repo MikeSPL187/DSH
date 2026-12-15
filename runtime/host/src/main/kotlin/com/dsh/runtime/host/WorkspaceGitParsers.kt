@@ -19,6 +19,7 @@ internal object WorkspaceGitParsers {
         val entries: List<WorkspaceGit.PorcelainEntry>,
         val stagedPaths: Set<String>,
         val hasTrackedChanges: Boolean,
+        val conflictedPaths: Set<String> = emptySet(),
     )
 
     /** Проверить первые 8 KiB файла на NUL-байт (бинарный файл). */
@@ -141,6 +142,7 @@ internal object WorkspaceGitParsers {
         var branchHead = ""
         val entries = ArrayList<WorkspaceGit.PorcelainEntry>()
         val stagedPaths = LinkedHashSet<String>()
+        val conflictedPaths = LinkedHashSet<String>()
         var hasTrackedChanges = false
         var i = 0
         while (i < parts.size) {
@@ -194,7 +196,7 @@ internal object WorkspaceGitParsers {
                         val y = if (cols[1][1] == '.') ' ' else cols[1][1]
                         val path = cols[10]
                         entries += WorkspaceGit.PorcelainEntry(path = path, oldPath = null, x = x, y = y, kind = kindOf(x, y))
-                        if (x != ' ' && x != '?' && x != '!') stagedPaths += path
+                        conflictedPaths += path
                         hasTrackedChanges = true
                     }
                     i++
@@ -227,6 +229,7 @@ internal object WorkspaceGitParsers {
             entries = entries,
             stagedPaths = stagedPaths,
             hasTrackedChanges = hasTrackedChanges,
+            conflictedPaths = conflictedPaths,
         )
     }
 
@@ -453,4 +456,11 @@ internal object WorkspaceGitParsers {
         }
         return out.take(MAX_LINES)
     }
+
+    /** Разбор списка удалённых веток (`git branch -r --format=%(refname:short)`), без `HEAD` и ссылок на `HEAD`. */
+    fun parseRemoteBranches(raw: String): List<String> = raw.lines()
+        .map { it.trim() }
+        .filter { it.isNotEmpty() && it != "HEAD" && !it.endsWith("/HEAD") }
+        .distinct()
+        .sorted()
 }

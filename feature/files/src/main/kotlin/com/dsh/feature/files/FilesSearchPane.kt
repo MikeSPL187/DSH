@@ -30,6 +30,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -57,6 +58,9 @@ import androidx.compose.ui.unit.sp
 import com.dsh.core.designsystem.Dsh
 import com.dsh.core.designsystem.DshFonts
 import com.dsh.core.designsystem.DshGlyphs
+import com.dsh.core.designsystem.DshSpace
+import com.dsh.core.designsystem.DshTabs
+import com.dsh.core.designsystem.LocalCodeFontSize
 import com.dsh.core.model.runSuspendCatching
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
@@ -164,17 +168,34 @@ internal fun SearchView(
     val globLabel = stringResource(R.string.fs_search_glob_label)
     val globPh = stringResource(R.string.fs_search_glob_ph)
     val globClear = stringResource(R.string.fs_search_glob_clear)
-    val codeStyle = remember { TextStyle(fontFamily = DshFonts.mono, fontSize = 12.5.sp, lineHeight = 18.sp) }
+    val codeSp = LocalCodeFontSize.current
+    val codeStyle = remember(codeSp) { TextStyle(fontFamily = DshFonts.mono, fontSize = codeSp.sp, lineHeight = (codeSp * 1.45f).sp) }
+    var scopeTab by rememberSaveable { mutableIntStateOf(0) }
+    val showFiles = scopeTab == 0 || scopeTab == 2
+    val showText = scopeTab == 0 || scopeTab == 1
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().background(c.bg).imePadding(),
         contentPadding = ViewPadding,
     ) {
+        item(key = "scope-tabs") {
+            DshTabs(
+                tabs = listOf(
+                    stringResource(R.string.fs_search_tab_all),
+                    stringResource(R.string.fs_search_tab_text),
+                    stringResource(R.string.fs_search_tab_name),
+                ),
+                selectedIndex = scopeTab,
+                onSelect = { scopeTab = it },
+                scrollable = false,
+                modifier = Modifier.padding(bottom = 10.dp),
+            )
+        }
         item(key = "glob-filter") {
             Row(
                 Modifier.fillMaxWidth().padding(bottom = 10.dp).heightIn(min = 40.dp)
-                    .clip(RoundedCornerShape(10.dp)).background(c.s2)
-                    .border(1.dp, c.line, RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(DshSpace.inputRadius)).background(c.low)
+                    .border(1.dp, c.line, RoundedCornerShape(DshSpace.inputRadius))
                     .padding(start = 12.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -183,7 +204,7 @@ internal fun SearchView(
                     value = glob,
                     onValueChange = { glob = it.replace("\r", "").replace("\n", "") },
                     singleLine = true,
-                    textStyle = TextStyle(fontFamily = DshFonts.mono, fontSize = 13.sp, lineHeight = 18.sp, color = c.t1),
+                    textStyle = TextStyle(fontFamily = DshFonts.mono, fontSize = 13.sp, lineHeight = 18.sp, color = c.ink),
                     cursorBrush = SolidColor(c.accent),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
@@ -193,7 +214,7 @@ internal fun SearchView(
                             Text(
                                 globPh,
                                 style = TextStyle(fontFamily = DshFonts.mono, fontSize = 13.sp, lineHeight = 18.sp),
-                                color = c.t3,
+                                color = c.muted,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -208,14 +229,14 @@ internal fun SearchView(
                             .semantics { contentDescription = globClear },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(DshGlyphs.X, contentDescription = null, tint = c.t3, modifier = Modifier.size(16.dp))
+                        Icon(DshGlyphs.X, contentDescription = null, tint = c.muted, modifier = Modifier.size(16.dp))
                     }
                 }
             }
         }
         when {
             q.isEmpty() -> item(key = "empty-start") { Empty(stringResource(R.string.fs_search_start)) }
-            hits.isEmpty() && found.isEmpty() && !pendingResults -> item(key = "empty-nothing") {
+            ((!showFiles || hits.isEmpty()) && (!showText || found.isEmpty())) && !pendingResults -> item(key = "empty-nothing") {
                 Empty(
                     stringResource(R.string.fs_nothing, q),
                     stringResource(if (walkCapped || text?.capped == true) R.string.fs_walk_capped else R.string.fs_nothing_hint),
@@ -226,14 +247,14 @@ internal fun SearchView(
                     item(key = "walk-capped") {
                         Text(
                             stringResource(R.string.fs_walk_capped),
-                            style = TextStyle(fontFamily = DshFonts.body, fontSize = 12.5.sp, lineHeight = 17.sp),
+                            style = Dsh.type.footnote,
                             color = c.warn,
                             modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
                             textAlign = TextAlign.Center,
                         )
                     }
                 }
-                if (hits.isNotEmpty()) {
+                if (showFiles && hits.isNotEmpty()) {
                     item(key = "files-section") { Section(stringResource(R.string.fs_found), "${hits.size}") }
                     itemsIndexed(hits, key = { _, f -> "file:${f.absolutePath}" }, contentType = { _, _ -> "file-hit" }) { i, f ->
                         val rel = relPath(root, f)
@@ -243,17 +264,17 @@ internal fun SearchView(
                     }
                 }
                 val t = text
-                if (textSearching || (walking && hits.isEmpty() && found.isEmpty())) {
+                if (showText && (textSearching || (walking && hits.isEmpty() && found.isEmpty()))) {
                     item(key = "text-searching") {
                         Text(
                             stringResource(R.string.fs_text_searching),
-                            style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.sp),
-                            color = c.t3,
+                            style = Dsh.type.footnote,
+                            color = c.muted,
                             modifier = Modifier.fillMaxWidth().padding(top = 18.dp),
                             textAlign = TextAlign.Center,
                         )
                     }
-                } else if (t != null && t.files.isNotEmpty()) {
+                } else if (showText && t != null && t.files.isNotEmpty()) {
                     item(key = "text-section") {
                         Section(
                             stringResource(R.string.fs_in_text),
@@ -274,28 +295,16 @@ internal fun SearchView(
                                         Row(
                                             Modifier.fillMaxWidth().heightIn(min = 52.dp)
                                                 .clickable(role = Role.Button) { fh.hits.firstOrNull()?.let { onHit(fh.path, it) } }
-                                                .padding(start = 12.dp, end = 14.dp, top = 6.dp, bottom = 6.dp),
+                                                .padding(start = 2.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                                         ) {
                                             FileTile(name, false)
                                             Column(Modifier.weight(1f)) {
-                                                Text(
-                                                    name,
-                                                    style = TextStyle(fontFamily = DshFonts.body, fontWeight = FontWeight.Medium, fontSize = 14.5.sp, lineHeight = 19.sp),
-                                                    color = c.t1,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                                Text(
-                                                    fh.path,
-                                                    style = TextStyle(fontFamily = DshFonts.body, fontSize = 12.sp, lineHeight = 15.5.sp),
-                                                    color = c.t3,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
+                                                Text(name, style = Dsh.type.rowTitle, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text(fh.path, style = Dsh.type.caption, color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             }
-                                            Text("${fh.total}", style = TextStyle(fontFamily = DshFonts.body, fontSize = 12.5.sp), color = c.t3)
+                                            Text("${fh.total}", style = Dsh.type.footnote, color = c.muted)
                                         }
                                     }
                                 }
@@ -310,26 +319,26 @@ internal fun SearchView(
                                             Modifier.fillMaxWidth().heightIn(min = 40.dp)
                                                 .clickable(role = Role.Button) { onHit(row.fh.path, h) }
                                                 .semantics { contentDescription = label }
-                                                .padding(end = 14.dp, top = 4.dp, bottom = 4.dp),
+                                                .padding(end = 6.dp, top = 4.dp, bottom = 4.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
                                             Text(
                                                 "${h.line}",
                                                 style = codeStyle.copy(textAlign = TextAlign.End),
-                                                color = c.t3,
+                                                color = c.muted,
                                                 maxLines = 1,
                                                 softWrap = false,
-                                                modifier = Modifier.width(52.dp).padding(end = 12.dp),
+                                                modifier = Modifier.width(48.dp).padding(end = 10.dp),
                                             )
                                             val shown = remember(h, c) {
                                                 buildAnnotatedString {
                                                     append(h.snippet)
                                                     val safeStart = h.start.coerceIn(0, h.snippet.length)
                                                     val safeEnd = h.end.coerceIn(safeStart, h.snippet.length)
-                                                    addStyle(SpanStyle(background = c.accentSoft, color = c.t1), safeStart, safeEnd)
+                                                    addStyle(SpanStyle(background = c.blueSoft, color = c.accent, fontWeight = FontWeight.Medium), safeStart, safeEnd)
                                                 }
                                             }
-                                            Text(shown, style = codeStyle, color = c.t2, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                            Text(shown, style = codeStyle, color = c.soft, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                                         }
                                     }
                                 }
@@ -341,11 +350,11 @@ internal fun SearchView(
                                         Box(Modifier.fillMaxWidth().height(1.dp).background(c.line))
                                         Text(
                                             stringResource(R.string.fs_text_more, fh.total - GREP_SHOW),
-                                            style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.sp),
+                                            style = Dsh.type.footnote,
                                             color = c.accent,
                                             modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp)
                                                 .clickable(role = Role.Button) { onHit(fh.path, fh.hits[GREP_SHOW]) }
-                                                .padding(start = 52.dp, end = 14.dp)
+                                                .padding(start = 48.dp, end = 6.dp)
                                                 .wrapContentHeight(Alignment.CenterVertically),
                                         )
                                     }
@@ -357,8 +366,8 @@ internal fun SearchView(
                         item(key = "text-capped") {
                             Text(
                                 stringResource(R.string.fs_text_capped, GREP_MAX_LINES),
-                                style = TextStyle(fontFamily = DshFonts.body, fontSize = 12.5.sp, lineHeight = 17.sp),
-                                color = c.t3,
+                                style = Dsh.type.footnote,
+                                color = c.muted,
                                 modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
                                 textAlign = TextAlign.Center,
                             )

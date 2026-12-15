@@ -82,7 +82,12 @@ internal object WorkspaceGitJGit {
                 .filter { it.isNotEmpty() }
                 .distinct()
                 .sorted()
-            WorkspaceGit.BranchList(current = current, branches = list)
+            val remoteRefs = repo.refDatabase.getRefsByPrefix(Constants.R_REMOTES)
+            val remotes = remoteRefs.map { it.name.removePrefix(Constants.R_REMOTES) }
+                .filter { it.isNotEmpty() && it != "HEAD" && !it.endsWith("/HEAD") }
+                .distinct()
+                .sorted()
+            WorkspaceGit.BranchList(current = current, branches = list, remoteBranches = remotes)
         }
 
     fun diffMetadata(projectDir: File, workspaceRoot: File, path: String): DiffMeta? =

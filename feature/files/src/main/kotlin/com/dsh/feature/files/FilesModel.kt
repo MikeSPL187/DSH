@@ -15,6 +15,7 @@ data class GitChange(
     val deleted: Int,
     val staged: Boolean = false,
     val oldPath: String? = null,
+    val conflicted: Boolean = false,
 )
 
 /** Ветка и незакоммиченные изменения проекта. */
@@ -29,11 +30,11 @@ sealed interface GitStatusResult {
     data object UnsafeConfig : GitStatusResult
 }
 
-/** Список локальных веток репозитория. */
-data class BranchesInfo(val current: String, val branches: List<String>)
+/** Список локальных и удалённых веток репозитория. */
+data class BranchesInfo(val current: String, val branches: List<String>, val remoteBranches: List<String> = emptyList())
 
-/** Один Git Worktree в UI. */
-data class WorktreeRow(val path: String, val branch: String, val head: String, val main: Boolean = false)
+/** Один Git Worktree в UI (`dirtyCount`: -1 — не проверялся, 0 — чистый, >0 — число изменённых файлов). */
+data class WorktreeRow(val path: String, val branch: String, val head: String, val main: Boolean = false, val dirtyCount: Int = -1)
 
 /** Строка диффа: заголовок блока, строка с номером и знаком (`' '`, `'+'`, `'-'`) или маркер `\ No newline`. */
 sealed interface DiffRow {
@@ -139,6 +140,12 @@ interface FilesGit {
 
     /** Создать новый Worktree с веткой [name]. */
     suspend fun createWorktree(name: String): Result<WorktreeRow> = Result.failure(UnsupportedOperationException())
+
+    /** Создать новый Worktree с веткой [name] от исходной ветки [from]. */
+    suspend fun createWorktreeFrom(name: String, from: String = "HEAD"): Result<WorktreeRow> = createWorktree(name)
+
+    /** Пометить конфликт слияния решённым (`git add -- <path>`). */
+    suspend fun resolveConflict(path: String): Boolean = stage(path)
 
     /** Удалить Worktree по [path]. */
     suspend fun removeWorktree(path: String, force: Boolean = false): Result<Unit> = Result.failure(UnsupportedOperationException())

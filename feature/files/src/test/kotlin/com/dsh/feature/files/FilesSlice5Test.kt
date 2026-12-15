@@ -6,6 +6,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
+import kotlin.io.path.createTempDirectory
 
 /** Регрессионные тесты для исправлений Slice 5 (клон URL, переписывание путей, FindBar current, DiffReview prompt). */
 class FilesSlice5Test {
@@ -68,5 +70,42 @@ class FilesSlice5Test {
             header = header,
         )
         assertTrue(prompt.startsWith("$header\n1. `src/Main.kt:12`"))
+    }
+
+    @Test
+    fun formatDiffReviewCommentsBatchHandlesMultipleEditedCommentsAndTrimmedHeader() {
+        val comments = listOf(
+            DiffLineComment("src/A.kt", 10, "  val x = 1  ", "  Убери магическое число  "),
+            DiffLineComment("src/B.kt", 42, "", "Проверь null-безопасность\n"),
+        )
+        val prompt = formatDiffReviewCommentsPrompt(
+            comments = comments,
+            header = "Исправь замечания к коду   \n\n",
+        )
+        val expected = listOf(
+            "Исправь замечания к коду",
+            "1. `src/A.kt:10` (`val x = 1`): Убери магическое число",
+            "2. `src/B.kt:42`: Проверь null-безопасность",
+        ).joinToString("\n")
+        assertEquals(expected, prompt)
+    }
+
+    @Test
+    fun resolveWorktreeRelativePathRejectsCrossProjectSpoofingAndAllowsValidLinkedWorktrees() {
+        val base = createTempDirectory("dsh_wt_rel").toFile()
+        try {
+            val root = File(base, "my-app").apply { mkdirs() }
+            val agentsWt = File(root, ".agents/worktrees/feat").apply { mkdirs() }
+            val customWt = File(root, "wt/hotfix").apply { mkdirs() }
+            assertEquals(".agents/worktrees/feat", resolveWorktreeRelativePath(root, "/workspace/my-app/.agents/worktrees/feat"))
+            assertEquals("wt/hotfix", resolveWorktreeRelativePath(root, "/workspace/my-app/wt/hotfix"))
+            assertEquals(".agents/worktrees/feat", resolveWorktreeRelativePath(root, agentsWt.absolutePath))
+            assertEquals("wt/hotfix", resolveWorktreeRelativePath(root, customWt.absolutePath))
+            assertNull(resolveWorktreeRelativePath(root, "/workspace/other-app/.agents/worktrees/feat"))
+            assertNull(resolveWorktreeRelativePath(root, "/workspace/my-app/../other-app/.agents/worktrees/feat"))
+            assertNull(resolveWorktreeRelativePath(root, "/workspace/my-app"))
+        } finally {
+            base.deleteRecursively()
+        }
     }
 }

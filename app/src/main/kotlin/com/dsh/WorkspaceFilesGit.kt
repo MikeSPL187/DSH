@@ -12,7 +12,7 @@ internal class WorkspaceFilesGit(private val git: WorkspaceGit, private val proj
 
     private fun WorkspaceGit.Status.toUiInfo(): GitInfo = GitInfo(
         branch,
-        changes.map { GitChange(it.path, it.kind.toUi(), it.added, it.deleted, staged = it.staged, oldPath = it.oldPath) },
+        changes.map { GitChange(it.path, it.kind.toUi(), it.added, it.deleted, staged = it.staged, oldPath = it.oldPath, conflicted = it.conflicted) },
     )
 
     override suspend fun status(): GitInfo? = git.status(project)?.toUiInfo()
@@ -191,17 +191,22 @@ internal class WorkspaceFilesGit(private val git: WorkspaceGit, private val proj
     override suspend fun pull(): Result<Boolean> = GitHubAccount.pull(dir).map { it.updated }
 
     override suspend fun branches(): com.dsh.feature.files.BranchesInfo? =
-        git.branches(project)?.let { com.dsh.feature.files.BranchesInfo(it.current, it.branches) }
+        git.branches(project)?.let { com.dsh.feature.files.BranchesInfo(it.current, it.branches, it.remoteBranches) }
 
     override suspend fun checkout(branch: String): Result<Unit> = git.checkout(project, branch)
 
     override suspend fun createBranch(branch: String): Result<Unit> = git.createBranch(project, branch)
 
     override suspend fun listWorktrees(): List<com.dsh.feature.files.WorktreeRow> =
-        git.listWorktrees(project).map { com.dsh.feature.files.WorktreeRow(it.path, it.branch, it.head, it.main) }
+        git.listWorktrees(project).map { com.dsh.feature.files.WorktreeRow(it.path, it.branch, it.head, it.main, it.dirtyCount) }
 
     override suspend fun createWorktree(name: String): Result<com.dsh.feature.files.WorktreeRow> =
-        git.createWorktree(project, name).map { com.dsh.feature.files.WorktreeRow(it.path, it.branch, it.head, it.main) }
+        createWorktreeFrom(name, "HEAD")
+
+    override suspend fun createWorktreeFrom(name: String, from: String): Result<com.dsh.feature.files.WorktreeRow> =
+        git.createWorktree(project, name, from).map { com.dsh.feature.files.WorktreeRow(it.path, it.branch, it.head, it.main, it.dirtyCount) }
+
+    override suspend fun resolveConflict(path: String): Boolean = stage(path)
 
     override suspend fun removeWorktree(path: String, force: Boolean): Result<Unit> =
         git.removeWorktree(project, path, force)
