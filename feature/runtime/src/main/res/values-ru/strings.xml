@@ -78,4 +78,21 @@
     <string name="ob_err_host">Linux установлен, но не запустился. Нажмите «Повторить»; если не поможет — скопируйте отчёт.</string>
     <string name="ob_key_subscription">Токен подписки не подходит — нужен отдельный API-ключ</string>
     <string name="ob_lang_desc">Язык: %1$s</string>
+    <string name="ob_hero_line1">Ваш код.</string>
+    <string name="ob_hero_line2">В любом месте.</string>
+    <string name="ob_hero_lead">Работайте над проектами с ИИ, Git и терминалом прямо на телефоне.</string>
+    <string name="ob_step_counter">%1$d / %2$d</string>
+    <string name="ob_prov_deepseek_sub">DeepSeek V3.2</string>
+    <string name="ob_prov_openai_sub">GPT-5</string>
+    <string name="ob_prov_anthropic_sub">Claude Sonnet</string>
+    <string name="ob_prov_custom_sub">Совместимый с OpenAI</string>
+    <string name="ob_ws_free_space">Доступно %1$s</string>
+    <string name="ob_ws_private_backup_note">Перед удалением приложения сохраните проекты в другом месте.</string>
+    <string name="ob_ready_lead">Linux и локальный Host запущены.</string>
+    <string name="ob_lang_sheet_title">Язык приложения</string>
+    <string name="ob_storage_used_title">Память телефона</string>
+    <string name="ob_storage_free_of">Свободно %1$s из %2$s</string>
+    <string name="ob_stage_waiting">Ожидание</string>
+    <string name="ob_stage_error">Ошибка</string>
+    <string name="ob_stage_done">Готово</string>
 </resources>

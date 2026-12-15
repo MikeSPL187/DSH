@@ -1,40 +1,38 @@
 package com.dsh
 
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.draw.clip
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import kotlinx.coroutines.launch
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.dsh.core.data.DshRepository
+import com.dsh.core.designsystem.Dsh
+import com.dsh.core.designsystem.DshBox
+import com.dsh.core.designsystem.DshCircleBadge
+import com.dsh.core.designsystem.DshDialog
+import com.dsh.core.designsystem.DshDialogButton
+import com.dsh.core.designsystem.DshGlyphs
 import com.dsh.core.model.AccountBonusInfo
+import kotlinx.coroutines.launch
 
 /**
- * Непоказанные бонусы аккаунта (`account/getUnnotifiedBonuses`).
- *
- * Как в веб-клиенте: при первом показе бонусы читаются один раз и показываются окном,
- * «Понятно» отмечает каждый через `ackBonusNotified`. Отдельный composable —
- * в `MainAppHost` остаётся одна строка.
+ * Непоказанные бонусы аккаунта (`account/getUnnotifiedBonuses`, макет `64-3`).
  */
 @Composable
 fun AccountBonusHost(
@@ -54,7 +52,6 @@ fun AccountBonusHost(
         }
     }
     if (bonuses.isEmpty()) return
-    val c = com.dsh.core.designsystem.Dsh.colors
     val latestHostId by rememberUpdatedState(hostId)
     fun acknowledge() {
         val id = accountId
@@ -67,30 +64,59 @@ fun AccountBonusHost(
             }
         }
     }
-    com.dsh.core.designsystem.DshDialog(
-        onDismiss = { acknowledge() },
+    AccountBonusDialogContent(
+        bonuses = bonuses,
+        onAcknowledge = { acknowledge() },
+    )
+}
+
+/** Stateless лист бонусов аккаунта (`64-3`) для прод-вызова и UI-тестов. */
+@Composable
+internal fun AccountBonusDialogContent(
+    bonuses: List<AccountBonusInfo>,
+    onAcknowledge: () -> Unit,
+) {
+    val c = Dsh.colors
+    DshDialog(
+        onDismiss = onAcknowledge,
         title = stringResource(R.string.account_bonus_title),
         closeLabel = stringResource(R.string.account_bonus_ok),
         content = {
-            bonuses.forEach { bonus ->
-                Row(
-                    Modifier.fillMaxWidth().padding(bottom = 8.dp).clip(RoundedCornerShape(16.dp)).background(c.s2).padding(14.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Box(Modifier.size(32.dp).clip(RoundedCornerShape(10.dp)).background(c.accentSoft), contentAlignment = Alignment.Center) {
-                        Icon(com.dsh.core.designsystem.DshGlyphs.Spark, null, tint = c.accent, modifier = Modifier.size(18.dp))
-                    }
-                    Column(Modifier.weight(1f)) {
-                        Text(bonus.title ?: bonus.message, style = com.dsh.feature.chat.ckBody(15.sp, 20.sp, androidx.compose.ui.text.font.FontWeight.Medium), color = c.t1)
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                DshCircleBadge(size = 48.dp, bg = c.blueSoft, ink = c.accent) {
+                    Icon(DshGlyphs.Gift, contentDescription = null, modifier = Modifier.size(22.dp))
+                }
+                bonuses.forEach { bonus ->
+                    DshBox {
+                        Text(
+                            text = bonus.title ?: bonus.message,
+                            style = Dsh.type.itemTitle,
+                            color = c.ink,
+                            textAlign = TextAlign.Start,
+                        )
                         if (!bonus.title.isNullOrBlank() && bonus.message.isNotBlank()) {
-                            Text(bonus.message, style = com.dsh.feature.chat.ckBody(13.sp, 18.sp), color = c.t2, modifier = Modifier.padding(top = 2.dp))
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = bonus.message,
+                                style = Dsh.type.body,
+                                color = c.soft,
+                            )
                         }
                     }
                 }
             }
         },
         footer = {
-            com.dsh.core.designsystem.DshDialogButton(stringResource(R.string.account_bonus_ok), primary = true, enabled = true, onClick = { acknowledge() })
+            DshDialogButton(
+                text = stringResource(R.string.account_bonus_ok),
+                primary = true,
+                enabled = true,
+                onClick = onAcknowledge,
+            )
         },
     )
 }

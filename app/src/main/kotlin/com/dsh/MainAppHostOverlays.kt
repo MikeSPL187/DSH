@@ -38,6 +38,7 @@ internal fun BoxScope.MainAppHostOverlays(
     pluginPanesOpen: Boolean,
     onDismissPluginPanes: () -> Unit,
     openUrl: (String) -> Unit,
+    bottomNavVisible: Boolean = false,
 ) {
     // Лист поверхности плагина.
     ui.activeSheetSurface?.let { item ->
@@ -61,13 +62,14 @@ internal fun BoxScope.MainAppHostOverlays(
 
     // Обратная связь: у только что поставленного JS-плагина есть нативный компаньон — подсказка установить его.
     ui.nativeCompanionAvailable?.let { companion ->
+        val bottomPad = if (bottomNavVisible) 80.dp else 16.dp
         CompanionAvailableCard(
             companion = companion,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
                 .imePadding()
-                .padding(16.dp)
+                .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = bottomPad)
                 .fillMaxWidth(),
             onGoInstall = {
                 companion.storeUrl?.let(openUrl)

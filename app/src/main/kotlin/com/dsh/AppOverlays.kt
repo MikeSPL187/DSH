@@ -2,19 +2,20 @@ package com.dsh
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Icon
@@ -28,28 +29,35 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.dsh.core.bridge.BridgeNativeCompanion
 import com.dsh.core.designsystem.Dsh
+import com.dsh.core.designsystem.DshBox
+import com.dsh.core.designsystem.DshButton
+import com.dsh.core.designsystem.DshButtonKind
+import com.dsh.core.designsystem.DshCard
+import com.dsh.core.designsystem.DshCircleBadge
 import com.dsh.core.designsystem.DshDialog
 import com.dsh.core.designsystem.DshGlyphs
+import com.dsh.core.designsystem.DshIconButton
+import com.dsh.core.designsystem.DshRow2
+import com.dsh.core.designsystem.DshSpace
+import com.dsh.core.designsystem.LocalScreenLocked
+import com.dsh.core.designsystem.ScreenLockState
 import com.dsh.core.model.ChatMode
 import com.dsh.core.model.SessionInfo
 import kotlinx.serialization.json.JsonObject
 
-/** Подсказка снизу «Можно установить нативный компаньон». */
+/** Подсказка «Доступен плагин» (`63-4`): нативный компаньон для установленного JS-плагина. */
 @Composable
 internal fun CompanionAvailableCard(
     companion: BridgeNativeCompanion,
@@ -57,18 +65,55 @@ internal fun CompanionAvailableCard(
     onGoInstall: () -> Unit,
     onIgnore: () -> Unit,
 ) {
-    // Карточка в стиле DSH: у установленного плагина есть нативная часть (APK) со своими экранами.
-    com.dsh.core.designsystem.kit.StCard(modifier.shadow(12.dp, RoundedCornerShape(22.dp))) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            com.dsh.core.designsystem.kit.Gic(com.dsh.core.designsystem.DshGlyphs.Puzzle, com.dsh.core.designsystem.kit.Tone.Plain)
-            Column(Modifier.weight(1f)) {
-                Text(stringResource(R.string.companion_available_title, companion.name ?: companion.pluginId), style = com.dsh.core.designsystem.Dsh.type.bodyMedium, color = com.dsh.core.designsystem.Dsh.colors.t1)
-                Text(stringResource(R.string.companion_available_desc), style = com.dsh.core.designsystem.Dsh.type.footnote, color = com.dsh.core.designsystem.Dsh.colors.t3)
+    if (LocalScreenLocked.current || ScreenLockState.locked) return
+    val c = Dsh.colors
+    DshCard(modifier = modifier, padding = 16.dp) {
+        DshBox(padding = 14.dp) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                DshCircleBadge(size = 42.dp, bg = c.blueSoft, ink = c.accent) {
+                    Icon(DshGlyphs.Puzzle, contentDescription = null, modifier = Modifier.size(20.dp))
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.companion_available_title, companion.name ?: companion.pluginId),
+                        style = Dsh.type.itemTitle,
+                        color = c.ink,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = stringResource(R.string.companion_catalog_sub),
+                        style = Dsh.type.footnote,
+                        color = c.muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
-        Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            com.dsh.core.designsystem.kit.KBtn(stringResource(R.string.companion_ignore), onIgnore, Modifier.weight(1f), horizontal = 10.dp)
-            com.dsh.core.designsystem.kit.KBtn(stringResource(R.string.companion_go_install), onGoInstall, Modifier.weight(1f), kind = com.dsh.core.designsystem.kit.BtnKind.Primary, horizontal = 10.dp)
+        Spacer(Modifier.height(10.dp))
+        Text(
+            text = stringResource(R.string.companion_available_desc),
+            style = Dsh.type.callout,
+            color = c.soft,
+        )
+        Spacer(Modifier.height(14.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            DshButton(
+                text = stringResource(R.string.companion_ignore),
+                onClick = onIgnore,
+                kind = DshButtonKind.Ghost,
+                modifier = Modifier.weight(1f),
+            )
+            DshButton(
+                text = stringResource(R.string.companion_go_install),
+                onClick = onGoInstall,
+                kind = DshButtonKind.Primary,
+                modifier = Modifier.weight(1f),
+            )
         }
     }
 }
@@ -76,6 +121,7 @@ internal fun CompanionAvailableCard(
 /** Веб-интерфейс плагина во весь экран и нативные окна компаньонов. */
 @Composable
 internal fun PluginIslandOverlays() {
+    if (LocalScreenLocked.current || ScreenLockState.locked) return
     if (com.deepseek.dsh.plugin.nativesdk.slots.SlotRegistry
             .resolve(com.deepseek.dsh.plugin.nativesdk.slots.NativeSlot.WEB_ISLAND_FULL)
             .isNotEmpty()
@@ -101,7 +147,7 @@ internal fun PluginIslandOverlays() {
     }
 }
 
-/** Окно входа: войти в аккаунт или добавить API-ключ (в «Настройках → Модели»). */
+/** Лист «Подключите модель» (`64-2`): войти в аккаунт или добавить API-ключ. */
 @Composable
 internal fun SignInDialogs(
     showSignIn: Boolean,
@@ -109,31 +155,49 @@ internal fun SignInDialogs(
     onAddKey: () -> Unit,
     onSignIn: () -> Unit,
 ) {
-    if (showSignIn) {
-        com.dsh.core.designsystem.DshDialog(
-            onDismiss = onDismissSignIn,
-            title = stringResource(R.string.onboarding_title),
-            closeLabel = stringResource(R.string.action_close),
-            description = stringResource(R.string.onboarding_desc),
-            footer = {
-                com.dsh.core.designsystem.DshDialogButton(
-                    text = stringResource(R.string.onboarding_add_key),
-                    primary = false,
-                    enabled = true,
-                    onClick = onAddKey,
-                )
-                com.dsh.core.designsystem.DshDialogButton(
-                    text = stringResource(R.string.onboarding_login),
-                    primary = true,
-                    enabled = true,
-                    onClick = onSignIn,
-                )
-            },
-        )
-    }
+    if (!showSignIn) return
+    val c = Dsh.colors
+    DshDialog(
+        onDismiss = onDismissSignIn,
+        title = stringResource(R.string.onboarding_title),
+        closeLabel = stringResource(R.string.action_close),
+        description = stringResource(R.string.onboarding_desc),
+        content = {
+            DshBox {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    DshCircleBadge(size = 42.dp, bg = c.blueSoft, ink = c.accent) {
+                        Icon(DshGlyphs.Spark, contentDescription = null, modifier = Modifier.size(20.dp))
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text("DeepSeek", style = Dsh.type.itemTitle, color = c.ink)
+                        Text(stringResource(R.string.signin_provider_sub), style = Dsh.type.footnote, color = c.muted)
+                    }
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            DshButton(
+                text = stringResource(R.string.onboarding_login),
+                onClick = onSignIn,
+                kind = DshButtonKind.Primary,
+                icon = DshGlyphs.User,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(10.dp))
+            DshButton(
+                text = stringResource(R.string.onboarding_add_key),
+                onClick = onAddKey,
+                kind = DshButtonKind.Ghost,
+                icon = DshGlyphs.Key,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        },
+    )
 }
 
-/** Модальная палитра быстрого перехода `Ctrl+K` (сессии, Новый чат, Файлы, Diff Review, Терминал, Настройки). */
+/** Модальная палитра быстрого перехода `Ctrl+K` (`41-1` и пустой результат `57-3`). */
 @Composable
 internal fun IdeCommandPaletteDialog(
     ui: AppUiState,
@@ -151,6 +215,7 @@ internal fun IdeCommandPaletteDialog(
     val filesLabel = stringResource(R.string.ide_tab_files)
     val diffLabel = stringResource(R.string.ide_tab_diff)
     val termLabel = stringResource(R.string.ide_tab_terminal)
+    val browserLabel = stringResource(R.string.ide_open_browser_cmd)
     val settingsLabel = stringResource(com.dsh.feature.settings.R.string.st_title)
     val catChat = stringResource(R.string.ide_palette_cat_chat)
     val catWorkspace = stringResource(R.string.ide_palette_cat_workspace)
@@ -163,7 +228,7 @@ internal fun IdeCommandPaletteDialog(
 
     val entries = remember(
         query, sessions, directSessions, ui.effectiveCodingMode, ui.ideSplitActive, terminalSupported,
-        newChatLabel, filesLabel, diffLabel, termLabel, settingsLabel,
+        newChatLabel, filesLabel, diffLabel, termLabel, browserLabel, settingsLabel,
         catChat, catWorkspace, catApp, catDirect, catAgent,
     ) {
         val q = query.trim()
@@ -185,17 +250,16 @@ internal fun IdeCommandPaletteDialog(
         }
         if (ui.effectiveCodingMode) {
             if (matches(filesLabel, catWorkspace)) {
-                list += PaletteEntry("cmd:files", filesLabel, catWorkspace, DshGlyphs.Folder) {
+                list += PaletteEntry("cmd:files", filesLabel, "Ctrl P", DshGlyphs.Folder) {
                     if (ui.ideSplitActive) {
-                        ui.ideRightTab = IdeRightTab.FILES
-                        ui.activePage = ActivePage.CHAT
+                        ui.selectNavTab(NavTab.FILES)
                     } else {
                         ui.activePage = ActivePage.FILES
                     }
                 }
             }
             if (matches(diffLabel, "Git")) {
-                list += PaletteEntry("cmd:diff", diffLabel, "Git", DshGlyphs.Eye) {
+                list += PaletteEntry("cmd:diff", diffLabel, "Git", DshGlyphs.GitCompare) {
                     if (ui.ideSplitActive) {
                         ui.ideRightTab = IdeRightTab.DIFF_REVIEW
                         ui.activePage = ActivePage.CHAT
@@ -208,10 +272,19 @@ internal fun IdeCommandPaletteDialog(
             if (terminalSupported && matches(termLabel, "Ctrl+`")) {
                 list += PaletteEntry("cmd:term", termLabel, "Ctrl+`", DshGlyphs.Term) {
                     if (ui.ideSplitActive) {
-                        ui.ideRightTab = IdeRightTab.TERMINAL
-                        ui.activePage = ActivePage.CHAT
+                        ui.selectNavTab(NavTab.TERMINAL)
                     } else {
                         ui.activePage = ActivePage.TERMINAL
+                    }
+                }
+            }
+            if (matches(browserLabel, catWorkspace)) {
+                list += PaletteEntry("cmd:browser", browserLabel, catWorkspace, DshGlyphs.Globe) {
+                    if (ui.ideSplitActive) {
+                        ui.ideRightTab = IdeRightTab.BROWSER
+                        ui.activePage = ActivePage.CHAT
+                    } else {
+                        ui.browser = BrowserTarget("http://127.0.0.1:5173")
                     }
                 }
             }
@@ -251,29 +324,29 @@ internal fun IdeCommandPaletteDialog(
         onDismiss = onDismiss,
         title = stringResource(R.string.ide_palette_title),
         closeLabel = stringResource(R.string.action_cancel),
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        content = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 42.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(c.s2)
-                    .border(1.dp, c.line, RoundedCornerShape(12.dp))
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .heightIn(min = DshSpace.inputHeight)
+                    .clip(RoundedCornerShape(DshSpace.inputRadius))
+                    .background(c.low)
+                    .border(1.dp, c.line, RoundedCornerShape(DshSpace.inputRadius))
+                    .padding(start = 14.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(DshGlyphs.Search, contentDescription = null, tint = c.t3, modifier = Modifier.size(16.dp))
+                Icon(DshGlyphs.Search, contentDescription = null, tint = c.muted, modifier = Modifier.size(18.dp))
                 Box(modifier = Modifier.weight(1f)) {
                     if (query.isEmpty()) {
-                        Text(searchHint, color = c.t3, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(searchHint, color = c.muted, style = Dsh.type.body, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     BasicTextField(
                         value = query,
                         onValueChange = { query = it },
                         singleLine = true,
-                        textStyle = Dsh.type.body.copy(color = c.t1),
+                        textStyle = Dsh.type.body.copy(color = c.ink),
                         cursorBrush = SolidColor(c.accent),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -281,48 +354,62 @@ internal fun IdeCommandPaletteDialog(
                             .semantics { contentDescription = searchHint },
                     )
                 }
+                if (query.isNotEmpty()) {
+                    DshIconButton(
+                        icon = DshGlyphs.X,
+                        contentDescription = stringResource(R.string.ide_palette_clear),
+                        tint = c.muted,
+                        onClick = { query = "" },
+                    )
+                }
             }
             if (entries.isEmpty()) {
-                Text(
-                    text = stringResource(R.string.ide_palette_empty),
-                    color = c.t3,
-                    fontSize = 14.sp,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 20.dp),
-                )
-            } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    items(entries, key = { it.id }) { item ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 44.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable(role = Role.Button) {
-                                    item.onPick()
-                                    onDismiss()
-                                }
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Icon(item.icon, contentDescription = null, tint = c.accent, modifier = Modifier.size(18.dp))
-                            Text(
-                                text = item.title,
-                                color = c.t1,
-                                fontSize = 14.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Text(text = item.sub, color = c.t3, fontSize = 12.sp, maxLines = 1, softWrap = false)
-                        }
+                    DshCircleBadge(size = 42.dp, bg = c.blueSoft, ink = c.accent) {
+                        Icon(DshGlyphs.CircleX, contentDescription = null, modifier = Modifier.size(20.dp))
+                    }
+                    Text(
+                        text = stringResource(R.string.ide_palette_empty),
+                        style = Dsh.type.itemTitle,
+                        color = c.ink,
+                        textAlign = TextAlign.Center,
+                    )
+                    Text(
+                        text = stringResource(R.string.ide_palette_empty_hint),
+                        style = Dsh.type.footnote,
+                        color = c.muted,
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    DshButton(
+                        text = stringResource(R.string.ide_palette_clear),
+                        onClick = { query = "" },
+                        kind = DshButtonKind.Ghost,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            } else {
+                LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 340.dp)) {
+                    itemsIndexed(entries, key = { _, it -> it.id }) { idx, item ->
+                        if (idx > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(c.line))
+                        DshRow2(
+                            title = item.title,
+                            icon = item.icon,
+                            trailingText = item.sub,
+                            dense = true,
+                            onClick = {
+                                item.onPick()
+                                onDismiss()
+                            },
+                        )
                     }
                 }
             }
         }
-    }
+        },
+    )
 }

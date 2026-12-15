@@ -7,4 +7,6 @@
     <string name="st_copy">Скопировать отчёт</string>
     <string name="st_open_anyway">Открыть без Host</string>
     <string name="st_access_lead">Доступ ко всем файлам выключен. Включите его снова или работайте в приватной папке внутри DSH.</string>
+    <string name="st_storage_bar">Хранилище</string>
+    <string name="st_setup_bar">Настройка</string>
 </resources>

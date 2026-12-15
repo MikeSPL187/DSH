@@ -46,6 +46,7 @@ fun DshTerminalRoute(
     prefill: String? = null,
     onPrefilled: () -> Unit = {},
     workspacePath: String? = null,
+    applyStatusBarPadding: Boolean = (onBack != null),
 ) {
     var createdSessionId by remember(hostId, sessionId, workspacePath) {
         mutableStateOf(if (sessionId == null) TerminalHub.standaloneSession(hostId, workspacePath) else null)
@@ -173,6 +174,7 @@ fun DshTerminalRoute(
         fontSize = fontSize,
         toast = toast,
         onBack = onBack,
+        applyStatusBarPadding = applyStatusBarPadding,
         onFont = {
             fontSize = if (fontSize >= 14f) 11.5f else fontSize + 1.25f
             TerminalHub.setFontSize(fontSize)

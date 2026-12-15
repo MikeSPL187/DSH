@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 5-вкладочная навигация 2.0 -->
+    <string name="nav_chats">Чаты</string>
+    <string name="nav_files">Файлы</string>
+    <string name="nav_terminal">Терминал</string>
+    <string name="nav_tasks">Задачи</string>
+    <string name="nav_more">Ещё</string>
+
+    <!-- Центр управления «Ещё» (04-4) -->
+    <string name="more_workspace_label">Рабочее пространство</string>
+    <string name="more_host_connected">Host подключён</string>
+    <string name="more_host_direct">Быстрый чат</string>
+    <string name="more_host_offline">Host не подключён</string>
+    <string name="more_extensions">Расширения</string>
+    <plurals name="more_extensions_sub">
+        <item quantity="one">%d включено</item>
+        <item quantity="few">%d включены</item>
+        <item quantity="many">%d включено</item>
+        <item quantity="other">%d включено</item>
+    </plurals>
+    <string name="more_commands">Команды</string>
+    <string name="more_commands_sub">Быстрые действия</string>
+    <string name="more_memory">Память</string>
+    <plurals name="more_memory_facts">
+        <item quantity="one">%d факт</item>
+        <item quantity="few">%d факта</item>
+        <item quantity="many">%d фактов</item>
+        <item quantity="other">%d фактов</item>
+    </plurals>
+    <string name="more_bookmarks">Закладки</string>
+    <plurals name="more_bookmarks_count">
+        <item quantity="one">%d сообщение</item>
+        <item quantity="few">%d сообщения</item>
+        <item quantity="many">%d сообщений</item>
+        <item quantity="other">%d сообщений</item>
+    </plurals>
+    <string name="more_settings">Настройки</string>
+    <string name="more_settings_sub">Модели, агент и приложение</string>
+
+    <!-- Адаптивный IDE 51-1..54-1 и палитра команд 41-1 / 57-3 -->
+    <string name="ide_explorer_title">Проводник</string>
+    <string name="ide_explorer_empty">Папка пуста</string>
+    <string name="ide_explorer_toggle">Показать или скрыть проводник</string>
+    <string name="ide_open_browser_cmd">Открыть браузер</string>
+    <string name="ide_palette_clear">Очистить поиск</string>
+    <string name="ide_palette_empty_hint">Попробуйте часть названия.</string>
+    <string name="ide_host_local">Локальный Host</string>
+
+    <!-- Ворота запуска, обновления, резервная копия, проекты и ProcessText -->
+    <string name="runtime_linux_env">Среда Linux</string>
+    <string name="bridge_update_host_client">Клиент Host</string>
+    <string name="signin_provider_sub">Выберите способ подключения</string>
+    <string name="companion_catalog_sub">Каталог расширений</string>
+    <string name="restore_new_files">Новые файлы</string>
+    <string name="restore_replaced_files">Будут заменены</string>
+    <string name="restore_overwrite_warn">Текущие данные могут быть заменены. Сначала сохраните свежую копию.</string>
+    <string name="workspace_label_name">Название</string>
+    <string name="workspace_label_new_name">Новое имя</string>
+    <string name="workspace_conflict_inline">Папка с этим именем уже существует.</string>
+    <string name="workspace_delete_warn">Сохраните копию незаписанных изменений.</string>
+    <string name="workspace_delete_confirm_label">Для подтверждения введите %1$s</string>
+    <string name="process_text_sheet_title">Выделенный текст</string>
+    <string name="process_text_custom">Свой запрос</string>
+</resources>

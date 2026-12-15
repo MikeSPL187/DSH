@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 5-tab navigation 2.0 -->
+    <string name="nav_chats">Chats</string>
+    <string name="nav_files">Files</string>
+    <string name="nav_terminal">Terminal</string>
+    <string name="nav_tasks">Tasks</string>
+    <string name="nav_more">More</string>
+
+    <!-- MoreHub (04-4) -->
+    <string name="more_workspace_label">Workspace</string>
+    <string name="more_host_connected">Host connected</string>
+    <string name="more_host_direct">Direct chat</string>
+    <string name="more_host_offline">Host offline</string>
+    <string name="more_extensions">Extensions</string>
+    <plurals name="more_extensions_sub">
+        <item quantity="one">%d enabled</item>
+        <item quantity="other">%d enabled</item>
+    </plurals>
+    <string name="more_commands">Commands</string>
+    <string name="more_commands_sub">Quick actions</string>
+    <string name="more_memory">Memory</string>
+    <plurals name="more_memory_facts">
+        <item quantity="one">%d fact</item>
+        <item quantity="other">%d facts</item>
+    </plurals>
+    <string name="more_bookmarks">Bookmarks</string>
+    <plurals name="more_bookmarks_count">
+        <item quantity="one">%d message</item>
+        <item quantity="other">%d messages</item>
+    </plurals>
+    <string name="more_settings">Settings</string>
+    <string name="more_settings_sub">Models, agent &amp; app</string>
+
+    <!-- Adaptive IDE 51-1..54-1 & Command Palette 41-1 / 57-3 -->
+    <string name="ide_explorer_title">Explorer</string>
+    <string name="ide_explorer_empty">Empty folder</string>
+    <string name="ide_explorer_toggle">Toggle explorer</string>
+    <string name="ide_open_browser_cmd">Open browser</string>
+    <string name="ide_palette_clear">Clear search</string>
+    <string name="ide_palette_empty_hint">Try part of the name.</string>
+    <string name="ide_host_local">Local Host</string>
+
+    <!-- Gates, updates, backup, workspace & ProcessText sheets -->
+    <string name="runtime_linux_env">Linux environment</string>
+    <string name="bridge_update_host_client">Host client</string>
+    <string name="signin_provider_sub">Choose how to connect</string>
+    <string name="companion_catalog_sub">Extensions catalog</string>
+    <string name="restore_new_files">New files</string>
+    <string name="restore_replaced_files">Will be replaced</string>
+    <string name="restore_overwrite_warn">Current data may be replaced. Save a fresh backup first.</string>
+    <string name="workspace_label_name">Name</string>
+    <string name="workspace_label_new_name">New name</string>
+    <string name="workspace_conflict_inline">A folder with this name already exists.</string>
+    <string name="workspace_delete_warn">Save a copy of uncommitted changes first.</string>
+    <string name="workspace_delete_confirm_label">Type %1$s to confirm</string>
+    <string name="process_text_sheet_title">Selected text</string>
+    <string name="process_text_custom">Custom prompt</string>
+</resources>
