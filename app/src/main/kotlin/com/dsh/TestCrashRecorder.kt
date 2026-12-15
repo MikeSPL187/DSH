@@ -6,6 +6,7 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Только в debug (тестовой) сборке: при необработанном исключении стек и свежий logcat процесса
@@ -20,13 +21,23 @@ internal object TestCrashRecorder {
         RegexOption.IGNORE_CASE,
     )
 
+    @Volatile
+    private var activeApp: android.app.Application? = null
+    private val installed = AtomicBoolean(false)
+
     fun install(app: android.app.Application) {
         if (!BuildConfig.DEBUG) return
+        activeApp = app
+        if (!installed.compareAndSet(false, true)) return
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
-            runCatching { write(app, thread, error) }
+            activeApp?.let { current -> runCatching { write(current, thread, error) } }
             previous?.uncaughtException(thread, error)
         }
+    }
+
+    fun detach(app: android.app.Application) {
+        if (activeApp === app) activeApp = null
     }
 
     private fun write(app: android.app.Application, thread: Thread, error: Throwable) {
