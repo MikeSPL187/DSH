@@ -95,6 +95,7 @@ class Wave1NavShellAndMoreHubUiTest {
     @Test
     fun commandPaletteShowsEmptyStateAndClearsSearch() {
         val dir = createTempDirectory("dsh_wave1_palette").toFile()
+        var dismissed = false
         try {
             val ui = AppUiState(AppSettings(showCodingView = true), dir, true)
             compose.setContent {
@@ -104,7 +105,7 @@ class Wave1NavShellAndMoreHubUiTest {
                         sessions = emptyList(),
                         directSessions = emptyList(),
                         terminalSupported = true,
-                        onDismiss = {},
+                        onDismiss = { dismissed = true },
                     )
                 }
             }
@@ -114,9 +115,17 @@ class Wave1NavShellAndMoreHubUiTest {
             compose.onNodeWithText("Попробуйте часть названия.").assertIsDisplayed()
             compose.onNodeWithText("Очистить поиск").assertIsDisplayed().performClick()
             compose.waitForIdle()
+            compose.onNodeWithText("Попробуйте часть названия.").assertDoesNotExist()
             compose.onNodeWithText("Новый чат").assertIsDisplayed()
-            compose.onNodeWithText("Открыть браузер").assertIsDisplayed()
-            compose.onNodeWithText("Настройки").assertIsDisplayed()
+            compose.onNodeWithText("Открыть браузер").assertExists()
+            compose.onNodeWithText("Настройки").assertExists()
+
+            compose.onNode(hasSetTextAction()).performTextInput("браузер")
+            compose.waitForIdle()
+            compose.onNodeWithText("Открыть браузер").assertIsDisplayed().performClick()
+            compose.waitForIdle()
+            assertEquals("http://127.0.0.1:5173", ui.browser?.url)
+            assertTrue(dismissed)
         } finally {
             dir.deleteRecursively()
         }
