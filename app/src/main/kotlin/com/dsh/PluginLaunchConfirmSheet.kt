@@ -14,7 +14,7 @@ import com.dsh.core.designsystem.DshDialogButton
 import com.dsh.core.designsystem.DshGlyphs
 import com.dsh.core.designsystem.DshRow2
 
-internal data class PendingPluginLaunch(
+data class PendingPluginLaunch(
     val id: String,
     val name: String,
     val authorVersion: String,
