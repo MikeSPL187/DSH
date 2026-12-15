@@ -158,6 +158,7 @@ fun SettingsHomeScreen(
     initialProviderKey: String = "",
     markdown: (@Composable (String) -> Unit)? = null,
     onPageChanged: (StPage) -> Unit = {},
+    initialInstructionScope: InstructionScope? = null,
 ) {
     val stack = rememberSaveable(
         saver = listSaver<PageStack<StPage>, String>(
@@ -201,7 +202,12 @@ fun SettingsHomeScreen(
                 }
             },
         ),
-    ) { InstructionEditor() }
+    ) { InstructionEditor().apply { if (initialInstructionScope != null) open(initialInstructionScope) } }
+    LaunchedEffect(initialPage, initialInstructionScope) {
+        if (initialPage == StPage.Instructions && initialInstructionScope != null) {
+            editor.open(initialInstructionScope)
+        }
+    }
     val scope = rememberCoroutineScope()
     val resources = LocalContext.current.resources
     val savedMsg = stringResource(R.string.st_inst_saved)

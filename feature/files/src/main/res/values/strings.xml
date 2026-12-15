@@ -316,4 +316,5 @@
     <string name="fs_pr_ai_failed">Could not generate description</string>
     <string name="fs_pr_failed_generic">Couldn’t create the pull request</string>
     <string name="fs_br_failed_generic">Couldn’t create the branch</string>
+    <string name="fs_finish_review">Finish review</string>
 </resources>

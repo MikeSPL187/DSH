@@ -18,10 +18,12 @@ enum class ActivePage {
     TERMINAL,
     SETTINGS,
     MORE,
+    CONTINUE_WORK,
+    REVIEW_RESULT,
 }
 
 internal fun ActivePage.toNavTab(): NavTab = when (this) {
-    ActivePage.CHAT -> NavTab.CHATS
+    ActivePage.CHAT, ActivePage.CONTINUE_WORK, ActivePage.REVIEW_RESULT -> NavTab.CHATS
     ActivePage.FILES -> NavTab.FILES
     ActivePage.TERMINAL -> NavTab.TERMINAL
     ActivePage.AUTOMATION -> NavTab.TASKS
@@ -51,6 +53,8 @@ internal fun ActivePage.paneKey(): String = when (this) {
     ActivePage.MORE -> "pane:more"
     ActivePage.PLUGINS -> "pane:plugins"
     ActivePage.SETTINGS -> "pane:settings"
+    ActivePage.CONTINUE_WORK -> "pane:continue_work"
+    ActivePage.REVIEW_RESULT -> "pane:review_result"
 }
 
 internal const val PLUGIN_SELECTION_PREFS = "dsh_plugin_selection"

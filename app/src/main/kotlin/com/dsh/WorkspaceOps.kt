@@ -60,20 +60,20 @@ class WorkspaceOps(
     fun folderOf(name: String, path: String): File = if (path.isNotBlank()) File(path) else File(root, name)
 
     /** Создать папку и зарегистрировать её у Host. Возвращает имя созданного проекта. */
-    suspend fun create(rawName: String): Result<String> = runSuspendCatching {
+    suspend fun create(rawName: String, initGit: Boolean = true): Result<String> = runSuspendCatching {
         val name = cleanName(rawName)
         val dir = File(root, name)
         val existed = withContext(Dispatchers.IO) { dir.isDirectory }
         val ok = withContext(Dispatchers.IO) { inside(dir) && (dir.isDirectory || dir.mkdirs()) }
         if (!ok) fail(WorkspaceProblem.DISK)
         // Папку создал DSH — Host может сделать в ней git init для «Изменений»; чужую существующую — нет (G-38).
-        if (!existed) withContext(Dispatchers.IO) { created.add(name) }
+        if (!existed && initGit) withContext(Dispatchers.IO) { created.add(name) }
         if (!runSuspendCatching { host.create(dir.absolutePath) }.getOrDefault(false)) {
             // Откат созданной папки и её регистрации при отказе Host (DSH-025).
             if (!existed) {
                 withContext(Dispatchers.IO) {
                     com.dsh.runtime.host.SafeFiles.deleteTree(dir)
-                    created.remove(name)
+                    if (initGit) created.remove(name)
                 }
             }
             fail(WorkspaceProblem.HOST_REJECTED)

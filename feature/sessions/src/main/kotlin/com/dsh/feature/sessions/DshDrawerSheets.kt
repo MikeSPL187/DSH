@@ -1,8 +1,6 @@
 package com.dsh.feature.sessions
 
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,48 +14,48 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.dsh.core.designsystem.Dsh
+import com.dsh.core.designsystem.DshBox
 import com.dsh.core.designsystem.DshButton
 import com.dsh.core.designsystem.DshButtonKind
-import com.dsh.core.designsystem.DshFonts
+import com.dsh.core.designsystem.DshCircleBadge
+import com.dsh.core.designsystem.DshFlatRows
 import com.dsh.core.designsystem.DshGlyphs
-import com.dsh.core.designsystem.DshMotion
+import com.dsh.core.designsystem.DshIconButton
+import com.dsh.core.designsystem.DshNote
+import com.dsh.core.designsystem.DshNoteKind
+import com.dsh.core.designsystem.DshRow2
+import com.dsh.core.designsystem.DshSectionLabel
 import com.dsh.core.designsystem.DshSheetItem
 import com.dsh.core.designsystem.DshSheetList
 import com.dsh.core.designsystem.DshSheetTitle
+import com.dsh.core.designsystem.DshSpace
 import com.dsh.core.designsystem.DshTextInput
-import com.dsh.core.designsystem.kit.body
 import com.dsh.core.model.ChatFolderInfo
 import com.dsh.core.model.RemoteHostTransport
 
 /**
- * Лист «Проект» (нажатие на `.proj`): папки DSH-Workspace — выбранная с галочкой,
- * ниже «Новый проект», для выбранной — «Переименовать», «Выше»/«Ниже» и «Удалить».
+ * Лист «Проекты» (`04-2` Дизайн-системы 2.0):
+ * поиск проекта, плоские строки `.rows` с `Layers`, числом чатов и веткой Git,
+ * кнопкой «Параметры проекта» (`46-2`), «Новый проект» (`46-1`) и «Клонировать репозиторий».
  */
 @Composable
 fun ColumnScope.ProjectSheetBody(
@@ -73,52 +71,148 @@ fun ColumnScope.ProjectSheetBody(
     canDelete: Boolean = true,
     canMoveUp: Boolean? = null,
     canMoveDown: Boolean? = null,
+    onCloneRepo: (() -> Unit)? = null,
+    onProjectSettings: ((WorkspaceFolder) -> Unit)? = null,
 ) {
-    DshSheetTitle(stringResource(R.string.dw_project))
-    if (projects.isNotEmpty()) DshSheetList {
-        projects.forEachIndexed { idx, f ->
-            SelectableSheetItem(
-                icon = DshGlyphs.Folder,
-                text = displayName(f.name),
-                onClick = { onSelect(f) },
-                selected = f.name == selectedName,
-                first = idx == 0,
-                sub = pluralStringResource(R.plurals.dw_sessions, f.sessions.size, f.sessions.size),
-            )
+    val c = Dsh.colors
+    var query by rememberSaveable { mutableStateOf("") }
+    DshSheetTitle(stringResource(R.string.dw2_projects_title))
+
+    if (projects.isNotEmpty()) {
+        DshTextInput(
+            value = query,
+            onValueChange = { query = it },
+            placeholder = stringResource(R.string.dw2_projects_search_hint),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(10.dp))
+    }
+
+    val filtered = remember(projects, query) {
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) projects else projects.filter {
+            it.name.lowercase().contains(q) || displayName(it.name).lowercase().contains(q)
         }
     }
-    Spacer(Modifier.height(10.dp))
-    DshSheetList { DshSheetItem(DshGlyphs.Plus, stringResource(R.string.dw_new_project), onAdd, first = true) }
+
+    if (projects.isNotEmpty() && filtered.isEmpty()) {
+        DshNoMatchesView(onClear = { query = "" })
+        return
+    }
+
+    val settingsDesc = stringResource(R.string.dw2_project_settings)
+    val projectRows = filtered.map { folder ->
+        val countLabel = pluralStringResource(R.plurals.dw2_chats_count, folder.sessions.size, folder.sessions.size)
+        val sub = if (!folder.branch.isNullOrBlank()) "$countLabel · ${folder.branch}" else countLabel
+        Triple(folder, displayName(folder.name), sub)
+    }
+
+    DshFlatRows {
+        projectRows.forEach { (folder, label, sub) ->
+            val isSelected = folder.name == selectedName
+            row {
+                DshRow2(
+                    title = label,
+                    subtitle = sub,
+                    icon = DshGlyphs.Layers,
+                    selected = isSelected,
+                    trailing = {
+                        if (isSelected) {
+                            Icon(DshGlyphs.Check, contentDescription = null, tint = c.accent, modifier = Modifier.size(19.dp))
+                        }
+                        if (onProjectSettings != null) {
+                            DshIconButton(
+                                icon = DshGlyphs.More,
+                                contentDescription = settingsDesc,
+                                tint = c.muted,
+                                onClick = { onProjectSettings(folder) },
+                            )
+                        }
+                    },
+                    chevron = !isSelected && onProjectSettings == null,
+                    onClick = { onSelect(folder) },
+                    modifier = Modifier.semantics { selected = isSelected },
+                )
+            }
+        }
+        row {
+            DshRow2(
+                title = stringResource(R.string.dw_new_project),
+                icon = DshGlyphs.FolderPlus,
+                chevron = true,
+                onClick = onAdd,
+            )
+        }
+        if (onCloneRepo != null) {
+            row {
+                DshRow2(
+                    title = stringResource(R.string.dw2_project_clone),
+                    icon = DshGlyphs.GitFork,
+                    chevron = true,
+                    onClick = onCloneRepo,
+                )
+            }
+        }
+    }
+
+    // Запасные действия для вызовов без отдельного листа `46-2` (превью/тесты)
     val current = projects.firstOrNull { it.name == selectedName }
-    if (current != null) {
+    if (onProjectSettings == null && current != null) {
         val index = projects.indexOf(current)
         val showMoveUp = canMoveUp ?: (index > 0)
         val showMoveDown = canMoveDown ?: (index < projects.lastIndex)
-        if (canRename || showMoveUp || showMoveDown) {
+        if (canRename || showMoveUp || showMoveDown || canDelete) {
             Spacer(Modifier.height(10.dp))
-            DshSheetList {
-                var isFirst = true
+            DshFlatRows(topRule = true) {
                 if (canRename) {
-                    DshSheetItem(DshGlyphs.Pencil, stringResource(R.string.dw_rename), { onRename(current) }, first = isFirst)
-                    isFirst = false
+                    row {
+                        DshRow2(
+                            title = stringResource(R.string.dw_rename),
+                            icon = DshGlyphs.Pencil,
+                            chevron = true,
+                            onClick = { onRename(current) },
+                        )
+                    }
                 }
                 if (showMoveUp) {
-                    DshSheetItem(DshGlyphs.Up, stringResource(R.string.dw_move_up), { onMove(current, -1) }, first = isFirst)
-                    isFirst = false
+                    row {
+                        DshRow2(
+                            title = stringResource(R.string.dw_move_up),
+                            icon = DshGlyphs.Up,
+                            onClick = { onMove(current, -1) },
+                        )
+                    }
                 }
                 if (showMoveDown) {
-                    DshSheetItem(DshGlyphs.Down, stringResource(R.string.dw_move_down), { onMove(current, 1) }, first = isFirst)
+                    row {
+                        DshRow2(
+                            title = stringResource(R.string.dw_move_down),
+                            icon = DshGlyphs.Down,
+                            onClick = { onMove(current, 1) },
+                        )
+                    }
+                }
+                if (canDelete) {
+                    row {
+                        DshRow2(
+                            title = stringResource(R.string.dw_delete_project),
+                            icon = DshGlyphs.Trash,
+                            danger = true,
+                            onClick = { onDelete(current) },
+                        )
+                    }
                 }
             }
-        }
-        if (canDelete) {
-            Spacer(Modifier.height(10.dp))
-            DshSheetList { DshSheetItem(DshGlyphs.Trash, stringResource(R.string.dw_delete_project), { onDelete(current) }, first = true, danger = true) }
         }
     }
 }
 
-/** Лист действий с сессией (долгое нажатие на `.sess`), включая папки, теги и удаление Direct-чата. */
+private enum class SessionSheetMode { ACTIONS, ORGANIZE, DELETE }
+
+/**
+ * Лист действий с чатом (`05-1`) с встроенными подэкранами «Организация чата» (`71-3`)
+ * и «Удаление чата» (`71-4`).
+ */
 @Composable
 fun ColumnScope.SessionSheetBody(
     session: DrawerSession,
@@ -131,169 +225,75 @@ fun ColumnScope.SessionSheetBody(
     onAssignFolder: ((String?) -> Unit)? = null,
     onEditTags: ((List<String>) -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
+    onMoveToFolder: (() -> Unit)? = null,
 ) {
-    val c = Dsh.colors
-    var folderExpanded by rememberSaveable(session.id) { mutableStateOf(false) }
-    var tagsExpanded by rememberSaveable(session.id) { mutableStateOf(false) }
-    var confirmDelete by rememberSaveable(session.id) { mutableStateOf(false) }
-    var tagsDraft by rememberSaveable(session.id, session.tags) { mutableStateOf(session.tags.joinToString(", ")) }
-    val folderChevRot by animateFloatAsState(if (folderExpanded) 180f else 0f, DshMotion.snappy(), label = "folderChev")
-    val tagsChevRot by animateFloatAsState(if (tagsExpanded) 180f else 0f, DshMotion.snappy(), label = "tagsChev")
+    var mode by rememberSaveable(session.id) { mutableStateOf(SessionSheetMode.ACTIONS) }
 
-    Text(
-        text = session.title,
-        style = TextStyle(fontFamily = DshFonts.display, fontWeight = FontWeight.SemiBold, fontSize = 19.sp, lineHeight = 24.sp),
-        color = c.t1,
-        maxLines = 2,
-        overflow = TextOverflow.Ellipsis,
-        modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 2.dp, bottom = 14.dp).semantics { heading() },
-    )
-    DshSheetList {
-        DshSheetItem(DshGlyphs.Pencil, stringResource(R.string.dw_rename), onRename, first = true)
-        DshSheetItem(DshGlyphs.Pin, stringResource(if (session.pinned) R.string.dw_unpin else R.string.dw_pin), onPin)
-        if (onFork != null) DshSheetItem(DshGlyphs.Git, stringResource(R.string.dw_fork), onFork, sub = stringResource(R.string.dw_fork_sub))
-        if (onShare != null) DshSheetItem(DshGlyphs.Share, stringResource(R.string.dw_share), onShare, sub = stringResource(R.string.dw_share_sub))
-        if (onAssignFolder != null && folders.isNotEmpty()) {
-            val folderName = folders.firstOrNull { it.id == session.folderId }?.name ?: stringResource(R.string.w6_dw_folder_none)
-            DshSheetItem(
-                icon = DshGlyphs.Folder,
-                text = stringResource(R.string.w6_dw_folder_assign),
-                onClick = {
-                    val next = !folderExpanded
-                    folderExpanded = next
-                    if (next) {
-                        tagsExpanded = false
-                        confirmDelete = false
-                    }
-                },
-                sub = folderName,
-                trailing = {
-                    Icon(
-                        DshGlyphs.Chev,
-                        contentDescription = null,
-                        tint = c.t3,
-                        modifier = Modifier.size(18.dp).graphicsLayer { rotationZ = folderChevRot },
-                    )
-                },
-            )
-        }
-        if (onEditTags != null) {
-            DshSheetItem(
-                icon = DshGlyphs.Code,
-                text = stringResource(R.string.w6_dw_tags),
-                onClick = {
-                    val next = !tagsExpanded
-                    tagsExpanded = next
-                    if (next) {
-                        folderExpanded = false
-                        confirmDelete = false
-                    }
-                },
-                sub = session.tags.takeIf { it.isNotEmpty() }?.joinToString(", "),
-                trailing = {
-                    Icon(
-                        DshGlyphs.Chev,
-                        contentDescription = null,
-                        tint = c.t3,
-                        modifier = Modifier.size(18.dp).graphicsLayer { rotationZ = tagsChevRot },
-                    )
-                },
-            )
-        }
-    }
-    if (folderExpanded && onAssignFolder != null) {
-        Spacer(Modifier.height(10.dp))
-        DshSheetList {
-            SelectableSheetItem(
-                icon = DshGlyphs.X,
-                text = stringResource(R.string.w6_dw_folder_none),
-                onClick = { onAssignFolder(null); folderExpanded = false },
-                selected = session.folderId == null,
-                first = true,
-                checkSize = 18.dp,
-            )
-            folders.forEach { f ->
-                SelectableSheetItem(
-                    icon = DshGlyphs.Folder,
-                    text = f.name,
-                    onClick = { onAssignFolder(f.id); folderExpanded = false },
-                    selected = session.folderId == f.id,
-                    checkSize = 18.dp,
-                )
-            }
-        }
-    }
-    if (tagsExpanded && onEditTags != null) {
-        Spacer(Modifier.height(10.dp))
-        DshTextInput(
-            value = tagsDraft,
-            onValueChange = { tagsDraft = it },
-            placeholder = stringResource(R.string.w6_dw_tags_hint),
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Spacer(Modifier.height(8.dp))
-        DshButton(
-            text = stringResource(R.string.w6_dw_folder_save),
-            onClick = {
-                onEditTags(normalizeSessionTags(tagsDraft))
-                tagsExpanded = false
+    when (mode) {
+        SessionSheetMode.ORGANIZE -> OrganizeChatSheetBody(
+            session = session,
+            folders = folders,
+            onSave = { folderId, tags ->
+                if (onAssignFolder != null && folderId != session.folderId) onAssignFolder(folderId)
+                if (onEditTags != null && tags != session.tags) onEditTags(tags)
+                mode = SessionSheetMode.ACTIONS
             },
-            kind = DshButtonKind.Primary,
-            modifier = Modifier.fillMaxWidth(),
+            onBack = { mode = SessionSheetMode.ACTIONS },
         )
-    }
-    Spacer(Modifier.height(10.dp))
-    DshSheetList {
-        DshSheetItem(DshGlyphs.Box, stringResource(if (session.archived) R.string.dw_unarchive else R.string.dw_to_archive), onArchive, first = true)
-    }
-    if (onDelete != null) {
-        Spacer(Modifier.height(10.dp))
-        if (!confirmDelete) {
+
+        SessionSheetMode.DELETE -> DeleteChatSheetBody(
+            session = session,
+            folderName = folders.firstOrNull { it.id == session.folderId }?.name,
+            onCancel = { mode = SessionSheetMode.ACTIONS },
+            onConfirm = {
+                mode = SessionSheetMode.ACTIONS
+                onDelete?.invoke()
+            },
+        )
+
+        SessionSheetMode.ACTIONS -> {
+            DshSheetTitle(session.title)
             DshSheetList {
-                DshSheetItem(
-                    icon = DshGlyphs.Trash,
-                    text = stringResource(R.string.dw_delete_session),
-                    onClick = {
-                        confirmDelete = true
-                        folderExpanded = false
-                        tagsExpanded = false
-                    },
-                    first = true,
-                    danger = true,
-                )
-            }
-        } else {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(c.s2)
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text(
-                    text = stringResource(R.string.dw_delete_session_confirm),
-                    style = body(13.5.sp, 18.sp),
-                    color = c.t1,
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    DshButton(
-                        text = stringResource(R.string.w6_dw_cancel),
-                        onClick = { confirmDelete = false },
-                        kind = DshButtonKind.Ghost,
-                        modifier = Modifier.weight(1f),
+                DshSheetItem(DshGlyphs.Pencil, stringResource(R.string.dw_rename), onRename, first = true)
+                if (onMoveToFolder != null) {
+                    val folderSub = folders.firstOrNull { it.id == session.folderId }?.name
+                    DshSheetItem(
+                        icon = DshGlyphs.Folder,
+                        text = stringResource(R.string.w6_dw_folder_assign),
+                        onClick = onMoveToFolder,
+                        sub = folderSub,
                     )
-                    DshButton(
-                        text = stringResource(R.string.w6_dw_folder_delete),
-                        onClick = {
-                            confirmDelete = false
-                            onDelete()
-                        },
-                        kind = DshButtonKind.Danger,
-                        modifier = Modifier.weight(1f),
+                }
+                if (onAssignFolder != null || onEditTags != null) {
+                    val organizeSub = listOfNotNull(
+                        folders.firstOrNull { it.id == session.folderId }?.name,
+                        session.tags.takeIf { it.isNotEmpty() }?.joinToString(", ") { "#$it" },
+                    ).joinToString(" · ").takeIf { it.isNotBlank() }
+                    DshSheetItem(
+                        icon = DshGlyphs.Tag,
+                        text = stringResource(R.string.dw2_organize_chat_title),
+                        onClick = { mode = SessionSheetMode.ORGANIZE },
+                        sub = organizeSub,
+                    )
+                }
+                DshSheetItem(DshGlyphs.Pin, stringResource(if (session.pinned) R.string.dw_unpin else R.string.dw_pin), onPin)
+                if (onFork != null) {
+                    DshSheetItem(DshGlyphs.GitFork, stringResource(R.string.dw_fork), onFork, sub = stringResource(R.string.dw_fork_sub))
+                }
+                if (onShare != null) {
+                    DshSheetItem(DshGlyphs.Share, stringResource(R.string.dw_share), onShare, sub = stringResource(R.string.dw_share_sub))
+                }
+                DshSheetItem(
+                    icon = DshGlyphs.Archive,
+                    text = stringResource(if (session.archived) R.string.dw_unarchive else R.string.dw_to_archive),
+                    onClick = onArchive,
+                )
+                if (onDelete != null) {
+                    DshSheetItem(
+                        icon = DshGlyphs.Trash,
+                        text = stringResource(R.string.dw_delete_session),
+                        onClick = { mode = SessionSheetMode.DELETE },
+                        danger = true,
                     )
                 }
             }
@@ -301,42 +301,128 @@ fun ColumnScope.SessionSheetBody(
     }
 }
 
+/** Подэкран «Организация чата» (`71-3`): выбор папки + теги через запятую. */
 @Composable
-private fun SelectableSheetItem(
-    icon: ImageVector,
-    text: String,
-    onClick: () -> Unit,
-    selected: Boolean,
-    first: Boolean = false,
-    sub: String? = null,
-    checkSize: Dp = 20.dp,
+fun ColumnScope.OrganizeChatSheetBody(
+    session: DrawerSession,
+    folders: List<ChatFolderInfo>,
+    onSave: (folderId: String?, tags: List<String>) -> Unit,
+    onBack: () -> Unit,
 ) {
     val c = Dsh.colors
-    Column {
-        if (!first) Box(Modifier.fillMaxWidth().height(1.dp).background(c.line))
+    var chosenFolderId by rememberSaveable(session.id) { mutableStateOf(session.folderId) }
+    var tagsDraft by rememberSaveable(session.id, session.tags) { mutableStateOf(session.tags.joinToString(", ")) }
+
+    DshSheetTitle(stringResource(R.string.dw2_organize_chat_title), onClose = onBack)
+    DshSectionLabel(stringResource(R.string.dw2_organize_folder_lbl))
+
+    val noneLabel = stringResource(R.string.w6_dw_folder_none)
+    DshFlatRows {
+        folders.forEach { folder ->
+            val selected = chosenFolderId == folder.id
+            row {
+                DshRow2(
+                    title = folder.name,
+                    icon = DshGlyphs.Folder,
+                    selected = selected,
+                    dense = true,
+                    trailing = if (selected) {
+                        { Icon(DshGlyphs.Check, contentDescription = null, tint = c.accent, modifier = Modifier.size(18.dp)) }
+                    } else null,
+                    onClick = { chosenFolderId = folder.id },
+                )
+            }
+        }
+        row {
+            val selected = chosenFolderId == null
+            DshRow2(
+                title = noneLabel,
+                icon = DshGlyphs.X,
+                selected = selected,
+                dense = true,
+                trailing = if (selected) {
+                    { Icon(DshGlyphs.Check, contentDescription = null, tint = c.accent, modifier = Modifier.size(18.dp)) }
+                } else null,
+                onClick = { chosenFolderId = null },
+            )
+        }
+    }
+
+    Spacer(Modifier.height(14.dp))
+    Text(
+        text = stringResource(R.string.w6_dw_tags_hint).uppercase(),
+        style = Dsh.type.sectionLabel,
+        color = c.muted,
+    )
+    Spacer(Modifier.height(6.dp))
+    DshTextInput(
+        value = tagsDraft,
+        onValueChange = { tagsDraft = it },
+        placeholder = stringResource(R.string.w6_dw_tags_hint),
+        modifier = Modifier.fillMaxWidth(),
+    )
+    Spacer(Modifier.height(16.dp))
+    DshButton(
+        text = stringResource(R.string.w6_dw_folder_save),
+        onClick = { onSave(chosenFolderId, normalizeSessionTags(tagsDraft)) },
+        kind = DshButtonKind.Primary,
+        modifier = Modifier.fillMaxWidth(),
+    )
+}
+
+/** Подэкран «Удалить чат?» (`71-4`): сводка `.box` + предупреждение + split Отмена/Удалить. */
+@Composable
+fun ColumnScope.DeleteChatSheetBody(
+    session: DrawerSession,
+    folderName: String?,
+    onCancel: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val c = Dsh.colors
+    DshSheetTitle(stringResource(R.string.dw2_delete_chat_title), onClose = onCancel)
+    DshBox {
         Row(
-            Modifier
-                .fillMaxWidth()
-                .clickable(role = Role.Button, onClick = onClick)
-                .semantics { this.selected = selected }
-                .padding(horizontal = 14.dp, vertical = 13.dp)
-                .heightIn(min = 32.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Box(Modifier.size(32.dp).clip(RoundedCornerShape(10.dp)).background(c.s1), contentAlignment = Alignment.Center) {
-                Icon(icon, contentDescription = null, tint = c.t1, modifier = Modifier.size(18.dp))
+            DshCircleBadge(size = 42.dp, bg = c.blueSoft, ink = c.accent) {
+                Icon(DshGlyphs.MsgSquare, contentDescription = null, tint = c.accent, modifier = Modifier.size(20.dp))
             }
-            Column(Modifier.weight(1f)) {
-                Text(text, style = TextStyle(fontFamily = DshFonts.body, fontSize = 15.sp, lineHeight = 20.sp), color = c.t1)
-                if (sub != null) {
-                    Text(sub, style = TextStyle(fontFamily = DshFonts.body, fontSize = 12.5.sp, lineHeight = 17.sp), color = c.t3, modifier = Modifier.padding(top = 1.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(session.title, style = Dsh.type.itemTitle, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val meta = listOfNotNull(
+                    session.projectName.takeIf { it.isNotBlank() },
+                    folderName?.takeIf { it.isNotBlank() },
+                ).joinToString(" · ")
+                if (meta.isNotEmpty()) {
+                    Text(meta, style = Dsh.type.footnote, color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
-            if (selected) {
-                Icon(DshGlyphs.Check, contentDescription = null, tint = c.accent, modifier = Modifier.size(checkSize))
-            }
         }
+    }
+    Spacer(Modifier.height(12.dp))
+    Text(
+        text = stringResource(R.string.dw2_delete_chat_body),
+        style = Dsh.type.body,
+        color = c.soft,
+    )
+    Spacer(Modifier.height(16.dp))
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        DshButton(
+            text = stringResource(R.string.w6_dw_cancel),
+            onClick = onCancel,
+            kind = DshButtonKind.Ghost,
+            modifier = Modifier.weight(1f),
+        )
+        DshButton(
+            text = stringResource(R.string.w6_dw_folder_delete),
+            onClick = onConfirm,
+            kind = DshButtonKind.Danger,
+            modifier = Modifier.weight(1f),
+        )
     }
 }
 
@@ -357,71 +443,107 @@ internal fun HostSwitcherRow(
     val dotColor = when {
         host.authRequired -> c.danger
         host.online -> c.ok
-        else -> c.t3
+        else -> c.muted
     }
     Row(
         modifier
             .fillMaxWidth()
-            .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(c.s1)
-            .border(1.dp, if (host.authRequired) c.danger.copy(alpha = 0.45f) else c.line, RoundedCornerShape(16.dp))
+            .heightIn(min = DshSpace.denseRowMin)
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(11.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Box(
-            Modifier.size(32.dp).clip(RoundedCornerShape(10.dp)).background(c.s2),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(hostIcon(host.transport), null, tint = c.t1, modifier = Modifier.size(17.dp))
-        }
+        Icon(hostIcon(host.transport), null, tint = if (host.authRequired) c.danger else c.soft, modifier = Modifier.size(20.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Box(Modifier.size(7.dp).clip(CircleShape).background(dotColor))
                 Text(
-                    if (host.authRequired) stringResource(R.string.dw_host_auth_req) else stringResource(R.string.dw_host),
-                    style = body(11.5.sp, 14.4.sp),
-                    color = if (host.authRequired) c.danger else c.t3,
+                    text = if (host.authRequired) stringResource(R.string.dw_host_auth_req) else stringResource(R.string.dw_host),
+                    style = Dsh.type.sectionLabel,
+                    color = if (host.authRequired) c.danger else c.muted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Text(host.name, style = body(14.5.sp, 18.sp, FontWeight.Medium), color = c.t1, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(host.name, style = Dsh.type.rowTitle, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        Icon(DshGlyphs.Updown, null, tint = c.t3, modifier = Modifier.size(18.dp))
+        Icon(DshGlyphs.Updown, null, tint = c.muted, modifier = Modifier.size(18.dp))
     }
 }
 
-/** Лист переключения хоста (`Телефон ⇄ Удалённый ПК / Облако / SSH`). */
+/**
+ * Лист «Выбор Host» (`60-1` и `75-3` Дизайн-системы 2.0):
+ * плоские строки хостов с монохромными Lucide-иконками; если у какого-либо хоста
+ * `authRequired == true` (`75-3`), показывает `.note` с замком и кнопку «К настройкам Host».
+ */
 @Composable
 fun ColumnScope.HostSwitcherSheetBody(
     hosts: List<DrawerHostItem>,
     selectedId: String,
     onSelect: (DrawerHostItem) -> Unit,
     onManageHosts: () -> Unit,
+    onOpenHostSettings: (() -> Unit)? = null,
 ) {
-    DshSheetTitle(stringResource(R.string.dw_host_switch))
-    if (hosts.isNotEmpty()) DshSheetList {
-        hosts.forEachIndexed { idx, h ->
-            val sub = if (h.authRequired) {
-                listOfNotNull(stringResource(R.string.dw_host_auth_req), h.subtitle.takeIf { it.isNotBlank() }).joinToString(" · ")
-            } else {
-                h.subtitle.takeIf { it.isNotBlank() }
+    val c = Dsh.colors
+    val authHost = hosts.firstOrNull { it.authRequired }
+    val authLabel = stringResource(R.string.dw_host_auth_req)
+    val offlineLabel = stringResource(R.string.dw2_host_offline)
+
+    DshSheetTitle(stringResource(R.string.dw2_host_title))
+    if (hosts.isNotEmpty()) {
+        val hostRows = hosts.map { h ->
+            val sub = when {
+                h.authRequired -> listOfNotNull(authLabel, h.subtitle.takeIf { it.isNotBlank() }).joinToString(" · ")
+                h.subtitle.isNotBlank() -> h.subtitle
+                !h.online -> offlineLabel
+                else -> null
             }
-            SelectableSheetItem(
-                icon = hostIcon(h.transport),
-                text = h.name,
-                onClick = { onSelect(h) },
-                selected = h.id == selectedId,
-                first = idx == 0,
-                sub = sub,
-            )
+            h to sub
+        }
+        DshFlatRows {
+            hostRows.forEach { (h, sub) ->
+                val isSelected = h.id == selectedId
+                row {
+                    DshRow2(
+                        title = h.name,
+                        subtitle = sub,
+                        icon = hostIcon(h.transport),
+                        selected = isSelected,
+                        trailing = if (isSelected) {
+                            { Icon(DshGlyphs.Check, contentDescription = null, tint = c.accent, modifier = Modifier.size(19.dp)) }
+                        } else null,
+                        chevron = !isSelected,
+                        onClick = { onSelect(h) },
+                        modifier = Modifier.semantics { selected = isSelected },
+                    )
+                }
+            }
         }
     }
-    Spacer(Modifier.height(10.dp))
-    DshSheetList {
-        DshSheetItem(DshGlyphs.Plus, stringResource(R.string.dw_host_add), onManageHosts, first = true)
+
+    if (authHost != null) {
+        Spacer(Modifier.height(14.dp))
+        DshNote(
+            text = stringResource(R.string.dw2_host_auth_note, authHost.name),
+            kind = DshNoteKind.Info,
+            icon = DshGlyphs.Lock,
+        )
+        Spacer(Modifier.height(14.dp))
+        DshButton(
+            text = stringResource(R.string.dw2_host_settings_btn),
+            onClick = onOpenHostSettings ?: onManageHosts,
+            kind = DshButtonKind.Primary,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    } else {
+        Spacer(Modifier.height(14.dp))
+        DshButton(
+            text = stringResource(R.string.dw2_host_add_btn),
+            onClick = onManageHosts,
+            kind = DshButtonKind.Primary,
+            icon = DshGlyphs.Plus,
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }

@@ -66,6 +66,7 @@ internal class ChatDeps(
     val translateReasoning: Boolean,
     val attachments: MutableList<ChatAttachment>,
     val onPickAttachments: () -> Unit,
+    val onPickProjectFile: (() -> Unit)? = null,
     val onPickPhotos: () -> Unit,
     val onTakePhoto: (() -> Unit)?,
     val onOpenTerminal: (() -> Unit)?,
@@ -621,6 +622,7 @@ internal fun ChatRoute(d: ChatDeps) {
         pendingChatId = ui.pendingChatId,
         onRemoveAttachment = { d.attachments.remove(it) },
         onPickAttachments = d.onPickAttachments,
+        onPickProjectFile = if (ui.effectiveCodingMode) d.onPickProjectFile else null,
         onPickPhotos = d.onPickPhotos,
         onTakePhoto = d.onTakePhoto,
         terminalContext = sessionId?.let { sid ->

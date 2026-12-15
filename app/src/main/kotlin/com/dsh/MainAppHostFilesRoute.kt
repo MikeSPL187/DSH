@@ -278,6 +278,14 @@ internal fun MainAppHostFilesContent(
         onDiffReviewTickConsumed = { ui.filesOpenDiffReviewTick = 0 },
         openSearchTick = ui.filesOpenSearchTick,
         onSearchTickConsumed = { ui.filesOpenSearchTick = 0 },
+        openCommitTick = ui.filesOpenCommitTick,
+        onCommitTickConsumed = { ui.filesOpenCommitTick = 0 },
+        openCloneTick = ui.filesOpenCloneTick,
+        onCloneTickConsumed = { ui.filesOpenCloneTick = 0 },
+        onFinishReview = { gi ->
+            runtimeUi.lastReviewResult = buildReviewResultSummary(workspaceLabel, gi)
+            ui.activePage = ActivePage.REVIEW_RESULT
+        },
         initialDir = initialProjectDir,
         onInitialDirConsumed = { ui.filesDir = activeWorkspace },
         handleRootBack = ui.activePage == ActivePage.FILES && !ui.ideSplitActive,

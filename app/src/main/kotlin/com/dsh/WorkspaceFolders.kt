@@ -44,6 +44,7 @@ internal fun buildWorkspaceFolders(
     runningIds: Set<String>,
     unreadIds: Set<String>,
     timeAgo: (Long) -> String,
+    metaByName: Map<String, Pair<String?, Long>> = emptyMap(),
 ): List<WorkspaceFolder> {
     val hostByFolder = hostWorkspaces.mapNotNull { ws -> projectFolderOf(ws.path, root)?.let { it to ws } }.toMap()
     val hostOrder = hostWorkspaces.mapNotNull { projectFolderOf(it.path, root) }
@@ -56,6 +57,7 @@ internal fun buildWorkspaceFolders(
     return ordered.mapIndexed { index, dir ->
         val host = hostByFolder[dir.name]
         val order = host?.sessionIds.orEmpty()
+        val (branch, lastMod) = metaByName[dir.name] ?: (null to 0L)
         WorkspaceFolder(
             id = "ws_${dir.name.hashCode()}",
             name = dir.name,
@@ -76,6 +78,8 @@ internal fun buildWorkspaceFolders(
                     )
                 },
             isExpanded = index == 0,
+            branch = branch,
+            updatedAt = lastMod,
         )
     }
 }

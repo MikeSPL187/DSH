@@ -118,6 +118,7 @@ class AppUiState(
 
     var currentAppSettings by mutableStateOf(initialSettings)
     var settingsInitialSection by mutableStateOf<com.dsh.feature.settings.ui.StPage?>(null)
+    var settingsInitialInstructionScope by mutableStateOf<com.dsh.feature.settings.logic.InstructionScope?>(null)
     var hasAllFilesAccess by mutableStateOf(initialAllFilesAccess)
     var filesDir by mutableStateOf(initialWorkspace)
 
@@ -183,6 +184,8 @@ class AppUiState(
     var commandPaletteOpen by mutableStateOf(false)
     var filesOpenDiffReviewTick by mutableIntStateOf(0)
     var filesOpenSearchTick by mutableIntStateOf(0)
+    var filesOpenCommitTick by mutableIntStateOf(0)
+    var filesOpenCloneTick by mutableIntStateOf(0)
 
     val effectiveChatHostId: String
         get() = when (chatMode) {

@@ -58,6 +58,8 @@ internal fun pageTitleOf(page: ActivePage): String = when (page) {
     ActivePage.TERMINAL -> stringResource(R.string.tm_title)
     ActivePage.SETTINGS -> stringResource(R.string.page_settings)
     ActivePage.MORE -> stringResource(R.string.nav_more)
+    ActivePage.CONTINUE_WORK -> stringResource(com.dsh.feature.sessions.R.string.dw2_continue_work)
+    ActivePage.REVIEW_RESULT -> stringResource(com.dsh.feature.sessions.R.string.dw2_review_bar)
     ActivePage.CHAT -> "DSH"
 }
 

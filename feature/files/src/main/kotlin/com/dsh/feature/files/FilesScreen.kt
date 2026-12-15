@@ -94,6 +94,14 @@ fun FilesScreen(
     /** Монотонный счётчик открытия поиска по проекту. */
     openSearchTick: Int = 0,
     onSearchTickConsumed: () -> Unit = {},
+    /** Монотонный счётчик открытия листа коммита (из экрана результата ревью `70-4`). */
+    openCommitTick: Int = 0,
+    onCommitTickConsumed: () -> Unit = {},
+    /** Монотонный счётчик открытия листа клонирования репозитория (из `04-2`). */
+    openCloneTick: Int = 0,
+    onCloneTickConsumed: () -> Unit = {},
+    /** Завершение ревью диффа с переходом на экран результата `70-4`. */
+    onFinishReview: ((GitInfo) -> Unit)? = null,
     /** Необязательная начальная папка внутри [root], которую нужно открыть сразу. */
     initialDir: File? = null,
     onInitialDirConsumed: () -> Unit = {},
@@ -171,6 +179,25 @@ fun FilesScreen(
         is GitStatusResult.Clean -> st.info
         is GitStatusResult.Dirty -> st.info
         else -> null
+    }
+    LaunchedEffect(openCommitTick, gitInfo, gitStatusResult) {
+        if (openCommitTick > 0) {
+            if (gitInfo != null) {
+                state.setTab(1, codeIntel)
+                state.sheet = Sheet.Commit(gitInfo)
+                onCommitTickConsumed()
+            } else if (gitStatusResult != null) {
+                state.setTab(1, codeIntel)
+                onCommitTickConsumed()
+            }
+        }
+    }
+    LaunchedEffect(openCloneTick) {
+        if (openCloneTick > 0) {
+            state.setTab(0, codeIntel)
+            state.sheet = Sheet.Clone
+            onCloneTickConsumed()
+        }
     }
     val changes = gitInfo?.changes.orEmpty()
     val changedPaths = remember(changes) { changes.associateBy { it.path } }
@@ -534,6 +561,7 @@ fun FilesScreen(
                             onRefresh = state::refresh,
                             onSendComments = onAskText,
                             onToast = onToast,
+                            onFinishReview = onFinishReview,
                         )
                     } ?: when (gitStatusResult) {
                         GitStatusResult.UnsafeConfig -> Empty(stringResource(R.string.fs_git_unsafe))

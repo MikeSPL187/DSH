@@ -1,24 +1,21 @@
 package com.dsh
 
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.height
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
-import com.dsh.core.designsystem.Dsh
-import com.dsh.core.designsystem.DshDialog
-import com.dsh.core.designsystem.DshDialogButton
-import com.dsh.core.designsystem.DshNote
-import com.dsh.core.designsystem.DshNoteKind
-import com.dsh.core.designsystem.DshTextInput
+import com.dsh.core.designsystem.DshHeadlessModal
+import com.dsh.feature.sessions.BusyProjectSheetBody
+import com.dsh.feature.sessions.CreateProjectSheetBody
+import com.dsh.feature.sessions.DefaultProjectGuardSheetBody
+import com.dsh.feature.sessions.DeleteProjectSheetBody
+import com.dsh.feature.sessions.R as SessionsR
+import com.dsh.feature.sessions.RenameProjectSheetBody
+import com.dsh.feature.sessions.RenameSessionSheetBody
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -41,19 +38,10 @@ private fun rememberWorkspaceNameConflict(ops: WorkspaceOps, rawName: String, ig
     return exists
 }
 
-@Composable
-private fun FieldLabel(text: String) {
-    Text(
-        text = text.uppercase(),
-        style = Dsh.type.sectionLabel,
-        color = Dsh.colors.muted,
-    )
-    Spacer(Modifier.height(6.dp))
-}
-
 /**
- * Окна проектов и сессий (`46-1`, `71-1`, `05-4`, `71-2`, `64-4`):
- * новый проект, переименовать проект, удалить проект, переименовать сессию.
+ * Листы проектов и сессий Дизайн-системы 2.0 (`46-1`, `71-1`, `71-2`, `05-4`, `75-1`, `75-2`):
+ * новый проект (с переключателем Git), переименование, защита системного/занятого проекта,
+ * удаление с подтверждением по имени и переименование чата.
  */
 @Composable
 internal fun WorkspaceDialogs(
@@ -62,46 +50,44 @@ internal fun WorkspaceDialogs(
     ops: WorkspaceOps,
     scope: CoroutineScope,
     runningSessionIds: Set<String>,
+    onOpenSession: ((String) -> Unit)? = null,
+    sharedStorage: Boolean = false,
 ) {
     val context = LocalContext.current
+    val defaultWorkspaceLabel = stringResource(R.string.workspace_default)
     fun report(error: Throwable) {
         val problem = (error as? WorkspaceOpException)?.problem
         android.widget.Toast.makeText(context, context.getString(workspaceProblemText(problem)), android.widget.Toast.LENGTH_LONG).show()
     }
+
     if (runtimeUi.showAddWorkspaceDialog) {
         val close = { runtimeUi.showAddWorkspaceDialog = false }
         val nameConflict = rememberWorkspaceNameConflict(ops, runtimeUi.newWorkspaceName)
-        DshDialog(
-            onDismiss = close,
-            title = stringResource(R.string.workspace_new_title),
-            closeLabel = stringResource(R.string.action_close),
-            content = {
-                FieldLabel(stringResource(R.string.workspace_label_name))
-                DshTextInput(runtimeUi.newWorkspaceName, { runtimeUi.newWorkspaceName = it }, stringResource(R.string.workspace_name_placeholder))
-                if (nameConflict) {
-                    Spacer(Modifier.height(10.dp))
-                    DshNote(text = stringResource(R.string.workspace_conflict_inline), kind = DshNoteKind.Danger)
-                }
-            },
-            footer = {
-                DshDialogButton(stringResource(R.string.action_cancel), primary = false, enabled = true, onClick = close)
-                DshDialogButton(
-                    stringResource(R.string.action_create),
-                    primary = true,
-                    enabled = runtimeUi.newWorkspaceName.isNotBlank() && !nameConflict,
-                    onClick = {
-                        val name = runtimeUi.newWorkspaceName
-                        close()
-                        scope.launch {
-                            ops.create(name).onSuccess { created ->
-                                runtimeUi.activeWorkspaceName = created
-                            }.onFailure { report(it) }
-                            runtimeUi.workspaceRevision += 1
-                        }
-                    },
-                )
-            },
-        )
+        var initGit by rememberSaveable { mutableStateOf(true) }
+        DshHeadlessModal(onDismiss = close) {
+            CreateProjectSheetBody(
+                name = runtimeUi.newWorkspaceName,
+                onNameChange = { runtimeUi.newWorkspaceName = it },
+                placeholder = stringResource(R.string.workspace_name_placeholder),
+                nameConflict = nameConflict,
+                conflictMessage = stringResource(R.string.workspace_conflict_inline),
+                sharedStorage = sharedStorage,
+                initGit = initGit,
+                onInitGitChange = { initGit = it },
+                onCreate = {
+                    val name = runtimeUi.newWorkspaceName
+                    val withGit = initGit
+                    close()
+                    scope.launch {
+                        ops.create(name, initGit = withGit).onSuccess { created ->
+                            runtimeUi.activeWorkspaceName = created
+                        }.onFailure { report(it) }
+                        runtimeUi.workspaceRevision += 1
+                    }
+                },
+                onDismiss = close,
+            )
+        }
     }
 
     runtimeUi.renameWorkspaceFolder?.let { folder ->
@@ -109,28 +95,23 @@ internal fun WorkspaceDialogs(
         val isDefault = folder.name == DEFAULT_WORKSPACE_DIR_NAME
         val trimmedName = runtimeUi.renameWorkspaceName.trim()
         val nameConflict = !isDefault && rememberWorkspaceNameConflict(ops, trimmedName, ignoreName = folder.name)
-        DshDialog(
-            onDismiss = close,
-            title = stringResource(R.string.workspace_rename_title),
-            closeLabel = stringResource(R.string.action_close),
-            description = if (isDefault) stringResource(R.string.workspace_err_default) else null,
-            content = if (!isDefault) {
-                {
-                    FieldLabel(stringResource(R.string.workspace_label_new_name))
-                    DshTextInput(runtimeUi.renameWorkspaceName, { runtimeUi.renameWorkspaceName = it }, stringResource(R.string.workspace_name_placeholder))
-                    if (nameConflict) {
-                        Spacer(Modifier.height(10.dp))
-                        DshNote(text = stringResource(R.string.workspace_conflict_inline), kind = DshNoteKind.Danger)
-                    }
-                }
-            } else null,
-            footer = {
-                DshDialogButton(stringResource(if (isDefault) R.string.action_close else R.string.action_cancel), primary = false, enabled = true, onClick = close)
-                if (!isDefault) DshDialogButton(
-                    stringResource(R.string.action_save),
-                    primary = true,
-                    enabled = trimmedName.isNotEmpty() && trimmedName != folder.name && !nameConflict,
-                    onClick = {
+        DshHeadlessModal(onDismiss = close) {
+            if (isDefault) {
+                DefaultProjectGuardSheetBody(
+                    title = stringResource(SessionsR.string.dw2_proj_rename_title),
+                    projectLabel = defaultWorkspaceLabel,
+                    onClose = close,
+                )
+            } else {
+                RenameProjectSheetBody(
+                    name = runtimeUi.renameWorkspaceName,
+                    onNameChange = { runtimeUi.renameWorkspaceName = it },
+                    placeholder = stringResource(R.string.workspace_name_placeholder),
+                    nameConflict = nameConflict,
+                    conflictMessage = stringResource(R.string.workspace_conflict_inline),
+                    canSave = trimmedName.isNotEmpty() && trimmedName != folder.name && !nameConflict,
+                    onCancel = close,
+                    onSave = {
                         val newName = runtimeUi.renameWorkspaceName
                         close()
                         scope.launch {
@@ -147,45 +128,41 @@ internal fun WorkspaceDialogs(
                         }
                     },
                 )
-            },
-        )
+            }
+        }
     }
 
     runtimeUi.deleteWorkspaceFolder?.let { folder ->
         val close = { runtimeUi.deleteWorkspaceFolder = null }
-        // G-12: «Default» и проект, где работает агент, не удаляются; подтверждение — вводом имени проекта.
-        val busy = folder.sessions.any { it.sessionId in runningSessionIds }
-        val blocked = when {
-            folder.name == DEFAULT_WORKSPACE_DIR_NAME -> R.string.workspace_delete_default
-            busy -> R.string.workspace_delete_busy
-            else -> null
-        }
-        var typed by remember(folder.name) { mutableStateOf("") }
-        DshDialog(
-            onDismiss = close,
-            title = stringResource(R.string.workspace_delete_title),
-            closeLabel = stringResource(R.string.action_close),
-            description = if (blocked != null) stringResource(blocked, folder.name)
-            else stringResource(R.string.workspace_delete_desc, folder.name),
-            content = if (blocked == null) {
-                {
-                    DshNote(text = stringResource(R.string.workspace_delete_warn), kind = DshNoteKind.Warn)
-                    Spacer(Modifier.height(12.dp))
-                    FieldLabel(stringResource(R.string.workspace_delete_confirm_label, folder.name))
-                    DshTextInput(typed, { typed = it }, folder.name)
-                }
-            } else null,
-            footer = {
-                DshDialogButton(stringResource(if (blocked == null) R.string.action_cancel else R.string.action_close), primary = false, enabled = true, onClick = close)
-                if (blocked == null) DshDialogButton(
-                    stringResource(R.string.action_delete),
-                    primary = true,
-                    enabled = typed.trim() == folder.name,
-                    danger = true,
-                    onClick = {
+        val runningSession = folder.sessions.firstOrNull { it.sessionId in runningSessionIds }
+        val busy = runningSession != null
+        val isDefault = folder.name == DEFAULT_WORKSPACE_DIR_NAME
+        DshHeadlessModal(onDismiss = close) {
+            when {
+                isDefault -> DefaultProjectGuardSheetBody(
+                    title = stringResource(R.string.workspace_delete_title),
+                    projectLabel = defaultWorkspaceLabel,
+                    onClose = close,
+                )
+                busy -> BusyProjectSheetBody(
+                    projectName = folder.name,
+                    runningTaskTitle = runningSession.title.ifBlank { folder.name },
+                    onGoToTask = {
+                        val sid = runningSession.sessionId
+                        runtimeUi.activeWorkspaceName = folder.name
+                        close()
+                        onOpenSession?.invoke(sid)
+                    },
+                    onClose = close,
+                )
+                else -> DeleteProjectSheetBody(
+                    projectName = folder.name,
+                    chatsCount = folder.sessions.size,
+                    onCancel = close,
+                    onConfirm = {
                         close()
                         scope.launch {
-                            ops.delete(folder.name, folder.path, busy).onSuccess {
+                            ops.delete(folder.name, folder.path, busy = false).onSuccess {
                                 folder.sessions.forEach { session ->
                                     com.dsh.terminal.TerminalHub.dropSession(ui.activeHostId, session.sessionId)
                                 }
@@ -196,35 +173,25 @@ internal fun WorkspaceDialogs(
                         }
                     },
                 )
-            },
-        )
+            }
+        }
     }
 
-    // Переименование сессии (`session/rename`, `71-2`).
     runtimeUi.renameSessionTarget?.let { target ->
         val close = { runtimeUi.renameSessionTarget = null }
-        DshDialog(
-            onDismiss = close,
-            title = stringResource(R.string.row_rename),
-            closeLabel = stringResource(R.string.action_close),
-            content = {
-                FieldLabel(stringResource(R.string.workspace_label_new_name))
-                DshTextInput(runtimeUi.renameSessionTitle, { runtimeUi.renameSessionTitle = it }, stringResource(R.string.row_rename))
-            },
-            footer = {
-                DshDialogButton(stringResource(R.string.action_cancel), primary = false, enabled = true, onClick = close)
-                DshDialogButton(
-                    stringResource(R.string.action_save),
-                    primary = true,
-                    enabled = runtimeUi.renameSessionTitle.isNotBlank(),
-                    onClick = {
-                        val title = runtimeUi.renameSessionTitle
-                        close()
-                        scope.launch { ops.renameSession(target.sessionId, target.title, title).onFailure { report(it) } }
-                    },
-                )
-            },
-        )
+        DshHeadlessModal(onDismiss = close) {
+            RenameSessionSheetBody(
+                title = runtimeUi.renameSessionTitle,
+                onTitleChange = { runtimeUi.renameSessionTitle = it },
+                placeholder = stringResource(R.string.row_rename),
+                onCancel = close,
+                onSave = {
+                    val title = runtimeUi.renameSessionTitle
+                    close()
+                    scope.launch { ops.renameSession(target.sessionId, target.title, title).onFailure { report(it) } }
+                },
+            )
+        }
     }
 }
 

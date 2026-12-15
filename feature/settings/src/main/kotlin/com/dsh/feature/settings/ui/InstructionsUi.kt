@@ -191,7 +191,7 @@ internal fun InstructionsPage(
     var saving by remember(editor.scope) { mutableStateOf(false) }
     var deleting by remember(editor.scope) { mutableStateOf(false) }
     val busy = saving || deleting
-    LaunchedEffect(editor.scope) {
+    LaunchedEffect(editor.scope, editor.loaded) {
         if (editor.loaded) return@LaunchedEffect
         val text = a.readInstruction(editor.scope)
         editor.failed = text.isFailure
