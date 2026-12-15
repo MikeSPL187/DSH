@@ -9,17 +9,12 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -27,23 +22,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.dsh.core.designsystem.Dsh
-import com.dsh.core.designsystem.DshFonts
-import com.dsh.core.designsystem.DshGlyphs
 import com.dsh.core.designsystem.DshMotion
 import com.dsh.core.designsystem.DshSheetScaffold
-import com.dsh.core.designsystem.kit.BtnKind
-import com.dsh.core.designsystem.kit.KBtn
+import com.dsh.core.designsystem.DshSpace
+import com.dsh.core.designsystem.rememberAnimationsReduced
 import com.dsh.core.model.WorkspacePathGuard
 import com.dsh.core.model.runSuspendCatching
 import kotlinx.coroutines.Dispatchers
@@ -52,10 +41,9 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
- * Экран «Файлы» — точная копия `#screen-files` прототипа.
- *
- * Вкладки «Файлы» и «Изменения», недавние файлы, папки с крошками, просмотр файла
- * с подсветкой, дифф с отменой изменения, поиск по проекту, листы действий и «Добавить в папку».
+ * Экран «Файлы» в Дизайн-системе 2.0 (`01-3`, `15..21`, `40-3`, `43-4`, `48-1..4`, `58-1..4`, `64-4`, `76-1..4`):
+ * 3 плоские вкладки (`Файлы | Изменения | История`), дерево с виртуализацией, просмотр и редактор
+ * с [LocalCodeFontSize], дифф-ревью с пакетной отправкой замечаний, Git Worktrees и разрешение конфликтов (`58-3`).
  */
 @Composable
 fun FilesScreen(
@@ -111,6 +99,7 @@ fun FilesScreen(
     showRootBack: Boolean = true,
 ) {
     val c = Dsh.colors
+    val reduced = rememberAnimationsReduced()
     val scope = rememberCoroutineScope()
     val res = LocalContext.current.resources
     val uri = LocalUriHandler.current
@@ -215,6 +204,14 @@ fun FilesScreen(
     val revertFailedText = stringResource(R.string.fs_revert_failed)
     val hunkReverted = stringResource(R.string.fs_hunk_done)
     val hunkStale = stringResource(R.string.fs_hunk_stale)
+    val stagedMsg = stringResource(R.string.fs_staged_toast)
+    val unstagedMsg = stringResource(R.string.fs_unstaged_toast)
+    val stageFailedMsg = stringResource(R.string.fs_stage_failed)
+    val unstageFailedMsg = stringResource(R.string.fs_unstage_failed)
+    val pullUpdatedMsg = stringResource(R.string.fs_pull_updated)
+    val pullUpToDateMsg = stringResource(R.string.fs_pull_uptodate)
+    val pullFailedMsg = stringResource(R.string.fs_pull_failed)
+    val wtOutsideMsg = stringResource(R.string.fs_wt_outside_root)
 
     val top = state.stack.last()
     val searching = top == Entry.Search
@@ -227,11 +224,8 @@ fun FilesScreen(
         value = DirLoadState.Loading
         value = withContext(Dispatchers.IO) {
             val target = WorkspacePathGuard.resolveInside(root, currentDirPath, allowRoot = currentDirPath.isEmpty())
-            if (target == null || !target.isDirectory) {
-                DirLoadState.Error
-            } else {
-                DirLoadState.Loaded(directoryEntries(root, target))
-            }
+            if (target == null || !target.isDirectory) DirLoadState.Error
+            else DirLoadState.Loaded(directoryEntries(root, target))
         }
     }
     val currentDirCount = (currentDirState as? DirLoadState.Loaded)?.entries?.size
@@ -246,7 +240,7 @@ fun FilesScreen(
                     sheet = s,
                     root = root,
                     changed = changedPaths,
-                    file = state::file,
+                    file = { p -> state.file(p) },
                     onDone = { state.sheet = null },
                     onSheet = { state.sheet = it },
                     git = git,
@@ -255,7 +249,7 @@ fun FilesScreen(
                     onShare = onShare,
                     onImport = onImport,
                     onToast = onToast,
-                    refresh = state::refresh,
+                    refresh = { state.refresh() },
                     currentDir = (state.stack.lastOrNull { it is Entry.Dir } as? Entry.Dir)?.path ?: "",
                     commitMessage = commitMessage,
                     gitHub = gitHub,
@@ -327,9 +321,38 @@ fun FilesScreen(
                     onJumpDiagnostic = { d -> state.sheet = null; state.editor.jumpTo(d.line, d.col) },
                     onJumpOutline = { sym -> state.sheet = null; state.editor.jumpTo(sym.line, sym.col) },
                     onJumpDefinition = { target -> state.sheet = null; state.jumpToTarget(target, codeIntel) },
-                    onPathChanged = { oldPath, newPath ->
-                        state.applyPathChanged(oldPath, newPath, codeIntel)
+                    onPathChanged = { oldPath, newPath -> state.applyPathChanged(oldPath, newPath, codeIntel) },
+                    currentChanges = changes,
+                    onReviewChanges = {
+                        state.sheet = null
+                        state.setTab(1, codeIntel)
                     },
+                    onOpenWorktree = { wt ->
+                        if (wt.main) {
+                            state.sheet = null
+                            state.setTab(0, codeIntel)
+                            onToast(res.getString(R.string.fs_wt_opened, wt.branch.ifBlank { rootLabel }))
+                        } else {
+                            scope.launch {
+                                val rel = withContext(Dispatchers.IO) { resolveWorktreeRelativePath(root, wt.path) }
+                                if (rel != null) {
+                                    state.sheet = null
+                                    state.tab = 0
+                                    state.stack = listOf(Entry.Dir(""), Entry.Dir(rel))
+                                    onToast(res.getString(R.string.fs_wt_opened, wt.branch.ifBlank { rel }))
+                                } else {
+                                    onToast(wtOutsideMsg)
+                                }
+                            }
+                        }
+                    },
+                    onAskDiagnostics = { prompt ->
+                        state.sheet = null
+                        onAskText(prompt)
+                    },
+                    activeEditorPath = state.editor.path.orEmpty(),
+                    editorLineCount = state.editor.value.text.let { t -> if (t.isEmpty()) 0 else t.count { it == '\n' } + 1 },
+                    rootLabel = rootLabel,
                 )
             }
         },
@@ -341,52 +364,24 @@ fun FilesScreen(
     ) {
         Column(Modifier.fillMaxSize().background(c.bg).statusBarsPadding()) {
             val (title, sub) = titles(top, root, rootLabel, gitInfo, version, state.editor.dirty, dirCount = currentDirCount)
-            Row(
-                Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                val showBack = showRootBack || state.stack.size > 1 || searching
-                if (showBack) {
-                    IconBtn(DshGlyphs.Left, stringResource(R.string.fs_back)) {
-                        if (searching && state.stack.size <= 1) state.setTab(state.tab, codeIntel) else state.pop(codeIntel)
-                    }
-                } else {
-                    Spacer(Modifier.width(8.dp))
-                }
-                Column(Modifier.weight(1f).padding(start = 2.dp)) {
-                    Text(title, style = TextStyle(fontFamily = DshFonts.display, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, lineHeight = 19.sp), color = c.t1, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (sub.isNotEmpty()) Text(sub, style = TextStyle(fontFamily = DshFonts.body, fontSize = 12.sp, lineHeight = 15.sp), color = c.t3, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                if (top is Entry.Edit) {
-                    if (state.editor.problem == null) {
-                        KBtn(
-                            stringResource(R.string.fe_save),
-                            { state.saveEditor() },
-                            Modifier.padding(end = 4.dp),
-                            kind = BtnKind.Primary,
-                            height = 40.dp,
-                            radius = 12.dp,
-                            fontSize = 14.5.sp,
-                            horizontal = 14.dp,
-                            enabled = state.editor.dirty && !state.editor.saving,
-                            busy = state.editor.saving,
-                        )
-                    }
-                } else {
-                    val canFind = top is Entry.Dir || top == Entry.Changes
-                    IconBtn(DshGlyphs.Search, stringResource(R.string.fs_find), visible = canFind) {
-                        state.query = ""
-                        state.push(Entry.Search)
-                    }
-                    if (top is Entry.Doc && editable(top.path)) IconBtn(DshGlyphs.Pencil, stringResource(R.string.fe_edit)) {
-                        state.edit(top.path, codeIntel)
-                    } else IconBtn(DshGlyphs.Plus, stringResource(R.string.fs_add), visible = top is Entry.Dir) {
-                        state.sheet = Sheet.Add
-                    }
-                }
-            }
-            Box(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp)) {
+            FilesTopBar(
+                top = top,
+                title = title,
+                sub = sub,
+                showBack = showRootBack || state.stack.size > 1 || searching,
+                editorProblem = state.editor.problem,
+                editorDirty = state.editor.dirty,
+                editorSaving = state.editor.saving,
+                onBack = { if (searching && state.stack.size <= 1) state.setTab(state.tab, codeIntel) else state.pop(codeIntel) },
+                onSave = { state.saveEditor() },
+                onSearch = {
+                    state.query = ""
+                    state.push(Entry.Search)
+                },
+                onEdit = { path -> state.edit(path, codeIntel) },
+                onAdd = { state.sheet = Sheet.Add },
+            )
+            Box(Modifier.padding(start = DshSpace.screenMargin, end = DshSpace.screenMargin, bottom = 6.dp)) {
                 if (searching) {
                     SearchField(
                         state.query,
@@ -402,14 +397,16 @@ fun FilesScreen(
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 transitionSpec = {
                     val sameRoot = initialState.first()::class == targetState.first()::class && initialState.size != targetState.size
+                    val offsetSpec = DshMotion.swapSpec<IntOffset>(reduced)
+                    val fadeSpec = DshMotion.swapSpec<Float>(reduced)
                     if (!sameRoot) {
-                        (fadeIn(DshMotion.smooth()) + slideInVertically(DshMotion.smooth()) { it / 40 }) togetherWith fadeOut(DshMotion.snappy())
+                        (fadeIn(fadeSpec) + slideInVertically(offsetSpec) { it / 40 }) togetherWith fadeOut(fadeSpec)
                     } else if (state.forward) {
-                        slideInHorizontally(DshMotion.smooth()) { it } togetherWith
-                            (slideOutHorizontally(DshMotion.smooth()) { -it * 28 / 100 } + fadeOut(DshMotion.smooth(), targetAlpha = 0.6f))
+                        slideInHorizontally(offsetSpec) { it } togetherWith
+                            (slideOutHorizontally(offsetSpec) { -it * 28 / 100 } + fadeOut(fadeSpec, targetAlpha = 0.6f))
                     } else {
-                        (slideInHorizontally(DshMotion.smooth()) { -it * 28 / 100 } + fadeIn(DshMotion.smooth(), initialAlpha = 0.6f)) togetherWith
-                            slideOutHorizontally(DshMotion.smooth()) { it }
+                        (slideInHorizontally(offsetSpec) { -it * 28 / 100 } + fadeIn(fadeSpec, initialAlpha = 0.6f)) togetherWith
+                            slideOutHorizontally(offsetSpec) { it }
                     }
                 },
                 label = "fs-view",
@@ -432,11 +429,52 @@ fun FilesScreen(
                                 ?.firstOrNull { it.relativePath == rel }?.directory
                             state.sheet = Sheet.Actions(rel, knownIsDirectory = knownDir)
                         },
+                        gitInfo = gitInfo,
+                        onOpenSearch = { state.openSearch(codeIntel) },
+                        onOpenBranchesWorktrees = if (git != null) ({ state.sheet = Sheet.BranchesWorktrees }) else null,
+                        onOpenChanges = { state.setTab(1, codeIntel) },
+                        onRetry = { state.refresh() },
                     )
                     is Entry.Doc -> {
                         val docFile = state.file(e.path)
                         if (docFile != null) {
-                            DocView(docFile, root, e.path, changedPaths[e.path], onDiff = { state.push(Entry.Diff(e.path)) }, onAsk = { onAsk(docFile) }, onAttach = { onAttach(docFile) }, onMore = { state.sheet = Sheet.Actions(e.path, knownIsDirectory = false) }, markdown = markdown, onOpenInBrowser = onOpenInBrowser, version = version)
+                            DocView(
+                                f = docFile,
+                                root = root,
+                                path = e.path,
+                                change = changedPaths[e.path],
+                                onDiff = { state.push(Entry.Diff(e.path)) },
+                                onAsk = { onAsk(docFile) },
+                                onAttach = { onAttach(docFile) },
+                                onMore = { state.sheet = Sheet.Actions(e.path, knownIsDirectory = false) },
+                                markdown = markdown,
+                                onOpenInBrowser = onOpenInBrowser,
+                                version = version,
+                                onResolveConflict = { state.push(Entry.MergeConflict(e.path)) },
+                                onShare = onShare?.let { fn -> { fn(docFile) } },
+                                onDownload = onDownload?.let { fn -> { fn(docFile) } },
+                            )
+                        } else {
+                            Empty(stringResource(R.string.fe_unreadable))
+                        }
+                    }
+                    is Entry.MergeConflict -> {
+                        val conflictFile = state.file(e.path)
+                        if (conflictFile != null) {
+                            MergeConflictScreen(
+                                file = conflictFile,
+                                root = root,
+                                path = e.path,
+                                git = git,
+                                version = version,
+                                onClose = { state.pop(codeIntel) },
+                                onOpenEditor = { state.edit(e.path, codeIntel) },
+                                onResolved = {
+                                    state.refresh()
+                                    state.pop(codeIntel)
+                                },
+                                onToast = onToast,
+                            )
                         } else {
                             Empty(stringResource(R.string.fe_unreadable))
                         }
@@ -473,7 +511,7 @@ fun FilesScreen(
                                                 state.outlineSymbols = resolved
                                                 state.outlineBusy = false
                                             }
-                                        }
+                                        },
                                     )
                                 },
                                 onGoToDefinition = { ln, cl ->
@@ -497,7 +535,7 @@ fun FilesScreen(
                                                     targets.size == 1 -> state.jumpToTarget(targets.first(), codeIntel)
                                                     else -> state.sheet = Sheet.EditDefinitions(targets)
                                                 }
-                                            }
+                                            },
                                         )
                                     }
                                 },
@@ -514,7 +552,7 @@ fun FilesScreen(
                         version = version,
                         root = root,
                         file = state.file(e.path),
-                        reverting = state.reverting,
+                        reverting = state.reverting || state.staging,
                         onHunk = { ok -> onToast(if (ok) hunkReverted else hunkStale); state.refresh() },
                         onEmpty = { state.pop(codeIntel) },
                         onRevert = { ch ->
@@ -530,6 +568,25 @@ fun FilesScreen(
                                 else onToast(revertFailedText)
                             }
                         },
+                        onStageToggle = if (git != null) ({ ch ->
+                            if (state.staging || state.reverting) return@DiffView
+                            state.staging = true
+                            scope.launch {
+                                val ok = try {
+                                    runSuspendCatching {
+                                        if (ch.staged) git.unstage(ch.path, ch.oldPath) else git.stage(ch.path)
+                                    }.getOrDefault(false)
+                                } finally {
+                                    state.staging = false
+                                }
+                                if (ok) {
+                                    onToast(if (ch.staged) unstagedMsg else stagedMsg)
+                                    state.refresh()
+                                } else {
+                                    onToast(if (ch.staged) unstageFailedMsg else stageFailedMsg)
+                                }
+                            }
+                        }) else null,
                     )
                     Entry.Changes -> ChangesView(
                         info = gitInfo,
@@ -540,6 +597,7 @@ fun FilesScreen(
                         onCommit = { state.sheet = Sheet.Commit(it) },
                         onOpen = { state.push(Entry.Diff(it)) },
                         pushing = state.pushing,
+                        pulling = state.pulling,
                         signedIn = gitHub?.signedIn() == true,
                         canPush = gitHub != null,
                         onPush = { state.doPush(git, gitHub, pushMsgs) },
@@ -551,6 +609,25 @@ fun FilesScreen(
                         onLog = { state.push(Entry.Log) },
                         onOpenDiffReview = { state.push(Entry.DiffReview) },
                         onOpenBranchesWorktrees = { state.sheet = Sheet.BranchesWorktrees },
+                        onOpenConflict = { path -> state.push(Entry.MergeConflict(path)) },
+                        onPull = if (git != null) ({
+                            if (state.pulling || state.pushing) return@ChangesView
+                            state.pulling = true
+                            scope.launch {
+                                val resPull = try {
+                                    runSuspendCatching { git.pull() }.getOrElse { Result.failure(it) }
+                                } finally {
+                                    state.pulling = false
+                                }
+                                resPull.fold(
+                                    onSuccess = { updated ->
+                                        onToast(if (updated) pullUpdatedMsg else pullUpToDateMsg)
+                                        state.refresh()
+                                    },
+                                    onFailure = { onToast(it.message?.ifBlank { null } ?: pullFailedMsg) },
+                                )
+                            }
+                        }) else null,
                     )
                     Entry.DiffReview -> gitInfo?.let { gi ->
                         MultiFileDiffReviewScreen(
@@ -558,7 +635,7 @@ fun FilesScreen(
                             root = root,
                             git = git,
                             version = version,
-                            onRefresh = state::refresh,
+                            onRefresh = { state.refresh() },
                             onSendComments = onAskText,
                             onToast = onToast,
                             onFinishReview = onFinishReview,
@@ -600,52 +677,18 @@ fun FilesScreen(
     }
 }
 
-private data class DocTitleStats(val size: Long, val modified: Long)
-
-@Composable
-private fun titles(
-    top: Entry,
-    root: File,
-    rootName: String,
-    git: GitInfo?,
-    version: Int,
-    dirty: Boolean = false,
-    dirCount: Int? = null,
-): Pair<String, String> {
-    val docStats by produceState<DocTitleStats?>(null, top, root, version) {
-        value = if (top is Entry.Doc) {
-            withContext(Dispatchers.IO) {
-                val target = WorkspacePathGuard.resolveInside(root, top.path, allowRoot = false)
-                if (target != null && target.isFile) {
-                    DocTitleStats(target.length(), target.lastModified())
-                } else {
-                    null
-                }
-            }
-        } else {
-            null
-        }
-    }
-    return when (top) {
-        is Entry.Dir -> {
-            val countLabel = dirCount?.let { objects(it) }
-            if (top.path.isEmpty()) {
-                stringResource(R.string.fs_title) to if (countLabel != null) "$rootName · $countLabel" else rootName
-            } else {
-                File(top.path).name to countLabel.orEmpty()
-            }
-        }
-        is Entry.Doc -> {
-            val dir = if (top.path.contains('/')) top.path.substringBeforeLast('/') + "/" else rootName
-            File(top.path).name to if (docStats != null) "$dir · ${formatFileMeta(docStats!!.size, docStats!!.modified)}" else dir
-        }
-        is Entry.Diff -> stringResource(R.string.fs_diff_title) to top.path
-        is Entry.Edit -> File(top.path).name to stringResource(if (dirty) R.string.fe_sub_dirty else R.string.fe_sub)
-        Entry.Changes -> stringResource(R.string.fs_changes_title) to (git?.branch?.takeIf { it.isNotEmpty() }?.let { stringResource(R.string.fs_changes_sub, rootName, it) } ?: rootName)
-        Entry.DiffReview -> stringResource(R.string.fs_diff_review_title) to (git?.branch?.takeIf { it.isNotEmpty() }?.let { stringResource(R.string.fs_changes_sub, rootName, it) } ?: rootName)
-        Entry.Search -> stringResource(R.string.fs_search_title) to stringResource(R.string.fs_search_sub)
-        Entry.Log -> stringResource(R.string.fs_history) to (git?.branch?.takeIf { it.isNotEmpty() }?.let { stringResource(R.string.fs_history_branch, it) } ?: rootName)
-        is Entry.Commit -> stringResource(R.string.fs_commit_title) to top.info.short
-        is Entry.CommitDiff -> top.file.path.substringAfterLast('/') to stringResource(R.string.fs_commit_in, top.info.short)
-    }
+/** Безопасно сопоставить путь Git Worktree с относительным путём внутри [root]. */
+internal fun resolveWorktreeRelativePath(root: File, rawPath: String): String? {
+    val clean = rawPath.replace('\\', '/').trimEnd('/')
+    val projectPrefix = "/workspace/${root.name}/"
+    val absPrefix = root.absolutePath.replace('\\', '/').trimEnd('/') + "/"
+    val canonPrefix = runCatching { root.canonicalPath.replace('\\', '/').trimEnd('/') + "/" }.getOrNull()
+    val relCandidate = when {
+        clean.startsWith(projectPrefix) -> clean.removePrefix(projectPrefix)
+        clean.startsWith(absPrefix) -> clean.removePrefix(absPrefix)
+        canonPrefix != null && clean.startsWith(canonPrefix) -> clean.removePrefix(canonPrefix)
+        else -> null
+    }?.takeIf { it.isNotEmpty() } ?: return null
+    val resolved = WorkspacePathGuard.resolveInside(root, relCandidate, allowRoot = false) ?: return null
+    return if (resolved.isDirectory) relCandidate else null
 }

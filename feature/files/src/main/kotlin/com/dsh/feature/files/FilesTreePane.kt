@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -37,7 +38,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -47,8 +47,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dsh.core.designsystem.Dsh
+import com.dsh.core.designsystem.DshButton
+import com.dsh.core.designsystem.DshButtonKind
+import com.dsh.core.designsystem.DshCircleBadge
+import com.dsh.core.designsystem.DshDivider
 import com.dsh.core.designsystem.DshFonts
 import com.dsh.core.designsystem.DshGlyphs
+import com.dsh.core.designsystem.DshSpace
+import com.dsh.core.designsystem.DshTag
 import com.dsh.core.designsystem.pressScale
 import com.dsh.core.model.WorkspacePathGuard
 import kotlinx.coroutines.CoroutineScope
@@ -192,6 +198,11 @@ internal fun DirView(
     onCrumb: (String) -> Unit,
     onMore: (String) -> Unit,
     preloadedState: DirLoadState? = null,
+    gitInfo: GitInfo? = null,
+    onOpenSearch: (() -> Unit)? = null,
+    onOpenBranchesWorktrees: (() -> Unit)? = null,
+    onOpenChanges: (() -> Unit)? = null,
+    onRetry: (() -> Unit)? = null,
 ) {
     val c = Dsh.colors
     // Удерживаем последний загруженный снимок для (root, path) без мутации MutableState в композиции,
@@ -233,100 +244,195 @@ internal fun DirView(
         Box(Modifier.fillMaxSize().background(c.bg))
         return
     }
-    LazyColumn(Modifier.fillMaxSize().background(c.bg), contentPadding = ViewPadding) {
-        if (path.isNotEmpty()) {
-            item(key = "crumbs") { Crumbs(rootLabel, path, onCrumb) }
-        } else if (recent.isNotEmpty()) {
-            item(key = "recent-h") { Section(stringResource(R.string.fs_recent)) }
-            item(key = "recent") {
-                LazyRow(
-                    Modifier.padding(bottom = 4.dp).fillMaxWidth().offset(x = 0.dp),
-                    contentPadding = PaddingValues(horizontal = 0.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+    Column(Modifier.fillMaxSize().background(c.bg)) {
+        LazyColumn(Modifier.weight(1f).fillMaxWidth().background(c.bg), contentPadding = ViewPadding) {
+            if (path.isNotEmpty()) {
+                item(key = "crumbs") { Crumbs(rootLabel, path, onCrumb) }
+            } else {
+                if (onOpenSearch != null) {
+                    item(key = "search-bar") {
+                        Row(
+                            Modifier
+                                .padding(top = 6.dp, bottom = 4.dp)
+                                .fillMaxWidth()
+                                .height(42.dp)
+                                .clip(RoundedCornerShape(DshSpace.inputRadius))
+                                .background(c.low)
+                                .border(1.dp, c.line, RoundedCornerShape(DshSpace.inputRadius))
+                                .clickable(role = Role.Button, onClick = onOpenSearch)
+                                .padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(DshGlyphs.Search, null, tint = c.muted, modifier = Modifier.size(17.dp))
+                            Text(
+                                stringResource(R.string.fs_search_ph),
+                                style = Dsh.type.callout,
+                                color = c.muted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+                if (recent.isNotEmpty()) {
+                    item(key = "recent-h") { Section(stringResource(R.string.fs_recent)) }
+                    item(key = "recent") {
+                        LazyRow(
+                            Modifier.padding(bottom = 4.dp).fillMaxWidth().offset(x = 0.dp),
+                            contentPadding = PaddingValues(horizontal = 0.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            items(recent, key = { it.file.absolutePath }) { item ->
+                                RecentCard(item.file.name, item.modified, changed[item.relativePath] != null) { onOpen(item.file) }
+                            }
+                        }
+                    }
+                }
+            }
+            if (path.isEmpty()) {
+                item(key = "all-h") {
+                    Section(
+                        stringResource(R.string.fs_all),
+                        if (dirState is DirLoadState.Loaded) objects(entries.size) else "",
+                    )
+                }
+            }
+            if (dirState is DirLoadState.Error) {
+                item(key = "error") {
+                    MissingFolderView(
+                        canGoRoot = path.isNotEmpty(),
+                        onRetry = onRetry,
+                        onRoot = { onCrumb("") },
+                    )
+                }
+            } else if (entries.isEmpty()) {
+                item(key = "empty") { Empty(stringResource(R.string.fs_empty_dir), stringResource(R.string.fs_empty_dir_hint)) }
+            } else {
+                itemsIndexed(entries, key = { _, entry -> entry.file.absolutePath }, contentType = { _, _ -> "file-row" }) { index, entry ->
+                    val childCount by produceState<Int?>(null, entry, version) {
+                        if (entry.directory) value = DirChildCountLoader.load(root, entry, version)
+                    }
+                    val changedCount = dirChangeCounts[entry.relativePath] ?: 0
+                    val meta = if (entry.directory) {
+                        listOfNotNull(
+                            childCount?.let { objects(it) },
+                            changedCount.takeIf { it > 0 }?.let { stringResource(R.string.fs_changed_in, it) },
+                        ).joinToString(" · ")
+                    } else {
+                        val context = LocalContext.current
+                        "${android.text.format.Formatter.formatShortFileSize(context, entry.size)} · ${relativeTime(entry.modified)}"
+                    }
+                    DirectoryRowFrame(first = index == 0, last = index == entries.lastIndex) {
+                        FileRow(
+                            name = entry.file.name,
+                            meta = meta,
+                            dir = entry.directory,
+                            first = index == 0,
+                            change = changed[entry.relativePath],
+                            onClick = { onOpen(entry.file) },
+                            onMore = { onMore(entry.relativePath) },
+                        )
+                    }
+                }
+            }
+            if (gitInfo == null || onOpenBranchesWorktrees == null) {
+                item(key = "nav") { Spacer(Modifier.navigationBarsPadding()) }
+            }
+        }
+        if (gitInfo != null && onOpenBranchesWorktrees != null) {
+            DshDivider()
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .background(c.bg)
+                    .navigationBarsPadding()
+                    .padding(horizontal = DshSpace.screenMargin, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    Modifier
+                        .weight(1f)
+                        .height(40.dp)
+                        .clip(RoundedCornerShape(DshSpace.chipRadius))
+                        .background(c.low)
+                        .clickable(role = Role.Button, onClick = onOpenBranchesWorktrees)
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    items(recent, key = { it.file.absolutePath }) { item ->
-                        RecentCard(item.file.name, item.modified, changed[item.relativePath] != null) { onOpen(item.file) }
+                    Icon(DshGlyphs.Git, null, tint = c.accent, modifier = Modifier.size(16.dp))
+                    Text(
+                        gitInfo.branch.ifEmpty { "HEAD" },
+                        style = Dsh.type.callout.copy(fontWeight = FontWeight.Medium),
+                        color = c.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    Icon(DshGlyphs.Right, null, tint = c.muted, modifier = Modifier.size(15.dp))
+                }
+                if (gitInfo.changes.isNotEmpty() && onOpenChanges != null) {
+                    val hasConflict = gitInfo.changes.any { it.conflicted }
+                    val changesLabel = stringResource(R.string.fs_tab_changes)
+                    Box(
+                        Modifier
+                            .heightIn(min = 40.dp)
+                            .clip(RoundedCornerShape(DshSpace.chipRadius))
+                            .clickable(
+                                role = Role.Button,
+                                onClickLabel = "$changesLabel (${gitInfo.changes.size})",
+                                onClick = onOpenChanges,
+                            )
+                            .padding(horizontal = 4.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        DshTag(
+                            text = "${gitInfo.changes.size}",
+                            bg = if (hasConflict) c.redSoft else c.blueSoft,
+                            ink = if (hasConflict) c.danger else c.accent,
+                        )
                     }
                 }
             }
         }
-        if (path.isEmpty()) {
-            item(key = "all-h") {
-                Section(
-                    stringResource(R.string.fs_all),
-                    if (dirState is DirLoadState.Loaded) objects(entries.size) else "",
-                )
-            }
-        }
-        if (dirState is DirLoadState.Error) {
-            item(key = "error") { Empty(stringResource(R.string.fe_unreadable)) }
-        } else if (entries.isEmpty()) {
-            item(key = "empty") { Empty(stringResource(R.string.fs_empty_dir), stringResource(R.string.fs_empty_dir_hint)) }
-        } else {
-            itemsIndexed(entries, key = { _, entry -> entry.file.absolutePath }, contentType = { _, _ -> "file-row" }) { index, entry ->
-                val childCount by produceState<Int?>(null, entry, version) {
-                    if (entry.directory) value = DirChildCountLoader.load(root, entry, version)
-                }
-                val changedCount = dirChangeCounts[entry.relativePath] ?: 0
-                val meta = if (entry.directory) {
-                    listOfNotNull(
-                        childCount?.let { objects(it) },
-                        changedCount.takeIf { it > 0 }?.let { stringResource(R.string.fs_changed_in, it) },
-                    ).joinToString(" · ")
-                } else {
-                    val context = LocalContext.current
-                    "${android.text.format.Formatter.formatShortFileSize(context, entry.size)} · ${relativeTime(entry.modified)}"
-                }
-                DirectoryRowFrame(first = index == 0, last = index == entries.lastIndex) {
-                    FileRow(
-                        name = entry.file.name,
-                        meta = meta,
-                        dir = entry.directory,
-                        first = index == 0,
-                        change = changed[entry.relativePath],
-                        onClick = { onOpen(entry.file) },
-                        onMore = { onMore(entry.relativePath) },
-                    )
-                }
-            }
-        }
-        item(key = "nav") { Spacer(Modifier.navigationBarsPadding()) }
     }
 }
 
-/** One lazy row of the continuous directory card; only its outer ends are rounded. */
+/** Экран ошибки недоступной папки `43-4` в Дизайн-системе 2.0. */
+@Composable
+private fun MissingFolderView(canGoRoot: Boolean, onRetry: (() -> Unit)?, onRoot: () -> Unit) {
+    val c = Dsh.colors
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        DshCircleBadge(size = 42.dp, bg = c.blueSoft, ink = c.accent) {
+            Icon(DshGlyphs.Folder, null, modifier = Modifier.size(21.dp))
+        }
+        Text(stringResource(R.string.fs_folder_unavailable), style = Dsh.type.itemTitle, color = c.ink)
+        Text(stringResource(R.string.fs_folder_unavailable_hint), style = Dsh.type.callout, color = c.soft)
+        Spacer(Modifier.height(4.dp))
+        if (onRetry != null) {
+            DshButton(text = stringResource(R.string.fs_retry), onClick = onRetry, kind = DshButtonKind.Primary, modifier = Modifier.fillMaxWidth())
+        }
+        if (canGoRoot) {
+            DshButton(text = stringResource(R.string.fs_to_root), onClick = onRoot, kind = DshButtonKind.Ghost, modifier = Modifier.fillMaxWidth())
+        }
+    }
+}
+
+/** Плоская обёртка ленивой строки списка файлов 2.0 (верхний/нижний `1dp line` на краях списка). */
 @Composable
 internal fun DirectoryRowFrame(first: Boolean, last: Boolean, content: @Composable () -> Unit) {
     val c = Dsh.colors
-    val top = if (first) 18.dp else 0.dp
-    val bottom = if (last) 18.dp else 0.dp
-    val shape = RoundedCornerShape(topStart = top, topEnd = top, bottomStart = bottom, bottomEnd = bottom)
-    Box(Modifier.fillMaxWidth().clip(shape).background(c.s1).drawWithCache {
-        val inset = 0.5.dp.toPx()
-        val right = size.width - inset
-        val end = size.height - inset
-        val rt = top.toPx()
-        val rb = bottom.toPx()
-        val outline = androidx.compose.ui.graphics.Path().apply {
-            moveTo(inset, if (first) rt else 0f)
-            if (first) {
-                quadraticTo(inset, inset, rt, inset)
-                lineTo(right - rt, inset)
-                quadraticTo(right, inset, right, rt)
-            } else moveTo(right, 0f)
-            lineTo(right, if (last) end - rb else size.height)
-            if (last) {
-                quadraticTo(right, end, right - rb, end)
-                lineTo(rb, end)
-                quadraticTo(inset, end, inset, end - rb)
-            } else moveTo(inset, size.height)
-            lineTo(inset, if (first) rt else 0f)
-        }
-        onDrawWithContent {
-            drawContent()
-            drawPath(outline, c.line, style = androidx.compose.ui.graphics.drawscope.Stroke(1.dp.toPx()))
-        }
-    }) { content() }
+    Column(Modifier.fillMaxWidth().background(c.bg)) {
+        if (first) Box(Modifier.fillMaxWidth().height(1.dp).background(c.line))
+        content()
+        if (last) Box(Modifier.fillMaxWidth().height(1.dp).background(c.line))
+    }
 }
 
 /** `.crumbs`: путь от корня, последний — жирнее. */
@@ -344,17 +450,17 @@ private fun Crumbs(rootName: String, path: String, onCrumb: (String) -> Unit) {
         val all = listOf("" to rootName) + parts.mapIndexed { i, p -> parts.take(i + 1).joinToString("/") to p }
         all.forEachIndexed { i, (p, label) ->
             val last = i == all.lastIndex
-            if (i > 0) Icon(DshGlyphs.xs("right"), null, tint = c.t3, modifier = Modifier.size(15.dp))
+            if (i > 0) Icon(DshGlyphs.Right, null, tint = c.muted, modifier = Modifier.size(15.dp))
             Box(
-                Modifier.height(40.dp).widthIn(min = 40.dp).clip(RoundedCornerShape(10.dp))
+                Modifier.height(40.dp).widthIn(min = 40.dp).clip(RoundedCornerShape(DshSpace.chipRadius))
                     .clickable(enabled = !last, role = Role.Button) { onCrumb(p) }
                     .padding(horizontal = 8.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     label,
-                    style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.5.sp, fontWeight = if (last) FontWeight.Medium else FontWeight.Normal),
-                    color = if (last) c.t1 else c.t2,
+                    style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.5.sp, fontWeight = if (last) FontWeight.SemiBold else FontWeight.Normal),
+                    color = if (last) c.ink else c.soft,
                     maxLines = 1,
                 )
             }
@@ -371,9 +477,8 @@ private fun RecentCard(name: String, modified: Long, changed: Boolean, onClick: 
         Modifier
             .width(168.dp)
             .pressScale(interaction, 0.97f)
-            .clip(RoundedCornerShape(18.dp))
-            .background(c.s1)
-            .border(1.dp, c.line, RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(DshSpace.cardRadius))
+            .background(c.low)
             .clickable(interaction, ripple(), role = Role.Button, onClick = onClick)
             .padding(12.dp),
     ) {
@@ -381,15 +486,15 @@ private fun RecentCard(name: String, modified: Long, changed: Boolean, onClick: 
         Text(
             name,
             style = Mono.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium),
-            color = c.t1,
+            color = c.ink,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(top = 10.dp),
         )
         Text(
             relativeTime(modified),
-            style = TextStyle(fontFamily = DshFonts.body, fontSize = 12.sp),
-            color = if (changed) c.accent else c.t3,
+            style = Dsh.type.caption,
+            color = if (changed) c.accent else c.muted,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(top = 2.dp),

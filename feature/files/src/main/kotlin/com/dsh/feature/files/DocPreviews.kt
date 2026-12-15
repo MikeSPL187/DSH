@@ -12,10 +12,8 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -42,16 +40,14 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.dsh.core.designsystem.Dsh
 import com.dsh.core.designsystem.DshFonts
+import com.dsh.core.designsystem.DshLight
+import com.dsh.core.designsystem.DshTabs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.Closeable
@@ -67,27 +63,16 @@ internal fun previewKindOf(name: String): PreviewKind = when (name.substringAfte
     else -> PreviewKind.NONE
 }
 
-/** `.fv-seg`: «Вид | Код» (для HTML — «Страница | Код»), 40 dp, выбранный — карточка на s2. */
+/** Плоские вкладки `15-1` («Вид | Код», для HTML — «Страница | Код») поверх [DshTabs]. */
 @Composable
 internal fun PreviewSeg(viewLabel: String, codeLabel: String, showCode: Boolean, onChange: (Boolean) -> Unit) {
-    val c = Dsh.colors
-    Row(
-        Modifier.padding(bottom = 10.dp).fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(c.s2).padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        listOf(false to viewLabel, true to codeLabel).forEach { (code, label) ->
-            val on = showCode == code
-            Box(
-                Modifier.weight(1f).height(40.dp).clip(RoundedCornerShape(10.dp))
-                    .then(if (on) Modifier.shadow(1.dp, RoundedCornerShape(10.dp)).background(c.s1) else Modifier)
-                    .clickable(role = Role.Tab) { onChange(code) }
-                    .semantics { selected = on; role = Role.Tab },
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(label, style = TextStyle(fontFamily = DshFonts.body, fontWeight = FontWeight.Medium, fontSize = 13.5.sp), color = if (on) c.t1 else c.t2)
-            }
-        }
-    }
+    DshTabs(
+        tabs = listOf(viewLabel, codeLabel),
+        selectedIndex = if (showCode) 1 else 0,
+        onSelect = { onChange(it == 1) },
+        scrollable = false,
+        modifier = Modifier.padding(bottom = 12.dp),
+    )
 }
 
 /**
@@ -109,7 +94,7 @@ internal fun HtmlStaticPreview(html: String) {
     if (renderFailed) {
         Box(
             modifier = boxModifier
-                .background(c.s2)
+                .background(c.low)
                 .clickable(role = Role.Button) {
                     crashCount = 0
                     renderFailed = false
@@ -119,8 +104,8 @@ internal fun HtmlStaticPreview(html: String) {
         ) {
             Text(
                 text = stringResource(R.string.fs_html_preview_unavailable),
-                style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.sp),
-                color = c.t2,
+                style = Dsh.type.footnote,
+                color = c.soft,
             )
         }
         return
@@ -283,7 +268,7 @@ internal fun PdfPage(doc: PdfDoc, index: Int) {
         ) {
             bitmap?.let { Image(it.asImageBitmap(), null, contentScale = ContentScale.FillWidth, modifier = Modifier.fillMaxWidth()) }
             Text(
-                "${index + 1}", style = TextStyle(fontFamily = DshFonts.body, fontSize = 11.sp), color = Color(0xFF5B5D68),
+                "${index + 1}", style = TextStyle(fontFamily = DshFonts.body, fontSize = 11.sp), color = DshLight.muted,
                 modifier = Modifier.align(Alignment.BottomEnd).padding(end = 10.dp, bottom = 8.dp),
             )
         }

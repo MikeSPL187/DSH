@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -19,7 +18,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -44,7 +42,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dsh.core.designsystem.DiffHighlight
 import com.dsh.core.designsystem.Dsh
+import com.dsh.core.designsystem.DshButton
+import com.dsh.core.designsystem.DshButtonKind
+import com.dsh.core.designsystem.DshDivider
 import com.dsh.core.designsystem.DshFonts
+import com.dsh.core.designsystem.DshGlyphs
+import com.dsh.core.designsystem.DshSheetScaffold
+import com.dsh.core.designsystem.DshSpace
+import com.dsh.core.designsystem.DshTabs
+import com.dsh.core.designsystem.LocalCodeFontSize
 import com.dsh.core.designsystem.kit.BtnKind
 import com.dsh.core.designsystem.kit.KBtn
 import com.dsh.core.model.WorkspacePathGuard
@@ -119,9 +125,9 @@ private sealed interface ReviewListItem {
 }
 
 /**
- * Мультифайловый Diff Review: виртуализированный `LazyColumn` без `IntrinsicSize.Max`,
- * фоновая intra-line LCS подсветка (`Dispatchers.Default`), selective `Stage` / `Unstage` файла или ханка,
- * защищённый откат ханка с подтверждением и инлайн-комментарии прямо под нажатой строкой.
+ * Мультифайловый Diff Review (`19-3`, `58-1`, `58-2`, `76-3`, `76-4`) в Дизайн-системе 2.0:
+ * виртуализированный `LazyColumn`, [LocalCodeFontSize], адаптивные поверхности `c.low`/`c.greenSoft`/`c.redSoft`,
+ * selective Stage/Unstage, защищённый откат ханка, инлайн-комментарии и пакетная отправка (`76-4`).
  */
 @Composable
 fun MultiFileDiffReviewScreen(
@@ -137,9 +143,11 @@ fun MultiFileDiffReviewScreen(
 ) {
     val c = Dsh.colors
     val scope = rememberCoroutineScope()
+    val codeSp = LocalCodeFontSize.current
     val comments = remember { mutableStateListOf<DiffLineComment>() }
     var activeComment by remember { mutableStateOf<ActiveCommentTarget?>(null) }
     var commentDraft by remember { mutableStateOf("") }
+    var batchSheetOpen by remember { mutableStateOf(false) }
     var pendingRevertHunk by remember { mutableStateOf<Triple<Int, String, Int>?>(null) }
     var pendingRevertFile by remember { mutableStateOf<Pair<Int, String>?>(null) }
     var processedState by remember { mutableStateOf<Pair<Boolean, Map<String, List<ProcessedHunk>>>>(false to emptyMap()) }
@@ -229,7 +237,7 @@ fun MultiFileDiffReviewScreen(
         }
     }
 
-    val monoStyle = remember { TextStyle(fontFamily = DshFonts.mono, fontSize = 12.sp, lineHeight = 20.sp) }
+    val monoStyle = remember(codeSp) { TextStyle(fontFamily = DshFonts.mono, fontSize = codeSp.sp, lineHeight = (codeSp * 1.55f).sp) }
     val maxLineNumber = remember(flatItems) {
         var max = 99
         for (item in flatItems) {
@@ -246,349 +254,392 @@ fun MultiFileDiffReviewScreen(
         minWidth = 42.dp,
     )
 
-    LazyColumn(
-        modifier = modifier
-            .fillMaxSize()
-            .background(c.bg)
-            .imePadding(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+    DshSheetScaffold(
+        sheet = if (batchSheetOpen && comments.isNotEmpty()) {
+            {
+                ReviewCommentsBatchSheet(
+                    comments = comments.toList(),
+                    defaultInstruction = reviewPromptHeader,
+                    onUpdateComment = { idx, newNote ->
+                        if (idx in comments.indices) {
+                            comments[idx] = comments[idx].copy(note = newNote)
+                        }
+                    },
+                    onRemoveComment = { idx ->
+                        if (idx in comments.indices) {
+                            comments.removeAt(idx)
+                            if (comments.isEmpty()) batchSheetOpen = false
+                        }
+                    },
+                    onClearAll = {
+                        comments.clear()
+                        batchSheetOpen = false
+                    },
+                    onSendBatch = { instruction ->
+                        val prompt = formatDiffReviewCommentsPrompt(comments.toList(), instruction)
+                        comments.clear()
+                        batchSheetOpen = false
+                        onSendComments(prompt)
+                    },
+                    onDismiss = { batchSheetOpen = false },
+                )
+            }
+        } else null,
+        onDismiss = { batchSheetOpen = false },
+        modifier = modifier,
     ) {
-        item(key = "diff-scope-toggle") {
-            Row(
-                Modifier.fillMaxWidth().padding(bottom = 10.dp).clip(RoundedCornerShape(12.dp)).background(c.s2).padding(3.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+        Column(Modifier.fillMaxSize().background(c.bg).imePadding()) {
+            LazyColumn(
+                modifier = Modifier.weight(1f).fillMaxWidth().background(c.bg),
+                contentPadding = PaddingValues(horizontal = DshSpace.screenMargin, vertical = 12.dp),
             ) {
-                listOf(false to stringResource(R.string.fs_diff_unstaged), true to stringResource(R.string.fs_diff_staged)).forEach { (stagedMode, label) ->
-                    val active = showStagedDiff == stagedMode
-                    Box(
-                        Modifier.weight(1f).heightIn(min = 40.dp).clip(RoundedCornerShape(10.dp))
-                            .then(if (active) Modifier.background(c.s1) else Modifier)
-                            .selectable(selected = active, role = Role.Tab) { showStagedDiff = stagedMode }
-                            .padding(horizontal = 6.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            label,
-                            style = TextStyle(fontFamily = DshFonts.body, fontWeight = FontWeight.Medium, fontSize = 13.sp),
-                            color = if (active) c.t1 else c.t2,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                item(key = "diff-scope-toggle") {
+                    DshTabs(
+                        tabs = listOf(stringResource(R.string.fs_diff_unstaged), stringResource(R.string.fs_diff_staged)),
+                        selectedIndex = if (showStagedDiff) 1 else 0,
+                        onSelect = { idx -> showStagedDiff = idx == 1 },
+                        scrollable = false,
+                        modifier = Modifier.padding(bottom = 10.dp),
+                    )
+                }
+                if (onFinishReview != null && info.changes.isNotEmpty()) {
+                    item(key = "finish-review-cta") {
+                        Box(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
+                            DshButton(
+                                text = stringResource(R.string.fs_finish_review),
+                                onClick = { onFinishReview(info) },
+                                modifier = Modifier.fillMaxWidth(),
+                                kind = DshButtonKind.Primary,
+                            )
+                        }
+                    }
+                }
+                if (comments.isNotEmpty()) {
+                    item(key = "comments-summary") {
+                        CommentsSummaryCard(
+                            comments = comments,
+                            onRemove = { idx -> comments.removeAt(idx) },
+                            onSend = {
+                                val prompt = formatDiffReviewCommentsPrompt(comments.toList(), reviewPromptHeader)
+                                comments.clear()
+                                onSendComments(prompt)
+                            },
+                            onOpenBatchSheet = { batchSheetOpen = true },
                         )
                     }
                 }
-            }
-        }
-        if (onFinishReview != null && info.changes.isNotEmpty()) {
-            item(key = "finish-review-cta") {
-                Box(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
-                    KBtn(
-                        text = stringResource(R.string.fs_finish_review),
-                        onClick = { onFinishReview(info) },
-                        modifier = Modifier.fillMaxWidth(),
-                        kind = BtnKind.Primary,
-                    )
-                }
-            }
-        }
-        if (comments.isNotEmpty()) {
-            item(key = "comments-summary") {
-                CommentsSummaryCard(
-                    comments = comments,
-                    onRemove = { idx -> comments.removeAt(idx) },
-                    onSend = {
-                        val prompt = formatDiffReviewCommentsPrompt(comments.toList(), reviewPromptHeader)
-                        comments.clear()
-                        onSendComments(prompt)
-                    },
-                )
-            }
-        }
 
-        if (!loadingScope && flatItems.isEmpty()) {
-            item(key = "empty-scope") {
-                Empty(
-                    stringResource(
-                        if (showStagedDiff) R.string.fs_diff_staged_empty else R.string.fs_diff_unstaged_empty,
-                    ),
-                )
-            }
-        }
-
-        items(flatItems, key = { it.key }, contentType = { it::class }) { item ->
-            when (item) {
-                is ReviewListItem.FileHeader -> {
-                    val ch = item.change
-                    val fileId = item.fileIndex to ch.path
-                    val confirmingFileRevert = pendingRevertFile == fileId
-                    FileDiffHeaderCard(
-                        change = ch,
-                        stagedTab = showStagedDiff,
-                        git = git,
-                        busyPath = busyPath,
-                        confirmingRevert = confirmingFileRevert,
-                        onToggleStage = {
-                            if (git == null || busyPath != null) return@FileDiffHeaderCard
-                            val unstaging = showStagedDiff
-                            busyPath = ch.path
-                            scope.launch {
-                                val ok = try {
-                                    runSuspendCatching {
-                                        if (unstaging) git.unstage(ch.path, ch.oldPath) else git.stage(ch.path)
-                                    }.getOrDefault(false)
-                                } finally {
-                                    busyPath = null
-                                }
-                                if (ok) {
-                                    onToast(if (unstaging) unstagedMsg else stagedMsg)
-                                    onRefresh()
-                                } else {
-                                    onToast(if (unstaging) unstageFailedMsg else stageFailedMsg)
-                                }
-                            }
-                        },
-                        onRequestRevert = {
-                            if (git == null || busyPath != null) return@FileDiffHeaderCard
-                            pendingRevertFile = if (confirmingFileRevert) null else fileId
-                        },
-                        onCancelRevert = { pendingRevertFile = null },
-                        onConfirmRevert = {
-                            if (git == null || busyPath != null) return@FileDiffHeaderCard
-                            pendingRevertFile = null
-                            busyPath = ch.path
-                            scope.launch {
-                                val ok = try {
-                                    runSuspendCatching { git.revert(ch) }.getOrDefault(false)
-                                } finally {
-                                    busyPath = null
-                                }
-                                if (ok) {
-                                    onToast(revertedMsg)
-                                    onRefresh()
-                                } else {
-                                    onToast(revertFailedMsg)
-                                }
-                            }
-                        },
-                    )
+                if (!loadingScope && flatItems.isEmpty()) {
+                    item(key = "empty-scope") {
+                        Empty(stringResource(if (showStagedDiff) R.string.fs_diff_staged_empty else R.string.fs_diff_unstaged_empty))
+                    }
                 }
 
-                is ReviewListItem.HunkHeader -> {
-                    val ch = item.change
-                    val hunk = item.hunk
-                    val hunkId = Triple(item.fileIndex, ch.path, hunk.index)
-                    val confirming = pendingRevertHunk == hunkId
-                    Column(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            hunk.header,
-                            style = monoStyle,
-                            color = c.t3,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
-                        )
-                        if (git != null && ch.kind == ChangeKind.MODIFIED) {
-                            Row(
-                                Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                KBtn(
-                                    stringResource(if (showStagedDiff) R.string.fs_unstage_hunk else R.string.fs_stage_hunk),
-                                    {
-                                        if (busyPath != null) return@KBtn
-                                        val unstaging = showStagedDiff
-                                        busyPath = ch.path
-                                        scope.launch {
-                                            val ok = try {
-                                                runSuspendCatching {
-                                                    if (unstaging) git.unstageHunk(ch.path, hunk.raw)
-                                                    else git.stageHunk(ch.path, hunk.raw)
-                                                }.getOrDefault(false)
-                                            } finally {
-                                                busyPath = null
-                                            }
-                                            if (ok) {
-                                                onToast(if (unstaging) unstagedMsg else stagedMsg)
-                                                onRefresh()
-                                            } else {
-                                                onToast(if (unstaging) unstageFailedMsg else stageFailedMsg)
-                                            }
+                items(flatItems, key = { it.key }, contentType = { it::class }) { item ->
+                    when (item) {
+                        is ReviewListItem.FileHeader -> {
+                            val ch = item.change
+                            val fileId = item.fileIndex to ch.path
+                            val confirmingFileRevert = pendingRevertFile == fileId
+                            FileDiffHeaderCard(
+                                change = ch,
+                                stagedTab = showStagedDiff,
+                                git = git,
+                                busyPath = busyPath,
+                                confirmingRevert = confirmingFileRevert,
+                                onToggleStage = {
+                                    if (git == null || busyPath != null || ch.conflicted) return@FileDiffHeaderCard
+                                    val unstaging = showStagedDiff
+                                    busyPath = ch.path
+                                    scope.launch {
+                                        val ok = try {
+                                            runSuspendCatching {
+                                                if (unstaging) git.unstage(ch.path, ch.oldPath) else git.stage(ch.path)
+                                            }.getOrDefault(false)
+                                        } finally {
+                                            busyPath = null
                                         }
-                                    },
-                                    Modifier.weight(1f),
-                                    kind = BtnKind.Ghost,
-                                    height = 40.dp,
-                                    radius = 10.dp,
-                                    fontSize = 12.sp,
-                                    horizontal = 10.dp,
-                                    enabled = busyPath == null,
+                                        if (ok) {
+                                            onToast(if (unstaging) unstagedMsg else stagedMsg)
+                                            onRefresh()
+                                        } else {
+                                            onToast(if (unstaging) unstageFailedMsg else stageFailedMsg)
+                                        }
+                                    }
+                                },
+                                onRequestRevert = {
+                                    if (git == null || busyPath != null) return@FileDiffHeaderCard
+                                    pendingRevertFile = if (confirmingFileRevert) null else fileId
+                                },
+                                onCancelRevert = { pendingRevertFile = null },
+                                onConfirmRevert = {
+                                    if (git == null || busyPath != null) return@FileDiffHeaderCard
+                                    pendingRevertFile = null
+                                    busyPath = ch.path
+                                    scope.launch {
+                                        val ok = try {
+                                            runSuspendCatching { git.revert(ch) }.getOrDefault(false)
+                                        } finally {
+                                            busyPath = null
+                                        }
+                                        if (ok) {
+                                            onToast(revertedMsg)
+                                            onRefresh()
+                                        } else {
+                                            onToast(revertFailedMsg)
+                                        }
+                                    }
+                                },
+                            )
+                        }
+
+                        is ReviewListItem.HunkHeader -> {
+                            val ch = item.change
+                            val hunk = item.hunk
+                            val hunkId = Triple(item.fileIndex, ch.path, hunk.index)
+                            val confirming = pendingRevertHunk == hunkId
+                            Column(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    hunk.header,
+                                    style = monoStyle,
+                                    color = c.muted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
                                 )
-                                if (!showStagedDiff) {
-                                    KBtn(
-                                        stringResource(R.string.fs_hunk_revert),
-                                        { pendingRevertHunk = if (confirming) null else hunkId },
-                                        Modifier.weight(1f),
-                                        kind = BtnKind.Ghost,
-                                        ink = c.danger,
-                                        height = 40.dp,
-                                        radius = 10.dp,
-                                        fontSize = 12.sp,
-                                        horizontal = 10.dp,
+                                if (git != null && ch.kind == ChangeKind.MODIFIED && !ch.conflicted) {
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        KBtn(
+                                            stringResource(if (showStagedDiff) R.string.fs_unstage_hunk else R.string.fs_stage_hunk),
+                                            {
+                                                if (busyPath != null) return@KBtn
+                                                val unstaging = showStagedDiff
+                                                busyPath = ch.path
+                                                scope.launch {
+                                                    val ok = try {
+                                                        runSuspendCatching {
+                                                            if (unstaging) git.unstageHunk(ch.path, hunk.raw)
+                                                            else git.stageHunk(ch.path, hunk.raw)
+                                                        }.getOrDefault(false)
+                                                    } finally {
+                                                        busyPath = null
+                                                    }
+                                                    if (ok) {
+                                                        onToast(if (unstaging) unstagedMsg else stagedMsg)
+                                                        onRefresh()
+                                                    } else {
+                                                        onToast(if (unstaging) unstageFailedMsg else stageFailedMsg)
+                                                    }
+                                                }
+                                            },
+                                            Modifier.weight(1f),
+                                            kind = BtnKind.Ghost,
+                                            height = 40.dp,
+                                            radius = DshSpace.chipRadius,
+                                            fontSize = 12.5.sp,
+                                            horizontal = 10.dp,
+                                            enabled = busyPath == null,
+                                        )
+                                        if (!showStagedDiff) {
+                                            KBtn(
+                                                stringResource(R.string.fs_hunk_revert),
+                                                { pendingRevertHunk = if (confirming) null else hunkId },
+                                                Modifier.weight(1f),
+                                                kind = BtnKind.Ghost,
+                                                ink = c.danger,
+                                                height = 40.dp,
+                                                radius = DshSpace.chipRadius,
+                                                fontSize = 12.5.sp,
+                                                horizontal = 10.dp,
+                                                enabled = busyPath == null,
+                                            )
+                                        }
+                                    }
+                                }
+                                if (confirming) {
+                                    HunkRevertConfirmBanner(
                                         enabled = busyPath == null,
+                                        onCancel = { pendingRevertHunk = null },
+                                        onConfirm = {
+                                            if (busyPath != null) return@HunkRevertConfirmBanner
+                                            pendingRevertHunk = null
+                                            busyPath = ch.path
+                                            scope.launch {
+                                                val ok = runSuspendCatching {
+                                                    val targetFile = WorkspacePathGuard.resolveInside(root, ch.path, allowRoot = false)
+                                                        ?: return@runSuspendCatching false
+                                                    withContext(Dispatchers.IO) {
+                                                        val doc = openForEdit(targetFile, root).getOrNull() ?: return@withContext false
+                                                        val next = revertHunk(doc.text, hunk.raw) ?: return@withContext false
+                                                        saveEdit(targetFile, next, doc.crlf, doc.stamp, root = root, originalRaw = doc.originalRaw).getOrNull() is SaveResult.Saved
+                                                    }
+                                                }.getOrDefault(false)
+                                                busyPath = null
+                                                onToast(if (ok) hunkRevertedMsg else hunkStaleMsg)
+                                                if (ok) onRefresh()
+                                            }
+                                        },
                                     )
                                 }
                             }
                         }
-                        if (confirming) {
-                            HunkRevertConfirmBanner(
-                                enabled = busyPath == null,
-                                onCancel = { pendingRevertHunk = null },
-                                onConfirm = {
-                                    if (busyPath != null) return@HunkRevertConfirmBanner
-                                    pendingRevertHunk = null
-                                    busyPath = ch.path
-                                    scope.launch {
-                                        val ok = runSuspendCatching {
-                                            val targetFile = WorkspacePathGuard.resolveInside(root, ch.path, allowRoot = false)
-                                                ?: return@runSuspendCatching false
-                                            withContext(Dispatchers.IO) {
-                                                val doc = openForEdit(targetFile, root).getOrNull() ?: return@withContext false
-                                                val next = revertHunk(doc.text, hunk.raw) ?: return@withContext false
-                                                saveEdit(targetFile, next, doc.crlf, doc.stamp, root = root, originalRaw = doc.originalRaw).getOrNull() is SaveResult.Saved
-                                            }
-                                        }.getOrDefault(false)
-                                        busyPath = null
-                                        onToast(if (ok) hunkRevertedMsg else hunkStaleMsg)
-                                        if (ok) onRefresh()
-                                    }
-                                },
+
+                        is ReviewListItem.CodeRow -> {
+                            val isCommented = activeComment?.let {
+                                it.fileIndex == item.fileIndex && it.path == item.change.path && it.hunkIndex == item.hunkIndex && it.rowIndex == item.rowIndex
+                            } == true
+                            val shape = RoundedCornerShape(
+                                topStart = if (item.firstInHunk) DshSpace.inputRadius else 0.dp,
+                                topEnd = if (item.firstInHunk) DshSpace.inputRadius else 0.dp,
+                                bottomStart = if (item.lastInHunk && !isCommented) DshSpace.inputRadius else 0.dp,
+                                bottomEnd = if (item.lastInHunk && !isCommented) DshSpace.inputRadius else 0.dp,
                             )
+                            Column(Modifier.fillMaxWidth()) {
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clip(shape)
+                                        .background(c.low)
+                                        .padding(
+                                            top = if (item.firstInHunk) 6.dp else 0.dp,
+                                            bottom = if (item.lastInHunk) 6.dp else 0.dp,
+                                        ),
+                                ) {
+                                    when (val r = item.row) {
+                                        is DiffRow.Line -> {
+                                            val bg = when (r.sign) {
+                                                '+' -> c.greenSoft
+                                                '-' -> c.redSoft
+                                                else -> Color.Transparent
+                                            }
+                                            val fg = when (r.sign) {
+                                                '+' -> c.ok
+                                                '-' -> c.danger
+                                                else -> c.ink
+                                            }
+                                            val hlBg = when (r.sign) {
+                                                '+' -> c.ok.copy(alpha = 0.22f)
+                                                '-' -> c.danger.copy(alpha = 0.22f)
+                                                else -> Color.Transparent
+                                            }
+                                            val prefix = when (r.sign) {
+                                                '+' -> "+ "
+                                                '-' -> "− "
+                                                else -> "  "
+                                            }
+                                            val annotated = remember(r.text, item.changedRanges, fg, hlBg, prefix) {
+                                                DiffHighlight.renderLine(
+                                                    line = r.text,
+                                                    changedRanges = item.changedRanges,
+                                                    baseColor = fg,
+                                                    highlightBg = hlBg,
+                                                    prefix = prefix,
+                                                )
+                                            }
+                                            Row(
+                                                Modifier
+                                                    .fillMaxWidth()
+                                                    .background(bg)
+                                                    .clickable(role = Role.Button) {
+                                                        activeComment = if (isCommented) null else ActiveCommentTarget(
+                                                            fileIndex = item.fileIndex,
+                                                            path = item.change.path,
+                                                            hunkIndex = item.hunkIndex,
+                                                            rowIndex = item.rowIndex,
+                                                            lineNumber = r.number,
+                                                            codeLine = r.text,
+                                                        )
+                                                        commentDraft = ""
+                                                    }
+                                                    .padding(end = 12.dp, top = 1.dp, bottom = 1.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Text(
+                                                    "${r.number}",
+                                                    style = monoStyle.copy(textAlign = TextAlign.End),
+                                                    color = c.muted,
+                                                    softWrap = false,
+                                                    maxLines = 1,
+                                                    modifier = Modifier.width(lineNumWidth).padding(start = 6.dp, end = 10.dp),
+                                                )
+                                                Box(Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
+                                                    Text(annotated, style = monoStyle, softWrap = false)
+                                                }
+                                            }
+                                        }
+
+                                        is DiffRow.NoNewline -> Text(
+                                            "\\ No newline at end of file",
+                                            style = monoStyle,
+                                            color = c.muted,
+                                            modifier = Modifier.padding(start = lineNumWidth, end = 12.dp),
+                                        )
+
+                                        is DiffRow.Hunk -> Unit
+                                    }
+                                }
+
+                                if (isCommented) {
+                                    val target = activeComment!!
+                                    InlineDiffCommentEditor(
+                                        path = target.path,
+                                        lineNumber = target.lineNumber,
+                                        draft = commentDraft,
+                                        onDraftChange = { commentDraft = it },
+                                        onCancel = {
+                                            activeComment = null
+                                            commentDraft = ""
+                                        },
+                                        onAdd = {
+                                            val clean = commentDraft.trim()
+                                            if (clean.isNotEmpty()) {
+                                                comments += DiffLineComment(target.path, target.lineNumber, target.codeLine, clean)
+                                            }
+                                            activeComment = null
+                                            commentDraft = ""
+                                        },
+                                        codeLine = target.codeLine,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
 
-                is ReviewListItem.CodeRow -> {
-                    val isCommented = activeComment?.let {
-                        it.fileIndex == item.fileIndex && it.path == item.change.path && it.hunkIndex == item.hunkIndex && it.rowIndex == item.rowIndex
-                    } == true
-                    val shape = RoundedCornerShape(
-                        topStart = if (item.firstInHunk) 12.dp else 0.dp,
-                        topEnd = if (item.firstInHunk) 12.dp else 0.dp,
-                        bottomStart = if (item.lastInHunk && !isCommented) 12.dp else 0.dp,
-                        bottomEnd = if (item.lastInHunk && !isCommented) 12.dp else 0.dp,
-                    )
-                    Column(Modifier.fillMaxWidth()) {
-                        Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .clip(shape)
-                                .background(c.termBg)
-                                .padding(
-                                    top = if (item.firstInHunk) 6.dp else 0.dp,
-                                    bottom = if (item.lastInHunk) 6.dp else 0.dp,
-                                ),
-                        ) {
-                            when (val r = item.row) {
-                                is DiffRow.Line -> {
-                                    val bg = when (r.sign) {
-                                        '+' -> c.okSoft
-                                        '-' -> c.dangerSoft
-                                        else -> Color.Transparent
-                                    }
-                                    val fg = when (r.sign) {
-                                        '+' -> c.ok
-                                        '-' -> c.danger
-                                        else -> c.termText
-                                    }
-                                    val hlBg = when (r.sign) {
-                                        '+' -> c.ok.copy(alpha = 0.24f)
-                                        '-' -> c.danger.copy(alpha = 0.24f)
-                                        else -> Color.Transparent
-                                    }
-                                    val prefix = when (r.sign) {
-                                        '+' -> "+ "
-                                        '-' -> "− "
-                                        else -> "  "
-                                    }
-                                    val annotated = remember(r.text, item.changedRanges, fg, hlBg, prefix) {
-                                        DiffHighlight.renderLine(
-                                            line = r.text,
-                                            changedRanges = item.changedRanges,
-                                            baseColor = fg,
-                                            highlightBg = hlBg,
-                                            prefix = prefix,
-                                        )
-                                    }
-                                    Row(
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .background(bg)
-                                            .clickable(role = Role.Button) {
-                                                activeComment = if (isCommented) null else ActiveCommentTarget(
-                                                    fileIndex = item.fileIndex,
-                                                    path = item.change.path,
-                                                    hunkIndex = item.hunkIndex,
-                                                    rowIndex = item.rowIndex,
-                                                    lineNumber = r.number,
-                                                    codeLine = r.text,
-                                                )
-                                                commentDraft = ""
-                                            }
-                                            .padding(end = 12.dp, top = 1.dp, bottom = 1.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text(
-                                            "${r.number}",
-                                            style = monoStyle.copy(textAlign = TextAlign.End),
-                                            color = c.t3.copy(alpha = 0.8f),
-                                            softWrap = false,
-                                            maxLines = 1,
-                                            modifier = Modifier.width(lineNumWidth).padding(start = 6.dp, end = 10.dp),
-                                        )
-                                        Box(Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
-                                            Text(annotated, style = monoStyle, softWrap = false)
-                                        }
-                                    }
-                                }
+                if (comments.isEmpty()) {
+                    item(key = "nav-spacer") { Spacer(Modifier.navigationBarsPadding()) }
+                }
+            }
 
-                                is DiffRow.NoNewline -> Text(
-                                    "\\ No newline at end of file",
-                                    style = monoStyle,
-                                    color = c.t3,
-                                    modifier = Modifier.padding(start = lineNumWidth, end = 12.dp),
-                                )
-
-                                is DiffRow.Hunk -> Unit
-                            }
-                        }
-
-                        if (isCommented) {
-                            val target = activeComment!!
-                            InlineDiffCommentEditor(
-                                path = target.path,
-                                lineNumber = target.lineNumber,
-                                draft = commentDraft,
-                                onDraftChange = { commentDraft = it },
-                                onCancel = {
-                                    activeComment = null
-                                    commentDraft = ""
-                                },
-                                onAdd = {
-                                    val clean = commentDraft.trim()
-                                    if (clean.isNotEmpty()) {
-                                        comments += DiffLineComment(target.path, target.lineNumber, target.codeLine, clean)
-                                    }
-                                    activeComment = null
-                                    commentDraft = ""
-                                },
-                            )
-                        }
+            if (comments.isNotEmpty()) {
+                Column(Modifier.fillMaxWidth().background(c.bg).navigationBarsPadding()) {
+                    DshDivider()
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = DshSpace.screenMargin, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            stringResource(R.string.fs_review_batch_title, comments.size),
+                            style = Dsh.type.callout.copy(fontWeight = FontWeight.SemiBold),
+                            color = c.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        DshButton(
+                            text = stringResource(R.string.fs_review_batch_send, comments.size),
+                            onClick = { batchSheetOpen = true },
+                            kind = DshButtonKind.Primary,
+                            icon = DshGlyphs.Spark,
+                        )
                     }
                 }
             }
         }
-
-        item(key = "nav-spacer") { Spacer(Modifier.navigationBarsPadding()) }
     }
 }
-

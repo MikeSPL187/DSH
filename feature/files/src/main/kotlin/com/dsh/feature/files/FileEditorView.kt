@@ -57,8 +57,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dsh.core.designsystem.Dsh
+import com.dsh.core.designsystem.DshDivider
 import com.dsh.core.designsystem.DshFonts
 import com.dsh.core.designsystem.DshGlyphs
+import com.dsh.core.designsystem.DshSpace
+import com.dsh.core.designsystem.LocalCodeFontSize
 import com.dsh.core.model.runSuspendCatching
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -87,6 +90,7 @@ internal fun EditView(
     definitionBusy: Boolean = false,
 ) {
     val c = Dsh.colors
+    val codeSp = LocalCodeFontSize.current
     LaunchedEffect(file.path, relativePath, editor.docGeneration, isActiveEntry) {
         if (!isActiveEntry) return@LaunchedEffect
         if (editor.path != relativePath) {
@@ -108,7 +112,7 @@ internal fun EditView(
                         EditProblem.UNREADABLE -> R.string.fe_unreadable
                     },
                 ),
-                style = TextStyle(fontFamily = DshFonts.body, fontSize = 14.5.sp, lineHeight = 21.sp), color = c.t2,
+                style = Dsh.type.body, color = c.soft,
                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 24.dp),
             )
             return@Column
@@ -178,7 +182,8 @@ internal fun EditView(
         val col = cursorOffset - lineStarts.getOrElse(activeLineIdx) { 0 } + 1
         val line = activeLineIdx + 1
         val digits = remember(lineStarts.size) { lineStarts.size.toString().length.coerceAtLeast(2) }
-        val gutterStyle = remember(c) { TextStyle(fontFamily = DshFonts.mono, fontSize = 13.5.sp, lineHeight = 21.sp) }
+        val gutterStyle = remember(c, codeSp) { TextStyle(fontFamily = DshFonts.mono, fontSize = codeSp.sp, lineHeight = (codeSp * 1.56f).sp) }
+        val editorStyle = remember(c, codeSp) { TextStyle(fontFamily = DshFonts.mono, fontSize = codeSp.sp, lineHeight = (codeSp * 1.56f).sp, color = c.ink) }
         val density = LocalDensity.current
         val gutterWidth = remember(digits, gutterStyle, density) {
             with(density) {
@@ -233,7 +238,7 @@ internal fun EditView(
                 .weight(1f)
                 .fillMaxWidth()
                 .clip(shape)
-                .background(c.s1)
+                .background(c.bg)
                 .border(1.5.dp, edge, shape)
                 .onSizeChanged { viewportHeightPx = it.height },
         ) {
@@ -243,7 +248,7 @@ internal fun EditView(
                         .fillMaxHeight()
                         .width(gutterWidth)
                         .clipToBounds()
-                        .background(c.s2.copy(alpha = 0.45f))
+                        .background(c.low)
                         .drawBehind {
                             val lr = layoutResult ?: return@drawBehind
                             val topPad = 12.dp.toPx()
@@ -268,7 +273,7 @@ internal fun EditView(
                                     drawCircle(dotColor, radius = dotRadius, center = Offset(dotX, (yTop + yBottom) / 2f))
                                 }
                                 val num = (i + 1).toString()
-                                val color = if (i == activeLineIdx) c.t1 else c.t3
+                                val color = if (i == activeLineIdx) c.ink else c.muted
                                 val measured = textMeasurer.measure(num, style = gutterStyle)
                                 val x = (size.width - rightPad - measured.size.width).coerceAtLeast(dotX + dotRadius + 2.dp.toPx())
                                 drawText(measured, color = color, topLeft = Offset(x, yTop))
@@ -285,7 +290,7 @@ internal fun EditView(
                 ) {
                     BasicTextField(
                         editor.value, { editor.change(it) },
-                        textStyle = TextStyle(fontFamily = DshFonts.mono, fontSize = 13.5.sp, lineHeight = 21.sp, color = c.t1),
+                        textStyle = editorStyle,
                         cursorBrush = SolidColor(c.accent),
                         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false),
                         enabled = editor.doc != null && !editor.saving,
@@ -295,7 +300,7 @@ internal fun EditView(
                         decorationBox = { inner ->
                             Box {
                                 if (editor.doc != null && editor.value.text.isEmpty()) {
-                                    Text(stringResource(R.string.fe_empty), style = TextStyle(fontFamily = DshFonts.mono, fontSize = 13.5.sp, lineHeight = 21.sp), color = c.t3)
+                                    Text(stringResource(R.string.fe_empty), style = gutterStyle, color = c.muted)
                                 }
                                 inner()
                             }
@@ -305,14 +310,14 @@ internal fun EditView(
             }
         }
         Row(
-            Modifier.fillMaxWidth().padding(start = 4.dp, top = 4.dp),
+            Modifier.fillMaxWidth().padding(start = 4.dp, top = 6.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
                 stringResource(R.string.fe_pos, line, col),
                 style = TextStyle(fontFamily = DshFonts.mono, fontSize = 12.sp),
-                color = c.t3,
+                color = c.muted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
@@ -321,6 +326,7 @@ internal fun EditView(
                 DiagnosticsBadge(editor.diagnostics, onClick = onOpenDiagnostics)
             }
         }
+        DshDivider()
         Row(
             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 6.dp, bottom = 14.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -341,11 +347,11 @@ internal fun EditView(
             }
             EDITOR_KEYS.forEach { k ->
                 Box(
-                    Modifier.height(40.dp).widthIn(min = 40.dp).clip(RoundedCornerShape(11.dp)).background(c.s2)
+                    Modifier.height(40.dp).widthIn(min = 40.dp).clip(RoundedCornerShape(DshSpace.chipRadius)).background(c.low)
                         .clickable(enabled = editor.doc != null && !editor.saving, role = Role.Button) { editor.insert(if (k == "\t") "    " else k) }
                         .semantics { if (k == "\t") contentDescription = tab }.padding(horizontal = 10.dp),
                     contentAlignment = Alignment.Center,
-                ) { Text(if (k == "\t") "⇥" else k, style = TextStyle(fontFamily = DshFonts.mono, fontSize = 14.sp), color = c.t1) }
+                ) { Text(if (k == "\t") "⇥" else k, style = TextStyle(fontFamily = DshFonts.mono, fontSize = 14.sp), color = c.ink) }
             }
         }
     }
