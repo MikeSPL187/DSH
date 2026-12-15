@@ -49,6 +49,7 @@ internal fun resolveChatSheet(
     onTakePhoto: (() -> Unit)?,
     onPickPhotos: () -> Unit,
     onPickAttachments: () -> Unit,
+    onPickProjectFile: (() -> Unit)? = null,
     terminalContext: ChatTerminalContext?,
     planMode: Boolean,
     onPlanModeChange: (Boolean) -> Unit,
@@ -130,7 +131,10 @@ internal fun resolveChatSheet(
                 onCamera = onTakePhoto?.let { f -> { sheets.commandSheetOpen = false; f() } },
                 onPhotos = { sheets.commandSheetOpen = false; onPickPhotos() },
                 onFile = { sheets.commandSheetOpen = false; onPickAttachments() },
-                onProject = { sheets.commandSheetOpen = false; onAppendToComposer("@") },
+                onProject = {
+                    sheets.commandSheetOpen = false
+                    if (onPickProjectFile != null) onPickProjectFile() else onAppendToComposer("@")
+                },
                 onPaste = {
                     sheets.commandSheetOpen = false
                     clip()?.let(onAppendToComposer) ?: android.widget.Toast.makeText(ctx, empty, android.widget.Toast.LENGTH_SHORT).show()

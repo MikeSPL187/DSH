@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
@@ -20,8 +19,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -38,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import com.dsh.core.designsystem.Dsh
 import com.dsh.core.designsystem.DshMotion
 import com.dsh.core.designsystem.dshHideBehindOverlay
+import com.dsh.core.designsystem.rememberAnimationsReduced
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
@@ -52,12 +52,15 @@ class DshDrawerState {
 }
 
 /**
- * «Выдвижение» меню: чат сдвигается на ширину меню (86 %, не шире 360 dp), уменьшается до 0,92
- * и скругляется (30 dp); меню въезжает слева с проявлением.
+ * Выдвижное меню Дизайн-системы 2.0:
+ * плоский сдвиг на ширину меню (`86 %`, не шире `360 dp`) без сжатия экрана и скруглений,
+ * hairline-разделитель `1 dp line` по правому краю меню и мягкое затемнение `scrim` (`#0A122D52`)
+ * поверх контента с уважением к настройке «Уменьшить движение».
  */
 @Composable
 fun DshPushDrawer(state: DshDrawerState, drawer: @Composable () -> Unit, content: @Composable () -> Unit) {
     val c = Dsh.colors
+    val reduced = rememberAnimationsReduced()
     val scope = rememberCoroutineScope()
     BackHandler(enabled = state.isOpen) { state.close() }
     BoxWithConstraints(Modifier.fillMaxSize().background(c.bg)) {
@@ -68,37 +71,56 @@ fun DshPushDrawer(state: DshDrawerState, drawer: @Composable () -> Unit, content
         val prog = remember { Animatable(0f) }
         var dragging by remember { mutableStateOf(false) }
         val keyboard = LocalSoftwareKeyboardController.current
-        LaunchedEffect(state.isOpen) {
+        val currentReduced by rememberUpdatedState(reduced)
+        LaunchedEffect(state.isOpen, reduced) {
             keyboard?.hide()
-            if (!dragging) prog.animateTo(if (state.isOpen) 1f else 0f, DshMotion.smooth())
+            if (!dragging) {
+                val target = if (state.isOpen) 1f else 0f
+                if (reduced) prog.snapTo(target)
+                else prog.animateTo(target, DshMotion.sheetSpec(false))
+            }
         }
         fun settle(open: Boolean) {
             dragging = false
             if (open) state.open() else state.close()
-            scope.launch { prog.animateTo(if (open) 1f else 0f, DshMotion.smooth()) }
+            scope.launch {
+                val target = if (open) 1f else 0f
+                if (currentReduced) prog.snapTo(target)
+                else prog.animateTo(target, DshMotion.sheetSpec(false))
+            }
         }
         val currentWidthPx by rememberUpdatedState(w)
         val currentEdgePx by rememberUpdatedState(edgePx)
         val currentState by rememberUpdatedState(state)
-        val p = prog.value
+        val p = prog.value.coerceIn(0f, 1f)
         val openOrVisible = state.isOpen || p > 0f || dragging
         Box(
-            Modifier.width(drawerWidth).fillMaxHeight()
-                .graphicsLayer { translationX = -0.3f * size.width * (1f - p); alpha = p },
-        ) { if (p > 0.001f) drawer() }
+            Modifier
+                .width(drawerWidth)
+                .fillMaxHeight()
+                .background(c.bg)
+                .graphicsLayer {
+                    translationX = -0.25f * size.width * (1f - p)
+                    alpha = p
+                },
+        ) {
+            if (p > 0.001f) {
+                drawer()
+                Box(
+                    Modifier
+                        .align(Alignment.CenterEnd)
+                        .width(1.dp)
+                        .fillMaxHeight()
+                        .background(c.line),
+                )
+            }
+        }
         Box(
             Modifier
                 .fillMaxSize()
-                .graphicsLayer {
-                    translationX = w * p
-                    val s = 1f - 0.08f * p
-                    scaleX = s; scaleY = s
-                    transformOrigin = TransformOrigin(0f, 0.5f)
-                    shape = RoundedCornerShape((30 * p).dp)
-                    clip = p > 0f
-                    shadowElevation = if (p > 0f) 28.dp.toPx() * p else 0f
-                }
-                // Свайп от левого края в закрытом состоянии: не перехватывает тапы (0..24 dp свободны для кнопок экрана).
+                .background(c.bg)
+                .graphicsLayer { translationX = w * p }
+                // Свайп от левого края в закрытом состоянии: 0..24 dp свободны для тапов кнопок экрана.
                 .pointerInput(Unit) {
                     val touchSlop = viewConfiguration.touchSlop
                     awaitEachGesture {
@@ -163,6 +185,8 @@ fun DshPushDrawer(state: DshDrawerState, drawer: @Composable () -> Unit, content
                 Box(
                     Modifier
                         .fillMaxSize()
+                        .graphicsLayer { alpha = p }
+                        .background(c.scrim)
                         .then(
                             if (state.isOpen) {
                                 Modifier.semantics {

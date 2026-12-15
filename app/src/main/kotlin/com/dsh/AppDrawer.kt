@@ -85,6 +85,7 @@ internal fun AppDrawer(
     onSwitchHost: (String) -> Unit = {},
     onSwitchHostThen: (String, () -> Unit) -> Unit = { id, _ -> onSwitchHost(id) },
     onManageHosts: () -> Unit = {},
+    onOpenHostSettings: () -> Unit = onManageHosts,
     onStopDirect: () -> Unit = {},
     accountSignedIn: Boolean = false,
     accountHasApiKey: Boolean = false,
@@ -185,6 +186,7 @@ internal fun AppDrawer(
 
     val hostDrawerSessions = remember(currentFolder, sessions, codingMode, hostMetaById, previews, runningIds, waitingIds, context) {
         if (codingMode && currentFolder != null) {
+            val activeLabel = if (currentFolder.name == DEFAULT_WORKSPACE_DIR_NAME) defaultWorkspaceLabel else currentFolder.name
             currentFolder.sessions.map { s ->
                 val full = hostMetaById[s.sessionId]
                 DrawerSession(
@@ -200,11 +202,15 @@ internal fun AppDrawer(
                     folderId = full?.folderId,
                     tags = full?.tags.orEmpty(),
                     isDirectChat = false,
+                    projectName = activeLabel,
                 )
             }
         } else {
             sessions.map { s ->
                 val isRunning = s.sessionId in runningIds
+                val wsName = projectFolderOf(s.workspacePath, workspaceRoot)
+                    ?.let { if (it == DEFAULT_WORKSPACE_DIR_NAME) defaultWorkspaceLabel else it }
+                    .orEmpty()
                 DrawerSession(
                     id = s.sessionId,
                     title = s.title.ifBlank { context.getString(R.string.drawer_untitled_session) },
@@ -218,6 +224,7 @@ internal fun AppDrawer(
                     folderId = s.folderId,
                     tags = s.tags,
                     isDirectChat = false,
+                    projectName = wsName,
                 )
             }
         }
@@ -249,6 +256,39 @@ internal fun AppDrawer(
 
     val projectName = currentFolder?.name?.let { if (it == DEFAULT_WORKSPACE_DIR_NAME) defaultWorkspaceLabel else it }
         ?: runtimeUi.activeWorkspaceName.ifBlank { defaultWorkspaceLabel }
+
+    val moveWorkspaceAction: (WorkspaceFolder, Int) -> Unit = { folder, delta ->
+        val index = hostWorkspaces.indexOf(hostWorkspaces.forFolder(folder.path, workspaceRoot))
+        val targetIndex = index + delta
+        if (hostLive && index >= 0 && delta != 0 && targetIndex in hostWorkspaces.indices) {
+            val beforeId = hostWorkspaces.getOrNull(if (delta > 0) targetIndex + 1 else targetIndex)?.id
+            scope.launch {
+                val ok = repository.moveWorkspace(ui.activeHostId, hostWorkspaces[index].id, beforeId)
+                if (!ok) {
+                    android.widget.Toast.makeText(
+                        context,
+                        context.getString(SessionsR.string.dw_project_move_failed),
+                        android.widget.Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            }
+        } else {
+            android.widget.Toast.makeText(
+                context,
+                context.getString(SessionsR.string.dw_project_move_failed),
+                android.widget.Toast.LENGTH_SHORT,
+            ).show()
+        }
+        state.sheet = null
+    }
+    val openProjectSettings: (WorkspaceFolder) -> Unit = { folder ->
+        val title = if (folder.name == DEFAULT_WORKSPACE_DIR_NAME) defaultWorkspaceLabel else folder.name
+        openProjectSettingsSheet(
+            context = context, state = state, ui = ui, runtimeUi = runtimeUi, repository = repository,
+            scope = scope, folder = folder, displayTitle = title, hostWorkspaces = hostWorkspaces,
+            workspaceRoot = workspaceRoot, hostLive = hostLive, onMoveWorkspace = moveWorkspaceAction,
+        )
+    }
 
     val wave6Props = DrawerWave6Props(
         isCodingMode = codingMode,
@@ -337,6 +377,41 @@ internal fun AppDrawer(
             go(ActivePage.CHAT)
         },
         incognitoActive = ui.chatMode == ChatMode.INCOGNITO,
+        onOpenFolderDetail = { folder ->
+            openFolderDetailSheet(
+                state = state,
+                folder = folder,
+                sessions = drawerSessions,
+                onSelectSession = { sid -> openSessionById(sid) },
+                onNewChatInFolder = {
+                    onStopDirect()
+                    if (ui.chatMode == ChatMode.INCOGNITO) {
+                        IncognitoStore.clear()
+                        ui.chatMode = ChatMode.DIRECT
+                        ui.escalatedToAgent = false
+                    }
+                    ui.selectedFolderId = folder.id
+                    ui.selectedSessionId = null
+                    ui.activeDirectQuote = null
+                    go(ActivePage.CHAT)
+                },
+                onRenameFolder = { id, name ->
+                    scope.launch {
+                        chatFolders.firstOrNull { it.id == id }?.let { existing ->
+                            repository.upsertFolder(existing.copy(name = name))
+                        }
+                    }
+                },
+                onDeleteFolder = { id ->
+                    scope.launch {
+                        repository.deleteFolder(id)
+                        if (ui.selectedFolderId == id) ui.selectedFolderId = null
+                    }
+                },
+            )
+        },
+        onContinueWork = { go(ActivePage.CONTINUE_WORK) },
+        onProjectSettings = currentFolder?.let { folder -> { openProjectSettings(folder) } },
     )
 
     val footerSubRes = remember(
@@ -382,30 +457,7 @@ internal fun AppDrawer(
                         runtimeUi.renameWorkspaceFolder = folder
                         runtimeUi.renameWorkspaceName = folder.name
                     },
-                    onMove = { folder, delta ->
-                        val index = hostWorkspaces.indexOf(hostWorkspaces.forFolder(folder.path, workspaceRoot))
-                        val targetIndex = index + delta
-                        if (hostLive && index >= 0 && delta != 0 && targetIndex in hostWorkspaces.indices) {
-                            val beforeId = hostWorkspaces.getOrNull(if (delta > 0) targetIndex + 1 else targetIndex)?.id
-                            scope.launch {
-                                val ok = repository.moveWorkspace(ui.activeHostId, hostWorkspaces[index].id, beforeId)
-                                if (!ok) {
-                                    android.widget.Toast.makeText(
-                                        context,
-                                        context.getString(SessionsR.string.dw_project_move_failed),
-                                        android.widget.Toast.LENGTH_SHORT,
-                                    ).show()
-                                }
-                            }
-                        } else {
-                            android.widget.Toast.makeText(
-                                context,
-                                context.getString(SessionsR.string.dw_project_move_failed),
-                                android.widget.Toast.LENGTH_SHORT,
-                            ).show()
-                        }
-                        state.sheet = null
-                    },
+                    onMove = moveWorkspaceAction,
                     onDelete = { folder ->
                         state.sheet = null
                         runtimeUi.deleteWorkspaceFolder = folder
@@ -414,6 +466,13 @@ internal fun AppDrawer(
                     canDelete = !isDefaultWorkspace,
                     canMoveUp = hostLive && selectedHostIdx > 0,
                     canMoveDown = hostLive && selectedHostIdx in 0 until hostWorkspaces.lastIndex,
+                    onCloneRepo = if (hostLive) ({
+                        state.sheet = null
+                        state.drawer.close()
+                        ui.filesOpenCloneTick += 1
+                        ui.activePage = ActivePage.FILES
+                    }) else null,
+                    onProjectSettings = openProjectSettings,
                 )
             }
         },
@@ -501,6 +560,12 @@ internal fun AppDrawer(
                         state.sheet = null
                         scope.launch { repository.setSessionTags(targetHost, item.id, tags) }
                     }) else null,
+                    onMoveToFolder = if (allowFoldersAndTags) ({
+                        openMoveChatToFolderSheet(
+                            state = state, repository = repository, scope = scope,
+                            targetHost = targetHost, session = item, projectName = projectName, folders = chatFolders,
+                        )
+                    }) else null,
                     onDelete = if (item.isDirectChat) ({
                         state.sheet = null
                         if (ui.selectedSessionId == item.id) {
@@ -525,12 +590,7 @@ internal fun AppDrawer(
             go(ActivePage.CHAT)
         },
         query = state.query,
-        onQuery = { query ->
-            state.query = query
-            if (query.isNotEmpty() && ui.showBookmarksInDrawer) {
-                ui.showBookmarksInDrawer = false
-            }
-        },
+        onQuery = { query -> state.query = query },
         searchHits = runtimeUi.remoteSearchResults,
         pluginsOn = pluginsOn,
         pluginsAwaitingTrust = pluginsAwaitingTrust,
@@ -565,6 +625,11 @@ internal fun AppDrawer(
                         state.sheet = null
                         state.drawer.close()
                         onManageHosts()
+                    },
+                    onOpenHostSettings = {
+                        state.sheet = null
+                        state.drawer.close()
+                        onOpenHostSettings()
                     },
                 )
             }

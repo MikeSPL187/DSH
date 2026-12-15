@@ -1,0 +1,111 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="dw2_chats_title">Chats</string>
+    <string name="dw2_search_messages_hint">Search messages</string>
+    <string name="dw2_tab_archive">Archive</string>
+    <string name="dw2_tab_messages">Messages</string>
+    <string name="dw2_tab_chats">Chats</string>
+    <string name="dw2_direct_chat">Direct chat</string>
+    <string name="dw2_agent_badge">Agent</string>
+    <string name="dw2_projects_title">Projects</string>
+    <string name="dw2_projects_search_hint">Search projects</string>
+    <string name="dw2_project_clone">Clone repository</string>
+    <string name="dw2_project_settings">Project settings</string>
+    <string name="dw2_project_open_folder">Open project folder</string>
+    <string name="dw2_project_instructions">Instructions</string>
+    <string name="dw2_project_memory">Project memory</string>
+    <string name="dw2_project_archive">Archive project chats</string>
+    <string name="dw2_project_archived_toast">Archived %1$d chats</string>
+    <string name="dw2_project_archive_empty">No active chats to archive</string>
+    <string name="dw2_proj_create_title">New project</string>
+    <string name="dw2_proj_name_label">Name</string>
+    <string name="dw2_proj_storage_label">Storage</string>
+    <string name="dw2_proj_storage_internal">Inside DSH</string>
+    <string name="dw2_proj_storage_shared">Shared storage</string>
+    <string name="dw2_proj_init_git">Create Git repository</string>
+    <string name="dw2_proj_create_btn">Create project</string>
+    <string name="dw2_proj_rename_title">Rename project</string>
+    <string name="dw2_chat_rename_title">Rename chat</string>
+    <string name="dw2_new_name_label">New name</string>
+    <string name="dw2_proj_delete_title">Delete %1$s?</string>
+    <string name="dw2_proj_delete_desc">Local files and %1$s will be removed. This cannot be undone.</string>
+    <string name="dw2_proj_delete_warn">Back up any uncommitted changes first.</string>
+    <string name="dw2_proj_delete_type_label">Type %1$s to confirm</string>
+    <string name="dw2_proj_default_sub">System project</string>
+    <string name="dw2_proj_default_note">This project cannot be renamed or deleted. Create a new project for your own folder.</string>
+    <string name="dw2_proj_busy_title">Project is still in use</string>
+    <string name="dw2_proj_busy_sub">Task is running</string>
+    <string name="dw2_proj_busy_body">Wait for the task to finish before deleting %1$s.</string>
+    <string name="dw2_proj_busy_go">Go to task</string>
+    <string name="dw2_close">Close</string>
+    <string name="dw2_folder_search_hint">Find chat</string>
+    <string name="dw2_folder_new_chat">New chat</string>
+    <string name="dw2_bm_search_hint">Search bookmarks</string>
+    <string name="dw2_bm_jump">Go to message ↗</string>
+    <string name="dw2_empty_title">Your chats will appear here</string>
+    <string name="dw2_empty_body">Start a conversation or open a project to assign a task to the agent.</string>
+    <string name="dw2_no_matches_title">Nothing found</string>
+    <string name="dw2_no_matches_body">Try a different query.</string>
+    <string name="dw2_no_matches_clear">Clear search</string>
+    <string name="dw2_move_chat_title">Move chat</string>
+    <string name="dw2_move_chat_btn">Move here</string>
+    <string name="dw2_organize_chat_title">Organize chat</string>
+    <string name="dw2_organize_folder_lbl">Folder</string>
+    <string name="dw2_delete_chat_title">Delete chat?</string>
+    <string name="dw2_delete_chat_body">Deleted messages cannot be recovered.</string>
+    <string name="dw2_attach_file_title">Attach file</string>
+    <string name="dw2_attach_file_hint">Search project files</string>
+    <string name="dw2_attach_file_btn">Attach</string>
+    <string name="dw2_attach_file_btn_count">Attach (%1$d)</string>
+    <string name="dw2_attach_file_empty">No files found in this project.</string>
+    <string name="dw2_host_title">Select Host</string>
+    <string name="dw2_host_add_btn">Add Host</string>
+    <string name="dw2_host_auth_note">Sign in on %1$s to open remote sessions.</string>
+    <string name="dw2_host_settings_btn">Go to Host settings</string>
+    <string name="dw2_host_offline">Disconnected</string>
+    <string name="dw2_continue_work">Continue work</string>
+    <string name="dw2_cw_title">Welcome back</string>
+    <string name="dw2_cw_sub">Pick up right where you left off.</string>
+    <string name="dw2_cw_recent_projects">Recent projects</string>
+    <string name="dw2_cw_new_chat">Start new chat</string>
+    <string name="dw2_cw_review_cta">Review changes</string>
+    <string name="dw2_cw_open_cta">Continue chat</string>
+    <string name="dw2_cw_resume_cta">Check status</string>
+    <string name="dw2_cw_waiting_decision">Agent is waiting for your decision.</string>
+    <string name="dw2_cw_interrupted_sub">Interrupted session ready to inspect.</string>
+    <string name="dw2_resume_title">Resume session?</string>
+    <string name="dw2_resume_last_step">Last step · %1$s</string>
+    <string name="dw2_resume_note">We\'ll check the command status first without running it again.</string>
+    <string name="dw2_resume_later">Later</string>
+    <string name="dw2_resume_check">Check</string>
+    <string name="dw2_review_bar">Review</string>
+    <string name="dw2_review_accepted">Edits accepted</string>
+    <string name="dw2_review_note">Changes are in the workspace. No commit has been created yet.</string>
+    <string name="dw2_review_commit">Create commit</string>
+    <string name="dw2_review_back_chat">Back to chat</string>
+
+    <plurals name="dw2_chats_count">
+        <item quantity="one">%1$d chat</item>
+        <item quantity="other">%1$d chats</item>
+    </plurals>
+    <plurals name="dw2_dialogs_count">
+        <item quantity="one">%1$d dialog</item>
+        <item quantity="other">%1$d dialogs</item>
+    </plurals>
+    <plurals name="dw2_messages_count">
+        <item quantity="one">%1$d message</item>
+        <item quantity="other">%1$d messages</item>
+    </plurals>
+    <plurals name="dw2_files_count">
+        <item quantity="one">%1$d file</item>
+        <item quantity="other">%1$d files</item>
+    </plurals>
+    <plurals name="dw2_variants_count">
+        <item quantity="one">%1$d variant</item>
+        <item quantity="other">%1$d variants</item>
+    </plurals>
+    <plurals name="dw2_waiting_files">
+        <item quantity="one">Agent is waiting for review of %1$d file.</item>
+        <item quantity="other">Agent is waiting for review of %1$d files.</item>
+    </plurals>
+</resources>

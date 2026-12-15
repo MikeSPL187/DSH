@@ -1,7 +1,6 @@
 package com.dsh.feature.files
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -16,15 +15,12 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -38,7 +34,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
@@ -50,7 +45,6 @@ import androidx.compose.ui.unit.sp
 import com.dsh.core.designsystem.DiffHighlight
 import com.dsh.core.designsystem.Dsh
 import com.dsh.core.designsystem.DshFonts
-import com.dsh.core.designsystem.DshGlyphs
 import com.dsh.core.designsystem.kit.BtnKind
 import com.dsh.core.designsystem.kit.KBtn
 import com.dsh.core.model.WorkspacePathGuard
@@ -139,6 +133,7 @@ fun MultiFileDiffReviewScreen(
     onSendComments: (String) -> Unit,
     onToast: (String) -> Unit,
     modifier: Modifier = Modifier,
+    onFinishReview: ((GitInfo) -> Unit)? = null,
 ) {
     val c = Dsh.colors
     val scope = rememberCoroutineScope()
@@ -280,6 +275,18 @@ fun MultiFileDiffReviewScreen(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
+                }
+            }
+        }
+        if (onFinishReview != null && info.changes.isNotEmpty()) {
+            item(key = "finish-review-cta") {
+                Box(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
+                    KBtn(
+                        text = stringResource(R.string.fs_finish_review),
+                        onClick = { onFinishReview(info) },
+                        modifier = Modifier.fillMaxWidth(),
+                        kind = BtnKind.Primary,
+                    )
                 }
             }
         }

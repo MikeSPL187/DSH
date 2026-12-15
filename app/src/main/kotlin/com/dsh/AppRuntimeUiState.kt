@@ -109,6 +109,11 @@ class AppRuntimeUiState(
 
     // Счётчики обновления файлов и папок
     var filesRevision by mutableStateOf(0)
+
+    // Wave 2: результат ревью (`70-4`), проверка прерванной сессии (`70-3`) и прикрепление файла проекта (`46-4`)
+    var lastReviewResult by mutableStateOf<com.dsh.feature.sessions.ReviewResultSummary?>(null)
+    var resumeSessionTarget by mutableStateOf<com.dsh.feature.sessions.ResumeSessionState?>(null)
+    var showAttachProjectFileSheet by mutableStateOf(false)
 }
 
 /** Создать состояние; начальные значения зависят от context и флага первого запуска. */

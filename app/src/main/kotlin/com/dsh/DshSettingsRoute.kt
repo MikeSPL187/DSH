@@ -79,7 +79,12 @@ internal class SettingsDeps(
  * резервная копия, вход по отпечатку, уведомления и обновления.
  */
 @Composable
-internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPage: StPage?) {
+internal fun DshSettingsRoute(
+    d: SettingsDeps,
+    status: RuntimeStatus?,
+    initialPage: StPage?,
+    initialInstructionScope: com.dsh.feature.settings.logic.InstructionScope? = null,
+) {
     val context = LocalContext.current
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val toast = rememberToast()
@@ -655,15 +660,19 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
         ),
     )
 
-    LaunchedEffect(initialPage) {
+    LaunchedEffect(initialPage, initialInstructionScope) {
         if (initialPage != null) {
             d.ui.settingsInitialSection = null
+        }
+        if (initialInstructionScope != null) {
+            d.ui.settingsInitialInstructionScope = null
         }
     }
     SettingsHomeScreen(
         ui, onClose = d.onClose, actions = actions, initialPage = initialPage ?: StPage.Root, toast = toast,
         markdown = { text -> com.dsh.feature.chat.MarkdownMessageText(text) },
         onPageChanged = { currentPage = it },
+        initialInstructionScope = initialInstructionScope,
     )
 }
 

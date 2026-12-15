@@ -317,4 +317,5 @@
     <string name="fs_pr_ai_failed">Не удалось составить описание</string>
     <string name="fs_pr_failed_generic">Не удалось создать запрос на слияние</string>
     <string name="fs_br_failed_generic">Не удалось создать ветку</string>
+    <string name="fs_finish_review">Завершить ревью</string>
 </resources>

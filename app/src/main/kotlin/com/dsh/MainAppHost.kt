@@ -388,7 +388,50 @@ fun MainAppHost(
     val workspaceOps = remember(activeWorkspace, ui.activeHostId) {
         buildWorkspaceOps(activeWorkspace, ui, dshRepository, layout)
     }
-    WorkspaceDialogs(ui, runtimeUi, workspaceOps, scope, runningSessionIds)
+    val stopDirectSession: () -> Unit = { directCoordinator.stopStreaming(); arenaCoordinator.cancel() }
+    val switchHost: (String, (() -> Unit)?) -> Unit = { targetHostId, after ->
+        scope.launch {
+            val res = application.switchToHost(targetHostId, activeWorkspace.absolutePath)
+            if (res.isSuccess) {
+                ui.activeHostId = targetHostId
+                ui.selectedSessionId = null
+                runtimeUi.hostAuthFailed = false
+                after?.invoke()
+            } else {
+                val msg = res.exceptionOrNull()?.message.orEmpty()
+                Toast.makeText(context, msg.ifBlank { context.getString(R.string.host_switch_failed) }, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+    val sharedWorkspace = remember(workspaceChoiceKey) { !StorageAccess.usesPrivateWorkspace(context) }
+    WorkspaceDialogs(
+        ui = ui,
+        runtimeUi = runtimeUi,
+        ops = workspaceOps,
+        scope = scope,
+        runningSessionIds = runningSessionIds,
+        onOpenSession = { sid ->
+            stopDirectSession()
+            if (ui.chatMode == ChatMode.INCOGNITO) IncognitoStore.clear()
+            drawerState.close()
+            ui.chatMode = ChatMode.AGENT
+            ui.escalatedToAgent = true
+            ui.selectedSessionId = sid
+            ui.activePage = ActivePage.CHAT
+        },
+        sharedStorage = sharedWorkspace,
+    )
+    AppSessionsWave2Overlays(
+        ui = ui,
+        runtimeUi = runtimeUi,
+        dshRepository = dshRepository,
+        activeWorkspace = activeWorkspace,
+        activeWorkspaceFolderPath = activeWorkspaceFolderPath,
+        chatAttachments = chatAttachments,
+        scope = scope,
+        onStopDirect = stopDirectSession,
+        onSwitchHostThen = { id, after -> switchHost(id, after) },
+    )
 
     val resolvedApprovals = rememberResolvedApprovals(
         ui = ui, runtimeUi = runtimeUi, dshRepository = dshRepository, layout = layout,
@@ -431,20 +474,28 @@ fun MainAppHost(
     val rightPaneGuideEntries = nativeGuideEntries()
     var pluginPanesOpen by remember { mutableStateOf(false) }
 
-    // Сканирование каталогов рабочей папки вынесено из композиции на `Dispatchers.IO`.
-    val workspaceDirs by produceState<List<File>>(emptyList(), activeWorkspace, runtimeUi.workspaceRevision) {
+    // Сканирование каталогов и Git-веток рабочей папки вынесено из композиции на `Dispatchers.IO`.
+    val workspaceScan by produceState<Pair<List<File>, Map<String, Pair<String?, Long>>>>(
+        emptyList<File>() to emptyMap(), activeWorkspace, runtimeUi.workspaceRevision, runtimeUi.filesRevision,
+    ) {
         value = withContext(Dispatchers.IO) {
-            workspaceManager.listWorkspaceDirectories(activeWorkspace)
+            val dirs = workspaceManager.listWorkspaceDirectories(activeWorkspace)
                 .filter { it.absolutePath != activeWorkspace.absolutePath }
+            val meta = dirs.associate { dir ->
+                dir.name to (readGitBranch(dir, activeWorkspace) to dir.lastModified())
+            }
+            dirs to meta
         }
     }
+    val (workspaceDirs, workspaceMeta) = workspaceScan
     val workspaceFolders = remember(
-        workspaceDirs, sessions, ui.selectedSessionId, activeWorkspace, hostWorkspaces, runningSessionIds, unreadSessionIds,
+        workspaceDirs, workspaceMeta, sessions, ui.selectedSessionId, activeWorkspace, hostWorkspaces, runningSessionIds, unreadSessionIds,
     ) {
         buildWorkspaceFolders(
             dirs = workspaceDirs, root = activeWorkspace, sessions = sessions, hostWorkspaces = hostWorkspaces,
             selectedSessionId = ui.selectedSessionId, runningIds = runningSessionIds, unreadIds = unreadSessionIds,
             timeAgo = { updatedAt -> timeAgoLabel(context, updatedAt) },
+            metaByName = workspaceMeta,
         )
     }
 
@@ -506,22 +557,8 @@ fun MainAppHost(
             IdeCommandPaletteDialog(
                 ui = ui, sessions = sessions, directSessions = directSessions, terminalSupported = terminalSupported,
                 onDismiss = { ui.commandPaletteOpen = false },
-                onStopDirect = { directCoordinator.stopStreaming(); arenaCoordinator.cancel() },
+                onStopDirect = stopDirectSession,
             )
-        }
-        val switchHost: (String, (() -> Unit)?) -> Unit = { targetHostId, after ->
-            scope.launch {
-                val res = application.switchToHost(targetHostId, activeWorkspace.absolutePath)
-                if (res.isSuccess) {
-                    ui.activeHostId = targetHostId
-                    ui.selectedSessionId = null
-                    runtimeUi.hostAuthFailed = false
-                    after?.invoke()
-                } else {
-                    val msg = res.exceptionOrNull()?.message.orEmpty()
-                    Toast.makeText(context, msg.ifBlank { context.getString(R.string.host_switch_failed) }, Toast.LENGTH_LONG).show()
-                }
-            }
         }
         var bottomNavVisible by remember { mutableStateOf(false) }
         val hostLiveNow = !runtimeUi.hostAuthFailed && (
@@ -549,7 +586,8 @@ fun MainAppHost(
                             onSwitchHost = { id -> switchHost(id, null) },
                             onSwitchHostThen = { id, after -> switchHost(id, after) },
                             onManageHosts = { ui.settingsInitialSection = StPage.HostAdd; ui.activePage = ActivePage.SETTINGS },
-                            onStopDirect = { directCoordinator.stopStreaming(); arenaCoordinator.cancel() },
+                            onOpenHostSettings = { ui.settingsInitialSection = StPage.Host; ui.activePage = ActivePage.SETTINGS },
+                            onStopDirect = stopDirectSession,
                             accountSignedIn = accountState.isSignedIn,
                             accountHasApiKey = accountState.hasApiKey,
                         )
@@ -612,6 +650,9 @@ fun MainAppHost(
                             availableHosts = availableHosts, status = status, openAllFilesSettings = openAllFilesSettings,
                             onWorkspaceChanged = { workspaceChoiceKey++ }, onOpenDrawer = { scope.launch { drawerState.open() } },
                             scope = scope, ideBlockedPorts = ideBlockedPorts, onIdeRightPaneFocusChanged = { ideRightPaneFocused = it },
+                            application = application,
+                            pendingApprovalWaterfalls = pendingApprovalWaterfalls,
+                            onStopDirect = stopDirectSession,
                         )
                     }
                 }

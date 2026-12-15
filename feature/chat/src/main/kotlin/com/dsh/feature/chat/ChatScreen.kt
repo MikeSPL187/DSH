@@ -73,7 +73,6 @@ import com.dsh.core.model.SkillInfo
 import com.dsh.core.model.SubagentInfo
 import com.dsh.core.model.TodoEntryInfo
 import com.dsh.core.model.runSuspendCatching
-import com.dsh.core.model.visibleText
 import com.dsh.core.protocol.ChangesDiffInfo
 import com.dsh.core.protocol.ChangesSummaryInfo
 import com.dsh.core.protocol.PresentedFileInfo
@@ -128,6 +127,7 @@ fun ModernChatScreen(
     attachments: List<ChatAttachment> = emptyList(),
     onRemoveAttachment: (ChatAttachment) -> Unit = {},
     onPickAttachments: () -> Unit = {},
+    onPickProjectFile: (() -> Unit)? = null,
     planMode: Boolean = false,
     onPlanModeChange: (Boolean) -> Unit = {},
     onAnswerUserQuestion: (callId: String, questionId: String, selected: String) -> Unit = { _, _, _ -> },
@@ -371,6 +371,7 @@ fun ModernChatScreen(
         onTakePhoto = onTakePhoto,
         onPickPhotos = onPickPhotos,
         onPickAttachments = onPickAttachments,
+        onPickProjectFile = onPickProjectFile,
         terminalContext = terminalContext,
         planMode = planMode,
         onPlanModeChange = onPlanModeChange,

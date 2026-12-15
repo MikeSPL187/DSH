@@ -126,7 +126,9 @@ internal fun MainAppShell(
             }
             ActivePage.PLUGINS -> ui.closePlugins()
             ActivePage.SETTINGS -> ui.closeSettings()
-            ActivePage.TERMINAL, ActivePage.AUTOMATION, ActivePage.MORE -> ui.activePage = ActivePage.CHAT
+            ActivePage.TERMINAL, ActivePage.AUTOMATION, ActivePage.MORE,
+            ActivePage.CONTINUE_WORK, ActivePage.REVIEW_RESULT,
+            -> ui.activePage = ActivePage.CHAT
             ActivePage.CHAT -> Unit
         }
     }

@@ -297,6 +297,9 @@ internal fun MainAppHostPageSwitch(
     scope: CoroutineScope,
     ideBlockedPorts: Set<Int> = emptySet(),
     onIdeRightPaneFocusChanged: (Boolean) -> Unit = {},
+    application: DshApplication? = null,
+    pendingApprovalWaterfalls: List<com.dsh.core.protocol.ForwardedWaterfall> = emptyList(),
+    onStopDirect: () -> Unit = {},
 ) {
     when (ui.activePage) {
         ActivePage.CHAT, ActivePage.FILES, ActivePage.TERMINAL -> AdaptiveIdeWorkspaceHost(
@@ -326,7 +329,9 @@ internal fun MainAppHostPageSwitch(
                         arenaCoordinator = arenaCoordinator,
                         runtimeManager = runtimeManager, voice = voice, voiceEnabled = voiceEnabled,
                         translateReasoning = cotTranslationEnabled, attachments = chatAttachments,
-                        onPickAttachments = onPickAttachments, onPickPhotos = onPickPhotos, onTakePhoto = onTakePhoto,
+                        onPickAttachments = onPickAttachments,
+                        onPickProjectFile = { runtimeUi.showAttachProjectFileSheet = true },
+                        onPickPhotos = onPickPhotos, onTakePhoto = onTakePhoto,
                         onOpenTerminal = if (terminalSupported && ui.effectiveCodingMode) ({
                             if (ui.ideSplitActive) ui.ideRightTab = IdeRightTab.TERMINAL else ui.activePage = ActivePage.TERMINAL
                         }) else null,
@@ -508,7 +513,34 @@ internal fun MainAppHostPageSwitch(
                     ),
                     status = status,
                     initialPage = ui.settingsInitialSection,
+                    initialInstructionScope = ui.settingsInitialInstructionScope,
                 )
+            }
+        }
+
+        ActivePage.CONTINUE_WORK -> pageState.SaveableStateProvider(ActivePage.CONTINUE_WORK.paneKey()) {
+            PageContentSlot {
+                val app = application ?: (context.applicationContext as DshApplication)
+                AppContinueWorkRoute(
+                    ui = ui,
+                    runtimeUi = runtimeUi,
+                    application = app,
+                    layout = layout,
+                    activeWorkspace = activeWorkspace,
+                    workspaceFolders = workspaceFolders,
+                    sessions = sessions,
+                    directSessions = directSessions,
+                    pendingApprovalWaterfalls = pendingApprovalWaterfalls,
+                    workspaceLabelOf = workspaceLabelOf,
+                    onOpenDrawer = onOpenDrawer,
+                    onStopDirect = onStopDirect,
+                )
+            }
+        }
+
+        ActivePage.REVIEW_RESULT -> pageState.SaveableStateProvider(ActivePage.REVIEW_RESULT.paneKey()) {
+            PageContentSlot {
+                AppReviewResultRoute(ui = ui, runtimeUi = runtimeUi)
             }
         }
     }
