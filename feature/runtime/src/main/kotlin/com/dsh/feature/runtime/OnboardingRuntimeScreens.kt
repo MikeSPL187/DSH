@@ -140,11 +140,6 @@ private fun InstallBody(install: LinuxInstall, onCopyReport: (() -> Unit)?) {
         install.done -> R.string.ob_env_done
         else -> R.string.ob_env_title
     }
-    if (install.error != null) {
-        DshCircleBadge(size = 42.dp, bg = c.redSoft, ink = c.danger) {
-            Icon(DshGlyphs.Alert, contentDescription = null, modifier = Modifier.size(20.dp))
-        }
-    }
     DshScreenTitle(
         title = stringResource(titleRes),
         subtitle = stringResource(installLead(install)),
@@ -251,69 +246,71 @@ private fun InstallError(install: LinuxInstall, onCopyReport: (() -> Unit)?) {
         }
     }
 
-    DshNote(text = errText, kind = DshNoteKind.Danger)
+    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        DshNote(text = errText, kind = DshNoteKind.Danger)
 
-    if (!install.errorDetail.isNullOrBlank()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = DshSpace.touch)
-                .clip(RoundedCornerShape(DshSpace.chipRadius))
-                .clickable(role = Role.Button) { more = !more }
-                .padding(horizontal = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Text(
-                text = stringResource(if (more) R.string.ob_less else R.string.ob_more),
-                style = Dsh.type.callout.copy(fontWeight = FontWeight.Medium),
-                color = c.accent,
-            )
-            Icon(
-                imageVector = if (more) DshGlyphs.ChevronUp else DshGlyphs.Chev,
-                contentDescription = null,
-                tint = c.accent,
-                modifier = Modifier.size(16.dp),
-            )
-        }
-        if (more) {
-            Box(
+        if (!install.errorDetail.isNullOrBlank()) {
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(DshSpace.buttonRadius))
-                    .background(c.codeBlockBg)
-                    .padding(horizontal = 18.dp, vertical = 12.dp),
+                    .heightIn(min = DshSpace.touch)
+                    .clip(RoundedCornerShape(DshSpace.chipRadius))
+                    .clickable(role = Role.Button) { more = !more }
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Text(
-                    text = install.errorDetail,
-                    style = Dsh.type.code.copy(fontSize = 11.5.sp, lineHeight = 16.5.sp),
-                    color = c.codeInk,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 156.dp)
-                        .verticalScroll(rememberScrollState()),
+                    text = stringResource(if (more) R.string.ob_less else R.string.ob_more),
+                    style = Dsh.type.callout.copy(fontWeight = FontWeight.Medium),
+                    color = c.accent,
+                )
+                Icon(
+                    imageVector = if (more) DshGlyphs.ChevronUp else DshGlyphs.Chev,
+                    contentDescription = null,
+                    tint = c.accent,
+                    modifier = Modifier.size(16.dp),
                 )
             }
+            if (more) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(DshSpace.buttonRadius))
+                        .background(c.codeBlockBg)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                ) {
+                    Text(
+                        text = install.errorDetail,
+                        style = Dsh.type.code.copy(fontSize = 11.5.sp, lineHeight = 16.sp),
+                        color = c.codeInk,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 128.dp)
+                            .verticalScroll(rememberScrollState()),
+                    )
+                }
+            }
         }
-    }
 
-    if (onCopyReport != null) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = DshSpace.touch)
-                .clip(RoundedCornerShape(DshSpace.chipRadius))
-                .clickable(role = Role.Button, onClick = onCopyReport)
-                .padding(horizontal = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Icon(DshGlyphs.Copy, contentDescription = null, tint = c.accent, modifier = Modifier.size(17.dp))
-            Text(
-                text = stringResource(R.string.ob_copy_report),
-                style = Dsh.type.callout.copy(fontWeight = FontWeight.Medium),
-                color = c.accent,
-            )
+        if (onCopyReport != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = DshSpace.touch)
+                    .clip(RoundedCornerShape(DshSpace.chipRadius))
+                    .clickable(role = Role.Button, onClick = onCopyReport)
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(DshGlyphs.Copy, contentDescription = null, tint = c.accent, modifier = Modifier.size(17.dp))
+                Text(
+                    text = stringResource(R.string.ob_copy_report),
+                    style = Dsh.type.callout.copy(fontWeight = FontWeight.Medium),
+                    color = c.accent,
+                )
+            }
         }
     }
 }

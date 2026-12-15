@@ -72,44 +72,38 @@ class Wave1NavShellAndMoreHubUiTest {
     @Test
     fun moreHubRendersLiveWorkspaceAndDispatchesAllActions() {
         val clicks = mutableListOf<String>()
-        withManualClock {
-            compose.setContent {
-                DshTheme {
-                    MoreHubContent(
-                        workspaceLabel = "Atlas",
-                        gitBranch = "feat/search",
-                        hostStatusText = "Host подключён",
-                        enabledPluginsCount = 3,
-                        memoryFactCount = 12,
-                        bookmarkCount = 7,
-                        versionName = "2.1.2",
-                        onOpenDrawer = { clicks += "drawer" },
-                        onOpenExtensions = { clicks += "ext" },
-                        onOpenCommands = { clicks += "cmd" },
-                        onOpenMemory = { clicks += "mem" },
-                        onOpenBookmarks = { clicks += "bm" },
-                        onOpenSettings = { clicks += "set" },
-                    )
-                }
+        compose.setContent {
+            DshTheme {
+                MoreHubContent(
+                    workspaceLabel = "Atlas",
+                    gitBranch = "feat/search",
+                    hostStatusText = "Host подключён",
+                    enabledPluginsCount = 3,
+                    memoryFactCount = 12,
+                    bookmarkCount = 7,
+                    versionName = "2.1.2",
+                    onOpenDrawer = { clicks += "drawer" },
+                    onOpenExtensions = { clicks += "ext" },
+                    onOpenCommands = { clicks += "cmd" },
+                    onOpenMemory = { clicks += "mem" },
+                    onOpenBookmarks = { clicks += "bm" },
+                    onOpenSettings = { clicks += "set" },
+                )
             }
-            advanceAndIdle()
-            compose.onNodeWithText("Ещё").assertIsDisplayed()
-            compose.onNodeWithText("feat/search   /   Host подключён").assertIsDisplayed()
-            compose.onNodeWithText("2.1.2").assertExists()
-
-            compose.onNodeWithText("Расширения").performScrollTo().performClick()
-            advanceAndIdle(200L)
-            compose.onNodeWithText("Команды").performScrollTo().performClick()
-            advanceAndIdle(200L)
-            compose.onNodeWithText("Память").performScrollTo().performClick()
-            advanceAndIdle(200L)
-            compose.onNodeWithText("Закладки").performScrollTo().performClick()
-            advanceAndIdle(200L)
-            compose.onNodeWithText("Настройки").performScrollTo().performClick()
-            advanceAndIdle(200L)
-
-            assertEquals(listOf("ext", "cmd", "mem", "bm", "set"), clicks)
         }
+        compose.waitForIdle()
+        compose.onNodeWithText("Ещё").assertIsDisplayed()
+        compose.onNodeWithText("feat/search   /   Host подключён").assertIsDisplayed()
+        compose.onNodeWithText("2.1.2").assertExists()
+
+        compose.onNodeWithText("Расширения").performScrollTo().performClick()
+        compose.onNodeWithText("Команды").performScrollTo().performClick()
+        compose.onNodeWithText("Память").performScrollTo().performClick()
+        compose.onNodeWithText("Закладки").performScrollTo().performClick()
+        compose.onNodeWithText("Настройки").performScrollTo().performClick()
+        compose.waitForIdle()
+
+        assertEquals(listOf("ext", "cmd", "mem", "bm", "set"), clicks)
     }
 
     @Test
