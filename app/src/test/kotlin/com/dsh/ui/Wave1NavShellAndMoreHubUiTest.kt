@@ -116,7 +116,7 @@ class Wave1NavShellAndMoreHubUiTest {
             compose.waitForIdle()
             compose.onNodeWithText("Новый чат").assertIsDisplayed()
             compose.onNodeWithText("Открыть браузер").assertIsDisplayed()
-            compose.onNodeWithText("Настройки").assertExists()
+            compose.onNodeWithText("Настройки").assertIsDisplayed()
         } finally {
             dir.deleteRecursively()
         }
@@ -188,6 +188,7 @@ class Wave1NavShellAndMoreHubUiTest {
     }
 
     @Test
+    @Config(qualifiers = "ru-w840dp-h840dp-xxhdpi")
     fun mainAppShellPreservesChildStateAcrossCompactToRailRotation() {
         val dir = createTempDirectory("dsh_wave1_shell").toFile()
         try {

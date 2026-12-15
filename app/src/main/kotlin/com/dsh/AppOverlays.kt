@@ -14,8 +14,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Icon
@@ -47,6 +45,7 @@ import com.dsh.core.designsystem.DshButtonKind
 import com.dsh.core.designsystem.DshCard
 import com.dsh.core.designsystem.DshCircleBadge
 import com.dsh.core.designsystem.DshDialog
+import com.dsh.core.designsystem.DshFlatRows
 import com.dsh.core.designsystem.DshGlyphs
 import com.dsh.core.designsystem.DshIconButton
 import com.dsh.core.designsystem.DshRow2
@@ -393,19 +392,20 @@ internal fun IdeCommandPaletteDialog(
                     )
                 }
             } else {
-                LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 340.dp)) {
-                    itemsIndexed(entries, key = { _, it -> it.id }) { idx, item ->
-                        if (idx > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(c.line))
-                        DshRow2(
-                            title = item.title,
-                            icon = item.icon,
-                            trailingText = item.sub,
-                            dense = true,
-                            onClick = {
-                                item.onPick()
-                                onDismiss()
-                            },
-                        )
+                DshFlatRows {
+                    entries.forEach { item ->
+                        row {
+                            DshRow2(
+                                title = item.title,
+                                icon = item.icon,
+                                trailingText = item.sub,
+                                dense = true,
+                                onClick = {
+                                    item.onPick()
+                                    onDismiss()
+                                },
+                            )
+                        }
                     }
                 }
             }
