@@ -200,9 +200,10 @@ private fun BinaryFileView(f: File, onShare: (() -> Unit)?, onDownload: (() -> U
             Icon(DshGlyphs.File, null, modifier = Modifier.size(21.dp))
         }
         Text(stringResource(R.string.fs_binary_title), style = Dsh.type.itemTitle, color = c.ink)
-        val meta by produceState("", f) {
-            value = withContext(Dispatchers.IO) { runCatching { fileMeta(f) }.getOrDefault("") }
+        val fileStat by produceState<Pair<Long, Long>?>(null, f) {
+            value = withContext(Dispatchers.IO) { runCatching { f.length() to f.lastModified() }.getOrNull() }
         }
+        val meta = fileStat?.let { (len, mod) -> formatFileMeta(len, mod) }.orEmpty()
         if (meta.isNotEmpty()) Text(meta, style = Dsh.type.footnote, color = c.muted)
         Text(stringResource(R.string.fs_binary), style = Dsh.type.callout, color = c.soft, textAlign = TextAlign.Center)
         Spacer(Modifier.height(4.dp))
