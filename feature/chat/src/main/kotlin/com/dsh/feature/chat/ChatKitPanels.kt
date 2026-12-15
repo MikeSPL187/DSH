@@ -64,7 +64,7 @@ internal fun AttachmentRail(attachments: List<ChatAttachment>, onRemove: (ChatAt
         attachments.forEach { a ->
             Box {
                 Row(
-                    Modifier.height(54.dp).widthIn(max = 200.dp).clip(RoundedCornerShape(14.dp)).background(c.s2).padding(start = 6.dp, end = 28.dp),
+                    Modifier.height(54.dp).widthIn(max = 200.dp).clip(RoundedCornerShape(14.dp)).background(c.low).padding(start = 6.dp, end = 28.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -77,14 +77,14 @@ internal fun AttachmentRail(attachments: List<ChatAttachment>, onRemove: (ChatAt
                             thumb, null, contentScale = androidx.compose.ui.layout.ContentScale.Crop,
                             modifier = Modifier.size(42.dp).clip(RoundedCornerShape(10.dp)).border(1.dp, c.line, RoundedCornerShape(10.dp)),
                         )
-                    } else Box(Modifier.size(42.dp).clip(RoundedCornerShape(10.dp)).background(c.s1), contentAlignment = Alignment.Center) {
+                    } else Box(Modifier.size(42.dp).clip(RoundedCornerShape(10.dp)).background(c.bg), contentAlignment = Alignment.Center) {
                         Icon(if (a.isImageAttachment()) DshGlyphs.Image else DshGlyphs.File, null, tint = c.accent, modifier = Modifier.size(18.dp))
                     }
                     Column {
-                        Text(a.displayName, style = ckBody(13.sp, 16.sp, FontWeight.Medium), color = c.t1, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 120.dp))
+                        Text(a.displayName, style = ckBody(13.sp, 16.sp, FontWeight.Medium), color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 120.dp))
                         Text(
                             if (a.isImageAttachment()) stringResource(R.string.ck_att_image) else listOf(stringResource(R.string.ck_att_file), a.formattedSize()).filter { it.isNotBlank() }.joinToString(" · "),
-                            style = ckBody(12.5.sp, 16.sp), color = c.t2, maxLines = 1,
+                            style = ckBody(12.5.sp, 16.sp), color = c.soft, maxLines = 1,
                         )
                     }
                 }
@@ -94,7 +94,7 @@ internal fun AttachmentRail(attachments: List<ChatAttachment>, onRemove: (ChatAt
                         .clip(CircleShape).clickable(role = Role.Button) { onRemove(a) }.semantics { contentDescription = desc },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Box(Modifier.size(20.dp).clip(CircleShape).background(c.t3), contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(20.dp).clip(CircleShape).background(c.muted), contentAlignment = Alignment.Center) {
                         Icon(DshGlyphs.X, null, tint = c.bg, modifier = Modifier.size(12.dp))
                     }
                 }
@@ -143,12 +143,12 @@ internal fun PlanModeBar(onExit: () -> Unit) {
             Text(
                 stringResource(R.string.plan_banner_desc),
                 style = ckBody(12.5.sp, 16.sp),
-                color = c.t2,
+                color = c.soft,
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        ChatIconBtn(DshGlyphs.X, stringResource(R.string.plan_banner_exit), tint = c.t2, iconSize = 18.dp, onClick = onExit)
+        ChatIconBtn(DshGlyphs.X, stringResource(R.string.plan_banner_exit), tint = c.soft, iconSize = 18.dp, onClick = onExit)
     }
 }
 
@@ -204,11 +204,11 @@ internal fun PlanDock(
             Icon(if (goal != null) DshGlyphs.Flow else DshGlyphs.Tasks, null, tint = c.accent, modifier = Modifier.size(16.dp))
             Text(
                 goal?.objective ?: (current?.content ?: stringResource(R.string.ck_plan_done)),
-                style = ckBody(14.sp, 18.sp, FontWeight.Medium), color = c.t1,
+                style = ckBody(14.sp, 18.sp, FontWeight.Medium), color = c.ink,
                 maxLines = if (open) 6 else 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
             )
-            if (todos.isNotEmpty()) Text(stringResource(R.string.ck_plan_progress, done, todos.size), style = ckBody(12.5.sp, 16.sp), color = c.t3)
-            Icon(DshGlyphs.Chev, null, tint = c.t3, modifier = Modifier.size(16.dp).graphicsLayer { rotationZ = if (open) 180f else 0f })
+            if (todos.isNotEmpty()) Text(stringResource(R.string.ck_plan_progress, done, todos.size), style = ckBody(12.5.sp, 16.sp), color = c.muted)
+            Icon(DshGlyphs.Chev, null, tint = c.muted, modifier = Modifier.size(16.dp).graphicsLayer { rotationZ = if (open) 180f else 0f })
         }
         if (goal != null) {
             val paused = goal.phase == "paused"
@@ -222,7 +222,7 @@ internal fun PlanDock(
                         goal.maxGoalRounds > 0 -> stringResource(R.string.goal_state_rounds, goal.roundsStarted.coerceAtLeast(1), goal.maxGoalRounds)
                         else -> stringResource(R.string.goal_state_active)
                     },
-                    style = ckBody(12.5.sp, 16.sp), color = c.t3, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    style = ckBody(12.5.sp, 16.sp), color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
         }
@@ -231,9 +231,11 @@ internal fun PlanDock(
             goal != null && goal.maxGoalRounds > 0 -> (goal.roundsStarted / goal.maxGoalRounds.toFloat()).coerceIn(0f, 1f)
             else -> null
         }
-        if (progress != null) Box(Modifier.padding(top = 8.dp).fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)).background(c.s3)) {
-            Box(Modifier.fillMaxWidth(progress).height(4.dp).clip(RoundedCornerShape(2.dp)).background(c.accent))
-        }
+        if (progress != null) com.dsh.core.designsystem.DshProgressBar(
+            progress = progress,
+            height = 4.dp,
+            modifier = Modifier.padding(top = 8.dp),
+        )
         goal?.blockedReason?.takeIf { it.isNotBlank() }?.let { Text(it, style = ckBody(12.5.sp, 16.sp), color = c.warn, modifier = Modifier.padding(top = 6.dp)) }
         if (failed) Text(stringResource(R.string.goal_failed), style = ckBody(12.5.sp, 16.sp), color = c.danger, modifier = Modifier.padding(top = 6.dp))
         AnimatedVisibility(open && canAct && !editing, enter = expandVertically(DshMotion.snappy()) + fadeIn(), exit = shrinkVertically(DshMotion.snappy()) + fadeOut()) {
@@ -260,8 +262,8 @@ internal fun PlanDock(
                 val fieldDesc = stringResource(R.string.goal_field)
                 BasicTextField(
                     value = draft, onValueChange = { draft = it },
-                    textStyle = ckBody(14.sp, 19.sp).copy(color = c.t1), cursorBrush = SolidColor(c.accent),
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 72.dp).clip(RoundedCornerShape(12.dp)).background(c.s1)
+                    textStyle = ckBody(14.sp, 19.sp).copy(color = c.ink), cursorBrush = SolidColor(c.accent),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 72.dp).clip(RoundedCornerShape(12.dp)).background(c.bg)
                         .border(1.dp, c.accent, RoundedCornerShape(12.dp)).padding(horizontal = 12.dp, vertical = 10.dp)
                         .semantics { contentDescription = fieldDesc },
                 )
@@ -282,12 +284,12 @@ internal fun PlanDock(
             ) {
                 todos.forEach { t ->
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        val st = when (t.status) { "completed" -> c.ok; "in_progress" -> c.accent; else -> c.t3 }
+                        val st = when (t.status) { "completed" -> c.ok; "in_progress" -> c.accent; else -> c.muted }
                         Box(Modifier.size(16.dp).clip(CircleShape).background(if (t.status == "completed") st else Color.Transparent).border(1.5.dp, st, CircleShape), contentAlignment = Alignment.Center) {
                             if (t.status == "completed") Icon(DshGlyphs.Check, null, tint = c.onAccent, modifier = Modifier.size(11.dp))
                             if (t.status == "in_progress") Box(Modifier.size(6.dp).clip(CircleShape).background(st))
                         }
-                        Text(t.content, style = ckBody(13.5.sp, 18.sp), color = if (t.status == "completed") c.t3 else c.t1, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(t.content, style = ckBody(13.5.sp, 18.sp), color = if (t.status == "completed") c.muted else c.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -310,12 +312,12 @@ private fun GoalButton(
     val bg = when {
         accent -> c.accent
         danger -> c.danger.copy(alpha = 0.14f)
-        else -> c.s2
+        else -> c.low
     }
     val fg = when {
         accent -> c.onAccent
         danger -> c.danger
-        else -> c.t1
+        else -> c.ink
     }
     Row(
         modifier.height(40.dp).clip(RoundedCornerShape(12.dp)).background(bg).clickable(enabled = enabled, role = Role.Button, onClick = onClick)
@@ -339,7 +341,7 @@ internal fun SecretWarning(shown: String, onRemove: () -> Unit) {
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Icon(DshGlyphs.Key, null, tint = c.warn, modifier = Modifier.size(16.dp))
-        Text(stringResource(R.string.secret_warning, shown), style = ckBody(12.5.sp, 16.sp), color = c.t1, modifier = Modifier.weight(1f))
+        Text(stringResource(R.string.secret_warning, shown), style = ckBody(12.5.sp, 16.sp), color = c.ink, modifier = Modifier.weight(1f))
         Box(
             Modifier.height(40.dp).clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button, onClick = onRemove).padding(horizontal = 12.dp),
             contentAlignment = Alignment.Center,

@@ -70,7 +70,7 @@ fun ColumnScope.RewindSheetBody(message: ChatMessage, services: ChatServices, on
         Box(Modifier.width(3.dp).fillMaxHeight().clip(RoundedCornerShape(2.dp)).background(c.line))
         Text(
             message.visibleText().ifBlank { message.content }.trim(),
-            style = TextStyle(fontFamily = DshFonts.body, fontSize = 14.sp, lineHeight = 20.3.sp), color = c.t2,
+            style = TextStyle(fontFamily = DshFonts.body, fontSize = 14.sp, lineHeight = 20.3.sp), color = c.soft,
             maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 10.dp),
         )
     }
@@ -78,23 +78,23 @@ fun ColumnScope.RewindSheetBody(message: ChatMessage, services: ChatServices, on
     when {
         !loaded -> Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(bottom = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
             DshSpinner(color = c.accent, size = 14.dp, stroke = 2.dp)
-            Text(stringResource(R.string.rw_loading), style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.5.sp), color = c.t2)
+            Text(stringResource(R.string.rw_loading), style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.5.sp), color = c.soft)
         }
         p == null || !p.hasPoint -> Note(stringResource(R.string.rw_no_point))
         p.files.isEmpty() -> Note(stringResource(R.string.rw_unchanged))
         else -> {
             Text(
                 pluralStringResource(R.plurals.rw_after, p.files.size, p.files.size).uppercase(),
-                style = TextStyle(fontFamily = DshFonts.body, fontSize = 12.sp, lineHeight = 16.sp, letterSpacing = 0.06.em), color = c.t3,
+                style = TextStyle(fontFamily = DshFonts.body, fontSize = 12.sp, lineHeight = 16.sp, letterSpacing = 0.06.em), color = c.muted,
                 modifier = Modifier.padding(start = 6.dp, end = 6.dp, bottom = 8.dp),
             )
-            Column(Modifier.padding(bottom = 12.dp).fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(c.s2).padding(horizontal = 14.dp, vertical = 4.dp)) {
+            Column(Modifier.padding(bottom = 12.dp).fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(c.low).padding(horizontal = 14.dp, vertical = 4.dp)) {
                 p.files.take(4).forEachIndexed { i, (path, change) ->
                     if (i > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(c.line))
                     Row(Modifier.fillMaxWidth().heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(path, style = TextStyle(fontFamily = DshFonts.mono, fontSize = 12.5.sp), color = c.t1, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        Text(path, style = TextStyle(fontFamily = DshFonts.mono, fontSize = 12.5.sp), color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                         val (label, ink) = when (change) {
-                            RewindChange.MODIFIED -> R.string.rw_mod to c.t2
+                            RewindChange.MODIFIED -> R.string.rw_mod to c.soft
                             RewindChange.REMOVED -> R.string.rw_removed to c.danger
                             RewindChange.RESTORED -> R.string.rw_restored to c.ok
                         }
@@ -104,7 +104,7 @@ fun ColumnScope.RewindSheetBody(message: ChatMessage, services: ChatServices, on
                 if (p.files.size > 4) {
                     Box(Modifier.fillMaxWidth().height(1.dp).background(c.line))
                     Text(
-                        stringResource(R.string.rw_more, p.files.size - 4), style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.sp), color = c.t3,
+                        stringResource(R.string.rw_more, p.files.size - 4), style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.sp), color = c.muted,
                         modifier = Modifier.heightIn(min = 36.dp).padding(top = 9.dp),
                     )
                 }
@@ -154,7 +154,7 @@ fun ColumnScope.RewindSheetBody(message: ChatMessage, services: ChatServices, on
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
         ) {
             DshSpinner(color = c.accent, size = 14.dp, stroke = 2.dp)
-            Text(stringResource(R.string.rw_loading), style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.5.sp), color = c.t2)
+            Text(stringResource(R.string.rw_loading), style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.5.sp), color = c.soft)
         }
     }
     Box(Modifier.fillMaxWidth().graphicsLayer { alpha = if (busy) 0.5f else 1f }) {
@@ -187,6 +187,6 @@ fun ColumnScope.RewindSheetBody(message: ChatMessage, services: ChatServices, on
 
 @Composable
 private fun Note(text: String) = Text(
-    text, style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.5.sp, lineHeight = 19.6.sp), color = Dsh.colors.t2,
+    text, style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.5.sp, lineHeight = 19.6.sp), color = Dsh.colors.soft,
     modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 14.dp),
 )

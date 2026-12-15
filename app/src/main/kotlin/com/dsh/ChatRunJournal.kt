@@ -55,6 +55,7 @@ data class SavedPrompt(
     val conversationId: String = "",
     val submissionOrder: Long = 0,
     val requiresModelSelection: Boolean = false,
+    val deliveryMode: String = "queue",
 )
 
 /**

@@ -35,7 +35,7 @@ fun WorkflowRunCard(run: WorkflowRunInfo, modifier: Modifier = Modifier) {
     val c = com.dsh.core.designsystem.Dsh.colors
     val shape = RoundedCornerShape(18.dp)
     Column(
-        modifier.fillMaxWidth().clip(shape).background(c.s1).border(1.dp, c.line, shape).padding(14.dp),
+        modifier.fillMaxWidth().clip(shape).background(c.bg).border(1.dp, c.line, shape).padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -43,8 +43,8 @@ fun WorkflowRunCard(run: WorkflowRunInfo, modifier: Modifier = Modifier) {
                 Icon(com.dsh.core.designsystem.DshGlyphs.Flow, null, tint = c.accent, modifier = Modifier.size(18.dp))
             }
             Column(Modifier.weight(1f)) {
-                Text(run.name.ifBlank { run.runId }, style = ckBody(14.5.sp, 18.sp, FontWeight.Medium), color = c.t1, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(stringResource(R.string.workflow_run_title), style = ckBody(12.5.sp, 16.sp), color = c.t3)
+                Text(run.name.ifBlank { run.runId }, style = ckBody(14.5.sp, 18.sp, FontWeight.Medium), color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(stringResource(R.string.workflow_run_title), style = ckBody(12.5.sp, 16.sp), color = c.muted)
             }
             val (bg, fg) = when (run.status) {
                 "completed" -> c.okSoft to c.ok
@@ -54,7 +54,7 @@ fun WorkflowRunCard(run: WorkflowRunInfo, modifier: Modifier = Modifier) {
             Text(statusLabel(run.status), style = ckBody(12.sp, 15.sp, FontWeight.Medium), color = fg, modifier = Modifier.clip(RoundedCornerShape(50)).background(bg).padding(horizontal = 8.dp, vertical = 3.dp))
         }
         run.phases.forEach { phase ->
-            phase.phase?.let { Text(it.ifBlank { stringResource(R.string.workflow_phase_default) }.uppercase(), style = ckBody(12.sp, 15.sp).copy(letterSpacing = androidx.compose.ui.unit.TextUnit(0.06f, androidx.compose.ui.unit.TextUnitType.Em)), color = c.t3) }
+            phase.phase?.let { Text(it.ifBlank { stringResource(R.string.workflow_phase_default) }.uppercase(), style = ckBody(12.sp, 15.sp).copy(letterSpacing = androidx.compose.ui.unit.TextUnit(0.06f, androidx.compose.ui.unit.TextUnitType.Em)), color = c.muted) }
             Steps(phase.members.map { m ->
                 val st = when (m.status) {
                     "completed" -> StepState.Ok
@@ -68,8 +68,8 @@ fun WorkflowRunCard(run: WorkflowRunInfo, modifier: Modifier = Modifier) {
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text(m.label.ifBlank { m.childId }, style = ckBody(14.sp, 18.sp), color = c.t1, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                        Text(statusLabel(m.status), style = ckBody(12.sp, 15.sp), color = c.t3)
+                        Text(m.label.ifBlank { m.childId }, style = ckBody(14.sp, 18.sp), color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        Text(statusLabel(m.status), style = ckBody(12.sp, 15.sp), color = c.muted)
                     }
                 }
             })

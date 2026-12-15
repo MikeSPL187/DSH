@@ -435,6 +435,7 @@ interface SessionsApi {
         text: String,
         images: List<PromptImagePart> = emptyList(),
         requestId: String = java.util.UUID.randomUUID().toString(),
+        mode: String = com.dsh.core.model.PromptDeliveryMode.QUEUE.wireValue,
     ): RemoteResult<ChatMessage>
 
     fun subscribeEvents(hostId: String): Flow<RemoteEvent>

@@ -1,9 +1,7 @@
 package com.dsh
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -23,32 +21,36 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.dsh.core.designsystem.LocalDshPanelColors
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.dsh.core.designsystem.Dsh
+import com.dsh.core.designsystem.DshCodeBlock
+import com.dsh.core.designsystem.DshFonts
+import com.dsh.core.designsystem.DshGlyphs
+import com.dsh.core.designsystem.DshIconButton
+import com.dsh.core.designsystem.DshNote
+import com.dsh.core.designsystem.DshNoteKind
+import com.dsh.core.designsystem.DshSpace
+import com.dsh.core.designsystem.DshTabs
+import com.dsh.core.designsystem.DshTextInput
+import com.dsh.core.designsystem.LocalScreenLocked
+import com.dsh.core.designsystem.ScreenLockState
 import com.dsh.core.protocol.SessionRawFrame
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -56,55 +58,48 @@ import java.util.Locale
 import java.util.TimeZone
 
 /**
- * Нативный интерфейс плагина «Инструменты разработчика»: панель отладки.
- *
- * Их два: `experimental-inspector` встраивает Chrome DevTools в `shell.bottom`,
- * `experimental-session-inspector` показывает сырой журнал в боковой панели сессии. На телефоне
- * нет боковой панели и сочетаний клавиш — это вход в шапке сессии и полноэкранная панель с двумя вкладками:
- * «Сырые данные» — кадры текущей сессии, «Диагностика NodeJS» — тот же фронтенд DevTools.
+ * Нативный интерфейс плагина «Инструменты разработчика» (`38-3`) в Дизайн-системе 2.0:
+ * вкладки `DshTabs` («Сырые данные» / «Диагностика NodeJS»), поиск `DshTextInput`,
+ * плоский журнал кадров с раскрытием `DshCodeBlock` полностью на токенах `Dsh.colors`.
  */
 internal object SessionInspectorPluginUi {
     /** Profile bundle, при котором появляется вход в отладку (inspector + session-inspector). */
     const val BUNDLE = "@deepseek-ai/dsh-experimental-inspector-profile"
 
-    /**
-     * Панель отладки.
-     *
-     * @param frames сырые кадры текущей сессии (новые в конце).
-     * @param sessionId id сессии; пусто — подсказка сначала открыть сессию.
-     * @param onDismiss закрыть панель.
-     */
     @Composable
     fun Overlay(
         frames: List<SessionRawFrame>,
         sessionId: String?,
         onDismiss: () -> Unit,
     ) {
-        val colors = LocalDshPanelColors.current
-        var tab by remember { mutableStateOf(0) }
+        val c = Dsh.colors
+        var tab by remember { mutableIntStateOf(0) }
+        val tabs = listOf(
+            stringResource(R.string.inspector_raw_data),
+            stringResource(R.string.inspector_node_diagnostics),
+        )
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(colors.bgBase.copy(alpha = 0.99f))
+                .background(c.bg)
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .imePadding()
-                .padding(horizontal = 16.dp),
+                .padding(horizontal = DshSpace.screenMargin),
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 12.dp, bottom = 6.dp),
+                        .padding(top = 12.dp, bottom = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
                             text = if (tab == 0) stringResource(R.string.inspector_session_diagnostics) else stringResource(R.string.inspector_node_diagnostics),
-                            color = colors.labelPrimary,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.SemiBold,
+                            style = Dsh.type.itemTitle,
+                            color = c.ink,
                         )
                         Text(
                             text = if (tab == 0) {
@@ -112,24 +107,23 @@ internal object SessionInspectorPluginUi {
                             } else {
                                 stringResource(R.string.plr_inspector_devtools_mobile_hint)
                             },
-                            color = colors.labelTertiary,
-                            fontSize = 11.sp,
-                            lineHeight = 16.sp,
+                            style = Dsh.type.caption,
+                            color = c.muted,
                         )
                     }
-                    InspectorChip(text = stringResource(R.string.inspector_close), onClick = onDismiss)
+                    DshIconButton(
+                        icon = DshGlyphs.X,
+                        contentDescription = stringResource(R.string.inspector_close),
+                        tint = c.soft,
+                        onClick = onDismiss,
+                    )
                 }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .selectableGroup()
-                        .padding(bottom = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    InspectorTab(text = stringResource(R.string.inspector_raw_data), selected = tab == 0) { tab = 0 }
-                    InspectorTab(text = stringResource(R.string.inspector_node_diagnostics), selected = tab == 1) { tab = 1 }
-                }
+                DshTabs(
+                    tabs = tabs,
+                    selectedIndex = tab,
+                    onSelect = { tab = it },
+                    modifier = Modifier.padding(bottom = 12.dp),
+                )
                 if (tab == 1) {
                     NodeJsDevToolsPane(modifier = Modifier.weight(1f))
                 } else {
@@ -140,10 +134,10 @@ internal object SessionInspectorPluginUi {
     }
 }
 
-/** Вкладка сырых данных: номер, тип, время UTC, данные; фильтр по типу. */
+/** Вкладка сырых данных DS 2.0: номер, тип, время UTC, данные; фильтр по типу. */
 @Composable
 private fun RawDataContent(frames: List<SessionRawFrame>, sessionId: String?, modifier: Modifier = Modifier) {
-    val colors = LocalDshPanelColors.current
+    val c = Dsh.colors
     var filter by remember { mutableStateOf("") }
     var expandedIndex by remember { mutableStateOf<Int?>(null) }
     val keyword = filter.trim().trim('*').lowercase(Locale.US)
@@ -153,61 +147,29 @@ private fun RawDataContent(frames: List<SessionRawFrame>, sessionId: String?, mo
     val timeFormat = remember {
         SimpleDateFormat("HH:mm:ss.SSS", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }
     }
-    val filterHint = stringResource(R.string.inspector_filter_hint)
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = 40.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(colors.bgModulePlatform)
-                    .border(0.5.dp, colors.borderL2, RoundedCornerShape(10.dp))
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                contentAlignment = Alignment.CenterStart,
-            ) {
-                if (filter.isEmpty()) {
-                    Text(filterHint, color = colors.labelTertiary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                BasicTextField(
-                    value = filter,
-                    onValueChange = { filter = it },
-                    singleLine = true,
-                    textStyle = TextStyle(color = colors.labelPrimary, fontSize = 12.sp),
-                    cursorBrush = SolidColor(colors.labelPrimary),
-                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = filterHint },
-                )
-            }
+            DshTextInput(
+                value = filter,
+                onValueChange = { filter = it },
+                placeholder = stringResource(R.string.inspector_filter_hint),
+                modifier = Modifier.weight(1f),
+            )
             Text(
                 text = if (keyword.isEmpty()) pluralStringResource(R.plurals.inspector_total_count, frames.size, frames.size) else "${matched.size}/${frames.size}",
-                color = colors.labelTertiary,
-                fontSize = 11.sp,
+                style = Dsh.type.caption,
+                color = c.muted,
             )
         }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(10.dp))
         when {
-            sessionId.isNullOrBlank() -> Text(
-                text = stringResource(R.string.inspector_no_session),
-                color = colors.labelTertiary,
-                fontSize = 12.5.sp,
-                modifier = Modifier.padding(top = 12.dp),
-            )
-            frames.isEmpty() -> Text(
-                text = stringResource(R.string.inspector_no_records),
-                color = colors.labelTertiary,
-                fontSize = 12.5.sp,
-                modifier = Modifier.padding(top = 12.dp),
-            )
-            matched.isEmpty() -> Text(
-                text = stringResource(R.string.inspector_no_match_filter),
-                color = colors.labelTertiary,
-                fontSize = 12.5.sp,
-                modifier = Modifier.padding(top = 12.dp),
-            )
+            sessionId.isNullOrBlank() -> DshNote(text = stringResource(R.string.inspector_no_session), kind = DshNoteKind.Neutral)
+            frames.isEmpty() -> DshNote(text = stringResource(R.string.inspector_no_records), kind = DshNoteKind.Neutral)
+            matched.isEmpty() -> DshNote(text = stringResource(R.string.inspector_no_match_filter), kind = DshNoteKind.Neutral)
             else -> BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 val wide = maxWidth >= 420.dp
                 Column(modifier = Modifier.fillMaxSize()) {
@@ -215,30 +177,31 @@ private fun RawDataContent(frames: List<SessionRawFrame>, sessionId: String?, mo
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 2.dp, vertical = 6.dp),
+                                .padding(vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Text(stringResource(R.string.inspector_seq), color = colors.labelTertiary, fontSize = 10.5.sp, modifier = Modifier.width(40.dp))
-                            Text(stringResource(R.string.inspector_type), color = colors.labelTertiary, fontSize = 10.5.sp, modifier = Modifier.width(96.dp))
-                            Text(stringResource(R.string.inspector_time_utc), color = colors.labelTertiary, fontSize = 10.5.sp, modifier = Modifier.widthIn(min = 98.dp))
-                            Text(stringResource(R.string.inspector_data), color = colors.labelTertiary, fontSize = 10.5.sp, modifier = Modifier.weight(1f))
+                            Text(stringResource(R.string.inspector_seq), style = Dsh.type.sectionLabel, color = c.muted, modifier = Modifier.width(40.dp))
+                            Text(stringResource(R.string.inspector_type), style = Dsh.type.sectionLabel, color = c.muted, modifier = Modifier.width(96.dp))
+                            Text(stringResource(R.string.inspector_time_utc), style = Dsh.type.sectionLabel, color = c.muted, modifier = Modifier.widthIn(min = 98.dp))
+                            Text(stringResource(R.string.inspector_data), style = Dsh.type.sectionLabel, color = c.muted, modifier = Modifier.weight(1f))
                         }
+                        Box(Modifier.fillMaxWidth().height(1.dp).background(c.line))
                     }
                     LazyColumn(
                         modifier = Modifier.weight(1f).fillMaxWidth(),
                         contentPadding = PaddingValues(bottom = 24.dp),
                     ) {
-                        itemsIndexed(matched, key = { _, frame -> frame.index }) { _, frame ->
+                        itemsIndexed(matched, key = { _, frame -> frame.index }) { idx, frame ->
                             val open = expandedIndex == frame.index
                             val formattedTime = timeFormat.format(Date(frame.timestamp))
+                            if (idx > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(c.line))
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .heightIn(min = 40.dp)
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .heightIn(min = 44.dp)
                                     .clickable(role = Role.Button) { expandedIndex = if (open) null else frame.index }
-                                    .padding(horizontal = 4.dp, vertical = 6.dp),
+                                    .padding(vertical = 8.dp),
                                 verticalArrangement = Arrangement.Center,
                             ) {
                                 if (wide) {
@@ -248,35 +211,36 @@ private fun RawDataContent(frames: List<SessionRawFrame>, sessionId: String?, mo
                                     ) {
                                         Text(
                                             text = frame.index.toString(),
-                                            color = colors.labelTertiary,
-                                            fontFamily = com.dsh.core.designsystem.DshFonts.mono,
-                                            fontSize = 10.5.sp,
+                                            color = c.muted,
+                                            fontFamily = DshFonts.mono,
+                                            fontSize = 11.sp,
                                             maxLines = 1,
                                             softWrap = false,
                                             modifier = Modifier.width(40.dp),
                                         )
                                         Text(
                                             text = frame.type,
-                                            color = colors.labelSecondary,
-                                            fontSize = 11.sp,
+                                            color = c.ink,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.width(96.dp),
                                         )
                                         Text(
                                             text = formattedTime,
-                                            color = colors.labelTertiary,
-                                            fontFamily = com.dsh.core.designsystem.DshFonts.mono,
-                                            fontSize = 10.sp,
+                                            color = c.muted,
+                                            fontFamily = DshFonts.mono,
+                                            fontSize = 10.5.sp,
                                             maxLines = 1,
                                             softWrap = false,
                                             modifier = Modifier.widthIn(min = 98.dp),
                                         )
                                         Text(
                                             text = frame.text,
-                                            color = colors.labelTertiary,
-                                            fontSize = 10.5.sp,
-                                            maxLines = if (open) Int.MAX_VALUE else 1,
+                                            color = c.soft,
+                                            fontSize = 11.5.sp,
+                                            maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f),
                                         )
@@ -289,16 +253,16 @@ private fun RawDataContent(frames: List<SessionRawFrame>, sessionId: String?, mo
                                     ) {
                                         Text(
                                             text = "#${frame.index}",
-                                            color = colors.labelTertiary,
-                                            fontFamily = com.dsh.core.designsystem.DshFonts.mono,
-                                            fontSize = 10.5.sp,
+                                            color = c.muted,
+                                            fontFamily = DshFonts.mono,
+                                            fontSize = 11.sp,
                                             maxLines = 1,
                                             softWrap = false,
                                         )
                                         Text(
                                             text = frame.type,
-                                            color = colors.labelSecondary,
-                                            fontSize = 11.5.sp,
+                                            color = c.ink,
+                                            fontSize = 12.5.sp,
                                             fontWeight = FontWeight.Medium,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
@@ -306,20 +270,30 @@ private fun RawDataContent(frames: List<SessionRawFrame>, sessionId: String?, mo
                                         )
                                         Text(
                                             text = formattedTime,
-                                            color = colors.labelTertiary,
-                                            fontFamily = com.dsh.core.designsystem.DshFonts.mono,
-                                            fontSize = 10.sp,
+                                            color = c.muted,
+                                            fontFamily = DshFonts.mono,
+                                            fontSize = 10.5.sp,
                                             maxLines = 1,
                                             softWrap = false,
                                         )
                                     }
-                                    Text(
-                                        text = frame.text,
-                                        color = colors.labelTertiary,
-                                        fontSize = 10.5.sp,
-                                        maxLines = if (open) Int.MAX_VALUE else 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                                    if (!open) {
+                                        Text(
+                                            text = frame.text,
+                                            color = c.soft,
+                                            fontSize = 11.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.fillMaxWidth().padding(top = 3.dp),
+                                        )
+                                    }
+                                }
+                                if (open) {
+                                    Spacer(Modifier.height(8.dp))
+                                    DshCodeBlock(
+                                        code = frame.text,
+                                        title = "${frame.type} · $formattedTime",
+                                        language = "json",
                                     )
                                 }
                             }
@@ -331,57 +305,8 @@ private fun RawDataContent(frames: List<SessionRawFrame>, sessionId: String?, mo
     }
 }
 
-/** Маленькая капсула (закрыть и т. п.). */
-@Composable
-private fun InspectorChip(text: String, onClick: () -> Unit) {
-    val colors = LocalDshPanelColors.current
-    Box(
-        modifier = Modifier
-            .heightIn(min = 40.dp)
-            .clip(RoundedCornerShape(9.dp))
-            .background(colors.bgModulePlatform)
-            .border(0.5.dp, colors.borderL2, RoundedCornerShape(9.dp))
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(text = text, color = colors.labelSecondary, fontSize = 12.sp, maxLines = 1)
-    }
-}
-
-/** Вкладки панели отладки. */
-@Composable
-private fun InspectorTab(text: String, selected: Boolean, onClick: () -> Unit) {
-    val colors = LocalDshPanelColors.current
-    Box(
-        modifier = Modifier
-            .heightIn(min = 40.dp)
-            .clip(RoundedCornerShape(9.dp))
-            .background(if (selected) colors.buttonPrimaryFill else colors.bgModulePlatform)
-            .border(
-                0.5.dp,
-                if (selected) colors.buttonPrimaryFill else colors.borderL2,
-                RoundedCornerShape(9.dp),
-            )
-            .selectable(selected = selected, role = Role.Tab, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = text,
-            color = if (selected) colors.labelPrimaryForeground else colors.labelSecondary,
-            fontSize = 12.sp,
-            maxLines = 1,
-        )
-    }
-}
-
 /**
- * Вход в полноэкранную панель отладки: обёртка Dialog — здесь, в `MainAppHost` одна строка.
- *
- * @param frames сырые кадры текущей сессии.
- * @param sessionId id текущей сессии.
- * @param onDismiss закрыть панель.
+ * Вход в полноэкранную панель отладки с обязательной проверкой блокировки экрана (`LockedContentTest`).
  */
 @Composable
 fun SessionInspectorOverlayDialog(
@@ -389,10 +314,10 @@ fun SessionInspectorOverlayDialog(
     sessionId: String?,
     onDismiss: () -> Unit,
 ) {
-    if (com.dsh.core.designsystem.LocalScreenLocked.current || com.dsh.core.designsystem.ScreenLockState.locked) return
-    androidx.compose.ui.window.Dialog(
+    if (LocalScreenLocked.current || ScreenLockState.locked) return
+    Dialog(
         onDismissRequest = onDismiss,
-        properties = androidx.compose.ui.window.DialogProperties(
+        properties = DialogProperties(
             usePlatformDefaultWidth = false,
             decorFitsSystemWindows = false,
         ),

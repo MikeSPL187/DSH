@@ -197,7 +197,7 @@ internal sealed interface MarkdownBlock {
 @Composable
 fun MarkdownMessageText(
     text: String,
-    color: Color = Dsh.colors.t1,
+    color: Color = Dsh.colors.ink,
     citations: List<CitationSource> = emptyList(),
     onCitationClick: ((CitationSource) -> Unit)? = null,
     isStreaming: Boolean = false,
@@ -260,23 +260,23 @@ fun MarkdownMessageText(
                     val lh = with(LocalDensity.current) { bodyTextStyle().lineHeight.toDp() }
                     Box(Modifier.widthIn(min = 20.dp).heightIn(min = lh), contentAlignment = Alignment.Center) {
                         if (block.checked != null) ChecklistBox(block.checked)
-                        else Text(block.marker, style = bodyTextStyle(), color = c.t3, softWrap = false, maxLines = 1)
+                        else Text(block.marker, style = bodyTextStyle(), color = c.muted, softWrap = false, maxLines = 1)
                     }
                     Text(
                         text = inlineMarkdown(block.text, color, citations, onCitationClick),
                         style = bodyTextStyle(),
-                        color = if (block.checked == true) c.t3 else color,
+                        color = if (block.checked == true) c.muted else color,
                         modifier = Modifier.weight(1f),
                     )
                 }
                 is MarkdownBlock.Code -> CodeBlock(block.code, block.lang)
                 is MarkdownBlock.Table -> MarkdownTable(block.rows, color, citations, onCitationClick)
                 is MarkdownBlock.Quote -> Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
-                    Box(Modifier.width(3.dp).fillMaxHeight().clip(RoundedCornerShape(2.dp)).background(c.s3))
+                    Box(Modifier.width(3.dp).fillMaxHeight().clip(RoundedCornerShape(2.dp)).background(c.line))
                     Text(
                         text = inlineMarkdown(block.text, color, citations, onCitationClick),
                         style = bodyTextStyle(),
-                        color = c.t2,
+                        color = c.soft,
                         modifier = Modifier.padding(start = 12.dp),
                     )
                 }

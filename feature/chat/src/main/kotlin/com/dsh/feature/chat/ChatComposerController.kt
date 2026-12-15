@@ -3,11 +3,13 @@ package com.dsh.feature.chat
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.State
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import com.dsh.core.model.ChatMode
+import com.dsh.core.model.PromptDeliveryMode
 
 /**
  * Контроллер живого состояния поля ввода и отправки сообщений чата.
@@ -27,6 +29,9 @@ internal class ChatComposerController(
     private val onBtwPromptRef: State<((String) -> Unit)?>,
     private val onSendMessageRef: State<(String) -> Unit>,
     private val onStickToBottomRef: State<() -> Unit>,
+    private val canPromptQueueOrSteerRef: State<Boolean> = mutableStateOf(false),
+    private val onRequestQueueOrSteerRef: State<((String) -> Unit)?> = mutableStateOf(null),
+    private val onSendMessageWithModeRef: State<((String, PromptDeliveryMode) -> Unit)?> = mutableStateOf(null),
 ) {
     fun currentInputValue(): TextFieldValue =
         if (wave6StateRef.value.isIncognito) incognitoInputStateRef.value.value else persistedInputStateRef.value.value
@@ -72,6 +77,13 @@ internal class ChatComposerController(
         }
         val commandPrefix = currentCommand?.let { "/$it " } ?: ""
         val text = commandPrefix + attachmentBlock + currentInput.text.trim()
+        val requestQueueOrSteer = onRequestQueueOrSteerRef.value
+        val isSlash = text.trimStart().startsWith("/")
+        if (canPromptQueueOrSteerRef.value && text.isNotBlank() && !isSlash && requestQueueOrSteer != null) {
+            // Пока агент занят, не очищаем черновик до явного «Сохранить» в листе 67-4.
+            requestQueueOrSteer(text)
+            return
+        }
         updateInputValue(TextFieldValue(""))
         if (!currentWave6.isIncognito) SessionDraftStore.clear(draftKeyRef.value)
         activeCommandTokenState.value = null
@@ -83,6 +95,19 @@ internal class ChatComposerController(
         }
         onStickToBottomRef.value()
         onSendMessageRef.value(text)
+    }
+
+    /** Подтвердить отправку из листа `67-4` («В конец очереди» / «Уточнить сейчас») и очистить черновик. */
+    fun confirmRunningSend(editedText: String, mode: PromptDeliveryMode) {
+        val cleaned = editedText.trim()
+        if (cleaned.isEmpty()) return
+        val currentWave6 = wave6StateRef.value
+        updateInputValue(TextFieldValue(""))
+        if (!currentWave6.isIncognito) SessionDraftStore.clear(draftKeyRef.value)
+        activeCommandTokenState.value = null
+        onStickToBottomRef.value()
+        val sendWithMode = onSendMessageWithModeRef.value
+        if (sendWithMode != null) sendWithMode(cleaned, mode) else onSendMessageRef.value(cleaned)
     }
 }
 
@@ -98,6 +123,9 @@ internal fun rememberChatComposerController(
     onBtwPrompt: ((String) -> Unit)?,
     onSendMessage: (String) -> Unit,
     onStickToBottom: () -> Unit,
+    canPromptQueueOrSteer: Boolean = false,
+    onRequestQueueOrSteer: ((String) -> Unit)? = null,
+    onSendMessageWithMode: ((String, PromptDeliveryMode) -> Unit)? = null,
 ): ChatComposerController {
     val persistedRef = rememberUpdatedState(persistedInputState)
     val incognitoRef = rememberUpdatedState(incognitoInputState)
@@ -108,6 +136,9 @@ internal fun rememberChatComposerController(
     val btwRef = rememberUpdatedState(onBtwPrompt)
     val sendRef = rememberUpdatedState(onSendMessage)
     val stickRef = rememberUpdatedState(onStickToBottom)
+    val canPromptRef = rememberUpdatedState(canPromptQueueOrSteer)
+    val requestPromptRef = rememberUpdatedState(onRequestQueueOrSteer)
+    val sendWithModeRef = rememberUpdatedState(onSendMessageWithMode)
     return remember(activeCommandTokenState) {
         ChatComposerController(
             persistedInputStateRef = persistedRef,
@@ -120,6 +151,9 @@ internal fun rememberChatComposerController(
             onBtwPromptRef = btwRef,
             onSendMessageRef = sendRef,
             onStickToBottomRef = stickRef,
+            canPromptQueueOrSteerRef = canPromptRef,
+            onRequestQueueOrSteerRef = requestPromptRef,
+            onSendMessageWithModeRef = sendWithModeRef,
         )
     }
 }

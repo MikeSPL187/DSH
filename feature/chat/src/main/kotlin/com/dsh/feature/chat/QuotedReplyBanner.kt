@@ -41,14 +41,14 @@ fun QuotedReplyBanner(
 ) {
     val c = Dsh.colors
     val shape = RoundedCornerShape(16.dp)
-    val accentInk = lerp(c.t1, c.accent, 0.82f)
+    val accentInk = lerp(c.ink, c.accent, 0.82f)
     Row(
         modifier = modifier
             .fillMaxWidth()
             .padding(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 6.dp)
             .height(IntrinsicSize.Min)
             .clip(shape)
-            .background(c.s2)
+            .background(c.low)
             .border(1.dp, c.line, shape)
             .padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -75,7 +75,7 @@ fun QuotedReplyBanner(
             Text(
                 text = quote.excerpt,
                 style = ckBody(13.sp, 17.sp),
-                color = c.t2,
+                color = c.soft,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -83,7 +83,7 @@ fun QuotedReplyBanner(
         ChatIconBtn(
             icon = DshGlyphs.X,
             description = stringResource(R.string.w6_quote_clear),
-            tint = c.t2,
+            tint = c.soft,
             iconSize = 18.dp,
             onClick = onClear,
         )
@@ -101,11 +101,11 @@ fun QuotedBubbleBlock(
 ) {
     val c = Dsh.colors
     val shape = RoundedCornerShape(12.dp)
-    val accentInk = lerp(c.t1, c.accent, 0.82f)
+    val accentInk = lerp(c.ink, c.accent, 0.82f)
     val base = modifier
         .height(IntrinsicSize.Min)
         .clip(shape)
-        .background(c.s1)
+        .background(c.bg)
         .border(1.dp, c.line, shape)
         .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
         .padding(horizontal = 10.dp, vertical = 7.dp)
@@ -134,7 +134,7 @@ fun QuotedBubbleBlock(
             Text(
                 text = quote.excerpt,
                 style = ckBody(12.5.sp, 16.sp),
-                color = c.t2,
+                color = c.soft,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )

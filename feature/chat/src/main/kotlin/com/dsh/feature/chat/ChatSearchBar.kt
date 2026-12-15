@@ -87,7 +87,7 @@ fun ChatSearchBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Icon(DshGlyphs.Search, contentDescription = null, tint = c.t3, modifier = Modifier.size(18.dp))
+        Icon(DshGlyphs.Search, contentDescription = null, tint = c.muted, modifier = Modifier.size(18.dp))
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -96,13 +96,13 @@ fun ChatSearchBar(
             contentAlignment = Alignment.CenterStart,
         ) {
             if (query.isEmpty()) {
-                Text(placeholder, style = ckBody(14.5.sp, 19.sp), color = c.t3, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(placeholder, style = ckBody(14.5.sp, 19.sp), color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             BasicTextField(
                 value = query,
                 onValueChange = onQueryChange,
                 singleLine = true,
-                textStyle = ckBody(14.5.sp, 19.sp).copy(color = c.t1),
+                textStyle = ckBody(14.5.sp, 19.sp).copy(color = c.ink),
                 cursorBrush = SolidColor(c.accent),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { if (totalMatches > 0) onNextMatch() }),
@@ -117,7 +117,7 @@ fun ChatSearchBar(
             Text(
                 text = counter,
                 style = ckBody(12.sp, 16.sp, FontWeight.Medium),
-                color = c.t3,
+                color = c.muted,
                 maxLines = 1,
                 softWrap = false,
                 modifier = Modifier.padding(horizontal = 4.dp),
@@ -147,6 +147,6 @@ private fun SearchNavBtn(
             .semantics { contentDescription = description },
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, contentDescription = null, tint = c.t1, modifier = Modifier.size(18.dp))
+        Icon(icon, contentDescription = null, tint = c.ink, modifier = Modifier.size(18.dp))
     }
 }

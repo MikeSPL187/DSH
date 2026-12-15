@@ -84,7 +84,7 @@ fun GeneratedImageCard(
             .fillMaxWidth()
             .padding(vertical = 6.dp)
             .clip(shape)
-            .background(c.s1)
+            .background(c.bg)
             .border(1.dp, c.line, shape)
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -99,7 +99,7 @@ fun GeneratedImageCard(
                     .fillMaxWidth()
                     .heightIn(min = 160.dp, max = 360.dp)
                     .clip(RoundedCornerShape(14.dp))
-                    .background(c.s2),
+                    .background(c.low),
             )
         } else if (!decodeFinished) {
             Box(
@@ -107,7 +107,7 @@ fun GeneratedImageCard(
                     .fillMaxWidth()
                     .heightIn(min = 160.dp)
                     .clip(RoundedCornerShape(14.dp))
-                    .background(c.s2),
+                    .background(c.low),
                 contentAlignment = Alignment.Center,
             ) {
                 DshSpinner(c.accent, size = 22.dp)
@@ -118,16 +118,16 @@ fun GeneratedImageCard(
                     .fillMaxWidth()
                     .heightIn(min = 160.dp)
                     .clip(RoundedCornerShape(14.dp))
-                    .background(c.s2)
+                    .background(c.low)
                     .padding(16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
             ) {
-                Icon(DshGlyphs.Alert, contentDescription = null, tint = c.t3, modifier = Modifier.size(22.dp))
+                Icon(DshGlyphs.Alert, contentDescription = null, tint = c.muted, modifier = Modifier.size(22.dp))
                 Text(
                     text = stringResource(R.string.w6_gen_img_load_failed),
                     style = ckBody(13.sp, 18.sp),
-                    color = c.t3,
+                    color = c.muted,
                 )
                 KBtn(
                     text = stringResource(R.string.w6_gen_img_retry),
@@ -151,7 +151,7 @@ fun GeneratedImageCard(
                 Text(
                     text = artifact.prompt,
                     style = ckBody(13.sp, 18.sp),
-                    color = c.t2,
+                    color = c.soft,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
@@ -160,7 +160,7 @@ fun GeneratedImageCard(
                     Text(
                         text = artifact.model,
                         style = ckBody(11.5.sp, 15.sp, FontWeight.Medium),
-                        color = c.t3,
+                        color = c.muted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.widthIn(max = 140.dp),

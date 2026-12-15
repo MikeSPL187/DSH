@@ -115,7 +115,7 @@ private fun Thumbnail(
     Box(
         modifier = modifier
             .clip(shape)
-            .background(c.s2, shape)
+            .background(c.low, shape)
             .border(1.dp, c.line, shape),
         contentAlignment = Alignment.Center,
     ) {
@@ -131,7 +131,7 @@ private fun Thumbnail(
             else -> Icon(
                 imageVector = DshGlyphs.Image,
                 contentDescription = ref.name,
-                tint = c.t3,
+                tint = c.muted,
                 modifier = Modifier.size(24.dp),
             )
         }

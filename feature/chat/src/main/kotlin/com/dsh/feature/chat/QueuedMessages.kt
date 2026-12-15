@@ -32,10 +32,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.dsh.core.designsystem.Dsh
 import com.dsh.core.designsystem.DshGlyphs
 import com.dsh.core.model.QueuedMessageInfo
@@ -71,12 +69,12 @@ fun QueuedMessagesDock(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Icon(DshGlyphs.Clock, null, tint = c.accent, modifier = Modifier.size(16.dp))
-            Text(stringResource(R.string.queue_title, messages.size), style = ckBody(13.5.sp, 17.sp, FontWeight.Medium), color = c.t1, modifier = Modifier.weight(1f))
+            Text(stringResource(R.string.queue_title, messages.size), style = Dsh.type.rowTitle, color = c.ink, modifier = Modifier.weight(1f))
             if (messages.size > 1) {
                 Icon(
                     DshGlyphs.Chev,
                     null,
-                    tint = c.t3,
+                    tint = c.muted,
                     modifier = Modifier.size(16.dp).graphicsLayer { rotationZ = if (expanded) 180f else 0f },
                 )
             }
@@ -90,12 +88,13 @@ fun QueuedMessagesDock(
                             BasicTextField(
                                 draft,
                                 { draft = it },
-                                textStyle = ckBody(15.sp, 20.sp).copy(color = c.t1),
+                                textStyle = Dsh.type.body.copy(color = c.ink),
                                 cursorBrush = SolidColor(c.accent),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(c.s2)
+                                    .clip(RoundedCornerShape(13.dp))
+                                    .background(c.low)
+                                    .border(1.dp, c.line, RoundedCornerShape(13.dp))
                                     .padding(10.dp)
                                     .semantics { contentDescription = editDesc },
                             )
@@ -111,7 +110,7 @@ fun QueuedMessagesDock(
                                 }
                             }
                         } else {
-                            Text(m.text, style = ckBody(14.sp, 19.sp), color = c.t2, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(m.text, style = Dsh.type.callout, color = c.soft, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             FlowRow(
                                 Modifier.fillMaxWidth().padding(top = 6.dp),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),

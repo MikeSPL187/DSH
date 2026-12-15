@@ -3,15 +3,10 @@ package com.dsh.core.protocol
 import com.dsh.core.model.BoundedLruCache
 import com.dsh.core.model.ChatMessage
 import com.dsh.core.model.ComposerStats
-import com.dsh.core.model.MessageBlock
 import com.dsh.core.model.MessageRole
-import com.dsh.core.model.RunState
-import com.dsh.core.model.RunStatus
 import com.dsh.core.model.SessionInfo
 import com.dsh.core.model.SessionKey
 import com.dsh.core.model.Tr
-import com.dsh.core.model.WorkflowMemberInfo
-import com.dsh.core.model.WorkflowPhaseInfo
 import com.dsh.core.model.WorkflowRunInfo
 import com.dsh.core.model.runSuspendCatching
 import kotlinx.coroutines.CoroutineScope
@@ -19,16 +14,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.channels.awaitClose
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
@@ -39,8 +30,6 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.ConcurrentLinkedDeque
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -546,8 +535,10 @@ internal class SessionsClient(internal val conn: HostConnection) : SessionsApi {
         text: String,
         images: List<PromptImagePart>,
         requestId: String,
+        mode: String,
     ): RemoteResult<ChatMessage> = withContext(Dispatchers.IO) {
         val effectiveRequestId = requestId.ifBlank { UUID.randomUUID().toString() }
+        val wireMode = com.dsh.core.model.PromptDeliveryMode.fromWire(mode).wireValue
         val payload = buildJsonObject {
             put("type", "client-request")
             put("rpcId", UUID.randomUUID().toString())
@@ -557,7 +548,7 @@ internal class SessionsClient(internal val conn: HostConnection) : SessionsApi {
                     put("request", buildJsonObject {
                         put("requestId", effectiveRequestId)
                         put("sessionId", sessionId)
-                        put("mode", "queue")
+                        put("mode", wireMode)
                         put("content", buildJsonArray {
                             if (text.isNotBlank()) {
                                 add(buildJsonObject { put("type", "text"); put("text", text) })

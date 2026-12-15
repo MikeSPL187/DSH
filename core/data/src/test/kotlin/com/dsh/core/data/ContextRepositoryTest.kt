@@ -53,6 +53,16 @@ class ContextRepositoryTest {
     }
 
     @Test
+    fun `subagent prompt forwards steer delivery mode and falls back to queue`() = runBlocking {
+        val host = FakeHost { _, _ -> hostOk("""{"messageId":"m2"}""") }
+        val repo = ContextRepository(HostCalls(host.client))
+        assertTrue(repo.promptSubagent("local", "p1", "c1", "уточни сейчас", requestId = "r2", delivery = "steer").isSuccess)
+        assertTrue(repo.promptSubagent("local", "p1", "c1", "unknown mode", requestId = "r3", delivery = "invalid").isSuccess)
+        assertTrue(host.calls[0].second.contains("\"delivery\":\"steer\""))
+        assertTrue(host.calls[1].second.contains("\"delivery\":\"queue\""))
+    }
+
+    @Test
     fun `goal actions send the current ref and need one`() = runBlocking {
         val host = FakeHost { _, _ -> hostOk("""{"id":"g1","revision":4}""") }
         val repo = ContextRepository(HostCalls(host.client))

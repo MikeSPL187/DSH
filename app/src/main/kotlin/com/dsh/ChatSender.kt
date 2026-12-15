@@ -3,8 +3,6 @@ package com.dsh
 import android.content.Context
 import androidx.compose.runtime.snapshots.SnapshotStateList
 import com.dsh.core.data.DshRepository
-import com.dsh.core.model.ChatMessage
-import com.dsh.core.model.MessageRole
 import com.dsh.feature.chat.ChatAttachment
 import com.dsh.runtime.host.HostRuntimeManager
 import com.dsh.runtime.host.RuntimePhase
@@ -74,6 +72,7 @@ class ChatSender(
         val quote: com.dsh.core.model.QuotedReply?,
         val planMode: Boolean,
         val pendingPermissionPreset: String?,
+        val deliveryMode: String = "queue",
     )
 
     fun send(text: String, model: ModelChoice, snapshot: SendSnapshot? = null) {
@@ -181,6 +180,7 @@ class ChatSender(
                 workspace = commandWorkspace,
                 workspaceName = commandWorkspaceName,
                 conversationId = if (snapshot != null) commandPendingChatId else "",
+                deliveryMode = snapshot?.deliveryMode ?: "queue",
             ),
             useExplicitTarget = snapshot != null,
         )
@@ -425,7 +425,7 @@ class ChatSender(
             }
         }
         snapshotBefore(outgoing, sid, localId)
-        return repository.sendMessage(outgoing.hostId, sid, outgoing.prompt, encodedImages, requestId = localId)
+        return repository.sendMessage(outgoing.hostId, sid, outgoing.prompt, encodedImages, requestId = localId, mode = outgoing.deliveryMode)
             .exceptionOrNull()?.let { friendlySendError(it.message.orEmpty(), (it as? com.dsh.core.data.HostRequestException)?.code) }
     }
 

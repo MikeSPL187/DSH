@@ -159,13 +159,13 @@ fun androidx.compose.foundation.layout.ColumnScope.TrajectoryBody() {
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
         ) {
             DshSpinner(color = c.accent, size = 14.dp, stroke = 2.dp)
-            Text(stringResource(R.string.ck_loading), style = ckBody(13.5.sp, 18.sp), color = c.t2)
+            Text(stringResource(R.string.ck_loading), style = ckBody(13.5.sp, 18.sp), color = c.soft)
         }
         return
     }
-    Text(stringResource(R.string.trajectory_subtitle, loaded.size), style = ckBody(12.5.sp, 16.sp), color = c.t3, modifier = Modifier.padding(start = 4.dp, bottom = 10.dp))
+    Text(stringResource(R.string.trajectory_subtitle, loaded.size), style = ckBody(12.5.sp, 16.sp), color = c.muted, modifier = Modifier.padding(start = 4.dp, bottom = 10.dp))
     if (loaded.isEmpty()) {
-        Text(stringResource(R.string.trajectory_empty), style = ckBody(14.sp, 19.sp), color = c.t3, modifier = Modifier.padding(4.dp))
+        Text(stringResource(R.string.trajectory_empty), style = ckBody(14.sp, 19.sp), color = c.muted, modifier = Modifier.padding(4.dp))
         return
     }
     LazyColumn(
@@ -173,7 +173,7 @@ fun androidx.compose.foundation.layout.ColumnScope.TrajectoryBody() {
             .fillMaxWidth()
             .heightIn(max = 460.dp)
             .clip(RoundedCornerShape(18.dp))
-            .background(c.s2),
+            .background(c.low),
     ) {
         itemsIndexed(loaded, key = { _, row -> row.seq }) { i, row ->
             val open = expandedSeq == row.seq
@@ -186,12 +186,12 @@ fun androidx.compose.foundation.layout.ColumnScope.TrajectoryBody() {
                 verticalArrangement = Arrangement.Center,
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(row.seq.toString(), style = ckMono(11.5.sp, 15.sp), color = c.t3)
-                    Text(row.title, style = ckBody(14.sp, 18.sp, FontWeight.Medium), color = c.t1, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (row.turn > 0) Text("T${row.turn}" + if (row.step > 0) "·S${row.step}" else "", style = ckMono(11.5.sp, 15.sp), color = c.t3)
+                    Text(row.seq.toString(), style = ckMono(11.5.sp, 15.sp), color = c.muted)
+                    Text(row.title, style = ckBody(14.sp, 18.sp, FontWeight.Medium), color = c.ink, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (row.turn > 0) Text("T${row.turn}" + if (row.step > 0) "·S${row.step}" else "", style = ckMono(11.5.sp, 15.sp), color = c.muted)
                 }
-                if (open) Text(row.raw, style = ckMono(11.sp, 16.sp), color = c.t2, modifier = Modifier.padding(top = 6.dp))
-                else if (row.detail.isNotBlank()) Text(row.detail, style = ckBody(12.5.sp, 16.sp), color = c.t3, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
+                if (open) Text(row.raw, style = ckMono(11.sp, 16.sp), color = c.soft, modifier = Modifier.padding(top = 6.dp))
+                else if (row.detail.isNotBlank()) Text(row.detail, style = ckBody(12.5.sp, 16.sp), color = c.muted, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
             }
         }
     }

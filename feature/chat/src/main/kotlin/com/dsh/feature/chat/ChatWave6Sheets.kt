@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -32,10 +33,15 @@ import androidx.compose.ui.unit.sp
 import com.dsh.core.designsystem.Dsh
 import com.dsh.core.designsystem.DshButton
 import com.dsh.core.designsystem.DshButtonKind
+import com.dsh.core.designsystem.DshFlatRows
 import com.dsh.core.designsystem.DshGlyphs
+import com.dsh.core.designsystem.DshRow2
 import com.dsh.core.designsystem.DshSheetList
 import com.dsh.core.designsystem.DshSheetTitle
+import com.dsh.core.designsystem.DshSpace
+import com.dsh.core.designsystem.DshSwitch
 import com.dsh.core.model.ChatMessage
+import com.dsh.core.model.ChatMode
 import com.dsh.core.model.CitationSource
 import com.dsh.core.model.GeneratedImageArtifact
 import com.dsh.core.model.ModelProviderGroup
@@ -165,7 +171,7 @@ private fun ColumnScope.ArenaModelPickerSheetBody(
         Text(
             text = stringResource(R.string.model_none_available),
             style = ckBody(14.sp, 20.sp),
-            color = c.t3,
+            color = c.muted,
             modifier = Modifier.padding(horizontal = 4.dp, vertical = 10.dp),
         )
         return
@@ -262,7 +268,7 @@ private fun ColumnScope.EditUserBranchSheetBody(
     Text(
         text = stringResource(R.string.w6_edit_branch_hint),
         style = ckBody(13.sp, 18.sp),
-        color = c.t3,
+        color = c.muted,
         modifier = Modifier.padding(bottom = 10.dp),
     )
     Wave6MultilineSheetInput(
@@ -299,29 +305,126 @@ private fun Wave6MultilineSheetInput(
     placeholder: String,
 ) {
     val c = Dsh.colors
-    val shape = RoundedCornerShape(14.dp)
+    val shape = RoundedCornerShape(DshSpace.inputRadius)
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 88.dp)
             .clip(shape)
-            .background(c.s2)
+            .background(c.low)
             .border(1.dp, c.line, shape)
             .padding(horizontal = 14.dp, vertical = 12.dp),
     ) {
         if (value.isEmpty()) {
-            Text(text = placeholder, style = ckBody(15.sp, 21.sp), color = c.t3)
+            Text(text = placeholder, style = Dsh.type.body, color = c.muted)
         }
         BasicTextField(
             value = value,
             onValueChange = onValueChange,
             minLines = 3,
             maxLines = 6,
-            textStyle = ckBody(15.sp, 21.sp).copy(color = c.t1),
+            textStyle = Dsh.type.body.copy(color = c.ink),
             cursorBrush = SolidColor(c.accent),
             modifier = Modifier
                 .fillMaxWidth()
                 .semantics { contentDescription = placeholder },
         )
+    }
+}
+
+/** Нижний лист `06-4` («Режим работы»): Чат / Агент / Инкогнито + Веб-поиск и Глубокое исследование. */
+@Composable
+internal fun ColumnScope.ModeSheetBody(
+    currentMode: ChatMode,
+    isCodingMode: Boolean,
+    webSearchEnabled: Boolean = false,
+    deepResearchEnabled: Boolean = false,
+    onSelectMode: (ChatMode) -> Unit,
+    onToggleWebSearch: (() -> Unit)? = null,
+    onToggleDeepResearch: (() -> Unit)? = null,
+    onDismiss: () -> Unit,
+) {
+    val c = Dsh.colors
+    val directTitle = stringResource(R.string.mode_sheet_direct_title)
+    val directSub = stringResource(R.string.mode_sheet_direct_sub)
+    val agentTitle = stringResource(R.string.mode_sheet_agent_title)
+    val agentSub = stringResource(R.string.mode_sheet_agent_sub)
+    val incognitoTitle = stringResource(R.string.mode_sheet_incognito_title)
+    val incognitoSub = stringResource(R.string.mode_sheet_incognito_sub)
+    val webSearchLabel = stringResource(R.string.w6_pill_search)
+    val deepResearchLabel = stringResource(R.string.w6_pill_deep_research)
+
+    DshSheetTitle(text = stringResource(R.string.mode_sheet_title), onClose = onDismiss)
+    DshFlatRows(topRule = true, bottomRule = true) {
+        row {
+            val selected = currentMode == ChatMode.DIRECT
+            DshRow2(
+                title = directTitle,
+                subtitle = directSub,
+                icon = DshGlyphs.Spark,
+                selected = selected,
+                trailing = if (selected) { { Icon(DshGlyphs.Check, null, tint = c.accent) } } else null,
+                onClick = { onSelectMode(ChatMode.DIRECT) },
+            )
+        }
+        row {
+            val selected = currentMode == ChatMode.AGENT
+            DshRow2(
+                title = agentTitle,
+                subtitle = agentSub,
+                icon = DshGlyphs.Bot,
+                selected = selected,
+                trailing = if (selected) { { Icon(DshGlyphs.Check, null, tint = c.accent) } } else null,
+                onClick = { onSelectMode(ChatMode.AGENT) },
+            )
+        }
+        row {
+            val selected = currentMode == ChatMode.INCOGNITO
+            DshRow2(
+                title = incognitoTitle,
+                subtitle = incognitoSub,
+                icon = DshGlyphs.Incognito,
+                selected = selected,
+                trailing = if (selected) { { Icon(DshGlyphs.Check, null, tint = c.accent) } } else null,
+                onClick = { onSelectMode(ChatMode.INCOGNITO) },
+            )
+        }
+    }
+    if (!isCodingMode && (onToggleWebSearch != null || onToggleDeepResearch != null)) {
+        Spacer(Modifier.height(10.dp))
+        DshFlatRows(topRule = false, bottomRule = true) {
+            if (onToggleWebSearch != null) {
+                row {
+                    DshRow2(
+                        title = webSearchLabel,
+                        icon = DshGlyphs.Globe,
+                        trailing = {
+                            DshSwitch(
+                                checked = webSearchEnabled,
+                                onCheckedChange = { onToggleWebSearch() },
+                                contentDescription = webSearchLabel,
+                            )
+                        },
+                        onClick = onToggleWebSearch,
+                    )
+                }
+            }
+            if (onToggleDeepResearch != null) {
+                row {
+                    DshRow2(
+                        title = deepResearchLabel,
+                        icon = DshGlyphs.Search,
+                        trailing = {
+                            DshSwitch(
+                                checked = deepResearchEnabled,
+                                onCheckedChange = { onToggleDeepResearch() },
+                                contentDescription = deepResearchLabel,
+                            )
+                        },
+                        onClick = onToggleDeepResearch,
+                    )
+                }
+            }
+        }
     }
 }

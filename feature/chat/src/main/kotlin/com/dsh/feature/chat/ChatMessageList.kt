@@ -350,7 +350,7 @@ internal fun ChatMessageList(
                                             ChatIconBtn(
                                                 icon = DshGlyphs.Pin,
                                                 description = stringResource(if (bookmarked) R.string.w6_bookmark_remove else R.string.w6_bookmark_add),
-                                                tint = if (bookmarked) Dsh.colors.accent else Dsh.colors.t3,
+                                                tint = if (bookmarked) Dsh.colors.accent else Dsh.colors.muted,
                                                 iconSize = 18.dp,
                                             ) { wave6Actions.onToggleBookmark(m) }
                                         }

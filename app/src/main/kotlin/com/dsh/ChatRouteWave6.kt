@@ -5,8 +5,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.platform.LocalContext
@@ -36,7 +34,6 @@ import com.dsh.feature.chat.resolveQuickPromptChips
 import com.dsh.feature.settings.logic.DshUserPrefs
 import com.dsh.runtime.host.HostRuntimeManager
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import java.io.File
@@ -248,7 +245,12 @@ internal fun rememberWave6ChatPresentation(
             onDismiss = { ui.showIncognitoEscalateConfirm = false },
             title = stringResource(R.string.direct_escalate_title),
             closeLabel = stringResource(R.string.action_cancel),
-            description = stringResource(R.string.direct_escalate_incognito_warn),
+            content = {
+                com.dsh.core.designsystem.DshNote(
+                    text = stringResource(R.string.direct_escalate_incognito_warn),
+                    kind = com.dsh.core.designsystem.DshNoteKind.Warn,
+                )
+            },
             footer = {
                 DshDialogButton(
                     text = stringResource(R.string.action_cancel),

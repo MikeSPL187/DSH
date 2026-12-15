@@ -62,12 +62,14 @@ import com.dsh.core.designsystem.DshSheetScaffold
 import com.dsh.core.designsystem.dshHideBehindOverlay
 import com.dsh.core.model.AgentPresetGroupInfo
 import com.dsh.core.model.ChatMessage
+import com.dsh.core.model.ChatMode
 import com.dsh.core.model.ComposerStats
 import com.dsh.core.model.GoalInfo
 import com.dsh.core.model.HostCommandInfo
 import com.dsh.core.model.MessageFeedbackInfo
 import com.dsh.core.model.MessageRole
 import com.dsh.core.model.ModelProviderGroup
+import com.dsh.core.model.PromptDeliveryMode
 import com.dsh.core.model.QueuedMessageInfo
 import com.dsh.core.model.SkillInfo
 import com.dsh.core.model.SubagentInfo
@@ -196,6 +198,7 @@ fun ModernChatScreen(
     modifier: Modifier = Modifier,
     wave6State: ChatWave6State = ChatWave6State(),
     wave6Actions: ChatWave6Actions = ChatWave6Actions(),
+    onSendMessageWithMode: ((String, PromptDeliveryMode) -> Unit)? = null,
 ) {
     val memory by AgentMemory.state.collectAsState()
     val memProject by AgentMemory.project.collectAsState()
@@ -217,6 +220,12 @@ fun ModernChatScreen(
     var stickyToBottom by rememberSaveable { mutableStateOf(true) }
     val inputValue = if (wave6State.isIncognito) incognitoInputState.value else persistedInputState.value
     val activeCommandToken = activeCommandTokenState.value
+    var currentPermission by remember(selectedPermission, permissionSyncTick) { mutableStateOf(selectedPermission) }
+    val sheets = remember(initialSheet) { ChatSheetHolder(initialSheet, messages) }
+    LaunchedEffect(hostId, sessionId) {
+        if (initialSheet != "queue-steer") sheets.pendingRunningSend = null
+    }
+    val canPromptQueueOrSteer = isThinking && wave6State.chatMode == ChatMode.AGENT && sessionId != null && onSendMessageWithMode != null
     val composer = rememberChatComposerController(
         persistedInputState = persistedInputState,
         incognitoInputState = incognitoInputState,
@@ -228,6 +237,9 @@ fun ModernChatScreen(
         onBtwPrompt = onBtwPrompt,
         onSendMessage = onSendMessage,
         onStickToBottom = { stickyToBottom = true },
+        canPromptQueueOrSteer = canPromptQueueOrSteer,
+        onRequestQueueOrSteer = { pendingText -> sheets.pendingRunningSend = pendingText },
+        onSendMessageWithMode = onSendMessageWithMode,
     )
 
     LaunchedEffect(voiceTranscript) {
@@ -235,9 +247,6 @@ fun ModernChatScreen(
         if (!transcript.isNullOrEmpty()) composer.insertAtCursor(transcript)
         if (voiceTranscript != null) onVoiceTranscriptConsumed()
     }
-
-    var currentPermission by remember(selectedPermission, permissionSyncTick) { mutableStateOf(selectedPermission) }
-    val sheets = remember(initialSheet) { ChatSheetHolder(initialSheet, messages) }
     val reader = rememberSpeechReader()
     val sheetSkills = remember { mutableStateOf(skills) }
     val sheetScope = rememberCoroutineScope()
@@ -395,6 +404,7 @@ fun ModernChatScreen(
         onSelectAgentPreset = onAgentPresetSelected,
         wave6State = wave6State,
         wave6Actions = wave6Actions,
+        onConfirmRunningSend = { edited, mode -> composer.confirmRunningSend(edited, mode) },
     )
     val sheet = coreSheet ?: resolveWave6ChatSheet(
         target = sheets.wave6Sheet,

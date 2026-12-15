@@ -29,26 +29,15 @@ import androidx.compose.ui.unit.sp
 import com.dsh.core.data.BandNode
 import com.dsh.core.data.ClaudeCodeBandSnapshot
 import com.dsh.core.designsystem.Dsh
-import com.dsh.core.designsystem.LocalDshPanelColors
+import com.dsh.core.designsystem.DshSpace
 
 /**
- * Нативный интерфейс плагина «Субагенты Claude Code»: полоса модов над полем ввода.
- *
- * `client-ui-claude-code-mods` регистрирует в `conversation.input.dock` живую полосу:
- * Host присылает дерево узлов `Text`/`Box`/`Button`, нажатие кнопки идёт в
- * `claudeCodeMods.pressBand`. Здесь то же дерево рисуется нативно.
+ * Нативный интерфейс плагина «Субагенты Claude Code»: полоса модов над полем ввода (DS 2.0).
  */
 object ClaudeCodeModsPluginUi {
     /** Bundle, при котором появляется полоса (субагенты Claude Code). */
     const val BUNDLE = "@deepseek-ai/dsh-subagent-claude-code"
 
-    /**
-     * Нарисовать полосу.
-     *
-     * @param snapshot текущий снимок; при `root == null` ничего не рисуется.
-     * @param pressing нажатие обрабатывается (остальные кнопки выключены, видно «Выполняется»).
-     * @param onPress нажатие кнопки: generation и actionId.
-     */
     @Composable
     fun BandView(
         snapshot: ClaudeCodeBandSnapshot?,
@@ -56,14 +45,15 @@ object ClaudeCodeModsPluginUi {
         onPress: (generation: Long, actionId: String) -> Unit,
     ) {
         val root = snapshot?.root ?: return
-        val colors = LocalDshPanelColors.current
+        val c = Dsh.colors
+        val shape = RoundedCornerShape(DshSpace.noteRadius)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 4.dp, vertical = 4.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(colors.bgModulePlatform)
-                .border(0.5.dp, colors.borderL2, RoundedCornerShape(14.dp))
+                .clip(shape)
+                .background(c.low)
+                .border(1.dp, c.line, shape)
                 .padding(horizontal = 12.dp, vertical = 8.dp),
         ) {
             NodeView(root, snapshot.generation, pressing, onPress)
@@ -71,7 +61,7 @@ object ClaudeCodeModsPluginUi {
     }
 }
 
-/** Нарисовать узел (рекурсивно). */
+/** Нарисовать узел (рекурсивно) исключительно в токенах Дизайн-системы 2.0. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun NodeView(
@@ -80,16 +70,18 @@ private fun NodeView(
     pressing: Boolean,
     onPress: (Long, String) -> Unit,
 ) {
-    val colors = LocalDshPanelColors.current
+    val c = Dsh.colors
     when (node) {
         is BandNode.Text -> Text(
             text = node.text,
             color = colorOrLabel(node.color),
-            fontSize = 12.sp,
-            lineHeight = 17.sp,
-            fontWeight = if (node.bold) FontWeight.SemiBold else FontWeight.Normal,
-            fontStyle = if (node.italic) FontStyle.Italic else FontStyle.Normal,
-            textDecoration = if (node.underline) TextDecoration.Underline else TextDecoration.None,
+            style = Dsh.type.footnote.copy(
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+                fontWeight = if (node.bold) FontWeight.SemiBold else FontWeight.Normal,
+                fontStyle = if (node.italic) FontStyle.Italic else FontStyle.Normal,
+                textDecoration = if (node.underline) TextDecoration.Underline else TextDecoration.None,
+            ),
             maxLines = Int.MAX_VALUE,
             overflow = TextOverflow.Ellipsis,
         )
@@ -119,14 +111,13 @@ private fun NodeView(
         is BandNode.Button -> {
             val actionId = node.actionId
             val enabled = !node.disabled && !pressing && !actionId.isNullOrBlank()
+            val shape = RoundedCornerShape(DshSpace.chipRadius)
             Box(
                 modifier = Modifier
                     .heightIn(min = 40.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(
-                        if (enabled) colors.buttonPrimaryFill else colors.bgModulePlatform,
-                    )
-                    .border(0.5.dp, colors.borderL2, RoundedCornerShape(8.dp))
+                    .clip(shape)
+                    .background(if (enabled) c.primaryBtn else c.low)
+                    .border(1.dp, if (enabled) c.primaryBtn else c.line, shape)
                     .clickable(enabled = enabled, role = Role.Button) {
                         if (actionId != null) onPress(generation, actionId)
                     }
@@ -139,15 +130,16 @@ private fun NodeView(
                 ) {
                     Text(
                         text = node.label,
-                        color = if (enabled) colors.labelPrimaryForeground else colors.labelTertiary,
-                        fontSize = 11.5.sp,
+                        color = if (enabled) Color.White else c.muted,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     node.hotkey?.let { hotkey ->
                         Text(
                             text = "[$hotkey]",
-                            color = if (enabled) colors.labelPrimaryForeground.copy(alpha = 0.8f) else colors.labelTertiary,
+                            color = if (enabled) Color.White.copy(alpha = 0.8f) else c.muted,
                             fontSize = 10.5.sp,
                             maxLines = 1,
                         )
@@ -158,22 +150,19 @@ private fun NodeView(
     }
 }
 
-/** `data-color` → цвет с учётом светлой/тёмной темы; без него — основной цвет текста. */
+/** `data-color` → семантический токен `Dsh.colors` без захардкоженных ANSI hex-цветов. */
 @Composable
 private fun colorOrLabel(name: String?): Color {
-    val dsh = Dsh.colors
-    return name?.lowercase()?.let { candidate ->
-        when (candidate) {
-            "yellow" -> dsh.warn
-            "red" -> dsh.danger
-            "green" -> dsh.ok
-            "cyan" -> if (dsh.isDark) Color(0xFF4FD1C5) else Color(0xFF0E7490)
-            "blue" -> dsh.accent
-            "magenta" -> if (dsh.isDark) Color(0xFFF472B6) else Color(0xFFBE185D)
-            "gray", "grey" -> dsh.t3
-            "white" -> if (dsh.isDark) Color(0xFFFDF6E3) else dsh.t1
-            "black" -> if (dsh.isDark) dsh.t1 else Color(0xFF002B36)
-            else -> null
-        }
-    } ?: LocalDshPanelColors.current.labelPrimary
+    val c = Dsh.colors
+    return when (name?.lowercase()) {
+        "yellow" -> c.warn
+        "red" -> c.danger
+        "green" -> c.ok
+        "cyan" -> c.accent2
+        "blue", "magenta" -> c.accent
+        "gray", "grey" -> c.muted
+        "white" -> c.ink
+        "black" -> c.soft
+        else -> c.ink
+    }
 }

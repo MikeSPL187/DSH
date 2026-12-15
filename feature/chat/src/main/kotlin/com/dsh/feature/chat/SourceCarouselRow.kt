@@ -65,11 +65,11 @@ fun SourceCarouselRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Icon(DshGlyphs.Globe, contentDescription = null, tint = c.t3, modifier = Modifier.size(14.dp))
+            Icon(DshGlyphs.Globe, contentDescription = null, tint = c.muted, modifier = Modifier.size(14.dp))
             Text(
                 text = stringResource(R.string.w6_sources_title),
                 style = ckBody(12.5.sp, 16.sp, FontWeight.Medium),
-                color = c.t3,
+                color = c.muted,
             )
         }
         LazyRow(
@@ -100,7 +100,7 @@ private fun SourceCard(
             .heightIn(min = 96.dp)
             .then(if (hasUrl) Modifier.pressScale(ia, 0.97f) else Modifier)
             .clip(shape)
-            .background(c.s1)
+            .background(c.bg)
             .border(1.dp, c.line, shape)
             .clickable(ia, ripple(), enabled = hasUrl, role = Role.Button, onClick = onClick)
             .padding(12.dp),
@@ -115,7 +115,7 @@ private fun SourceCard(
             Text(
                 text = source.domain.ifBlank { source.url },
                 style = ckBody(12.sp, 15.sp, FontWeight.Medium),
-                color = c.t3,
+                color = c.muted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
@@ -132,7 +132,7 @@ private fun SourceCard(
         Text(
             text = source.title.ifBlank { source.domain.ifBlank { source.url } },
             style = ckBody(13.5.sp, 18.sp, FontWeight.Medium),
-            color = c.t1,
+            color = c.ink,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
@@ -140,7 +140,7 @@ private fun SourceCard(
             Text(
                 text = source.snippet,
                 style = ckBody(12.sp, 16.sp),
-                color = c.t2,
+                color = c.soft,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -170,7 +170,7 @@ fun ColumnScope.SourceDetailSheetBody(
         Text(
             text = source.domain.ifBlank { source.url },
             style = ckBody(13.sp, 18.sp, FontWeight.Medium),
-            color = c.t2,
+            color = c.soft,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
@@ -181,11 +181,11 @@ fun ColumnScope.SourceDetailSheetBody(
         Text(
             text = source.snippet,
             style = ckBody(14.sp, 20.sp),
-            color = c.t1,
+            color = c.ink,
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(14.dp))
-                .background(c.s2)
+                .background(c.low)
                 .padding(12.dp),
         )
     } else if (!source.fetchedOk) {
@@ -202,7 +202,7 @@ fun ColumnScope.SourceDetailSheetBody(
         Text(
             text = source.url,
             style = ckMono(12.sp, 16.sp),
-            color = c.t3,
+            color = c.muted,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 4.dp),

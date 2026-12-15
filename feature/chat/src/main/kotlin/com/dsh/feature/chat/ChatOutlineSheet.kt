@@ -58,7 +58,7 @@ fun ColumnScope.ChatOutlineSheetBody(
         Text(
             text = stringResource(R.string.w6_outline_empty),
             style = ckBody(14.sp, 20.sp),
-            color = Dsh.colors.t3,
+            color = Dsh.colors.muted,
             textAlign = TextAlign.Center,
             modifier = Modifier
                 .fillMaxWidth()

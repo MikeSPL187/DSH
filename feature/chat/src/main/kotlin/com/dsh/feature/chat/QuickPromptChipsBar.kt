@@ -137,13 +137,13 @@ fun QuickPromptChipsBar(
                 modifier = Modifier
                     .size(40.dp)
                     .clip(pillShape)
-                    .background(c.s2)
+                    .background(c.low)
                     .border(1.dp, c.line, pillShape)
                     .clickable(role = Role.Button, onClick = onOpenCustomize)
                     .semantics { contentDescription = customizeDesc },
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(DshGlyphs.Sliders, contentDescription = null, tint = c.t2, modifier = Modifier.size(17.dp))
+                Icon(DshGlyphs.Sliders, contentDescription = null, tint = c.soft, modifier = Modifier.size(17.dp))
             }
         }
         return
@@ -162,7 +162,7 @@ fun QuickPromptChipsBar(
                 modifier = Modifier
                     .heightIn(min = 40.dp)
                     .clip(pillShape)
-                    .background(c.s2)
+                    .background(c.low)
                     .border(1.dp, c.line, pillShape)
                     .clickable(role = Role.Button) { onInsertPrompt(chip.prompt) }
                     .padding(horizontal = 12.dp, vertical = 8.dp),
@@ -173,7 +173,7 @@ fun QuickPromptChipsBar(
                 Text(
                     text = chip.label,
                     style = ckBody(13.sp, 17.sp, FontWeight.Medium),
-                    color = c.t1,
+                    color = c.ink,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -183,13 +183,13 @@ fun QuickPromptChipsBar(
             modifier = Modifier
                 .size(40.dp)
                 .clip(pillShape)
-                .background(c.s2)
+                .background(c.low)
                 .border(1.dp, c.line, pillShape)
                 .clickable(role = Role.Button, onClick = onOpenCustomize)
                 .semantics { contentDescription = customizeDesc },
             contentAlignment = Alignment.Center,
         ) {
-            Icon(DshGlyphs.Sliders, contentDescription = null, tint = c.t2, modifier = Modifier.size(17.dp))
+            Icon(DshGlyphs.Sliders, contentDescription = null, tint = c.soft, modifier = Modifier.size(17.dp))
         }
     }
 }
@@ -221,7 +221,7 @@ fun QuickPromptChipsDialog(
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)
                 .clip(RoundedCornerShape(16.dp))
-                .background(c.s2)
+                .background(c.low)
                 .border(1.dp, c.line, RoundedCornerShape(16.dp))
                 .padding(horizontal = 14.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -230,7 +230,7 @@ fun QuickPromptChipsDialog(
             Text(
                 text = stringResource(R.string.qp_enable_bar),
                 style = ckBody(14.5.sp, 19.sp, FontWeight.Medium),
-                color = c.t1,
+                color = c.ink,
                 modifier = Modifier.weight(1f),
             )
             DshSwitch(
@@ -337,7 +337,7 @@ private fun QuickPromptEditCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(cardShape)
-            .background(c.s2)
+            .background(c.low)
             .border(1.dp, c.line, cardShape)
             .padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -356,20 +356,20 @@ private fun QuickPromptEditCard(
                     .weight(1f)
                     .heightIn(min = 40.dp)
                     .clip(fieldShape)
-                    .background(c.s1)
+                    .background(c.bg)
                     .border(1.dp, c.line, fieldShape)
                     .padding(horizontal = 10.dp, vertical = 8.dp),
                 contentAlignment = Alignment.CenterStart,
             ) {
                 if (chip.label.isEmpty()) {
-                    Text(labelHint, style = ckBody(14.sp, 18.sp), color = c.t3, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(labelHint, style = ckBody(14.sp, 18.sp), color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 BasicTextField(
                     value = chip.label,
                     onValueChange = { next -> onUpdate(chip.copy(label = next.take(40))) },
                     singleLine = true,
                     cursorBrush = SolidColor(c.accent),
-                    textStyle = ckBody(14.sp, 18.sp, FontWeight.Medium).copy(color = c.t1),
+                    textStyle = ckBody(14.sp, 18.sp, FontWeight.Medium).copy(color = c.ink),
                     modifier = Modifier.fillMaxWidth().semantics { contentDescription = labelHint },
                 )
             }
@@ -389,20 +389,20 @@ private fun QuickPromptEditCard(
                 .fillMaxWidth()
                 .heightIn(min = 44.dp)
                 .clip(fieldShape)
-                .background(c.s1)
+                .background(c.bg)
                 .border(1.dp, c.line, fieldShape)
                 .padding(horizontal = 10.dp, vertical = 8.dp),
             contentAlignment = Alignment.CenterStart,
         ) {
             if (chip.prompt.isEmpty()) {
-                Text(promptHint, style = ckBody(13.5.sp, 18.sp), color = c.t3, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(promptHint, style = ckBody(13.5.sp, 18.sp), color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             BasicTextField(
                 value = chip.prompt,
                 onValueChange = { next -> onUpdate(chip.copy(prompt = next.take(500))) },
                 maxLines = 3,
                 cursorBrush = SolidColor(c.accent),
-                textStyle = ckBody(13.5.sp, 18.sp).copy(color = c.t1),
+                textStyle = ckBody(13.5.sp, 18.sp).copy(color = c.ink),
                 modifier = Modifier.fillMaxWidth().semantics { contentDescription = promptHint },
             )
         }

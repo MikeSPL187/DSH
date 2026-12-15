@@ -35,12 +35,13 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.dsh.core.designsystem.Dsh
 import com.dsh.core.designsystem.DshGlyphs
+import com.dsh.core.designsystem.DshSpace
+import com.dsh.core.designsystem.DshTag
+import com.dsh.core.designsystem.rememberAnimationsReduced
 import com.dsh.core.model.SubagentInfo
 
 /** Разговор субагента, открытый из листа «Субагенты» родительской сессии. */
@@ -64,13 +65,13 @@ internal fun ColumnScope.SubagentsSheetBody(items: List<SubagentInfo>, running: 
     Text(
         pluralStringResource(R.plurals.subagents_count, items.size, items.size) +
             if (active > 0) " · " + pluralStringResource(R.plurals.subagents_running, active, active) else "",
-        style = ckBody(13.5.sp, 18.sp), color = c.t3, modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 12.dp),
+        style = Dsh.type.footnote, color = c.muted, modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 12.dp),
     )
     items.forEach { s ->
         val isRunning = s.id in running
         val openable = s.mode != SubagentInfo.Mode.EXTERNAL
         Row(
-            Modifier.fillMaxWidth().heightIn(min = 60.dp).clip(RoundedCornerShape(16.dp))
+            Modifier.fillMaxWidth().heightIn(min = 60.dp).clip(RoundedCornerShape(DshSpace.buttonRadius))
                 .clickable(enabled = openable, role = Role.Button) { onOpen(s) }.padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -78,13 +79,13 @@ internal fun ColumnScope.SubagentsSheetBody(items: List<SubagentInfo>, running: 
             Box(Modifier.width(14.dp), contentAlignment = Alignment.Center) {
                 when {
                     isRunning -> Spinner()
-                    s.mode == SubagentInfo.Mode.EXTERNAL -> Box(Modifier.size(8.dp).clip(CircleShape).background(c.t3))
+                    s.mode == SubagentInfo.Mode.EXTERNAL -> Box(Modifier.size(8.dp).clip(CircleShape).background(c.muted))
                     else -> Box(Modifier.size(8.dp).clip(CircleShape).background(c.ok))
                 }
             }
             Column(Modifier.weight(1f)) {
                 Text(
-                    s.label.ifBlank { s.id.take(8) }, style = ckBody(15.sp, 19.5.sp, FontWeight.Medium), color = c.t1,
+                    s.label.ifBlank { s.id.take(8) }, style = Dsh.type.rowTitle, color = c.ink,
                     maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
                 val time = s.createdAt.takeIf { it > 0 }?.let {
@@ -97,48 +98,52 @@ internal fun ColumnScope.SubagentsSheetBody(items: List<SubagentInfo>, running: 
                         else -> R.string.subagents_state_done
                     },
                 )
-                Text(listOfNotNull(state, time).joinToString(" · "), style = ckBody(12.5.sp, 16.sp), color = c.t3, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(listOfNotNull(state, time).joinToString(" · "), style = Dsh.type.footnote, color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             val continuable = s.mode == SubagentInfo.Mode.CONTINUABLE
-            Box(
-                Modifier.heightIn(min = 24.dp).clip(CircleShape).background(if (continuable) c.accentSoft else c.s2).padding(horizontal = 9.dp, vertical = 3.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    stringResource(
-                        when (s.mode) {
-                            SubagentInfo.Mode.CONTINUABLE -> R.string.subagents_mode_continuable
-                            SubagentInfo.Mode.EXTERNAL -> R.string.subagents_mode_external
-                            else -> R.string.subagents_mode_one_shot
-                        },
-                    ),
-                    style = ckBody(11.5.sp, 14.sp, FontWeight.SemiBold), color = if (continuable) c.accent else c.t2, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (openable) Icon(DshGlyphs.Right, null, tint = c.t3, modifier = Modifier.size(18.dp))
+            DshTag(
+                text = stringResource(
+                    when (s.mode) {
+                        SubagentInfo.Mode.CONTINUABLE -> R.string.subagents_mode_continuable
+                        SubagentInfo.Mode.EXTERNAL -> R.string.subagents_mode_external
+                        else -> R.string.subagents_mode_one_shot
+                    },
+                ),
+                bg = if (continuable) c.blueSoft else c.low,
+                ink = if (continuable) c.accent else c.soft,
+            )
+            if (openable) Icon(DshGlyphs.Right, null, tint = c.muted, modifier = Modifier.size(18.dp))
         }
     }
 }
 
-/** Заголовок листа чата `.sheet h3`: 19/23, отступы 2 / 4 / 14. */
+/** Заголовок листа чата DS 2.0 `.sheet h2`. */
 @Composable
 internal fun DshSheetTitleText(text: String) {
     Text(
-        text, style = ckDisplay(19.sp, 23.sp), color = Dsh.colors.t1,
-        modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 2.dp, bottom = 14.dp),
+        text, style = Dsh.type.sheetTitle, color = Dsh.colors.ink,
+        modifier = Modifier.padding(top = 2.dp, bottom = 14.dp),
     )
 }
 
-/** Кольцо «работает» 12 dp, как `.sa-st i.run`. */
+/** Кольцо «работает» 12 dp, как `.sa-st i.run` (статично при «Уменьшить движение»). */
 @Composable
 private fun Spinner() {
     val c = Dsh.colors
+    if (rememberAnimationsReduced()) {
+        Canvas(Modifier.size(12.dp)) {
+            val w = 2.dp.toPx()
+            drawArc(c.blueSoft, 0f, 360f, false, style = Stroke(w))
+            drawArc(c.accent, 0f, 120f, false, style = Stroke(w, cap = StrokeCap.Round))
+        }
+        return
+    }
     val angle by rememberInfiniteTransition(label = "sa").animateFloat(
         0f, 360f, infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Restart), label = "spin",
     )
     Canvas(Modifier.size(12.dp)) {
         val w = 2.dp.toPx()
-        drawArc(c.accentSoft, 0f, 360f, false, style = Stroke(w))
+        drawArc(c.blueSoft, 0f, 360f, false, style = Stroke(w))
         drawArc(c.accent, angle, 90f, false, style = Stroke(w, cap = StrokeCap.Round))
     }
 }
@@ -155,8 +160,8 @@ internal fun SubagentBand(view: SubagentView, onBack: () -> Unit, modifier: Modi
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Column(Modifier.weight(1f)) {
-            Text(stringResource(R.string.subagents_band, view.label), style = ckBody(14.sp, 18.sp, FontWeight.Medium), color = c.t1, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(stringResource(R.string.subagents_band_from, view.parentTitle), style = ckBody(12.5.sp, 16.sp), color = c.t3, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(stringResource(R.string.subagents_band, view.label), style = Dsh.type.rowTitle, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(stringResource(R.string.subagents_band_from, view.parentTitle), style = Dsh.type.footnote, color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Btn(stringResource(R.string.subagents_back), BtnStyle.Ghost, height = 40.dp, radius = 12.dp, fontSize = 14f, onClick = onBack)
     }

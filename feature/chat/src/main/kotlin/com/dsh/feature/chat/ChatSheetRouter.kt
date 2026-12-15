@@ -19,6 +19,7 @@ import com.dsh.core.model.ComposerStats
 import com.dsh.core.model.HostCommandInfo
 import com.dsh.core.model.MessageRole
 import com.dsh.core.model.ModelProviderGroup
+import com.dsh.core.model.PromptDeliveryMode
 import com.dsh.core.model.QuotedReply
 import com.dsh.core.model.SkillInfo
 import com.dsh.core.model.SubagentInfo
@@ -73,7 +74,38 @@ internal fun resolveChatSheet(
     onSelectAgentPreset: (String) -> Unit,
     wave6State: ChatWave6State,
     wave6Actions: ChatWave6Actions,
+    onConfirmRunningSend: (String, PromptDeliveryMode) -> Unit = { text, _ -> onSendMessage(text) },
 ): (@Composable ColumnScope.() -> Unit)? = when {
+    sheets.pendingRunningSend != null -> {
+        val draftText = sheets.pendingRunningSend!!
+        {
+            QueueOrSteerSheetBody(
+                initialText = draftText,
+                onConfirm = { edited, mode ->
+                    sheets.pendingRunningSend = null
+                    onConfirmRunningSend(edited, mode)
+                },
+                onDismiss = { sheets.pendingRunningSend = null },
+            )
+        }
+    }
+    sheets.modeSheetOpen -> {
+        {
+            ModeSheetBody(
+                currentMode = wave6State.chatMode,
+                isCodingMode = wave6State.isCodingMode,
+                webSearchEnabled = wave6State.webSearchEnabled,
+                deepResearchEnabled = wave6State.deepResearchEnabled,
+                onSelectMode = { mode ->
+                    sheets.modeSheetOpen = false
+                    wave6Actions.onSelectChatMode(mode)
+                },
+                onToggleWebSearch = wave6Actions.onToggleWebSearch,
+                onToggleDeepResearch = wave6Actions.onToggleDeepResearch,
+                onDismiss = { sheets.modeSheetOpen = false },
+            )
+        }
+    }
     sheets.modelMenuOpen -> {
         {
             ModelSheetBody(

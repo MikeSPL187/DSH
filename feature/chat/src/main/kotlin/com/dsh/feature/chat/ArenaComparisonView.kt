@@ -156,7 +156,7 @@ private fun ArenaSlotCard(
     Column(
         modifier = modifier
             .clip(shape)
-            .background(c.s1)
+            .background(c.bg)
             .border(if (chosen) 1.5.dp else 1.dp, borderColor, shape)
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -175,14 +175,14 @@ private fun ArenaSlotCard(
                             slot.error != null -> c.danger
                             slot.streaming -> c.accent
                             slot.finished -> c.ok
-                            else -> c.t3
+                            else -> c.muted
                         },
                     ),
             )
             Text(
                 text = slot.modelLabel,
                 style = ckBody(14.sp, 18.sp, FontWeight.SemiBold),
-                color = c.t1,
+                color = c.ink,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
@@ -192,7 +192,7 @@ private fun ArenaSlotCard(
             }
             if (slot.elapsedMs > 0L) {
                 val formatted = String.format(java.util.Locale.getDefault(), "%.1f", slot.elapsedMs / 1000.0)
-                Text(stringResource(R.string.w6_arena_elapsed_s, formatted), style = ckMono(12.sp, 15.sp), color = c.t3)
+                Text(stringResource(R.string.w6_arena_elapsed_s, formatted), style = ckMono(12.sp, 15.sp), color = c.muted)
             }
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(c.line))
@@ -223,13 +223,13 @@ private fun ArenaSlotCard(
             Text(
                 text = stringResource(R.string.w6_arena_waiting),
                 style = ckBody(14.sp, 20.sp),
-                color = c.t3,
+                color = c.muted,
             )
         } else {
             if (slot.reasoning.isNotBlank()) {
                 ReasoningStep(text = slot.reasoning, translate = null)
             }
-            MarkdownMessageText(text = slot.text, color = c.t1, isStreaming = slot.streaming)
+            MarkdownMessageText(text = slot.text, color = c.ink, isStreaming = slot.streaming)
         }
         if (slot.error != null && slot.text.isNotBlank()) {
             Text(slot.error.orEmpty(), style = ckBody(12.5.sp, 17.sp), color = c.danger)

@@ -267,4 +267,55 @@ class ChatSenderQueueTest {
         assertFalse("Incognito must never write model to disk", prefs.all.values.any { it.toString().contains("claude-secret") })
     }
 
+    @Test fun steerDeliveryModeReachesProtocolAndPersistsInJournal(): Unit = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<DshApplication>()
+        val connectivity = app.getSystemService(android.net.ConnectivityManager::class.java)
+        val shadow = org.robolectric.Shadows.shadowOf(connectivity)
+        shadow.setActiveNetworkInfo(org.robolectric.shadows.ShadowNetworkInfo.newInstance(
+            android.net.NetworkInfo.DetailedState.CONNECTED, android.net.ConnectivityManager.TYPE_WIFI, 0, true, true))
+        val caps = org.robolectric.shadows.ShadowNetworkCapabilities.newInstance()
+        org.robolectric.Shadows.shadowOf(caps).addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        shadow.setNetworkCapabilities(connectivity.activeNetwork, caps)
+
+        val deliveredModes = CopyOnWriteArrayList<String>()
+        val client = Proxy.newProxyInstance(DshClientProtocol::class.java.classLoader, arrayOf(DshClientProtocol::class.java)) { _, method, args ->
+            when (method.name) {
+                "selectModel" -> RemoteResult.Success(true)
+                "selectPermissionPreset" -> RemoteResult.Success(true)
+                "sendMessage" -> {
+                    deliveredModes += args[5] as String
+                    RemoteResult.Success(ChatMessage("local-host", args[1] as String, "echo-steer", MessageRole.USER, args[2] as String))
+                }
+                else -> error("Unexpected call ${method.name}")
+            }
+        } as DshClientProtocol
+        val dao = Proxy.newProxyInstance(DshDao::class.java.classLoader, arrayOf(DshDao::class.java)) { _, _, _ -> Unit } as DshDao
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val ui = AppUiState(AppSettings(), app.filesDir, true).apply { selectedSessionId = "s-running" }
+            val sender = ChatSender(app, scope, DshRepository(dao, client, scope), ui, AppRuntimeUiState(false, 0f to ""), app.runtimeManager, mutableStateListOf(), { app.filesDir })
+            val snapshot = ChatSender.SendSnapshot(
+                hostId = "local-host",
+                sessionId = "s-running",
+                pendingChatId = ui.pendingChatId,
+                workspace = app.filesDir.absolutePath,
+                workspaceName = "Default",
+                attachments = emptyList(),
+                quote = null,
+                planMode = false,
+                pendingPermissionPreset = null,
+                deliveryMode = PromptDeliveryMode.STEER.wireValue,
+            )
+            sender.send("уточнение по задаче", ModelChoice("deepseek-chat", "deepseek"), snapshot)
+            pumpUntil { deliveredModes.isNotEmpty() }
+            assertEquals(listOf("steer"), deliveredModes.toList())
+            val saved = app.chatRunJournal.records.value.firstOrNull { it.text == "уточнение по задаче" }
+            assertNotNull("Expected steer prompt to persist in ChatRunJournal", saved)
+            assertEquals("steer", saved?.deliveryMode)
+            val reloaded = ChatRunJournal(java.io.File(app.filesDir, "chat-outbox-v1.json"), scope)
+            assertEquals("steer", reloaded.records.value.firstOrNull { it.id == saved?.id }?.deliveryMode)
+            saved?.let { app.chatRunJournal.remove(it.id) }
+        } finally { scope.cancel() }
+    }
+
 }

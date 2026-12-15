@@ -61,20 +61,20 @@ fun ColumnScope.VariantSheetBody(message: ChatMessage, services: ChatServices, o
     LaunchedEffect(message.messageId) { plan = services.variantPlan(message); loaded = true }
     DshSheetTitle(stringResource(R.string.vr_title))
     Text(
-        stringResource(R.string.vr_hint), style = TextStyle(fontFamily = DshFonts.body, fontSize = 14.sp, lineHeight = 20.3.sp), color = c.t2,
+        stringResource(R.string.vr_hint), style = TextStyle(fontFamily = DshFonts.body, fontSize = 14.sp, lineHeight = 20.3.sp), color = c.soft,
         modifier = Modifier.offset(y = (-6).dp).padding(start = 4.dp, end = 4.dp, bottom = 10.dp),
     )
-    Column(Modifier.padding(bottom = 4.dp).fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(c.s2).padding(horizontal = 14.dp, vertical = 12.dp)) {
+    Column(Modifier.padding(bottom = 4.dp).fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(c.low).padding(horizontal = 14.dp, vertical = 12.dp)) {
         val p = plan
         when {
             !loaded -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 DshSpinner(color = c.accent, size = 14.dp, stroke = 2.dp)
-                Text(stringResource(R.string.rw_loading), style = TextStyle(fontFamily = DshFonts.body, fontSize = 14.sp), color = c.t2)
+                Text(stringResource(R.string.rw_loading), style = TextStyle(fontFamily = DshFonts.body, fontSize = 14.sp), color = c.soft)
             }
-            p?.files == null -> Text(stringResource(R.string.vr_no_point), style = TextStyle(fontFamily = DshFonts.body, fontSize = 14.sp, lineHeight = 20.3.sp), color = c.t2)
+            p?.files == null -> Text(stringResource(R.string.vr_no_point), style = TextStyle(fontFamily = DshFonts.body, fontSize = 14.sp, lineHeight = 20.3.sp), color = c.soft)
             else -> {
-                Text(stringResource(R.string.vr_saved_as, p.number), style = TextStyle(fontFamily = DshFonts.body, fontWeight = FontWeight.Medium, fontSize = 15.sp, lineHeight = 19.5.sp), color = c.t1)
-                Text(filesLine(p.files), style = TextStyle(fontFamily = DshFonts.body, fontSize = 14.sp, lineHeight = 20.3.sp), color = c.t2, modifier = Modifier.padding(top = 2.dp))
+                Text(stringResource(R.string.vr_saved_as, p.number), style = TextStyle(fontFamily = DshFonts.body, fontWeight = FontWeight.Medium, fontSize = 15.sp, lineHeight = 19.5.sp), color = c.ink)
+                Text(filesLine(p.files), style = TextStyle(fontFamily = DshFonts.body, fontSize = 14.sp, lineHeight = 20.3.sp), color = c.soft, modifier = Modifier.padding(top = 2.dp))
             }
         }
     }
@@ -92,16 +92,16 @@ fun ColumnScope.VariantSheetBody(message: ChatMessage, services: ChatServices, o
 fun VariantsBar(info: VariantsInfo, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val c = Dsh.colors
     Row(
-        modifier.offset(y = (-6).dp).padding(bottom = 8.dp).fillMaxWidth().heightIn(min = 44.dp).clip(RoundedCornerShape(14.dp)).background(c.s2)
+        modifier.offset(y = (-6).dp).padding(bottom = 8.dp).fillMaxWidth().heightIn(min = 44.dp).clip(RoundedCornerShape(14.dp)).background(c.low)
             .clickable(role = Role.Button, onClick = onClick).padding(start = 14.dp, end = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Icon(DshGlyphs.Flow, null, tint = c.t3, modifier = Modifier.size(18.dp))
+        Icon(DshGlyphs.Flow, null, tint = c.muted, modifier = Modifier.size(18.dp))
         Text(
             stringResource(R.string.vr_bar, info.current + 1, info.count),
             style = TextStyle(fontFamily = DshFonts.body, fontWeight = FontWeight.Medium, fontSize = 14.sp),
-            color = c.t1,
+            color = c.ink,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
@@ -109,11 +109,11 @@ fun VariantsBar(info: VariantsInfo, onClick: () -> Unit, modifier: Modifier = Mo
         Text(
             stringResource(R.string.vr_compare),
             style = TextStyle(fontFamily = DshFonts.body, fontWeight = FontWeight.Medium, fontSize = 14.sp),
-            color = lerp(c.t1, c.accent, 0.82f),
+            color = lerp(c.ink, c.accent, 0.82f),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        Icon(DshGlyphs.Right, null, tint = c.t3, modifier = Modifier.size(18.dp))
+        Icon(DshGlyphs.Right, null, tint = c.muted, modifier = Modifier.size(18.dp))
     }
 }
 
@@ -125,14 +125,14 @@ fun ColumnScope.VariantsSheetBody(services: ChatServices, onClose: () -> Unit = 
     LaunchedEffect(Unit) { rows = services.variantRows() }
     DshSheetTitle(stringResource(R.string.vr_list_title))
     Text(
-        stringResource(R.string.vr_list_hint), style = TextStyle(fontFamily = DshFonts.body, fontSize = 14.sp, lineHeight = 20.3.sp), color = c.t2,
+        stringResource(R.string.vr_list_hint), style = TextStyle(fontFamily = DshFonts.body, fontSize = 14.sp, lineHeight = 20.3.sp), color = c.soft,
         modifier = Modifier.offset(y = (-6).dp).padding(start = 4.dp, end = 4.dp, bottom = 10.dp),
     )
     val list = rows
     if (list == null) {
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
             DshSpinner(color = c.accent, size = 14.dp, stroke = 2.dp)
-            Text(stringResource(R.string.rw_loading), style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.5.sp), color = c.t2)
+            Text(stringResource(R.string.rw_loading), style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.5.sp), color = c.soft)
         }
         return
     }
@@ -140,7 +140,7 @@ fun ColumnScope.VariantsSheetBody(services: ChatServices, onClose: () -> Unit = 
         Text(
             text = stringResource(R.string.vr_list_empty),
             style = TextStyle(fontFamily = DshFonts.body, fontSize = 14.sp, lineHeight = 20.sp),
-            color = c.t3,
+            color = c.muted,
             modifier = Modifier.padding(horizontal = 4.dp, vertical = 10.dp),
         )
         return

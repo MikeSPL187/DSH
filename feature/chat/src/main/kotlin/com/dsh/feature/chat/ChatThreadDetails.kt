@@ -3,7 +3,6 @@ package com.dsh.feature.chat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -27,14 +26,15 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.TextUnit
-import androidx.compose.ui.unit.TextUnitType
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.dsh.core.designsystem.Dsh
+import com.dsh.core.designsystem.DshCircleBadge
+import com.dsh.core.designsystem.DshCodeBlock
 import com.dsh.core.designsystem.DshGlyphs
 import com.dsh.core.designsystem.DshHeadlessModal
+import com.dsh.core.designsystem.DshSectionLabel
 import com.dsh.core.designsystem.DshSheetTitle
+import com.dsh.core.designsystem.DshSpace
 import com.dsh.core.model.MessageFeedbackInfo
 import com.dsh.core.protocol.parseHostJson
 import kotlinx.serialization.json.Json
@@ -45,15 +45,15 @@ import kotlinx.serialization.json.JsonElement
 internal fun ColumnScope.ToolDetailBody(detail: ToolDetailData) {
     val c = Dsh.colors
     Row(
-        Modifier.padding(start = 4.dp, end = 4.dp, top = 2.dp, bottom = 14.dp),
+        Modifier.padding(top = 2.dp, bottom = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Box(Modifier.size(32.dp).clip(RoundedCornerShape(10.dp)).background(c.s2), contentAlignment = Alignment.Center) {
-            Icon(toolGlyph(detail.name), null, tint = c.t2, modifier = Modifier.size(18.dp))
+        DshCircleBadge(size = 38.dp, bg = if (detail.status == "error") c.redSoft else c.low, ink = if (detail.status == "error") c.danger else c.soft) {
+            Icon(toolGlyph(detail.name), null, modifier = Modifier.size(19.dp))
         }
         Column(Modifier.weight(1f)) {
-            Text(ckToolTitle(detail.name), style = ckDisplay(19.sp, 24.sp), color = c.t1)
+            Text(ckToolTitle(detail.name), style = Dsh.type.title, color = c.ink)
             Text(
                 stringResource(
                     when (detail.status) {
@@ -62,8 +62,8 @@ internal fun ColumnScope.ToolDetailBody(detail: ToolDetailData) {
                         else -> R.string.tool_detail_done
                     },
                 ),
-                style = ckBody(12.5.sp, 16.sp),
-                color = if (detail.status == "error") c.danger else c.t3,
+                style = Dsh.type.footnote,
+                color = if (detail.status == "error") c.danger else c.muted,
             )
         }
     }
@@ -94,31 +94,19 @@ internal fun detailText(text: String): Pair<String, Int?> =
 private fun CodeSection(label: String, full: String) {
     val (text, totalChars) = remember(full) { detailText(full) }
     val c = Dsh.colors
-    Text(
-        label.uppercase(),
-        style = ckBody(12.sp, 15.sp).copy(letterSpacing = TextUnit(0.06f, TextUnitType.Em)),
-        color = c.t3,
-        modifier = Modifier.padding(start = 4.dp, top = 8.dp, bottom = 6.dp),
+    DshSectionLabel(
+        text = label,
+        modifier = Modifier.padding(top = 10.dp, bottom = 6.dp),
     )
     SelectionContainer {
-        Text(
-            text,
-            style = ckMono(12.sp, 18.sp),
-            color = c.t2,
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
-                .background(c.codeBg)
-                .border(1.dp, c.line, RoundedCornerShape(14.dp))
-                .padding(12.dp),
-        )
+        DshCodeBlock(code = text)
     }
     if (totalChars != null) {
         Text(
             stringResource(R.string.tool_detail_truncated, MAX_DETAIL_CHARS / 1024, (totalChars + 1023) / 1024),
-            style = ckBody(12.sp, 16.sp),
-            color = c.t3,
-            modifier = Modifier.padding(start = 4.dp, top = 6.dp),
+            style = Dsh.type.footnote,
+            color = c.muted,
+            modifier = Modifier.padding(top = 6.dp),
         )
     }
 }
@@ -135,17 +123,17 @@ internal fun MessageFeedbackActions(
 ) {
     val c = Dsh.colors
     var noteOpen by remember { mutableStateOf(false) }
-    ChatIconBtn(DshGlyphs.Check, stringResource(R.string.feedback_helpful), tint = if (current?.rating == "positive") c.accent else c.t3, iconSize = 18.dp) {
+    ChatIconBtn(DshGlyphs.ThumbsUp, stringResource(R.string.feedback_helpful), tint = if (current?.rating == "positive") c.accent else c.muted, iconSize = 18.dp) {
         onRating("positive")
     }
-    ChatIconBtn(DshGlyphs.X, stringResource(R.string.feedback_not_helpful), tint = if (current?.rating == "negative") c.danger else c.t3, iconSize = 18.dp) {
+    ChatIconBtn(DshGlyphs.ThumbsDown, stringResource(R.string.feedback_not_helpful), tint = if (current?.rating == "negative") c.danger else c.muted, iconSize = 18.dp) {
         onRating("negative")
     }
     if (current != null) {
         ChatIconBtn(
             DshGlyphs.Pencil,
             stringResource(if (current.note.isNullOrBlank()) R.string.feedback_add_note else R.string.feedback_edit_note),
-            tint = c.t3,
+            tint = c.muted,
             iconSize = 18.dp,
         ) { noteOpen = !noteOpen }
     }
@@ -157,18 +145,19 @@ internal fun MessageFeedbackActions(
             BasicTextField(
                 draft,
                 { draft = it },
-                textStyle = ckBody(15.sp, 20.sp).copy(color = c.t1),
+                textStyle = Dsh.type.body.copy(color = c.ink),
                 cursorBrush = SolidColor(c.accent),
                 minLines = 2,
                 maxLines = 5,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(c.s2)
+                    .clip(RoundedCornerShape(DshSpace.inputRadius))
+                    .background(c.low)
+                    .border(1.dp, c.line, RoundedCornerShape(DshSpace.inputRadius))
                     .padding(12.dp)
                     .semantics { contentDescription = noteHint },
                 decorationBox = { inner ->
-                    if (draft.isEmpty()) Text(noteHint, style = ckBody(15.sp, 20.sp), color = c.t3)
+                    if (draft.isEmpty()) Text(noteHint, style = Dsh.type.body, color = c.muted)
                     inner()
                 },
             )

@@ -357,4 +357,21 @@
     <string name="chat_card_incognito_summarize">Summarize text</string>
     <string name="chat_card_incognito_summarize_sub">Key takeaways without history</string>
     <string name="chat_card_incognito_summarize_prompt">"Summarize the key points of this text:\n\n"</string>
+    <!-- Wave 3 DS 2.0: 67-4 Queue-or-Steer & 06-4 Mode sheet -->
+    <string name="qs_title">Next request</string>
+    <string name="qs_message_label">Message</string>
+    <string name="qs_message_placeholder">Enter message for the agent</string>
+    <string name="qs_queue_title">Add to end of queue</string>
+    <string name="qs_queue_sub">After the current step finishes</string>
+    <string name="qs_steer_title">Clarify now</string>
+    <string name="qs_steer_sub">Steer the active task right away</string>
+    <string name="qs_save">Save</string>
+    <string name="qs_hint">While the agent is running, you can queue this message or steer the current step.</string>
+    <string name="mode_sheet_title">Work mode</string>
+    <string name="mode_sheet_direct_title">Chat</string>
+    <string name="mode_sheet_direct_sub">Replies without file access</string>
+    <string name="mode_sheet_agent_title">Agent</string>
+    <string name="mode_sheet_agent_sub">Work with project files and terminal</string>
+    <string name="mode_sheet_incognito_title">Incognito</string>
+    <string name="mode_sheet_incognito_sub">No history or memory saved</string>
 </resources>

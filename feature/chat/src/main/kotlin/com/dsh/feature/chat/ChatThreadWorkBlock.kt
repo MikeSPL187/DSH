@@ -141,13 +141,13 @@ internal fun WorkBlock(
                                 is MessageBlock.Thinking ->
                                     if (block.text.isNotBlank()) steps += StepState.Plain to { ReasoningStep(block.text, translate) }
                                 is MessageBlock.Text ->
-                                    if (block.text.isNotBlank()) steps += StepState.Plain to { Text(block.text, style = ckBody(15.sp, 22.sp), color = Dsh.colors.t1, modifier = Modifier.padding(vertical = 4.dp)) }
+                                    if (block.text.isNotBlank()) steps += StepState.Plain to { Text(block.text, style = Dsh.type.body, color = Dsh.colors.ink, modifier = Modifier.padding(vertical = 4.dp)) }
                                 is MessageBlock.Artifact ->
                                     if (block.path.isNotBlank()) steps += StepState.Ok to {
                                         Text(
                                             block.description?.takeIf { it.isNotBlank() }?.let { "${block.path} — $it" } ?: block.path,
-                                            style = ckMono(13.sp, 18.sp),
-                                            color = Dsh.colors.t2,
+                                            style = Dsh.type.code,
+                                            color = Dsh.colors.soft,
                                             modifier = Modifier.padding(vertical = 4.dp),
                                         )
                                     }
@@ -186,7 +186,7 @@ private fun StreamingReasoningLeaf(
 @Composable
 internal fun SystemNote(text: String) {
     Text(
-        text, style = ckBody(12.5.sp, 17.sp), color = Dsh.colors.t3,
+        text, style = Dsh.type.footnote, color = Dsh.colors.muted,
         textAlign = TextAlign.Center,
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
     )
@@ -207,11 +207,11 @@ internal fun AskCard(callId: String, body: String, onAnswer: (callId: String, qu
         questions.forEach { q ->
             val picked = selectedByQuestion[q.id]
             Column(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(c.s1)
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(c.bg)
                     .border(1.dp, lerp(c.line, c.accent, 0.35f), RoundedCornerShape(18.dp)).padding(14.dp),
             ) {
                 Tier(q.header.ifBlank { stringResource(R.string.ck_question) }, DshGlyphs.Msg)
-                Text(q.question, style = ckDisplay(16.sp, 20.sp), color = c.t1, modifier = Modifier.padding(top = 10.dp, bottom = 6.dp))
+                Text(q.question, style = Dsh.type.itemTitle, color = c.ink, modifier = Modifier.padding(top = 10.dp, bottom = 6.dp))
                 if (q.options.isNotEmpty()) {
                     q.options.forEach { o ->
                         ModelRadio(o.label, o.description.ifBlank { null }, picked == o.label) {
@@ -222,19 +222,19 @@ internal fun AskCard(callId: String, body: String, onAnswer: (callId: String, qu
                 } else {
                     val draft = draftByQuestion[q.id].orEmpty()
                     val placeholder = stringResource(R.string.ck_your_answer)
-                    val fieldShape = RoundedCornerShape(12.dp)
+                    val fieldShape = RoundedCornerShape(13.dp)
                     Box(
-                        Modifier.fillMaxWidth().heightIn(min = 44.dp).clip(fieldShape).background(c.s2)
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(fieldShape).background(c.low)
                             .border(1.dp, c.line, fieldShape).padding(horizontal = 12.dp, vertical = 10.dp),
                         contentAlignment = Alignment.CenterStart,
                     ) {
                         if (draft.isEmpty()) {
-                            Text(placeholder, style = ckBody(14.sp, 19.sp), color = c.t3, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(placeholder, style = Dsh.type.callout, color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         BasicTextField(
                             value = draft,
                             onValueChange = { draftByQuestion[q.id] = it },
-                            textStyle = ckBody(14.sp, 19.sp).copy(color = c.t1),
+                            textStyle = Dsh.type.callout.copy(color = c.ink),
                             cursorBrush = SolidColor(c.accent),
                             maxLines = 4,
                             modifier = Modifier.fillMaxWidth().semantics { contentDescription = placeholder },
@@ -244,8 +244,8 @@ internal fun AskCard(callId: String, body: String, onAnswer: (callId: String, qu
                         val trimmed = draft.trim()
                         val canSubmit = trimmed.isNotEmpty() && callId.isNotBlank()
                         Box(
-                            Modifier.heightIn(min = 40.dp).clip(RoundedCornerShape(12.dp))
-                                .background(if (canSubmit) c.accent else c.s2)
+                            Modifier.heightIn(min = 40.dp).clip(RoundedCornerShape(13.dp))
+                                .background(if (canSubmit) c.primaryBtn else c.low)
                                 .clickable(enabled = canSubmit, role = Role.Button) {
                                     selectedByQuestion[q.id] = trimmed
                                     onAnswer(callId, q.id, trimmed)
@@ -255,8 +255,8 @@ internal fun AskCard(callId: String, body: String, onAnswer: (callId: String, qu
                         ) {
                             Text(
                                 stringResource(R.string.ck_answer),
-                                style = ckBody(13.5.sp, 18.sp, FontWeight.Medium),
-                                color = if (canSubmit) c.onAccent else c.t3,
+                                style = Dsh.type.callout.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (canSubmit) androidx.compose.ui.graphics.Color.White else c.muted,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )

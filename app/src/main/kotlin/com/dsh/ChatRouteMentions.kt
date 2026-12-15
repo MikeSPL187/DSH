@@ -188,6 +188,7 @@ internal data class CapturedChatSend(
     val pendingPermission: String?,
     val quote: com.dsh.core.model.QuotedReply?,
     val attachments: List<ChatAttachment>,
+    val deliveryMode: com.dsh.core.model.PromptDeliveryMode = com.dsh.core.model.PromptDeliveryMode.QUEUE,
 )
 
 /** Отправка уже развёрнутого текста строго в захваченную цель [captured] (без чтения живого UI-состояния после async). */
@@ -231,7 +232,13 @@ internal fun dispatchCapturedChatSend(
             if (quoted.isBlank()) refsBlock else "$quoted\n$refsBlock"
         }
         scope.launch {
-            d.repository.context.promptSubagent(captured.hostId, view.parentSessionId, view.childSessionId, textWithImages)
+            d.repository.context.promptSubagent(
+                captured.hostId,
+                view.parentSessionId,
+                view.childSessionId,
+                textWithImages,
+                delivery = captured.deliveryMode.wireValue,
+            )
                 .onFailure { toast(context.getString(R.string.send_failed_toast, it.message.orEmpty()).trimEnd(' ', ':'), true) }
         }
         return
@@ -249,6 +256,7 @@ internal fun dispatchCapturedChatSend(
             quote = captured.quote,
             planMode = captured.planMode,
             pendingPermissionPreset = captured.pendingPermission,
+            deliveryMode = captured.deliveryMode.wireValue,
         ),
     )
 }
