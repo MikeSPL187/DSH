@@ -546,8 +546,10 @@ internal class SessionsClient(internal val conn: HostConnection) : SessionsApi {
         text: String,
         images: List<PromptImagePart>,
         requestId: String,
+        mode: String,
     ): RemoteResult<ChatMessage> = withContext(Dispatchers.IO) {
         val effectiveRequestId = requestId.ifBlank { UUID.randomUUID().toString() }
+        val wireMode = com.dsh.core.model.PromptDeliveryMode.fromWire(mode).wireValue
         val payload = buildJsonObject {
             put("type", "client-request")
             put("rpcId", UUID.randomUUID().toString())
@@ -557,7 +559,7 @@ internal class SessionsClient(internal val conn: HostConnection) : SessionsApi {
                     put("request", buildJsonObject {
                         put("requestId", effectiveRequestId)
                         put("sessionId", sessionId)
-                        put("mode", "queue")
+                        put("mode", wireMode)
                         put("content", buildJsonArray {
                             if (text.isNotBlank()) {
                                 add(buildJsonObject { put("type", "text"); put("text", text) })

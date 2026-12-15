@@ -63,13 +63,14 @@ class ContextRepository internal constructor(private val calls: HostCalls) {
         childSessionId: String,
         text: String,
         requestId: String = java.util.UUID.randomUUID().toString(),
+        delivery: String = com.dsh.core.model.PromptDeliveryMode.QUEUE.wireValue,
     ): Result<Unit> = calls.valueOrThrow(hostId, "subagents/prompt", buildJsonObject {
         putJsonObject("request") {
             put("requestId", requestId)
             put("parentSessionId", parentSessionId)
             put("childSessionId", childSessionId)
             put("mode", "continuable")
-            put("delivery", "queue")
+            put("delivery", com.dsh.core.model.PromptDeliveryMode.fromWire(delivery).wireValue)
             put("content", kotlinx.serialization.json.buildJsonArray {
                 add(buildJsonObject { put("type", "text"); put("text", text) })
             })

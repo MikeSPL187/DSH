@@ -196,13 +196,20 @@ internal class ChatSheetHolder(
     var modelMenuOpen by mutableStateOf(initialSheet == "model")
     var agentPresetMenuOpen by mutableStateOf(false)
     var pendingConfirm by mutableStateOf<PermissionPreset?>(null)
+    var pendingRunningSend by mutableStateOf(
+        if (initialSheet == "queue-steer") {
+            messages.firstOrNull { it.role == MessageRole.USER }?.visibleText()?.ifBlank { null }
+                ?: "Покажи результат на телефоне"
+        } else null,
+    )
+    var modeSheetOpen by mutableStateOf(initialSheet == "mode")
     var wave6Sheet by mutableStateOf<ChatWave6SheetTarget?>(null)
     var markupRequest by mutableStateOf<ChatWave6MarkupRequest?>(null)
 
     fun closeAll() {
         actionMessage = null; selectText = null; selectTextMessage = null; rememberText = null; rewindMessage = null
         shareOpen = false; variantFor = null; variantsOpen = false; trajectoryOpen = false
-        pendingConfirm = null; modelMenuOpen = false; permissionMenuOpen = false
+        pendingConfirm = null; pendingRunningSend = null; modeSheetOpen = false; modelMenuOpen = false; permissionMenuOpen = false
         agentPresetMenuOpen = false; toolDetail = null; changeDiffIndex = null
         commandSheetOpen = false; subagentsOpen = false; contextOpen = false; wave6Sheet = null
     }

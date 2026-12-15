@@ -71,6 +71,7 @@ import com.dsh.core.designsystem.Dsh
 import com.dsh.core.designsystem.DshGlyphs
 import com.dsh.core.designsystem.DshMotion
 import com.dsh.core.designsystem.pressScale
+import com.dsh.core.designsystem.rememberAnimationsReduced
 import com.dsh.core.model.ChatMessage
 import com.dsh.core.model.MessageRole
 import kotlinx.coroutines.launch
@@ -85,8 +86,8 @@ fun UserBubble(text: String, modifier: Modifier = Modifier, onRetry: (() -> Unit
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             Box(
                 Modifier.align(Alignment.CenterEnd).widthIn(max = (maxWidth * 0.82f).coerceAtMost(560.dp))
-                    .clip(RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp, bottomEnd = 6.dp, bottomStart = 22.dp))
-                    .background(c.s2).padding(horizontal = 15.dp, vertical = 11.dp),
+                    .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomEnd = 5.dp, bottomStart = 18.dp))
+                    .background(c.low).padding(horizontal = 15.dp, vertical = 11.dp),
             ) {
                 // Ссылки «@» — как в поле ввода: сессия — «@название», путь — акцентом; секреты — «••••» и 4 символа.
                 val highlightQuery = LocalSearchHighlightQuery.current
@@ -145,42 +146,55 @@ fun WorkHead(state: WorkState, label: String, collapsed: Boolean, onToggle: () -
     }
 }
 
-/** `.orb`: квадрат 22 с радиусом 7 — вращающийся конический градиент с «дыркой»; готово — ok-soft с галочкой. */
+/** `.orb`: квадрат 22 с радиусом 7 — вращающийся кобальтовый градиент DS 2.0; готово — greenSoft с галочкой. */
 @Composable
 fun Orb(state: WorkState) {
     val c = Dsh.colors
     if (state != WorkState.Running) {
-        Box(Modifier.size(22.dp).clip(RoundedCornerShape(7.dp)).background(if (state == WorkState.Done) c.okSoft else c.s2), contentAlignment = Alignment.Center) {
-            Icon(if (state == WorkState.Done) DshGlyphs.Check else DshGlyphs.Stop, null, tint = if (state == WorkState.Done) c.ok else c.t3, modifier = Modifier.size(13.dp))
+        Box(Modifier.size(22.dp).clip(RoundedCornerShape(7.dp)).background(if (state == WorkState.Done) c.greenSoft else c.low), contentAlignment = Alignment.Center) {
+            Icon(if (state == WorkState.Done) DshGlyphs.Check else DshGlyphs.Stop, null, tint = if (state == WorkState.Done) c.ok else c.muted, modifier = Modifier.size(13.dp))
         }
+        return
+    }
+    val reduced = rememberAnimationsReduced()
+    val bg = c.bg
+    val sweepColors = listOf(c.accent, c.accent2, c.accentSoft, c.accent)
+    if (reduced) {
+        Box(
+            Modifier.size(22.dp).drawBehind {
+                drawRoundRect(Brush.sweepGradient(sweepColors), cornerRadius = CornerRadius(7.dp.toPx()))
+                val inset = 3.dp.toPx()
+                drawRoundRect(bg, topLeft = Offset(inset, inset), size = Size(size.width - inset * 2, size.height - inset * 2), cornerRadius = CornerRadius(5.dp.toPx()))
+            },
+        )
         return
     }
     val t = rememberInfiniteTransition(label = "orb")
     val deg by t.animateFloat(0f, 360f, infiniteRepeatable(tween(2400, easing = LinearEasing), RepeatMode.Restart), label = "deg")
-    val bg = c.bg
     Box(
         Modifier.size(22.dp).graphicsLayer { rotationZ = deg }.drawBehind {
-            drawRoundRect(
-                Brush.sweepGradient(listOf(c.accent, c.accent2, Color(0xFFC2BBFF), c.accent)),
-                cornerRadius = CornerRadius(7.dp.toPx()),
-            )
+            drawRoundRect(Brush.sweepGradient(sweepColors), cornerRadius = CornerRadius(7.dp.toPx()))
             val inset = 3.dp.toPx()
             drawRoundRect(bg, topLeft = Offset(inset, inset), size = Size(size.width - inset * 2, size.height - inset * 2), cornerRadius = CornerRadius(5.dp.toPx()))
         },
     )
 }
 
-/** `.shimmer`: текст t2 с бегущим светлым бликом t1 (draw-phase через `graphicsLayer`, ноль рекомпозиций на кадр). */
+/** `.shimmer`: текст soft с бегущим бликом ink (статичен при «Уменьшить движение»). */
 @Composable
 private fun ShimmerText(text: String, modifier: Modifier = Modifier) {
     val c = Dsh.colors
+    if (rememberAnimationsReduced()) {
+        Text(text = text, style = Dsh.type.callout, color = c.soft, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = modifier)
+        return
+    }
     val t = rememberInfiniteTransition(label = "shim")
     val phaseState = t.animateFloat(1f, -1f, infiniteRepeatable(tween(1800, easing = LinearEasing), RepeatMode.Restart), label = "p")
-    val baseColor = c.t2
-    val highlightColor = c.t1
+    val baseColor = c.soft
+    val highlightColor = c.ink
     Text(
         text = text,
-        style = ckBody(14.sp, 18.sp),
+        style = Dsh.type.callout,
         color = baseColor,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,

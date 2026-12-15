@@ -74,6 +74,7 @@ class ChatSender(
         val quote: com.dsh.core.model.QuotedReply?,
         val planMode: Boolean,
         val pendingPermissionPreset: String?,
+        val deliveryMode: String = "queue",
     )
 
     fun send(text: String, model: ModelChoice, snapshot: SendSnapshot? = null) {
@@ -181,6 +182,7 @@ class ChatSender(
                 workspace = commandWorkspace,
                 workspaceName = commandWorkspaceName,
                 conversationId = if (snapshot != null) commandPendingChatId else "",
+                deliveryMode = snapshot?.deliveryMode ?: "queue",
             ),
             useExplicitTarget = snapshot != null,
         )
@@ -425,7 +427,7 @@ class ChatSender(
             }
         }
         snapshotBefore(outgoing, sid, localId)
-        return repository.sendMessage(outgoing.hostId, sid, outgoing.prompt, encodedImages, requestId = localId)
+        return repository.sendMessage(outgoing.hostId, sid, outgoing.prompt, encodedImages, requestId = localId, mode = outgoing.deliveryMode)
             .exceptionOrNull()?.let { friendlySendError(it.message.orEmpty(), (it as? com.dsh.core.data.HostRequestException)?.code) }
     }
 

@@ -377,4 +377,21 @@
     <string name="chat_card_incognito_summarize">Краткий разбор</string>
     <string name="chat_card_incognito_summarize_sub">Главное из текста без истории</string>
     <string name="chat_card_incognito_summarize_prompt">"Выдели главное из этого текста:\n\n"</string>
+    <!-- Wave 3 DS 2.0: 67-4 Queue-or-Steer & 06-4 Mode sheet -->
+    <string name="qs_title">Следующий запрос</string>
+    <string name="qs_message_label">Сообщение</string>
+    <string name="qs_message_placeholder">Введите сообщение для агента</string>
+    <string name="qs_queue_title">В конец очереди</string>
+    <string name="qs_queue_sub">После завершения текущего шага</string>
+    <string name="qs_steer_title">Уточнить сейчас</string>
+    <string name="qs_steer_sub">Дополнить текущую задачу</string>
+    <string name="qs_save">Сохранить</string>
+    <string name="qs_hint">Пока агент работает, сообщение можно поставить в очередь или сразу дополнить текущий шаг.</string>
+    <string name="mode_sheet_title">Режим работы</string>
+    <string name="mode_sheet_direct_title">Чат</string>
+    <string name="mode_sheet_direct_sub">Ответы без доступа к файлам</string>
+    <string name="mode_sheet_agent_title">Агент</string>
+    <string name="mode_sheet_agent_sub">Работа с проектом и терминалом</string>
+    <string name="mode_sheet_incognito_title">Инкогнито</string>
+    <string name="mode_sheet_incognito_sub">Без истории и памяти</string>
 </resources>

@@ -8,14 +8,13 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -31,12 +30,13 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import com.dsh.core.data.DshRepository
 import com.dsh.core.protocol.ForwardedWaterfall
 import com.dsh.core.designsystem.Dsh
+import com.dsh.core.designsystem.DshGlyphs
 import com.dsh.core.designsystem.DshMotion
+import com.dsh.core.designsystem.DshSpace
 import com.dsh.core.designsystem.LocalScreenLocked
 import com.dsh.core.designsystem.ScreenLockState
 import com.dsh.core.model.ChatMessage
@@ -49,7 +49,6 @@ import com.dsh.core.model.runSuspendCatching
 import com.dsh.feature.chat.ApprovalGrant
 import com.dsh.feature.chat.ChatApproval
 import com.dsh.feature.chat.PlanReviewScreen
-import com.dsh.feature.chat.ckBody
 import com.dsh.feature.chat.isShellTool
 import com.dsh.feature.settings.logic.SessionApprovalGrants
 import com.dsh.feature.settings.logic.ToolPolicy
@@ -175,7 +174,7 @@ internal fun MainAppHostApprovalOverlays(
     if (bannerWaterfall != null && !screenLocked) {
         Popup(alignment = Alignment.BottomCenter) {
             val c = Dsh.colors
-            val shape = RoundedCornerShape(22.dp)
+            val shape = RoundedCornerShape(DshSpace.composerRadius)
             val bottomClearance = when {
                 ui.activePage == ActivePage.CHAT && bottomNavVisible -> 160.dp
                 ui.activePage == ActivePage.CHAT -> 96.dp
@@ -187,9 +186,9 @@ internal fun MainAppHostApprovalOverlays(
                     .navigationBarsPadding()
                     .imePadding()
                     .padding(start = 16.dp, end = 16.dp, bottom = bottomClearance)
-                    .shadow(14.dp, shape)
+                    .shadow(6.dp, shape, ambientColor = c.shade, spotColor = c.shade)
                     .clip(shape)
-                    .background(c.t1)
+                    .background(c.ink)
                     .clickable(role = Role.Button) {
                         val openSession = {
                             bannerWaterfall.agentId?.let { ui.selectedSessionId = it }
@@ -207,11 +206,11 @@ internal fun MainAppHostApprovalOverlays(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Box(Modifier.size(8.dp).clip(CircleShape).background(c.warn))
+                Icon(DshGlyphs.ShieldAlert, contentDescription = null, tint = c.warn, modifier = Modifier.size(18.dp))
                 Text(
                     stringResource(R.string.approval_waiting_banner),
                     color = c.bg,
-                    style = ckBody(14.sp),
+                    style = Dsh.type.callout,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )

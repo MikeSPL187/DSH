@@ -212,7 +212,7 @@ internal fun ChatRoute(d: ChatDeps) {
         val view = ui.subagentView
         if (view != null && ui.selectedSessionId != view.childSessionId) ui.subagentView = null
     }
-    val sendWithOrigin: (String, Boolean) -> Unit = { text, isManual ->
+    val sendWithOrigin: (String, Boolean, com.dsh.core.model.PromptDeliveryMode) -> Unit = { text, isManual, deliveryMode ->
         if (isManual) diagnostics.onManualUserSend()
         // Перехватываем `/btw` ДО прикрепления/очистки вложений основной сессии.
         val btwPrompt = extractBtwPrompt(text, d.attachments)
@@ -239,6 +239,7 @@ internal fun ChatRoute(d: ChatDeps) {
                 pendingPermission = ui.pendingPermissionPreset.takeIf { capturedSessionId == null },
                 quote = ui.activeDirectQuote.also { ui.activeDirectQuote = null },
                 attachments = d.attachments.toList().also { d.attachments.clear() },
+                deliveryMode = deliveryMode,
             )
             val capturedChanges = changes
             val capturedErrorsText = diagnostics.formattedErrors
@@ -280,8 +281,9 @@ internal fun ChatRoute(d: ChatDeps) {
             }
         }
     }
-    val send: (String) -> Unit = { text -> sendWithOrigin(text, true) }
-    sendTrigger = { autoPrompt -> sendWithOrigin(autoPrompt, false) }
+    val send: (String) -> Unit = { text -> sendWithOrigin(text, true, com.dsh.core.model.PromptDeliveryMode.QUEUE) }
+    val sendWithMode: (String, com.dsh.core.model.PromptDeliveryMode) -> Unit = { text, mode -> sendWithOrigin(text, true, mode) }
+    sendTrigger = { autoPrompt -> sendWithOrigin(autoPrompt, false, com.dsh.core.model.PromptDeliveryMode.QUEUE) }
 
     ChatRouteDuplexVoiceEffect(
         runtimeUi = runtimeUi,
@@ -394,6 +396,7 @@ internal fun ChatRoute(d: ChatDeps) {
             }
         },
         onSendMessage = send,
+        onSendMessageWithMode = sendWithMode,
         onRetryMessage = { msgId ->
             if (ui.chatMode != ChatMode.AGENT) {
                 val target = wave6.messages.firstOrNull { it.messageId == msgId }

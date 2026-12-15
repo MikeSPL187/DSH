@@ -8,8 +8,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,29 +25,27 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.dsh.core.data.AgentMemory
 import com.dsh.core.data.MemoryIssue
 import com.dsh.core.data.MemoryProposal
 import com.dsh.core.designsystem.Dsh
+import com.dsh.core.designsystem.DshBox
+import com.dsh.core.designsystem.DshButton
+import com.dsh.core.designsystem.DshButtonKind
 import com.dsh.core.designsystem.DshGlyphs
-import com.dsh.core.designsystem.kit.BtnKind
-import com.dsh.core.designsystem.kit.KBtn
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import com.dsh.core.designsystem.kit.Si
-import com.dsh.core.designsystem.kit.body
-import com.dsh.core.designsystem.kit.small
+import java.io.File
 
 internal fun memoryIssueMessage(ctx: Context, issue: MemoryIssue): String = when (issue) {
     MemoryIssue.SECRET -> ctx.getString(com.dsh.core.designsystem.R.string.ds_mem_err_secret)
@@ -63,10 +59,7 @@ internal fun memoryIssueMessage(ctx: Context, issue: MemoryIssue): String = when
 }
 
 /**
- * `.mem-card` под ответом агента [messageId]: агент предложил запомнить [p] (`<dsh-memory>`).
- * Не решено — «Не надо» / «Запомнить»; в памяти — «В памяти» (при «Сохранять без вопроса» — «Запомнено»),
- * «Открыть» и «Отменить». Решение помнится по сообщению: «Не надо» и «Отменить» прячут карточку насовсем.
- * Факт `scope="project"` относится к текущему проекту [project] (путь папки), без проекта — ко всем.
+ * Карточка предложения запомнить факт (`<dsh-memory>`) в Дизайн-системе 2.0 (`DshBox`, плоская иконка Lucide `21dp`).
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -78,32 +71,30 @@ internal fun MemoryProposalCard(messageId: String, p: MemoryProposal, project: S
     val where = if (p.project) project else null
     val saved = state.facts.any { it.project == where && it.text.equals(p.text, ignoreCase = true) }
     val handled = canonicalId in state.handled || messageId in state.handled
-    val projectName = where?.let { java.io.File(it).name }
+    val projectName = where?.let { File(it).name }
     AnimatedVisibility(saved || !handled, exit = fadeOut() + shrinkVertically()) {
-        Column(
-            Modifier.padding(bottom = 18.dp).fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(c.s1)
-                .border(1.dp, c.line, RoundedCornerShape(18.dp)).padding(14.dp),
+        DshBox(
+            padding = 14.dp,
+            modifier = Modifier.padding(bottom = 16.dp),
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Box(Modifier.size(32.dp).clip(RoundedCornerShape(10.dp)).background(Si.c3), contentAlignment = Alignment.Center) {
-                    Icon(DshGlyphs.Mem, null, tint = Color.White, modifier = Modifier.size(17.dp))
-                }
-                Column(Modifier.weight(1f)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Top) {
+                Icon(DshGlyphs.Mem, null, tint = c.soft, modifier = Modifier.padding(top = 2.dp).size(21.dp))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     val label = when {
                         saved && projectName != null -> stringResource(R.string.mem_card_label_project_saved, projectName)
                         saved -> stringResource(R.string.mem_card_label_saved)
                         projectName != null -> stringResource(R.string.mem_card_label_project, projectName)
                         else -> stringResource(R.string.mem_card_label)
                     }
-                    Text(label, style = small(12.5.sp, 16.sp), color = c.t3, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(bottom = 2.dp))
-                    Text(p.text, style = body(15.sp, 21.sp), color = c.t1)
+                    Text(label, style = Dsh.type.footnote, color = c.muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(p.text, style = Dsh.type.body, color = c.ink)
                 }
             }
-            val memScope = androidx.compose.runtime.rememberCoroutineScope()
+            val memScope = rememberCoroutineScope()
             AnimatedContent(saved, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "mem") { done ->
                 if (done) {
                     FlowRow(
-                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                        modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
@@ -112,10 +103,10 @@ internal fun MemoryProposalCard(messageId: String, p: MemoryProposal, project: S
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             modifier = Modifier.align(Alignment.CenterVertically).padding(end = 4.dp),
                         ) {
-                            Icon(DshGlyphs.Check, null, tint = c.ok, modifier = Modifier.size(18.dp))
+                            Icon(DshGlyphs.CircleCheck, null, tint = c.ok, modifier = Modifier.size(18.dp))
                             Text(
                                 stringResource(if (state.auto) R.string.mem_card_auto_done else R.string.mem_card_done),
-                                style = body(14.sp, 18.sp),
+                                style = Dsh.type.callout,
                                 color = c.ok,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -136,15 +127,16 @@ internal fun MemoryProposalCard(messageId: String, p: MemoryProposal, project: S
                         }
                     }
                 } else {
-                    Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
-                        KBtn(
-                            stringResource(R.string.mem_card_no),
-                            { memScope.launch(Dispatchers.IO) { AgentMemory.markHandled(canonicalId) } },
-                            height = 40.dp, radius = 12.dp, fontSize = 14.5.sp, horizontal = 16.dp,
+                    Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+                        DshButton(
+                            text = stringResource(R.string.mem_card_no),
+                            onClick = { memScope.launch(Dispatchers.IO) { AgentMemory.markHandled(canonicalId) } },
+                            kind = DshButtonKind.Ghost,
+                            modifier = Modifier.height(42.dp),
                         )
-                        KBtn(
-                            stringResource(R.string.mem_card_yes),
-                            {
+                        DshButton(
+                            text = stringResource(R.string.mem_card_yes),
+                            onClick = {
                                 memScope.launch {
                                     val err = withContext(Dispatchers.IO) {
                                         val res = AgentMemory.add(p.text, fromChat = true, project = where)
@@ -156,7 +148,8 @@ internal fun MemoryProposalCard(messageId: String, p: MemoryProposal, project: S
                                     }
                                 }
                             },
-                            kind = BtnKind.Primary, height = 40.dp, radius = 12.dp, fontSize = 14.5.sp, horizontal = 16.dp,
+                            kind = DshButtonKind.Primary,
+                            modifier = Modifier.height(42.dp),
                         )
                     }
                 }
@@ -165,10 +158,13 @@ internal fun MemoryProposalCard(messageId: String, p: MemoryProposal, project: S
     }
 }
 
-/** Текстовая кнопка акцентом высотой 40 (`.mem-card .done button`). */
 @Composable
 private fun LinkBtn(text: String, onClick: () -> Unit) {
-    Box(Modifier.height(40.dp).clip(RoundedCornerShape(10.dp)).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 6.dp), contentAlignment = Alignment.Center) {
-        Text(text, style = body(14.sp, 18.sp), color = Dsh.colors.accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Box(
+        Modifier.height(40.dp).clip(RoundedCornerShape(10.dp))
+            .clickable(role = Role.Button, onClick = onClick).padding(horizontal = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(text, style = Dsh.type.callout, color = Dsh.colors.accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
