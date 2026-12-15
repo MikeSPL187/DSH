@@ -1,7 +1,7 @@
 package com.dsh
 
 import android.content.Context
-import com.dsh.core.data.AgentMemory
+import com.dsh.core.data.MemoryState
 import com.dsh.core.model.RemoteHostRecord
 import com.dsh.core.model.RemoteHostTransport
 import com.dsh.core.model.SecretScrubber
@@ -191,7 +191,7 @@ internal fun buildInstructionRows(
     )
 }
 
-internal fun buildMemoryUi(memory: AgentMemory.State, memProject: String?): MemoryUi = MemoryUi(
+internal fun buildMemoryUi(memory: MemoryState, memProject: String?): MemoryUi = MemoryUi(
     on = memory.on,
     auto = memory.auto,
     projectName = memProject?.let { File(it).name },
