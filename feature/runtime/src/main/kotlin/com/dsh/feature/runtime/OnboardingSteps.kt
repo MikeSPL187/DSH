@@ -137,13 +137,13 @@ internal fun ModelStep(
         subtitle = stringResource(R.string.ob_model_lead),
     )
 
+    val choices = listOf(
+        Triple(ModelChoiceKind.DEEPSEEK, "DeepSeek", stringResource(R.string.ob_prov_deepseek_sub) to DshGlyphs.Spark),
+        Triple(ModelChoiceKind.OPENAI, "OpenAI", stringResource(R.string.ob_prov_openai_sub) to DshGlyphs.Cpu),
+        Triple(ModelChoiceKind.ANTHROPIC, "Anthropic", stringResource(R.string.ob_prov_anthropic_sub) to DshGlyphs.Bot),
+        Triple(ModelChoiceKind.CUSTOM, stringResource(R.string.ob_prov_custom), stringResource(R.string.ob_prov_custom_sub) to DshGlyphs.Globe),
+    )
     DshFlatRows(modifier = Modifier.selectableGroup()) {
-        val choices = listOf(
-            Triple(ModelChoiceKind.DEEPSEEK, "DeepSeek", stringResource(R.string.ob_prov_deepseek_sub) to DshGlyphs.Spark),
-            Triple(ModelChoiceKind.OPENAI, "OpenAI", stringResource(R.string.ob_prov_openai_sub) to DshGlyphs.Cpu),
-            Triple(ModelChoiceKind.ANTHROPIC, "Anthropic", stringResource(R.string.ob_prov_anthropic_sub) to DshGlyphs.Bot),
-            Triple(ModelChoiceKind.CUSTOM, stringResource(R.string.ob_prov_custom), stringResource(R.string.ob_prov_custom_sub) to DshGlyphs.Globe),
-        )
         choices.forEach { (kind, title, subAndIcon) ->
             val selected = choice == kind
             row {
