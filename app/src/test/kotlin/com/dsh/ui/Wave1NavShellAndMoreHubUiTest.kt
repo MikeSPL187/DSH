@@ -31,6 +31,7 @@ import com.dsh.core.designsystem.DshTheme
 import com.dsh.core.designsystem.ScreenLockState
 import com.dsh.core.model.AccountBonusInfo
 import com.dsh.core.model.AppSettings
+import com.dsh.core.model.ChatMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -97,7 +98,10 @@ class Wave1NavShellAndMoreHubUiTest {
         val dir = createTempDirectory("dsh_wave1_palette").toFile()
         var dismissed = false
         try {
-            val ui = AppUiState(AppSettings(showCodingView = true), dir, true)
+            val ui = AppUiState(AppSettings(showCodingView = true), dir, true).apply {
+                chatMode = ChatMode.AGENT
+            }
+            assertTrue(ui.effectiveCodingMode)
             compose.setContent {
                 DshTheme(darkTheme = true) {
                     IdeCommandPaletteDialog(
