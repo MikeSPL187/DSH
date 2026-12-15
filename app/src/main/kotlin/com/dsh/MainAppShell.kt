@@ -177,7 +177,7 @@ internal fun MainAppShell(
             ui.activePage.isTopLevelTab() &&
             !(ui.activePage == ActivePage.CHAT && hasActiveMessages) &&
             !imeVisible
-        val showRail = windowClass != DshWindowClass.COMPACT
+        val showRail = windowClass != DshWindowClass.COMPACT && (ui.activePage.isTopLevelTab() || maxHeight >= 480.dp)
         val padContentNavBars = !showBottomNav && ui.activePage != ActivePage.CHAT && !isIdeChrome
 
         SideEffect { onBottomNavVisibleChanged(showBottomNav) }
@@ -196,9 +196,29 @@ internal fun MainAppShell(
             }
         }
 
-        if (showRail) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                if (isIdeChrome) {
+        // Единая иерархия слота `content(...)` сохраняет состояние дочерних экранов (Settings/Chat/Files)
+        // при переходе между COMPACT и RAIL/IDE во время поворота экрана (configChanges).
+        val showIdeTopBar = showRail && isIdeChrome
+        Scaffold(
+            containerColor = Dsh.colors.bg,
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            bottomBar = {
+                if (!showRail && showBottomNav) {
+                    DshBottomNav(
+                        items = navItems,
+                        selectedId = selectedNavId,
+                        onSelect = onSelectTab,
+                    )
+                }
+            },
+        ) { innerPadding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .consumeWindowInsets(innerPadding),
+            ) {
+                if (showIdeTopBar) {
                     IdeTopWorkspaceBar(
                         workspaceLabel = workspaceLabel,
                         gitBranch = gitBranch,
@@ -215,78 +235,42 @@ internal fun MainAppShell(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .then(if (isIdeChrome) Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier),
+                        .then(if (showIdeTopBar) Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier),
                 ) {
-                    DshNavRail(
-                        items = navItems,
-                        selectedId = selectedNavId,
-                        onSelect = onSelectTab,
-                        header = {
-                            DshIconButton(
-                                icon = DshGlyphs.PanelLeft,
-                                contentDescription = stringResource(R.string.action_more),
-                                onClick = onOpenDrawer,
-                            )
-                        },
-                        footer = {
-                            DshLogoMark(size = 24.dp, tint = Dsh.colors.accent)
-                        },
-                    )
+                    if (showRail) {
+                        DshNavRail(
+                            items = navItems,
+                            selectedId = selectedNavId,
+                            onSelect = onSelectTab,
+                            header = {
+                                DshIconButton(
+                                    icon = DshGlyphs.PanelLeft,
+                                    contentDescription = stringResource(R.string.action_more),
+                                    onClick = onOpenDrawer,
+                                )
+                            },
+                            footer = {
+                                DshLogoMark(size = 24.dp, tint = Dsh.colors.accent)
+                            },
+                        )
+                    }
                     Column(modifier = Modifier.weight(1f).fillMaxSize()) {
-                        bannerSlot(!isIdeChrome)
+                        bannerSlot(!showIdeTopBar)
                         Box(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
                                 .then(if (padContentNavBars) Modifier.navigationBarsPadding() else Modifier)
                                 .then(
-                                    if (showRootfsBanner && !isIdeChrome) {
+                                    if (showRootfsBanner && !showIdeTopBar) {
                                         Modifier.consumeWindowInsets(WindowInsets.statusBars)
                                     } else {
                                         Modifier
                                     },
                                 ),
                         ) {
-                            content(windowClass, true)
+                            content(windowClass, showRail || showBottomNav)
                         }
-                    }
-                }
-            }
-        } else {
-            Scaffold(
-                containerColor = Dsh.colors.bg,
-                contentWindowInsets = WindowInsets(0, 0, 0, 0),
-                bottomBar = {
-                    if (showBottomNav) {
-                        DshBottomNav(
-                            items = navItems,
-                            selectedId = selectedNavId,
-                            onSelect = onSelectTab,
-                        )
-                    }
-                },
-            ) { innerPadding ->
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(innerPadding)
-                        .consumeWindowInsets(innerPadding),
-                ) {
-                    bannerSlot(true)
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                            .then(if (padContentNavBars) Modifier.navigationBarsPadding() else Modifier)
-                            .then(
-                                if (showRootfsBanner) {
-                                    Modifier.consumeWindowInsets(WindowInsets.statusBars)
-                                } else {
-                                    Modifier
-                                },
-                            ),
-                    ) {
-                        content(windowClass, showBottomNav)
                     }
                 }
             }

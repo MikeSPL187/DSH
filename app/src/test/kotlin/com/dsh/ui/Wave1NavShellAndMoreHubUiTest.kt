@@ -1,6 +1,15 @@
 package com.dsh.ui
 
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.material3.Text
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -8,11 +17,15 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.unit.dp
 import com.dsh.AccountBonusDialogContent
+import com.dsh.ActivePage
+import com.dsh.AppRuntimeUiState
 import com.dsh.AppUiState
 import com.dsh.BridgeUpdateDialogContent
 import com.dsh.IdeCommandPaletteDialog
 import com.dsh.IdeTopWorkspaceBar
+import com.dsh.MainAppShell
 import com.dsh.MoreHubContent
 import com.dsh.core.designsystem.DshTheme
 import com.dsh.core.designsystem.ScreenLockState
@@ -152,5 +165,46 @@ class Wave1NavShellAndMoreHubUiTest {
         compose.onNodeWithText("Локальный Host").assertIsDisplayed()
         compose.onNodeWithText("Ctrl + K").performClick()
         assertTrue(paletteOpened)
+    }
+
+    @Test
+    fun mainAppShellPreservesChildStateAcrossCompactToRailRotation() {
+        val dir = File("/tmp")
+        val ui = AppUiState(AppSettings(), dir, true).apply { activePage = ActivePage.MORE }
+        val runtimeUi = AppRuntimeUiState(false, 0f to "")
+        var landscape by mutableStateOf(false)
+        compose.setContent {
+            DshTheme {
+                Box(Modifier.requiredSize(if (landscape) 800.dp else 390.dp, if (landscape) 412.dp else 800.dp)) {
+                    MainAppShell(
+                        ui = ui,
+                        runtimeUi = runtimeUi,
+                        activeWorkspace = dir,
+                        activeWorkspaceFolderPath = dir.absolutePath,
+                        workspaceLabel = "Atlas",
+                        hostLive = true,
+                        hasActiveMessages = false,
+                        unreadChatsCount = 0,
+                        activeTasksCount = 0,
+                        moreBadgeCount = 0,
+                        drawerOrSheetOpen = false,
+                        onOpenDrawer = {},
+                        onBottomNavVisibleChanged = {},
+                    ) { _, _ ->
+                        var counter by remember { mutableIntStateOf(0) }
+                        Text("state-$counter")
+                        androidx.compose.material3.TextButton(onClick = { counter += 1 }) {
+                            Text("inc")
+                        }
+                    }
+                }
+            }
+        }
+        compose.onNodeWithText("inc").performClick()
+        compose.onNodeWithText("state-1").assertIsDisplayed()
+
+        compose.runOnIdle { landscape = true }
+        compose.waitForIdle()
+        compose.onNodeWithText("state-1").assertIsDisplayed()
     }
 }
