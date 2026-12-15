@@ -127,12 +127,13 @@ internal fun SubagentsPage(
             Gl {
                 projectItems.forEach { item ->
                     row {
+                        val meta = if (item.model.isNotBlank()) "${item.id} · ${item.model}" else item.id
+                        val desc = item.description.ifBlank { ".dsh/agents/${item.fileName}" }
                         StRow(
                             title = item.name,
                             icon = DshGlyphs.Spark,
                             tile = Si.c2,
-                            sub = item.description.ifBlank { ".dsh/agents/${item.fileName}" },
-                            value = if (item.model.isNotBlank()) "${item.id} · ${item.model}" else item.id,
+                            sub = if (meta.isNotBlank()) "$desc\n$meta" else desc,
                             chevron = true,
                             onClick = { onEdit(item) },
                         )
@@ -147,12 +148,13 @@ internal fun SubagentsPage(
             Gl {
                 globalItems.forEach { item ->
                     row {
+                        val meta = if (item.model.isNotBlank()) "${item.id} · ${item.model}" else item.id
+                        val desc = item.description.ifBlank { "\$DSH_HOME/agents/${item.fileName}" }
                         StRow(
                             title = item.name,
                             icon = DshGlyphs.Cpu,
                             tile = Si.c6,
-                            sub = item.description.ifBlank { "\$DSH_HOME/agents/${item.fileName}" },
-                            value = if (item.model.isNotBlank()) "${item.id} · ${item.model}" else item.id,
+                            sub = if (meta.isNotBlank()) "$desc\n$meta" else desc,
                             chevron = true,
                             onClick = { onEdit(item) },
                         )

@@ -10,8 +10,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -23,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -47,7 +50,9 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -199,6 +204,9 @@ fun ImageMarkupSheet(
     if (LocalScreenLocked.current || ScreenLockState.locked) return
     val c = Dsh.colors
     val ctx = LocalContext.current
+    val parentConfig = LocalConfiguration.current
+    val parentDensity = LocalDensity.current
+    val parentNavBottom = with(parentDensity) { WindowInsets.navigationBars.getBottom(this).toDp() }
     val exportFailedMsg = stringResource(R.string.w6_markup_export_failed)
     val scope = rememberCoroutineScope()
     val bitmapGuard = remember(sourcePath, sourceBytes) { BitmapExportGuard() }
@@ -235,13 +243,20 @@ fun ImageMarkupSheet(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(c.bg)
-                .statusBarsPadding()
-                .navigationBarsPadding(),
+        CompositionLocalProvider(
+            LocalContext provides ctx,
+            LocalConfiguration provides parentConfig,
         ) {
+            val dialogNavBottom = with(LocalDensity.current) { WindowInsets.navigationBars.getBottom(this).toDp() }
+            val extraNavBottom = (parentNavBottom - dialogNavBottom).coerceAtLeast(0.dp)
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(c.bg)
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(bottom = extraNavBottom),
+            ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -565,6 +580,7 @@ fun ImageMarkupSheet(
                         }
                     }
                 }
+            }
             }
         }
     }

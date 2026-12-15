@@ -96,7 +96,7 @@ internal fun ColumnScope.Hero() {
         val dy = with(density) { 14.dp.toPx() }
         return graphicsLayer { alpha = p.value; translationY = (1f - p.value) * dy }
     }
-    Spacer(Modifier.height(34.dp))
+    Spacer(Modifier.height(16.dp))
     Box(
         Modifier
             .align(Alignment.CenterHorizontally)
@@ -116,7 +116,7 @@ internal fun ColumnScope.Hero() {
     ) {
         Icon(DshGlyphs.Dsh, contentDescription = null, tint = c.onAccent, modifier = Modifier.size(40.dp))
     }
-    Spacer(Modifier.height(22.dp))
+    Spacer(Modifier.height(16.dp))
     Text(
         "DSH",
         style = H1,
@@ -132,8 +132,8 @@ internal fun ColumnScope.Hero() {
         textAlign = TextAlign.Center,
         modifier = Modifier.align(Alignment.CenterHorizontally).widthIn(max = 280.dp).rise(1),
     )
-    Spacer(Modifier.height(38.dp))
-    Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
+    Spacer(Modifier.height(24.dp))
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Feature(DshGlyphs.Term, R.string.ob_feat_linux, R.string.ob_feat_linux_sub, Modifier.rise(2))
         Feature(DshGlyphs.Spark, R.string.ob_feat_agent, R.string.ob_feat_agent_sub, Modifier.rise(3))
         Feature(DshGlyphs.Shield, R.string.ob_feat_control, R.string.ob_feat_control_sub, Modifier.rise(4))

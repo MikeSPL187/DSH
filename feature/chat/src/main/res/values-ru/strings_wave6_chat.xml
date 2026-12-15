@@ -10,7 +10,7 @@
     <string name="w6_dr_phase_done">Исследование готово · %1$d ист.</string>
     <string name="w6_dr_phase_failed">Ошибка исследования</string>
     <string name="w6_dr_phase_cancelled">Исследование остановлено</string>
-    <string name="w6_dr_stop">Остановить</string>
+    <string name="w6_dr_stop">Стоп</string>
 
     <string name="w6_quote_reply_to">Уточнить · %1$s</string>
     <string name="w6_quote_clear">Убрать цитату</string>
