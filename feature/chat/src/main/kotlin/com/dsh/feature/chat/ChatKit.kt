@@ -164,7 +164,7 @@ fun ChatTopBar(
         ) {
             Text(
                 shownTitle,
-                style = Dsh.type.topBarTitle,
+                style = Dsh.type.itemTitle,
                 color = c.ink,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,

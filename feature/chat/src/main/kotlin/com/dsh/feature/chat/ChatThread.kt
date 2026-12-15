@@ -98,7 +98,7 @@ fun UserBubble(text: String, modifier: Modifier = Modifier, onRetry: (() -> Unit
                     ).filter(androidx.compose.ui.text.AnnotatedString(SecretMask.mask(text))).text
                     highlightAnnotatedString(base, highlightQuery, c.accentSoft)
                 }
-                Text(shown, style = ckBody(16.sp, 23.2.sp), color = c.t1)
+                Text(shown, style = Dsh.type.body, color = c.ink)
             }
         }
         // Host не принял сообщение: пометка и «Повторить» (кнопка как `.nb-btn` полосы «Нет соединения»).
@@ -108,13 +108,13 @@ fun UserBubble(text: String, modifier: Modifier = Modifier, onRetry: (() -> Unit
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Icon(DshGlyphs.xs("alert"), null, tint = c.danger, modifier = Modifier.size(15.dp))
-            Text(failureReason ?: stringResource(R.string.chat_not_sent), modifier = Modifier.weight(1f), style = ckBody(12.5.sp, 16.sp), color = c.danger)
+            Text(failureReason ?: stringResource(R.string.chat_not_sent), modifier = Modifier.weight(1f), style = Dsh.type.footnote, color = c.danger)
             Box(
-                Modifier.height(40.dp).clip(RoundedCornerShape(11.dp)).background(c.s2)
+                Modifier.height(40.dp).clip(RoundedCornerShape(11.dp)).background(c.low)
                     .clickable(role = Role.Button, onClick = onRetry).padding(horizontal = 12.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(stringResource(R.string.chat_retry_send), style = ckBody(13.5.sp).copy(fontWeight = FontWeight.Medium), color = c.accent)
+                Text(stringResource(R.string.chat_retry_send), style = Dsh.type.callout.copy(fontWeight = FontWeight.Medium), color = c.accent)
             }
         }
     }
@@ -141,8 +141,8 @@ fun WorkHead(state: WorkState, label: String, collapsed: Boolean, onToggle: () -
     ) {
         Orb(state)
         if (state == WorkState.Running) ShimmerText(label, Modifier.weight(1f))
-        else Text(label, style = ckBody(14.sp, 18.sp), color = c.t2, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-        Icon(DshGlyphs.Chev, null, tint = c.t3, modifier = Modifier.size(18.dp).rotate(rot))
+        else Text(label, style = Dsh.type.callout, color = c.soft, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        Icon(DshGlyphs.Chev, null, tint = c.muted, modifier = Modifier.size(18.dp).rotate(rot))
     }
 }
 
@@ -248,16 +248,22 @@ private fun StepDot(state: StepState, modifier: Modifier) {
         StepState.Warn -> c.warn to c.warn
         StepState.Running -> c.bg to c.accent
         StepState.Danger -> c.bg to c.danger
-        StepState.Plain -> c.bg to c.t3
+        StepState.Plain -> c.bg to c.muted
     }
+    val reduced = rememberAnimationsReduced()
     Box(modifier.size(14.dp).clip(CircleShape).background(bg).border(1.5.dp, border, CircleShape), contentAlignment = Alignment.Center) {
         when (state) {
             StepState.Ok -> Icon(DshGlyphs.Check, null, tint = c.onAccent, modifier = Modifier.size(10.dp))
             StepState.Warn -> Icon(DshGlyphs.Alert, null, tint = c.onAccent, modifier = Modifier.size(10.dp))
             StepState.Running, StepState.Danger -> {
-                val t = rememberInfiniteTransition(label = "breathe")
-                val s by t.animateFloat(1f, 0.55f, infiniteRepeatable(tween(550), RepeatMode.Reverse), label = "s")
-                Box(Modifier.size(6.dp).graphicsLayer { scaleX = s; scaleY = s; alpha = 0.45f + 0.55f * s }.clip(CircleShape).background(if (state == StepState.Danger) c.danger else c.accent))
+                val dotColor = if (state == StepState.Danger) c.danger else c.accent
+                if (reduced) {
+                    Box(Modifier.size(6.dp).clip(CircleShape).background(dotColor))
+                } else {
+                    val t = rememberInfiniteTransition(label = "breathe")
+                    val s by t.animateFloat(1f, 0.55f, infiniteRepeatable(tween(550), RepeatMode.Reverse), label = "s")
+                    Box(Modifier.size(6.dp).graphicsLayer { scaleX = s; scaleY = s; alpha = 0.45f + 0.55f * s }.clip(CircleShape).background(dotColor))
+                }
             }
             StepState.Plain -> Unit
         }
@@ -265,8 +271,8 @@ private fun StepDot(state: StepState, modifier: Modifier) {
 }
 
 /**
- * Карточка инструмента `.tool`: иконка 28 на s2, что делает агент (14/500),
- * аргумент моноширинным 12, время справа; ниже — хвост вывода `.log`.
+ * Карточка инструмента `.tool` DS 2.0: иконка 28 на `low`, что делает агент,
+ * аргумент моноширинным, время справа; ниже — хвост вывода `.log`.
  */
 @Composable
 fun ToolCard(
@@ -280,12 +286,12 @@ fun ToolCard(
     extra: @Composable () -> Unit = {},
 ) {
     val c = Dsh.colors
-    val shape = RoundedCornerShape(16.dp)
+    val shape = RoundedCornerShape(15.dp)
     val borderColor = if (error) c.danger.copy(alpha = 0.45f) else c.line
-    val iconTileBg = if (error) c.dangerSoft else c.s2
-    val iconTint = if (error) c.danger else c.t2
-    val titleColor = if (error) c.danger else c.t1
-    Column(Modifier.fillMaxWidth().clip(shape).background(c.s1).border(1.dp, borderColor, shape)) {
+    val iconTileBg = if (error) c.redSoft else c.low
+    val iconTint = if (error) c.danger else c.soft
+    val titleColor = if (error) c.danger else c.ink
+    Column(Modifier.fillMaxWidth().clip(shape).background(c.bg).border(1.dp, borderColor, shape)) {
         Row(
             Modifier.fillMaxWidth().then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
                 .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -296,10 +302,10 @@ fun ToolCard(
                 Icon(icon, null, tint = iconTint, modifier = Modifier.size(18.dp))
             }
             Column(Modifier.weight(1f)) {
-                Text(title, style = ckBody(14.sp, 17.sp, FontWeight.Medium), color = titleColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (!sub.isNullOrBlank()) Text(sub, style = ckMono(12.sp, 14.5.sp), color = c.t3, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(title, style = Dsh.type.callout.copy(fontWeight = FontWeight.Medium), color = titleColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (!sub.isNullOrBlank()) Text(sub, style = ckMono(12.sp, 14.5.sp), color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            if (!duration.isNullOrBlank()) Text(duration, style = ckBody(12.sp, 15.sp), color = c.t3)
+            if (!duration.isNullOrBlank()) Text(duration, style = Dsh.type.footnote, color = c.muted)
         }
         if (log.isNotEmpty()) LogTail(log)
         extra()
@@ -315,8 +321,8 @@ private fun LogTail(lines: List<String>) {
             lines.forEachIndexed { i, l ->
                 if (i > 0) append('\n')
                 val color = when {
-                    ERR.containsMatchIn(l) -> c.danger
-                    OK.containsMatchIn(l) -> c.ok
+                    ERR.containsMatchIn(l) -> c.codeDanger
+                    OK.containsMatchIn(l) -> c.codeString
                     else -> null
                 }
                 if (color != null) withStyle(SpanStyle(color = color)) { append(l) } else append(l)
@@ -325,11 +331,11 @@ private fun LogTail(lines: List<String>) {
     }
     // Как `overflow: hidden` в CSS: текст сверху с отступом 10, лишнее срезается снизу.
     Box(
-        Modifier.fillMaxWidth().heightIn(max = 118.dp).clip(androidx.compose.ui.graphics.RectangleShape).background(c.codeBg)
-            .drawBehind { drawRect(c.line, size = Size(size.width, 1.dp.toPx())) },
+        Modifier.fillMaxWidth().heightIn(max = 118.dp).clip(androidx.compose.ui.graphics.RectangleShape).background(c.codeBlockBg)
+            .drawBehind { drawRect(Color.White.copy(alpha = 0.08f), size = Size(size.width, 1.dp.toPx())) },
     ) {
         Text(
-            text, style = ckMono(11.5.sp, 18.4.sp), color = c.t2, softWrap = false, overflow = TextOverflow.Clip,
+            text, style = ckMono(11.5.sp, 18.4.sp), color = c.codeInk, softWrap = false, overflow = TextOverflow.Clip,
             modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 10.dp)
                 .wrapContentHeight(Alignment.Top, unbounded = true),
         )
@@ -357,7 +363,7 @@ fun ReasoningStep(text: String, translate: (suspend (String) -> Result<String>)?
     ) {
         AnimatedVisibility(open, enter = expandVertically(DshMotion.smooth()) + fadeIn(), exit = shrinkVertically(DshMotion.snappy()) + fadeOut()) {
             Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 12.dp)) {
-                Text(if (showTr) translated ?: text else text, style = ckBody(13.5.sp, 20.sp), color = c.t2)
+                Text(if (showTr) translated ?: text else text, style = Dsh.type.callout, color = c.soft)
                 if (translate != null) Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     SmallAction(
                         stringResource(
@@ -384,20 +390,20 @@ fun ReasoningStep(text: String, translate: (suspend (String) -> Result<String>)?
     }
 }
 
-/** Маленькая кнопка `.mini`: не ниже 40 dp, радиус 10, s2. */
+/** Маленькая кнопка `.mini`: не ниже 40 dp, радиус 10, low. */
 @Composable
 internal fun SmallAction(text: String, icon: ImageVector? = null, accent: Boolean = false, onClick: () -> Unit) {
     val c = Dsh.colors
     val ia = remember { MutableInteractionSource() }
-    val fg = if (accent) c.accent else c.t1
+    val fg = if (accent) c.accent else c.ink
     Row(
-        Modifier.heightIn(min = 40.dp).pressScale(ia, 0.96f).clip(RoundedCornerShape(10.dp)).background(if (accent) c.accentSoft else c.s2)
+        Modifier.heightIn(min = 40.dp).pressScale(ia, 0.96f).clip(RoundedCornerShape(10.dp)).background(if (accent) c.blueSoft else c.low)
             .clickable(ia, ripple(), role = Role.Button, onClick = onClick).padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         if (icon != null) Icon(icon, null, tint = fg, modifier = Modifier.size(14.dp))
-        Text(text, style = ckBody(12.5.sp, 16.sp), color = fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(text, style = Dsh.type.footnote, color = fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -413,7 +419,7 @@ fun AiAnswer(
     Column(modifier.fillMaxWidth().padding(top = 4.dp)) {
         MarkdownMessageText(
             text = text,
-            color = Dsh.colors.t1,
+            color = Dsh.colors.ink,
             citations = citations,
             onCitationClick = onCitationClick,
             isStreaming = isStreaming,
@@ -426,13 +432,13 @@ fun AiAnswer(
 fun RunErrorCard(text: String) {
     val c = Dsh.colors
     Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(c.dangerSoft).padding(horizontal = 14.dp, vertical = 12.dp),
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(15.dp)).background(c.redSoft).padding(horizontal = 14.dp, vertical = 12.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Icon(DshGlyphs.Alert, null, tint = c.danger, modifier = Modifier.size(15.dp))
-            Text(stringResource(R.string.chat_run_failed), style = ckBody(13.sp, 17.sp, FontWeight.SemiBold), color = c.danger)
+            Text(stringResource(R.string.chat_run_failed), style = Dsh.type.footnote.copy(fontWeight = FontWeight.SemiBold), color = c.danger)
         }
-        Text(text, style = ckBody(13.5.sp, 20.sp), color = c.t1, modifier = Modifier.padding(top = 4.dp))
+        Text(text, style = Dsh.type.callout, color = c.ink, modifier = Modifier.padding(top = 4.dp))
     }
 }
 
@@ -446,9 +452,9 @@ fun AnswerActions(onCopy: () -> Unit, onRetry: () -> Unit, onShare: () -> Unit, 
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        ChatIconBtn(DshGlyphs.Copy, stringResource(R.string.ck_copy), tint = c.t3, iconSize = 18.dp, onClick = onCopy)
-        ChatIconBtn(DshGlyphs.Redo, stringResource(R.string.ck_retry), tint = c.t3, iconSize = 18.dp, onClick = onRetry)
-        ChatIconBtn(DshGlyphs.Share, stringResource(R.string.ck_share), tint = c.t3, iconSize = 18.dp, onClick = onShare)
+        ChatIconBtn(DshGlyphs.Copy, stringResource(R.string.ck_copy), tint = c.muted, iconSize = 18.dp, onClick = onCopy)
+        ChatIconBtn(DshGlyphs.Redo, stringResource(R.string.ck_retry), tint = c.muted, iconSize = 18.dp, onClick = onRetry)
+        ChatIconBtn(DshGlyphs.Share, stringResource(R.string.ck_share), tint = c.muted, iconSize = 18.dp, onClick = onShare)
         extra()
     }
 }

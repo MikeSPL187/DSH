@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -69,7 +68,7 @@ fun ChangedFilesCard(
     val foldable = summary.files.size > CHANGED_COLLAPSED_ROWS
     val rows = if (foldable && !expanded) summary.files.take(CHANGED_COLLAPSED_ROWS) else summary.files
     val shape = RoundedCornerShape(18.dp)
-    Column(modifier.padding(top = 4.dp, bottom = 16.dp).fillMaxWidth().clip(shape).background(c.s1).border(1.dp, c.line, shape)) {
+    Column(modifier.padding(top = 4.dp, bottom = 16.dp).fillMaxWidth().clip(shape).background(c.bg).border(1.dp, c.line, shape)) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = if (onOpenDiffReview != null) 8.dp else 12.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -78,7 +77,7 @@ fun ChangedFilesCard(
             Text(
                 stringResource(R.string.ck_changes),
                 style = ckBody(14.5.sp, 18.sp, FontWeight.Medium),
-                color = c.t1,
+                color = c.ink,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
@@ -109,18 +108,18 @@ fun ChangedFilesCard(
         rows.forEachIndexed { i, file ->
             val index = summary.files.indexOf(file).takeIf { it >= 0 } ?: i
             Row(
-                Modifier.fillMaxWidth().heightIn(min = 44.dp).topLine().clickable(role = Role.Button) { onOpenDiff(index) }.padding(horizontal = 14.dp, vertical = 10.dp),
+                Modifier.fillMaxWidth().heightIn(min = 44.dp).topLine(c.line).clickable(role = Role.Button) { onOpenDiff(index) }.padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Icon(DshGlyphs.File, null, tint = c.t3, modifier = Modifier.size(18.dp))
-                Text(file.display, style = ckMono(13.sp, 17.sp), color = c.t1, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                Icon(DshGlyphs.File, null, tint = c.muted, modifier = Modifier.size(18.dp))
+                Text(file.display, style = ckMono(13.sp, 17.sp), color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                 FileStat(file)
             }
         }
         if (foldable) {
             Box(
-                Modifier.fillMaxWidth().topLine().clickable(role = Role.Button) { expanded = !expanded }.padding(vertical = 12.dp),
+                Modifier.fillMaxWidth().topLine(c.line).clickable(role = Role.Button) { expanded = !expanded }.padding(vertical = 12.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -132,11 +131,8 @@ fun ChangedFilesCard(
     }
 }
 
-@Composable
-private fun Modifier.topLine(): Modifier {
-    val line = Dsh.colors.line
-    return drawBehind { drawRect(line, size = Size(size.width, 1.dp.toPx())) }
-}
+private fun Modifier.topLine(color: androidx.compose.ui.graphics.Color): Modifier =
+    drawBehind { drawRect(color, size = Size(size.width, 1.dp.toPx())) }
 
 /** `.stat`: «+n −m» моноширинным, плюс зелёным, минус красным. */
 @Composable
@@ -156,8 +152,8 @@ private fun Stat(added: Int, deleted: Int) {
 private fun FileStat(file: ChangedFileInfo) {
     val c = Dsh.colors
     when {
-        file.binary -> Text(stringResource(R.string.changes_binary), style = ckBody(12.sp), color = c.t3)
-        file.oversized -> Text(stringResource(R.string.changes_oversized), style = ckBody(12.sp), color = c.t3)
+        file.binary -> Text(stringResource(R.string.changes_binary), style = ckBody(12.sp), color = c.muted)
+        file.oversized -> Text(stringResource(R.string.changes_oversized), style = ckBody(12.sp), color = c.muted)
         else -> Stat(file.added, file.deleted)
     }
 }
@@ -180,7 +176,7 @@ fun ColumnScope.ChangeDiffBody(title: String, diff: ChangesDiffInfo?, loading: B
         else -> null
     }
     if (note != null || diff == null) {
-        Text(note.orEmpty(), style = ckBody(14.sp, 19.sp), color = c.t3, modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp))
+        Text(note.orEmpty(), style = ckBody(14.sp, 19.sp), color = c.muted, modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp))
         return
     }
     val renderRows = remember(diff) {
@@ -205,8 +201,8 @@ fun ColumnScope.ChangeDiffBody(title: String, diff: ChangesDiffInfo?, loading: B
     }
     val shape = RoundedCornerShape(12.dp)
     Column(Modifier.fillMaxWidth().clip(shape).border(1.dp, c.line, shape)) {
-        Row(Modifier.fillMaxWidth().background(c.s2).padding(horizontal = 10.dp, vertical = 7.dp)) {
-            Text(title, style = ckMono(12.sp, 20.4.sp), color = c.t2, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        Row(Modifier.fillMaxWidth().background(c.low).padding(horizontal = 10.dp, vertical = 7.dp)) {
+            Text(title, style = ckMono(12.sp, 20.4.sp), color = c.soft, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
         }
         BoxWithConstraints(Modifier.fillMaxWidth().heightIn(max = 460.dp)) {
             val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
@@ -217,14 +213,14 @@ fun ColumnScope.ChangeDiffBody(title: String, diff: ChangesDiffInfo?, loading: B
                         when (row) {
                             is DiffRenderRow.Header -> Text(
                                 row.text,
-                                style = ckMono(12.sp, 20.4.sp), color = c.t3, softWrap = false, maxLines = 1,
+                                style = ckMono(12.sp, 20.4.sp), color = c.muted, softWrap = false, maxLines = 1,
                                 modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 2.dp),
                             )
                             is DiffRenderRow.Line -> {
                                 val (bg, fg) = when (row.sign) {
                                     '+' -> c.okSoft to c.ok
                                     '-' -> c.dangerSoft to c.danger
-                                    else -> androidx.compose.ui.graphics.Color.Transparent to c.t1
+                                    else -> androidx.compose.ui.graphics.Color.Transparent to c.ink
                                 }
                                 Text(
                                     row.text,

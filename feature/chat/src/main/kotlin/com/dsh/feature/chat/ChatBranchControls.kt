@@ -49,7 +49,7 @@ fun ChatBranchControls(
         modifier = modifier
             .padding(top = 2.dp, bottom = 6.dp)
             .clip(RoundedCornerShape(18.dp))
-            .background(c.s2)
+            .background(c.low)
             .border(1.dp, c.line, RoundedCornerShape(18.dp))
             .padding(horizontal = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -64,7 +64,7 @@ fun ChatBranchControls(
         Text(
             text = stringResource(R.string.w6_branch_counter, safeIndex + 1, siblingCount),
             style = ckBody(12.5.sp, 16.sp, FontWeight.Medium),
-            color = c.t2,
+            color = c.soft,
             modifier = Modifier.padding(horizontal = 4.dp),
         )
         BranchArrowButton(
@@ -94,6 +94,6 @@ private fun BranchArrowButton(
             .semantics { contentDescription = description },
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, contentDescription = null, tint = c.t1, modifier = Modifier.size(16.dp))
+        Icon(icon, contentDescription = null, tint = c.ink, modifier = Modifier.size(16.dp))
     }
 }

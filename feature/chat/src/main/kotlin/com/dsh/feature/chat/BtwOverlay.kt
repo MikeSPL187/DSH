@@ -68,7 +68,7 @@ fun BtwOverlayCard(
         modifier = modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(c.s1)
+            .background(c.bg)
             .border(1.dp, c.accent.copy(alpha = 0.35f), shape)
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -89,7 +89,7 @@ fun BtwOverlayCard(
             Text(
                 text = stringResource(R.string.btw_ephemeral_note),
                 style = ckBody(12.sp, 15.sp),
-                color = c.t3,
+                color = c.muted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
@@ -105,7 +105,7 @@ fun BtwOverlayCard(
                         .clickable(role = Role.Button, onClick = onCopy),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(DshGlyphs.Copy, stringResource(R.string.ck_copy), tint = c.t2, modifier = Modifier.size(18.dp))
+                    Icon(DshGlyphs.Copy, stringResource(R.string.ck_copy), tint = c.soft, modifier = Modifier.size(18.dp))
                 }
             }
             Box(
@@ -115,14 +115,14 @@ fun BtwOverlayCard(
                     .clickable(role = Role.Button, onClick = onDismiss),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(DshGlyphs.X, stringResource(R.string.btw_close), tint = c.t2, modifier = Modifier.size(18.dp))
+                Icon(DshGlyphs.X, stringResource(R.string.btw_close), tint = c.soft, modifier = Modifier.size(18.dp))
             }
         }
         if (state.prompt.isNotBlank()) {
             Text(
                 text = state.prompt,
                 style = ckBody(13.5.sp, 18.sp, FontWeight.Medium),
-                color = c.t2,
+                color = c.soft,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -142,10 +142,10 @@ fun BtwOverlayCard(
                 state.answer.isBlank() && state.streaming -> Text(
                     text = stringResource(R.string.btw_thinking),
                     style = ckBody(14.sp, 20.sp),
-                    color = c.t3,
+                    color = c.muted,
                 )
                 else -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    MarkdownMessageText(state.answer, color = c.t1, isStreaming = state.streaming)
+                    MarkdownMessageText(state.answer, color = c.ink, isStreaming = state.streaming)
                     if (!state.error.isNullOrBlank()) {
                         Text(
                             text = state.error,

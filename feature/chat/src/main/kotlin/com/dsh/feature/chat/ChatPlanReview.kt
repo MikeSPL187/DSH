@@ -54,10 +54,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.em
-import androidx.compose.ui.unit.sp
 import com.dsh.core.designsystem.Dsh
+import com.dsh.core.designsystem.DshBox
+import com.dsh.core.designsystem.DshButton
+import com.dsh.core.designsystem.DshButtonKind
+import com.dsh.core.designsystem.DshCircleBadge
 import com.dsh.core.designsystem.DshGlyphs
+import com.dsh.core.designsystem.DshScreenTitle
+import com.dsh.core.designsystem.DshSpace
+import com.dsh.core.designsystem.LocalScreenLocked
+import com.dsh.core.designsystem.ScreenLockState
 
 /**
  * План агента на проверке (`exit_plan_mode` Host: вопрос с `intent.kind = plan-review`).
@@ -107,6 +113,7 @@ fun PlanReviewScreen(
     onFeedback: (String) -> Unit,
     submitting: Boolean = false,
 ) {
+    if (LocalScreenLocked.current || ScreenLockState.locked) return
     val c = Dsh.colors
     val clipboard = LocalClipboardManager.current
     val ctx = LocalContext.current
@@ -134,33 +141,30 @@ fun PlanReviewScreen(
         ) {
             ChatIconBtn(DshGlyphs.Left, stringResource(R.string.ck_back), onClick = onBack)
             Column(Modifier.weight(1f).padding(start = 2.dp)) {
-                Text(stringResource(R.string.plan_review_title), style = ckDisplay(16.sp, 19.2.sp), color = c.t1)
+                Text(stringResource(R.string.plan_review_title), style = Dsh.type.itemTitle, color = c.ink)
                 if (!session.isNullOrBlank()) Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.padding(end = 4.dp).size(6.dp).clip(CircleShape).background(c.ok))
-                    Text(session, style = ckBody(12.sp, 14.4.sp), color = c.t3, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(session, style = Dsh.type.footnote, color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
             val copied = stringResource(R.string.plan_review_copied)
-            ChatIconBtn(DshGlyphs.Copy, stringResource(R.string.plan_review_copy), tint = c.t2, iconSize = 18.dp) {
+            ChatIconBtn(DshGlyphs.Copy, stringResource(R.string.plan_review_copy), tint = c.soft, iconSize = 18.dp) {
                 clipboard.setText(AnnotatedString(review.markdown))
                 android.widget.Toast.makeText(ctx, copied, android.widget.Toast.LENGTH_SHORT).show()
             }
         }
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 24.dp)) {
-            Column(Modifier.padding(start = 4.dp, end = 4.dp, top = 6.dp, bottom = 4.dp)) {
-                Box(Modifier.size(52.dp).clip(RoundedCornerShape(17.dp)).background(c.accentSoft), contentAlignment = Alignment.Center) {
-                    Icon(DshGlyphs.Tasks, null, tint = c.accent, modifier = Modifier.size(22.dp))
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(start = DshSpace.screenMargin, end = DshSpace.screenMargin, top = 6.dp, bottom = 24.dp)) {
+            Column(Modifier.padding(top = 6.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                DshCircleBadge(size = 46.dp, bg = c.blueSoft, ink = c.accent) {
+                    Icon(DshGlyphs.Tasks, null, modifier = Modifier.size(22.dp))
                 }
-                Text(
-                    review.title.ifBlank { stringResource(R.string.plan_review_title) },
-                    style = ckDisplay(23.sp, 27.6.sp).copy(letterSpacing = (-0.015).em), color = c.t1,
-                    modifier = Modifier.padding(top = 14.dp, bottom = 6.dp),
+                DshScreenTitle(
+                    title = review.title.ifBlank { stringResource(R.string.plan_review_title) },
+                    subtitle = stringResource(R.string.plan_review_lead),
                 )
-                Text(stringResource(R.string.plan_review_lead), style = ckBody(15.sp, 22.5.sp), color = c.t2)
                 val steps = review.steps
                 val files = review.files
                 if (steps > 0 || files > 0) FlowRow(
-                    Modifier.padding(top = 10.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
@@ -168,50 +172,55 @@ fun PlanReviewScreen(
                     if (files > 0) MetaPill(DshGlyphs.File, pluralStringResource(R.plurals.plan_review_files, files, files))
                 }
             }
-            Column(
-                Modifier.padding(top = 18.dp).fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(c.s1)
-                    .border(1.dp, c.line, RoundedCornerShape(22.dp)).padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 6.dp),
+            DshBox(
+                modifier = Modifier.padding(top = 16.dp),
+                padding = 16.dp,
             ) { MarkdownMessageText(review.body.ifBlank { review.markdown }) }
         }
         Column(
             Modifier.fillMaxWidth().background(c.bg).drawBehind { drawRect(c.line, size = Size(size.width, 1.dp.toPx())) }
-                .navigationBarsPadding().imePadding().padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 12.dp),
+                .navigationBarsPadding().imePadding().padding(start = DshSpace.screenMargin, end = DshSpace.screenMargin, top = 10.dp, bottom = 12.dp),
         ) {
             if (feedback) {
                 val desc = stringResource(R.string.plan_review_feedback)
                 Box(
-                    Modifier.padding(bottom = 10.dp).fillMaxWidth().heightIn(min = 84.dp).clip(RoundedCornerShape(14.dp)).background(c.s1)
-                        .border(1.dp, c.accent, RoundedCornerShape(14.dp)).padding(horizontal = 14.dp, vertical = 12.dp),
+                    Modifier.padding(bottom = 10.dp).fillMaxWidth().heightIn(min = 84.dp).clip(RoundedCornerShape(DshSpace.inputRadius)).background(c.low)
+                        .border(1.5.dp, c.accent, RoundedCornerShape(DshSpace.inputRadius)).padding(horizontal = 14.dp, vertical = 12.dp),
                 ) {
-                    if (text.isEmpty()) Text(stringResource(R.string.plan_review_feedback_hint), style = ckBody(15.sp, 21.sp), color = c.t3)
+                    if (text.isEmpty()) Text(stringResource(R.string.plan_review_feedback_hint), style = Dsh.type.body, color = c.muted)
                     BasicTextField(
                         value = text, onValueChange = { text = it },
-                        textStyle = ckBody(15.sp, 21.sp).copy(color = c.t1), cursorBrush = SolidColor(c.accent),
+                        textStyle = Dsh.type.body.copy(color = c.ink), cursorBrush = SolidColor(c.accent),
                         modifier = Modifier.fillMaxWidth().focusRequester(focus).semantics { contentDescription = desc },
                     )
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Btn(
-                    stringResource(if (feedback) R.string.action_cancel else R.string.plan_review_more),
-                    BtnStyle.Ghost, Modifier.weight(1f), height = 52.dp, radius = 16.dp, fontSize = 16f,
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                DshButton(
+                    text = stringResource(if (feedback) R.string.action_cancel else R.string.plan_review_more),
+                    onClick = { feedback = !feedback },
+                    kind = DshButtonKind.Ghost,
                     enabled = !busy,
-                ) { feedback = !feedback }
-                Btn(
-                    stringResource(if (feedback) R.string.plan_review_send else R.string.plan_review_go),
-                    BtnStyle.Primary, Modifier.weight(1.35f), height = 52.dp, radius = 16.dp, fontSize = 16f,
-                    enabled = !busy, busy = busy,
-                ) {
-                    if (busy) return@Btn
-                    if (feedback) {
-                        if (text.isBlank()) { runCatching { focus.requestFocus() }; return@Btn }
-                        sent = true; onFeedback(text.trim())
-                    } else { sent = true; onApprove() }
-                }
+                    modifier = Modifier.weight(1f),
+                )
+                DshButton(
+                    text = stringResource(if (feedback) R.string.plan_review_send else R.string.plan_review_go),
+                    onClick = {
+                        if (busy) return@DshButton
+                        if (feedback) {
+                            if (text.isBlank()) { runCatching { focus.requestFocus() }; return@DshButton }
+                            sent = true; onFeedback(text.trim())
+                        } else { sent = true; onApprove() }
+                    },
+                    kind = DshButtonKind.Primary,
+                    enabled = !busy,
+                    busy = busy,
+                    modifier = Modifier.weight(1.35f),
+                )
             }
             Text(
                 stringResource(if (feedback) R.string.plan_review_feedback_note else R.string.plan_review_note),
-                style = ckBody(12.sp, 15.sp), color = c.t3, textAlign = TextAlign.Center,
+                style = Dsh.type.footnote, color = c.muted, textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
             )
         }
@@ -222,44 +231,44 @@ fun PlanReviewScreen(
 private fun MetaPill(icon: ImageVector, text: String) {
     val c = Dsh.colors
     Row(
-        Modifier.heightIn(min = 26.dp).clip(CircleShape).background(c.s2).padding(horizontal = 10.dp, vertical = 4.dp),
+        Modifier.heightIn(min = 26.dp).clip(CircleShape).background(c.low).border(1.dp, c.line, CircleShape).padding(horizontal = 10.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        Icon(icon, null, tint = c.t2, modifier = Modifier.size(13.dp))
-        Text(text, style = ckBody(12.5.sp, 16.sp), color = c.t2, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Icon(icon, null, tint = c.soft, modifier = Modifier.size(13.dp))
+        Text(text, style = Dsh.type.footnote, color = c.soft, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
-/** Карточка `.plan-card` в ленте: план ждёт решения, «Проверить» открывает экран. */
+/** Карточка `.plan-card` DS 2.0 в ленте: план ждёт решения, «Проверить» открывает экран. */
 @Composable
 internal fun PlanReviewCard(review: PlanReviewInfo, onOpen: () -> Unit) {
     val c = Dsh.colors
-    val shape = RoundedCornerShape(18.dp)
+    val shape = RoundedCornerShape(DshSpace.boxRadius)
     Row(
-        Modifier.padding(top = 6.dp, bottom = 4.dp).fillMaxWidth().clip(shape).background(c.s1)
+        Modifier.padding(top = 6.dp, bottom = 4.dp).fillMaxWidth().clip(shape).background(c.low)
             .border(1.dp, c.accent.copy(alpha = 0.3f), shape).clickable(role = Role.Button, onClick = onOpen)
             .padding(start = 14.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Box(Modifier.size(36.dp).clip(RoundedCornerShape(11.dp)).background(c.accentSoft), contentAlignment = Alignment.Center) {
-            Icon(DshGlyphs.Tasks, null, tint = c.accent, modifier = Modifier.size(18.dp))
+        DshCircleBadge(size = 38.dp, bg = c.blueSoft, ink = c.accent) {
+            Icon(DshGlyphs.Tasks, null, modifier = Modifier.size(18.dp))
         }
         Column(Modifier.weight(1f)) {
             Text(
                 stringResource(R.string.plan_review_card, review.title.ifBlank { stringResource(R.string.plan_review_title) }),
-                style = ckBody(15.sp, 19.5.sp, FontWeight.Medium), color = c.t1, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                style = Dsh.type.rowTitle, color = c.ink, maxLines = 2, overflow = TextOverflow.Ellipsis,
             )
             Text(
                 if (review.steps > 0) pluralStringResource(R.plurals.plan_review_card_steps, review.steps, review.steps)
                 else stringResource(R.string.plan_review_waiting),
-                style = ckBody(12.5.sp, 16.sp), color = c.t3,
+                style = Dsh.type.footnote, color = c.muted,
             )
         }
         Box(
-            Modifier.height(40.dp).clip(RoundedCornerShape(12.dp)).background(c.accent).padding(horizontal = 14.dp),
+            Modifier.height(40.dp).clip(RoundedCornerShape(DshSpace.inputRadius)).background(c.primaryBtn).padding(horizontal = 14.dp),
             contentAlignment = Alignment.Center,
-        ) { Text(stringResource(R.string.plan_review_open), style = ckBody(14.sp, 18.sp, FontWeight.Medium), color = c.onAccent) }
+        ) { Text(stringResource(R.string.plan_review_open), style = Dsh.type.callout.copy(fontWeight = FontWeight.SemiBold), color = androidx.compose.ui.graphics.Color.White) }
     }
 }

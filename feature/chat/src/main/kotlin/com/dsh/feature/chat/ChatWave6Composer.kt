@@ -116,7 +116,7 @@ fun ChatWave6ComposerStrip(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(16.dp))
-                    .background(c.s2)
+                    .background(c.low)
                     .border(1.dp, c.line, RoundedCornerShape(16.dp))
                     .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -126,7 +126,7 @@ fun ChatWave6ComposerStrip(
                 Text(
                     text = stringResource(R.string.w6_incognito_banner),
                     style = ckBody(12.5.sp, 16.sp, FontWeight.Medium),
-                    color = c.t2,
+                    color = c.soft,
                     modifier = Modifier.weight(1f),
                 )
                 if (hasMessages || state.incognitoHasData || state.arenaState != null) {
@@ -256,7 +256,7 @@ fun DuplexVoiceBar(
             repeat(8) { index ->
                 val on = activeLevel >= (index + 1) / 8f
                 val barColor = when {
-                    !on -> c.s3
+                    !on -> c.line
                     state.voiceDuplexSpeaking -> c.ok
                     else -> c.accent
                 }
@@ -272,7 +272,7 @@ fun DuplexVoiceBar(
             Text(
                 text = stringResource(statusRes),
                 style = ckBody(13.sp, 17.sp, FontWeight.Medium),
-                color = if (state.voiceDuplexSpeaking) c.ok else c.t1,
+                color = if (state.voiceDuplexSpeaking) c.ok else c.ink,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )

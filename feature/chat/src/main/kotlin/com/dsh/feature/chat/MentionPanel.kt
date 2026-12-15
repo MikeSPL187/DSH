@@ -224,14 +224,14 @@ internal fun MentionPanel(
         if (query.dir.isNotEmpty()) Crumbs(query.dir, onDrill)
         when (state) {
             MentionUi.Loading -> repeat(3) {
-                Box(Modifier.padding(horizontal = 4.dp, vertical = 2.dp).fillMaxWidth().height(48.dp).clip(RoundedCornerShape(14.dp)).background(c.s2))
+                Box(Modifier.padding(horizontal = 4.dp, vertical = 2.dp).fillMaxWidth().height(48.dp).clip(RoundedCornerShape(14.dp)).background(c.low))
             }
             MentionUi.Failed -> StateRow(DshGlyphs.Alert, c.warn, stringResource(R.string.mention_error)) {
                 Box(
-                    Modifier.height(40.dp).clip(RoundedCornerShape(12.dp)).background(c.s2).clickable(role = Role.Button, onClick = onRetry)
+                    Modifier.height(40.dp).clip(RoundedCornerShape(12.dp)).background(c.low).clickable(role = Role.Button, onClick = onRetry)
                         .padding(horizontal = 14.dp),
                     contentAlignment = Alignment.Center,
-                ) { Text(stringResource(R.string.action_retry), style = ckBody(14.sp), color = c.t1) }
+                ) { Text(stringResource(R.string.action_retry), style = ckBody(14.sp), color = c.ink) }
             }
             is MentionUi.Ready -> {
                 val contextItems = state.items.filter { it.kind.isRichContextKind() }
@@ -241,7 +241,7 @@ internal fun MentionPanel(
                 val sessions = state.items.filter { it.kind == ReferenceCandidate.Kind.SESSION }
                 if (contextItems.isEmpty() && files.isEmpty() && sessions.isEmpty()) {
                     val shown = if (query.quoted) "\"${query.query}" else query.query
-                    StateRow(DshGlyphs.Search, c.t3, stringResource(R.string.mention_empty, shown)) {}
+                    StateRow(DshGlyphs.Search, c.muted, stringResource(R.string.mention_empty, shown)) {}
                 }
                 if (contextItems.isNotEmpty()) {
                     GroupLabel(stringResource(R.string.mention_sources_group))
@@ -270,7 +270,7 @@ private fun Crumbs(dir: String, onDrill: (String) -> Unit) {
     ) {
         Crumb(stringResource(R.string.mention_root)) { onDrill("") }
         parts.forEachIndexed { i, part ->
-            Icon(DshGlyphs.Right, null, tint = c.t3, modifier = Modifier.size(12.dp))
+            Icon(DshGlyphs.Right, null, tint = c.muted, modifier = Modifier.size(12.dp))
             Crumb(part) { onDrill(parts.take(i + 1).joinToString("/") + "/") }
         }
     }
@@ -288,7 +288,7 @@ private fun Crumb(label: String, onClick: () -> Unit) {
 @Composable
 private fun GroupLabel(text: String) {
     Text(
-        text.uppercase(), style = ckBody(11.5.sp, 16.sp, FontWeight.SemiBold), color = Dsh.colors.t3,
+        text.uppercase(), style = ckBody(11.5.sp, 16.sp, FontWeight.SemiBold), color = Dsh.colors.muted,
         modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 4.dp),
     )
 }
@@ -301,7 +301,7 @@ private fun StateRow(icon: ImageVector, tint: androidx.compose.ui.graphics.Color
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Icon(icon, null, tint = tint, modifier = Modifier.size(18.dp))
-        Text(text, style = ckBody(13.5.sp, 18.sp), color = Dsh.colors.t2, modifier = Modifier.weight(1f))
+        Text(text, style = ckBody(13.5.sp, 18.sp), color = Dsh.colors.soft, modifier = Modifier.weight(1f))
         trailing()
     }
 }
@@ -350,22 +350,22 @@ private fun CandidateRow(item: ReferenceCandidate, query: MentionQuery, onPick: 
         val (icon, tile, tint) = when (item.kind) {
             ReferenceCandidate.Kind.SESSION -> Triple(DshGlyphs.Msg, c.ok.copy(alpha = 0.14f), c.ok)
             ReferenceCandidate.Kind.DIRECTORY -> Triple(DshGlyphs.Folder, c.accentSoft, c.accent)
-            ReferenceCandidate.Kind.FILE -> Triple(DshGlyphs.File, c.s2, c.t2)
+            ReferenceCandidate.Kind.FILE -> Triple(DshGlyphs.File, c.low, c.soft)
             ReferenceCandidate.Kind.DIFF -> Triple(DshGlyphs.Git, c.accentSoft, c.accent)
             ReferenceCandidate.Kind.COMMIT -> Triple(DshGlyphs.Flow, c.accentSoft, c.accent)
-            ReferenceCandidate.Kind.TERMINAL -> Triple(DshGlyphs.Term, c.s2, c.t1)
+            ReferenceCandidate.Kind.TERMINAL -> Triple(DshGlyphs.Term, c.low, c.ink)
             ReferenceCandidate.Kind.PROBLEMS -> Triple(DshGlyphs.Bug, c.dangerSoft, c.danger)
             ReferenceCandidate.Kind.WEB -> Triple(DshGlyphs.Globe, c.accentSoft, c.accent)
-            ReferenceCandidate.Kind.DOCS -> Triple(DshGlyphs.Book, c.s2, c.t1)
-            ReferenceCandidate.Kind.CLIPBOARD -> Triple(DshGlyphs.Copy, c.s2, c.t1)
+            ReferenceCandidate.Kind.DOCS -> Triple(DshGlyphs.Book, c.low, c.ink)
+            ReferenceCandidate.Kind.CLIPBOARD -> Triple(DshGlyphs.Copy, c.low, c.ink)
             ReferenceCandidate.Kind.SYMBOL -> Triple(DshGlyphs.Code, c.accentSoft, c.accent)
         }
         Box(Modifier.size(32.dp).clip(RoundedCornerShape(10.dp)).background(tile), contentAlignment = Alignment.Center) {
             Icon(icon, null, tint = tint, modifier = Modifier.size(18.dp))
         }
         Column(Modifier.weight(1f)) {
-            Text(highlight(name, needle, c.accent), style = ckBody(14.5.sp, 19.sp, FontWeight.Medium), color = c.t1, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (detail.isNotEmpty()) Text(detail, style = ckBody(12.5.sp, 16.sp), color = c.t3, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(highlight(name, needle, c.accent), style = ckBody(14.5.sp, 19.sp, FontWeight.Medium), color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (detail.isNotEmpty()) Text(detail, style = ckBody(12.5.sp, 16.sp), color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         if (dir) {
             val open = stringResource(R.string.mention_open_dir)
@@ -373,7 +373,7 @@ private fun CandidateRow(item: ReferenceCandidate, query: MentionQuery, onPick: 
                 Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button) { onDrill(item.title) }
                     .semantics { contentDescription = open },
                 contentAlignment = Alignment.Center,
-            ) { Icon(DshGlyphs.Right, null, tint = c.t3, modifier = Modifier.size(18.dp)) }
+            ) { Icon(DshGlyphs.Right, null, tint = c.muted, modifier = Modifier.size(18.dp)) }
         }
     }
 }

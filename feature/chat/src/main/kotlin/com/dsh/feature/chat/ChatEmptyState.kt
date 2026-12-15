@@ -111,14 +111,14 @@ internal fun ChatEmptyState(
 
 /** Появление снизу с задержкой — каскад элементов главного экрана с уважением `rememberAnimationsReduced()`. */
 @Composable
-private fun Modifier.riseIn(index: Int): Modifier {
-    if (rememberAnimationsReduced()) return this
+private fun rememberRiseModifier(index: Int): Modifier {
+    if (rememberAnimationsReduced()) return Modifier
     val p = remember { Animatable(0f) }
     LaunchedEffect(Unit) {
         delay(index * 24L)
         p.animateTo(1f, DshMotion.swapSpec(false))
     }
-    return graphicsLayer {
+    return Modifier.graphicsLayer {
         alpha = p.value
         translationY = (1f - p.value) * 6.dp.toPx()
     }
@@ -186,31 +186,31 @@ fun ChatHome(
     ) {
         if (resume == null) {
             DshRibbonArt(
-                size = 96.dp,
-                modifier = Modifier.riseIn(idx++),
+                size = 68.dp,
+                modifier = rememberRiseModifier(idx++),
             )
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(4.dp))
         }
         DshHeroHeading(
             primaryLine = headingPrimary,
-            fontSize = 30.sp,
+            fontSize = 28.sp,
             textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth().riseIn(idx++),
+            modifier = Modifier.fillMaxWidth().then(rememberRiseModifier(idx++)),
         )
         Text(
             text = stringResource(subRes),
             style = Dsh.type.callout,
             color = c.muted,
             textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth().padding(top = 4.dp).riseIn(idx++),
+            modifier = Modifier.fillMaxWidth().padding(top = 4.dp).then(rememberRiseModifier(idx++)),
         )
         if (resume != null) {
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(10.dp))
             val ia = remember { MutableInteractionSource() }
             DshBox(
                 padding = 14.dp,
                 modifier = Modifier
-                    .riseIn(idx++)
+                    .then(rememberRiseModifier(idx++))
                     .pressScale(ia, 0.98f)
                     .clip(RoundedCornerShape(DshSpace.boxRadius))
                     .clickable(ia, ripple(), role = Role.Button) { onResume(resume) },
@@ -245,13 +245,11 @@ fun ChatHome(
                 }
             }
         }
-        Spacer(Modifier.height(14.dp))
         DshSectionLabel(
             text = stringResource(R.string.chat_start_label),
-            modifier = Modifier.fillMaxWidth().riseIn(idx++),
+            modifier = Modifier.fillMaxWidth().then(rememberRiseModifier(idx++)),
         )
-        Spacer(Modifier.height(2.dp))
-        DshFlatRows(modifier = Modifier.riseIn(idx++), topRule = true, bottomRule = true) {
+        DshFlatRows(modifier = rememberRiseModifier(idx++), topRule = true, bottomRule = true) {
             resolvedCards.forEach { (info, prompt) ->
                 row {
                     DshRow2(

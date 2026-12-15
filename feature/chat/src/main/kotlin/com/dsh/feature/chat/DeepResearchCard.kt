@@ -68,7 +68,7 @@ fun DeepResearchCard(
             .fillMaxWidth()
             .padding(vertical = 6.dp)
             .clip(shape)
-            .background(c.s1)
+            .background(c.bg)
             .border(1.dp, c.line, shape)
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -109,7 +109,7 @@ fun DeepResearchCard(
             Text(
                 text = progress.message,
                 style = ckBody(13.sp, 18.sp),
-                color = c.t2,
+                color = c.soft,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )

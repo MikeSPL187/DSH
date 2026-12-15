@@ -87,11 +87,11 @@ fun ColumnScope.ShareSessionSheetBody(
 
     DshSheetTitle(stringResource(R.string.sh_title))
     // `.sh-pre`: название, «N сообщений · M шагов · K КБ», начало текста с растворением книзу.
-    Column(Modifier.padding(bottom = 4.dp).fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(c.s2).padding(horizontal = 14.dp, vertical = 12.dp)) {
+    Column(Modifier.padding(bottom = 4.dp).fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(c.low).padding(horizontal = 14.dp, vertical = 12.dp)) {
         Text(
             title,
             style = TextStyle(fontFamily = DshFonts.body, fontWeight = FontWeight.Medium, fontSize = 15.sp, lineHeight = 19.5.sp),
-            color = c.t1,
+            color = c.ink,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
@@ -101,19 +101,19 @@ fun ColumnScope.ShareSessionSheetBody(
             add(stringResource(R.string.sh_kb, kb))
         }.joinToString(" · ")
         if (!loading) {
-            Text(meta, style = TextStyle(fontFamily = DshFonts.body, fontSize = 12.5.sp, lineHeight = 17.sp), color = c.t3, modifier = Modifier.padding(top = 2.dp))
+            Text(meta, style = TextStyle(fontFamily = DshFonts.body, fontSize = 12.5.sp, lineHeight = 17.sp), color = c.muted, modifier = Modifier.padding(top = 2.dp))
         }
         if (loading || counts.messages == 0) Text(
             stringResource(if (loading) R.string.sh_loading else R.string.sh_empty),
-            style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.sp, lineHeight = 18.2.sp), color = c.t2, modifier = Modifier.padding(top = 10.dp),
+            style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.sp, lineHeight = 18.2.sp), color = c.soft, modifier = Modifier.padding(top = 10.dp),
         ) else Text(
-            text.lineSequence().take(8).joinToString("\n"), style = TextStyle(fontFamily = DshFonts.mono, fontSize = 12.sp, lineHeight = 18.sp), color = c.t2,
+            text.lineSequence().take(8).joinToString("\n"), style = TextStyle(fontFamily = DshFonts.mono, fontSize = 12.sp, lineHeight = 18.sp), color = c.soft,
             maxLines = 6,
             // Растворение книзу — градиентом в цвет подложки: без смешивания слоёв, одинаково на всех версиях Android.
             modifier = Modifier.padding(top = 10.dp).heightIn(max = 108.dp)
                 .drawWithContent {
                     drawContent()
-                    drawRect(Brush.verticalGradient(0.55f to Color.Transparent, 1f to c.s2))
+                    drawRect(Brush.verticalGradient(0.55f to Color.Transparent, 1f to c.low))
                 },
         )
     }
@@ -129,8 +129,8 @@ fun ColumnScope.ShareSessionSheetBody(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Column(Modifier.weight(1f)) {
-            Text(stringResource(R.string.sh_steps_title), style = TextStyle(fontFamily = DshFonts.body, fontSize = 15.sp, lineHeight = 19.5.sp), color = c.t1)
-            Text(stringResource(R.string.sh_steps_sub), style = TextStyle(fontFamily = DshFonts.body, fontSize = 12.5.sp, lineHeight = 17.5.sp), color = c.t3, modifier = Modifier.padding(top = 2.dp))
+            Text(stringResource(R.string.sh_steps_title), style = TextStyle(fontFamily = DshFonts.body, fontSize = 15.sp, lineHeight = 19.5.sp), color = c.ink)
+            Text(stringResource(R.string.sh_steps_sub), style = TextStyle(fontFamily = DshFonts.body, fontSize = 12.5.sp, lineHeight = 17.5.sp), color = c.muted, modifier = Modifier.padding(top = 2.dp))
         }
         Box(Modifier.size(width = 46.dp, height = 44.dp), contentAlignment = Alignment.Center) {
             Toggle(on = steps)
@@ -138,7 +138,7 @@ fun ColumnScope.ShareSessionSheetBody(
     }
     Row(Modifier.padding(start = 4.dp, end = 4.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Icon(DshGlyphs.Lock, null, tint = c.ok, modifier = Modifier.size(18.dp))
-        Text(stringResource(R.string.sh_secrets), style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.sp, lineHeight = 18.2.sp), color = c.t2)
+        Text(stringResource(R.string.sh_secrets), style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.sp, lineHeight = 18.2.sp), color = c.soft)
     }
     Row(Modifier.padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         KBtn(stringResource(R.string.sh_copy), { onCopy(text) }, Modifier.weight(1f), kind = BtnKind.Ghost, height = 52.dp, radius = 16.dp, fontSize = 16.sp, enabled = counts.messages > 0, horizontal = 10.dp)

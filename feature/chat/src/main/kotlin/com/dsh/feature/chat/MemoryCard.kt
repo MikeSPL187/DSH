@@ -132,7 +132,6 @@ internal fun MemoryProposalCard(messageId: String, p: MemoryProposal, project: S
                             text = stringResource(R.string.mem_card_no),
                             onClick = { memScope.launch(Dispatchers.IO) { AgentMemory.markHandled(canonicalId) } },
                             kind = DshButtonKind.Ghost,
-                            modifier = Modifier.height(42.dp),
                         )
                         DshButton(
                             text = stringResource(R.string.mem_card_yes),
@@ -149,7 +148,6 @@ internal fun MemoryProposalCard(messageId: String, p: MemoryProposal, project: S
                                 }
                             },
                             kind = DshButtonKind.Primary,
-                            modifier = Modifier.height(42.dp),
                         )
                     }
                 }

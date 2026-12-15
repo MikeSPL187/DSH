@@ -79,7 +79,7 @@ internal class ChatComposerController(
         val text = commandPrefix + attachmentBlock + currentInput.text.trim()
         val requestQueueOrSteer = onRequestQueueOrSteerRef.value
         val isSlash = text.trimStart().startsWith("/")
-        if (canPromptQueueOrSteerRef.value && !isSlash && requestQueueOrSteer != null) {
+        if (canPromptQueueOrSteerRef.value && text.isNotBlank() && !isSlash && requestQueueOrSteer != null) {
             // Пока агент занят, не очищаем черновик до явного «Сохранить» в листе 67-4.
             requestQueueOrSteer(text)
             return

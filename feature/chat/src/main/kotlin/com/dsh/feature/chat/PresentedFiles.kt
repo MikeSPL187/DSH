@@ -53,8 +53,8 @@ fun PresentedFilesRow(
     val visible = if (collapsible && !expanded) files.take(COLLAPSED_PRESENTED_COUNT) else files
     val shape = RoundedCornerShape(18.dp)
     val line = c.line
-    Column(modifier.padding(top = 4.dp, bottom = 16.dp).fillMaxWidth().clip(shape).background(c.s1).border(1.dp, c.line, shape)) {
-        Text(stringResource(R.string.ck_results), style = ckBody(14.5.sp, 18.sp, FontWeight.Medium), color = c.t1, modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp))
+    Column(modifier.padding(top = 4.dp, bottom = 16.dp).fillMaxWidth().clip(shape).background(c.bg).border(1.dp, c.line, shape)) {
+        Text(stringResource(R.string.ck_results), style = ckBody(14.5.sp, 18.sp, FontWeight.Medium), color = c.ink, modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp))
         visible.forEach { file ->
             val name = file.path.substringAfterLast('/')
             val description = file.description
@@ -71,10 +71,10 @@ fun PresentedFilesRow(
                     Icon(DshGlyphs.File, null, tint = c.accent, modifier = Modifier.size(18.dp))
                 }
                 Column(Modifier.weight(1f)) {
-                    Text(name, style = ckMono(13.sp, 17.sp), color = c.t1, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(description, style = ckBody(12.5.sp, 16.sp), color = c.t3, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(name, style = ckMono(13.sp, 17.sp), color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(description, style = ckBody(12.5.sp, 16.sp), color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                Icon(DshGlyphs.Right, null, tint = c.t3, modifier = Modifier.size(18.dp))
+                Icon(DshGlyphs.Right, null, tint = c.muted, modifier = Modifier.size(18.dp))
             }
         }
         if (collapsible) Box(

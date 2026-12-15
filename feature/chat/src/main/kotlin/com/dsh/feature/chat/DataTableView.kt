@@ -138,7 +138,7 @@ fun DataTableView(
             .fillMaxWidth()
             .padding(vertical = 6.dp)
             .clip(shape)
-            .background(c.s1)
+            .background(c.bg)
             .border(1.dp, c.line, shape)
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -151,7 +151,7 @@ fun DataTableView(
             Text(
                 text = payload.title.ifBlank { stringResource(R.string.w6_table_tab_table) },
                 style = ckDisplay(16.sp, 21.sp),
-                color = c.t1,
+                color = c.ink,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
@@ -159,7 +159,7 @@ fun DataTableView(
             DshStagePill(text = pluralStringResource(R.plurals.w6_table_rows_count, payload.totalRows, payload.totalRows))
         }
         if (payload.summary.isNotBlank()) {
-            Text(payload.summary, style = ckBody(13.sp, 18.sp), color = c.t2)
+            Text(payload.summary, style = ckBody(13.sp, 18.sp), color = c.soft)
         }
         if (needsLinuxPython && onInstallLinux != null) {
             Column(
@@ -170,7 +170,7 @@ fun DataTableView(
                     .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(stringResource(R.string.w6_table_needs_linux), style = ckBody(13.sp, 18.sp), color = c.t1)
+                Text(stringResource(R.string.w6_table_needs_linux), style = ckBody(13.sp, 18.sp), color = c.ink)
                 DshButton(
                     text = stringResource(R.string.w6_table_install_linux),
                     onClick = onInstallLinux,
@@ -195,21 +195,21 @@ fun DataTableView(
                     .fillMaxWidth()
                     .heightIn(min = 40.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(c.s2)
+                    .background(c.low)
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(DshGlyphs.Search, null, tint = c.t3, modifier = Modifier.size(16.dp))
+                Icon(DshGlyphs.Search, null, tint = c.muted, modifier = Modifier.size(16.dp))
                 Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                     if (filterQuery.isEmpty()) {
-                        Text(filterHint, style = ckBody(13.5.sp), color = c.t3, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(filterHint, style = ckBody(13.5.sp), color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     BasicTextField(
                         value = filterQuery,
                         onValueChange = { filterQuery = it },
                         singleLine = true,
-                        textStyle = ckBody(13.5.sp).copy(color = c.t1),
+                        textStyle = ckBody(13.5.sp).copy(color = c.ink),
                         cursorBrush = SolidColor(c.accent),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -226,7 +226,7 @@ fun DataTableView(
                             .semantics { contentDescription = clearFilterDesc },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(DshGlyphs.X, contentDescription = null, tint = c.t3, modifier = Modifier.size(16.dp))
+                        Icon(DshGlyphs.X, contentDescription = null, tint = c.muted, modifier = Modifier.size(16.dp))
                     }
                 }
             }
@@ -258,7 +258,7 @@ fun DataTableView(
                         Row(
                             Modifier
                                 .fillMaxWidth()
-                                .background(c.s2),
+                                .background(c.low),
                         ) {
                             payload.columns.forEachIndexed { colIdx, colName ->
                                 val marker = when {
@@ -290,7 +290,7 @@ fun DataTableView(
                                     Text(
                                         text = colName + marker,
                                         style = ckBody(13.sp, 17.sp, FontWeight.SemiBold),
-                                        color = if (sortCol == colIdx) c.accent else c.t2,
+                                        color = if (sortCol == colIdx) c.accent else c.soft,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
@@ -301,7 +301,7 @@ fun DataTableView(
                             Text(
                                 text = stringResource(R.string.w6_table_empty_filter),
                                 style = ckBody(13.sp, 18.sp),
-                                color = c.t3,
+                                color = c.muted,
                                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 14.dp),
                             )
                         } else {
@@ -318,13 +318,13 @@ fun DataTableView(
                                     Row(
                                         Modifier
                                             .fillMaxWidth()
-                                            .background(if (rowIdx % 2 == 1) c.s2.copy(alpha = 0.45f) else c.s1),
+                                            .background(if (rowIdx % 2 == 1) c.low.copy(alpha = 0.45f) else c.bg),
                                     ) {
                                         payload.columns.indices.forEach { colIdx ->
                                             Text(
                                                 text = row.getOrElse(colIdx) { "" },
                                                 style = ckBody(13.sp, 17.sp),
-                                                color = c.t1,
+                                                color = c.ink,
                                                 maxLines = 2,
                                                 overflow = TextOverflow.Ellipsis,
                                                 modifier = Modifier
@@ -343,7 +343,7 @@ fun DataTableView(
                 Text(
                     text = stringResource(R.string.w6_table_truncated, visibleRows.size, payload.totalRows),
                     style = ckBody(12.sp, 16.sp),
-                    color = c.t3,
+                    color = c.muted,
                 )
             }
         } else {
@@ -382,19 +382,19 @@ private fun DataChartPanel(
                 .fillMaxWidth()
                 .heightIn(min = 180.dp, max = 300.dp)
                 .clip(RoundedCornerShape(14.dp))
-                .background(c.s2),
+                .background(c.low),
         )
     } else if (chartSeries != null && chartSeries.values.isNotEmpty()) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(14.dp))
-                .background(c.s2)
+                .background(c.low)
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (chartSeries.title.isNotBlank()) {
-                Text(chartSeries.title, style = ckBody(13.5.sp, 17.sp, FontWeight.SemiBold), color = c.t1)
+                Text(chartSeries.title, style = ckBody(13.5.sp, 17.sp, FontWeight.SemiBold), color = c.ink)
             }
             val vals = chartSeries.values.take(24)
             val minVal = minOf(0.0, vals.min())
@@ -437,13 +437,13 @@ private fun DataChartPanel(
                     Text(
                         text = if (v != null) "$label: ${String.format(java.util.Locale.getDefault(), "%.1f", v)}" else label,
                         style = ckBody(11.5.sp, 15.sp),
-                        color = c.t2,
+                        color = c.soft,
                     )
                 }
             }
         }
     } else {
-        Text(stringResource(R.string.w6_table_no_chart), style = ckBody(13.sp), color = c.t3)
+        Text(stringResource(R.string.w6_table_no_chart), style = ckBody(13.sp), color = c.muted)
     }
 }
 
@@ -460,7 +460,7 @@ fun LinuxDataInterpreterBanner(
             .fillMaxWidth()
             .padding(vertical = 8.dp)
             .clip(shape)
-            .background(c.s1)
+            .background(c.bg)
             .border(1.dp, c.line, shape)
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -468,7 +468,7 @@ fun LinuxDataInterpreterBanner(
         Text(
             text = stringResource(R.string.w6_table_needs_linux),
             style = ckBody(13.5.sp, 19.sp),
-            color = c.t2,
+            color = c.soft,
         )
         DshButton(
             text = stringResource(R.string.w6_table_install_linux),

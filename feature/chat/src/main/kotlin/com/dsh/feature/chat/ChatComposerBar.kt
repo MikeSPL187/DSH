@@ -512,13 +512,13 @@ internal fun VoiceBar(seconds: Int, level: Float, busy: Boolean, onCancel: () ->
         ) {
             repeat(8) { index ->
                 val on = level >= (index + 1) / 8f
-                Box(Modifier.width(3.dp).height(if (on) 16.dp else 8.dp).clip(RoundedCornerShape(2.dp)).background(if (on) c.accent else c.s3))
+                Box(Modifier.width(3.dp).height(if (on) 16.dp else 8.dp).clip(RoundedCornerShape(2.dp)).background(if (on) c.accent else c.line))
             }
             Spacer(Modifier.width(6.dp))
             Text(
                 stringResource(R.string.chat_recording, seconds),
-                style = ckBody(13.sp, 17.sp),
-                color = c.t2,
+                style = Dsh.type.footnote,
+                color = c.soft,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
@@ -532,17 +532,17 @@ internal fun VoiceBar(seconds: Int, level: Float, busy: Boolean, onCancel: () ->
             Box(
                 Modifier
                     .weight(1f)
-                    .heightIn(min = 40.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(c.s2)
+                    .heightIn(min = 42.dp)
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(c.low)
                     .clickable(role = Role.Button, onClick = onCancel)
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     stringResource(R.string.action_cancel),
-                    style = ckBody(14.sp, 18.sp),
-                    color = c.t2,
+                    style = Dsh.type.callout.copy(fontWeight = FontWeight.Medium),
+                    color = c.soft,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -550,17 +550,17 @@ internal fun VoiceBar(seconds: Int, level: Float, busy: Boolean, onCancel: () ->
             Box(
                 Modifier
                     .weight(1.6f)
-                    .heightIn(min = 40.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(c.accent)
+                    .heightIn(min = 42.dp)
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(c.primaryBtn)
                     .clickable(enabled = !busy, role = Role.Button, onClick = onStop)
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     stringResource(if (busy) R.string.chat_voice_recognizing else R.string.chat_voice_stop_recognize),
-                    style = ckBody(14.sp, 18.sp, weight = FontWeight.Medium),
-                    color = c.onAccent,
+                    style = Dsh.type.callout.copy(fontWeight = FontWeight.SemiBold),
+                    color = androidx.compose.ui.graphics.Color.White,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )

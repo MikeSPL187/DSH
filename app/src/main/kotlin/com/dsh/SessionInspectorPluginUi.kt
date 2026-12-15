@@ -98,7 +98,7 @@ internal object SessionInspectorPluginUi {
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
                             text = if (tab == 0) stringResource(R.string.inspector_session_diagnostics) else stringResource(R.string.inspector_node_diagnostics),
-                            style = Dsh.type.topBarTitle,
+                            style = Dsh.type.itemTitle,
                             color = c.ink,
                         )
                         Text(

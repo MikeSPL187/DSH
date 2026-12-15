@@ -171,7 +171,7 @@ private fun ColumnScope.ArenaModelPickerSheetBody(
         Text(
             text = stringResource(R.string.model_none_available),
             style = ckBody(14.sp, 20.sp),
-            color = c.t3,
+            color = c.muted,
             modifier = Modifier.padding(horizontal = 4.dp, vertical = 10.dp),
         )
         return
@@ -268,7 +268,7 @@ private fun ColumnScope.EditUserBranchSheetBody(
     Text(
         text = stringResource(R.string.w6_edit_branch_hint),
         style = ckBody(13.sp, 18.sp),
-        color = c.t3,
+        color = c.muted,
         modifier = Modifier.padding(bottom = 10.dp),
     )
     Wave6MultilineSheetInput(

@@ -222,6 +222,9 @@ fun ModernChatScreen(
     val activeCommandToken = activeCommandTokenState.value
     var currentPermission by remember(selectedPermission, permissionSyncTick) { mutableStateOf(selectedPermission) }
     val sheets = remember(initialSheet) { ChatSheetHolder(initialSheet, messages) }
+    LaunchedEffect(hostId, sessionId) {
+        if (initialSheet != "queue-steer") sheets.pendingRunningSend = null
+    }
     val canPromptQueueOrSteer = isThinking && wave6State.chatMode == ChatMode.AGENT && sessionId != null && onSendMessageWithMode != null
     val composer = rememberChatComposerController(
         persistedInputState = persistedInputState,

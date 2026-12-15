@@ -1,20 +1,16 @@
 package com.dsh.core.data
 
-import com.dsh.core.protocol.parseHostJson
 import com.dsh.core.model.BoundedLruCache
 import com.dsh.core.model.ChatMessage
 import com.dsh.core.model.ComposerStats
 import com.dsh.core.model.GoalInfo
-import com.dsh.core.model.MessageBlock
 import com.dsh.core.model.MessageBlocksCodec
 import com.dsh.core.model.MessageFeedbackInfo
 import com.dsh.core.model.MessageRole
 import com.dsh.core.model.QueuedMessageInfo
 import com.dsh.core.model.SessionInfo
 import com.dsh.core.model.TodoEntryInfo
-import com.dsh.core.model.Tr
 import com.dsh.core.model.WorkflowRunInfo
-import com.dsh.core.model.resolvedBlocks
 import com.dsh.core.model.runSuspendCatching
 import com.dsh.core.protocol.AttachmentImageRef
 import com.dsh.core.protocol.ChangesDiffInfo
@@ -29,7 +25,6 @@ import com.dsh.core.protocol.SessionSearchHit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -46,9 +41,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 

@@ -268,7 +268,7 @@ fun ImageMarkupSheet(
                 Text(
                     text = stringResource(R.string.w6_markup_title),
                     style = ckDisplay(17.sp, 22.sp),
-                    color = c.t1,
+                    color = c.ink,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
@@ -276,7 +276,7 @@ fun ImageMarkupSheet(
                 IconBtn(
                     icon = DshGlyphs.Undo,
                     description = stringResource(R.string.w6_markup_undo),
-                    tint = if (strokes.isNotEmpty()) c.t1 else c.t3,
+                    tint = if (strokes.isNotEmpty()) c.ink else c.muted,
                     onClick = {
                         if (strokes.isNotEmpty()) {
                             val removed = strokes.removeAt(strokes.lastIndex)
@@ -331,7 +331,7 @@ fun ImageMarkupSheet(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .background(c.s1),
+                    .background(c.bg),
                 contentAlignment = Alignment.Center,
             ) {
                 val img = imageBitmap
@@ -341,7 +341,7 @@ fun ImageMarkupSheet(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         DshSpinner(c.accent, size = 24.dp)
-                        Text(stringResource(R.string.w6_markup_loading), style = ckBody(13.5.sp), color = c.t3)
+                        Text(stringResource(R.string.w6_markup_loading), style = ckBody(13.5.sp), color = c.muted)
                     }
                 } else if (img == null) {
                     Column(
@@ -350,7 +350,7 @@ fun ImageMarkupSheet(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Icon(DshGlyphs.Alert, contentDescription = null, tint = c.danger, modifier = Modifier.size(28.dp))
-                        Text(stringResource(R.string.w6_markup_load_failed), style = ckBody(14.sp, 19.sp), color = c.t2)
+                        Text(stringResource(R.string.w6_markup_load_failed), style = ckBody(14.sp, 19.sp), color = c.soft)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             KBtn(
                                 text = stringResource(R.string.w6_markup_retry),
@@ -493,7 +493,7 @@ fun ImageMarkupSheet(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(c.s1)
+                    .background(c.bg)
                     .border(1.dp, c.line)
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -566,7 +566,7 @@ fun ImageMarkupSheet(
                             modifier = Modifier
                                 .size(40.dp)
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(if (selected) c.accentSoft else c.s2)
+                                .background(if (selected) c.accentSoft else c.low)
                                 .selectable(selected = selected, role = Role.RadioButton) { selectedWidthIdx = idx }
                                 .semantics { contentDescription = widthLabel },
                             contentAlignment = Alignment.Center,
@@ -575,7 +575,7 @@ fun ImageMarkupSheet(
                                 Modifier
                                     .size(dotSize)
                                     .clip(CircleShape)
-                                    .background(if (selected) c.accent else c.t2),
+                                    .background(if (selected) c.accent else c.soft),
                             )
                         }
                     }

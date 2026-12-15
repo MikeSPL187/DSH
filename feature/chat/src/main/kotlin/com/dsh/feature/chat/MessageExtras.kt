@@ -40,7 +40,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.dsh.core.designsystem.Dsh
 import com.dsh.core.designsystem.DshButton
 import com.dsh.core.designsystem.DshButtonKind
@@ -237,7 +236,7 @@ internal fun ColumnScope.SelectTextBody(
             .fillMaxWidth()
             .heightIn(max = 420.dp)
             .clip(shape)
-            .background(c.s1)
+            .background(c.low)
             .border(1.dp, c.line, shape)
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 14.dp),
@@ -248,7 +247,7 @@ internal fun ColumnScope.SelectTextBody(
                 fieldValue = next.copy(text = clean)
             },
             readOnly = true,
-            textStyle = ckBody(15.5.sp, 24.sp).copy(color = c.t1),
+            textStyle = Dsh.type.body.copy(color = c.ink),
             cursorBrush = SolidColor(c.accent),
             modifier = Modifier.fillMaxWidth(),
         )
@@ -268,7 +267,7 @@ internal fun ColumnScope.SelectTextBody(
         )
     }
     Text(
-        stringResource(R.string.select_hint), style = ckBody(12.5.sp, 17.sp), color = c.t3, textAlign = TextAlign.Center,
+        stringResource(R.string.select_hint), style = Dsh.type.footnote, color = c.muted, textAlign = TextAlign.Center,
         modifier = Modifier.fillMaxWidth().padding(top = 10.dp, start = 6.dp, end = 6.dp),
     )
 }
@@ -282,7 +281,7 @@ internal fun JumpButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
         modifier.size(44.dp).floatShadow(CircleShape, c.isDark).clip(CircleShape).background(c.glass.compositeOn(c.bg)).border(1.dp, c.glassLine, CircleShape)
             .clickable(role = Role.Button, onClick = onClick).semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
-    ) { Icon(DshGlyphs.Up, null, tint = c.t1, modifier = Modifier.size(22.dp).rotate(180f)) }
+    ) { Icon(DshGlyphs.Up, null, tint = c.ink, modifier = Modifier.size(22.dp).rotate(180f)) }
 }
 
 /** `.tts`: «Читаю вслух» со «Стоп». */
@@ -297,10 +296,10 @@ internal fun ReadingPill(onStop: () -> Unit, modifier: Modifier = Modifier) {
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Icon(DshGlyphs.Speaker, null, tint = c.accent, modifier = Modifier.size(18.dp))
-        Text(stringResource(R.string.tts_reading), style = ckBody(13.5.sp, 18.sp, androidx.compose.ui.text.font.FontWeight.Medium), color = c.t1)
+        Text(stringResource(R.string.tts_reading), style = Dsh.type.callout, color = c.ink)
         Box(
-            Modifier.size(40.dp).clip(CircleShape).background(c.s2).clickable(role = Role.Button, onClick = onStop).semantics { contentDescription = stop },
+            Modifier.size(40.dp).clip(CircleShape).background(c.low).clickable(role = Role.Button, onClick = onStop).semantics { contentDescription = stop },
             contentAlignment = Alignment.Center,
-        ) { Icon(DshGlyphs.Stop, null, tint = c.t1, modifier = Modifier.size(18.dp)) }
+        ) { Icon(DshGlyphs.Stop, null, tint = c.ink, modifier = Modifier.size(18.dp)) }
     }
 }

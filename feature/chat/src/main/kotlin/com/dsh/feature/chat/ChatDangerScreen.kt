@@ -1,7 +1,5 @@
 package com.dsh.feature.chat
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -32,7 +30,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.SpanStyle
@@ -42,7 +39,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.dsh.core.designsystem.Dsh
 import com.dsh.core.designsystem.DshCodeBlock
 import com.dsh.core.designsystem.DshFlatRows
@@ -53,6 +49,8 @@ import com.dsh.core.designsystem.DshRow2
 import com.dsh.core.designsystem.DshScreenTitle
 import com.dsh.core.designsystem.DshSectionLabel
 import com.dsh.core.designsystem.DshSpace
+import com.dsh.core.designsystem.LocalScreenLocked
+import com.dsh.core.designsystem.ScreenLockState
 import kotlinx.coroutines.delay
 import java.text.DecimalFormat
 import java.text.DecimalFormatSymbols
@@ -63,8 +61,8 @@ import java.text.DecimalFormatSymbols
  */
 @Composable
 fun DangerScreen(a: ChatApproval, info: DangerInfo?, session: String?, onBack: () -> Unit, onDecided: (Boolean) -> Unit) {
+    if (LocalScreenLocked.current || ScreenLockState.locked) return
     val c = Dsh.colors
-    val ctx = LocalContext.current
     val haptics = LocalHapticFeedback.current
     BackHandler(onBack = onBack)
     var armed by remember(a.eventId) { mutableStateOf(false) }
@@ -100,7 +98,7 @@ fun DangerScreen(a: ChatApproval, info: DangerInfo?, session: String?, onBack: (
         ) {
             ChatIconBtn(DshGlyphs.Left, stringResource(R.string.ck_back), onClick = onBack)
             Column(Modifier.weight(1f).padding(start = 2.dp)) {
-                Text(stringResource(R.string.ck_agent_request), style = Dsh.type.topBarTitle, color = c.ink)
+                Text(stringResource(R.string.ck_agent_request), style = Dsh.type.itemTitle, color = c.ink)
                 if (!session.isNullOrBlank()) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         Box(Modifier.size(6.dp).clip(CircleShape).background(c.warn))
@@ -200,10 +198,6 @@ fun DangerScreen(a: ChatApproval, info: DangerInfo?, session: String?, onBack: (
                         code = cmd,
                         title = stringResource(R.string.ck_command),
                         language = "sh",
-                        onCopy = {
-                            val cm = ctx.getSystemService(ClipboardManager::class.java)
-                            cm?.setPrimaryClip(ClipData.newPlainText("command", cmd))
-                        },
                     )
                 }
             }

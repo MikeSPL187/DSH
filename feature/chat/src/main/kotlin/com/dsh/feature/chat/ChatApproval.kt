@@ -141,7 +141,7 @@ fun ApproveCard(a: ChatApproval, onDecided: (Boolean) -> Unit) {
     ) {
         val shell = isShellTool(a.toolName)
         Tier(stringResource(if (shell) R.string.ck_tier_cmd else R.string.ck_tier_file), DshGlyphs.Shield)
-        Text(ckToolTitle(a.toolName), style = Dsh.type.topBarTitle, color = c.ink, modifier = Modifier.padding(top = 10.dp, bottom = 4.dp))
+        Text(ckToolTitle(a.toolName), style = Dsh.type.itemTitle, color = c.ink, modifier = Modifier.padding(top = 10.dp, bottom = 4.dp))
         Text(
             if (a.reason.isNullOrBlank()) stringResource(R.string.chat_approval_no_reason) else a.reason,
             style = Dsh.type.callout, color = c.soft, modifier = Modifier.padding(bottom = 12.dp),

@@ -58,7 +58,7 @@ import com.dsh.core.designsystem.Dsh
 import com.dsh.core.designsystem.DshGlyphs
 import com.dsh.core.designsystem.LocalCodeFontSize
 import com.dsh.core.designsystem.codeLangExt
-import com.dsh.core.designsystem.highlightCode
+import com.dsh.core.designsystem.highlightCodeDark
 import com.dsh.core.model.CitationSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -136,8 +136,8 @@ internal fun MathBlock(tex: String) {
     val rendered = remember(tex) { TexUnicodeFallback.render(tex) }
     val copied = stringResource(R.string.markdown_copied)
     val mathLabel = stringResource(R.string.markdown_math)
-    val shape = RoundedCornerShape(16.dp)
-    Column(Modifier.fillMaxWidth().clip(shape).background(c.s1).border(1.dp, c.line, shape)) {
+    val shape = RoundedCornerShape(15.dp)
+    Column(Modifier.fillMaxWidth().clip(shape).background(c.low).border(1.dp, c.line, shape)) {
         Row(
             Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(start = 14.dp, end = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -145,7 +145,7 @@ internal fun MathBlock(tex: String) {
             Text(
                 mathLabel,
                 style = ckMono(12.sp, 16.sp),
-                color = c.t3,
+                color = c.muted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
@@ -166,7 +166,7 @@ internal fun MathBlock(tex: String) {
                     Text(stringResource(R.string.markdown_open_canvas), style = ckBody(13.sp, 16.sp, FontWeight.Medium), color = c.accent)
                 }
             }
-            ChatIconBtn(DshGlyphs.Copy, stringResource(R.string.markdown_copy), tint = c.t2, iconSize = 18.dp) {
+            ChatIconBtn(DshGlyphs.Copy, stringResource(R.string.markdown_copy), tint = c.soft, iconSize = 18.dp) {
                 (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
                     .setPrimaryClip(ClipData.newPlainText("math", tex))
                 Toast.makeText(ctx, copied, Toast.LENGTH_SHORT).show()
@@ -177,7 +177,7 @@ internal fun MathBlock(tex: String) {
             Text(
                 text = rendered.ifBlank { tex },
                 style = ckMono(15.sp, 24.sp),
-                color = c.t1,
+                color = c.ink,
                 softWrap = false,
             )
         }
@@ -259,12 +259,12 @@ internal fun CodeBlock(code: String, lang: String = "") {
                 val start = length
                 append(line)
                 val fg = when {
-                    line.startsWith("+") -> c.ok
-                    line.startsWith("-") -> c.danger
-                    line.startsWith("@@") -> c.t3
-                    else -> c.termText
+                    line.startsWith("+") -> c.codeString
+                    line.startsWith("-") -> c.codeDanger
+                    line.startsWith("@@") -> c.codeMuted
+                    else -> c.codeInk
                 }
-                if (fg != c.termText) {
+                if (fg != c.codeInk) {
                     addStyle(SpanStyle(color = fg), start, length)
                 }
             }
@@ -272,7 +272,7 @@ internal fun CodeBlock(code: String, lang: String = "") {
     }
     val syncPainted = remember(scanned, lang, diff, c) {
         if (diff || lang.isEmpty() || code.length > 2048) null
-        else highlightCode(scanned.lines, codeLangExt(lang), c)
+        else highlightCodeDark(scanned.lines, codeLangExt(lang), c)
     }
     val asyncPainted by produceState<AnnotatedString?>(syncPainted, scanned, lang, diff, c) {
         if (diff || lang.isEmpty() || code.length <= 2048 || code.length > 50_000) {
@@ -280,23 +280,23 @@ internal fun CodeBlock(code: String, lang: String = "") {
             return@produceState
         }
         value = withContext(Dispatchers.Default) {
-            highlightCode(scanned.lines, codeLangExt(lang), c)
+            highlightCodeDark(scanned.lines, codeLangExt(lang), c)
         }
     }
     val bodyAnnotated = diffAnnotated ?: asyncPainted
     var codeLayout by remember(scanned) { mutableStateOf<TextLayoutResult?>(null) }
-    val shape = RoundedCornerShape(16.dp)
+    val shape = RoundedCornerShape(15.dp)
     val runInTerminal = LocalRunInTerminal.current
     val openInCanvas = LocalOpenInCanvas.current
     val normalizedLang = lang.trim().lowercase()
     val copied = stringResource(R.string.markdown_copied)
     val canvasLabel = stringResource(R.string.markdown_open_canvas)
-    Column(Modifier.fillMaxWidth().clip(shape).background(c.termBg).border(1.dp, c.line, shape)) {
+    Column(Modifier.fillMaxWidth().clip(shape).background(c.codeBlockBg)) {
         Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(start = 14.dp, end = 2.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(
                 lang.ifEmpty { stringResource(R.string.markdown_code) },
                 style = ckMono(12.sp, 16.sp),
-                color = c.t3,
+                color = c.codeMuted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
@@ -313,8 +313,8 @@ internal fun CodeBlock(code: String, lang: String = "") {
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Icon(DshGlyphs.Eye, null, tint = c.accent, modifier = Modifier.size(18.dp))
-                    Text(stringResource(R.string.markdown_open_canvas), style = ckBody(13.sp, 16.sp, FontWeight.Medium), color = c.accent)
+                    Icon(DshGlyphs.Eye, null, tint = c.codeKeyword, modifier = Modifier.size(18.dp))
+                    Text(stringResource(R.string.markdown_open_canvas), style = ckBody(13.sp, 16.sp, FontWeight.Medium), color = c.codeKeyword)
                 }
             }
             if (runInTerminal != null && normalizedLang in SHELL_LANGS) {
@@ -322,17 +322,17 @@ internal fun CodeBlock(code: String, lang: String = "") {
                     Modifier.height(40.dp).clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button) { runInTerminal(code) }.padding(horizontal = 10.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Icon(DshGlyphs.Term, null, tint = c.t2, modifier = Modifier.size(18.dp))
-                    Text(stringResource(R.string.markdown_to_terminal), style = ckBody(13.sp, 16.sp, FontWeight.Medium), color = c.t2)
+                    Icon(DshGlyphs.Term, null, tint = c.codeInk, modifier = Modifier.size(18.dp))
+                    Text(stringResource(R.string.markdown_to_terminal), style = ckBody(13.sp, 16.sp, FontWeight.Medium), color = c.codeInk)
                 }
             }
-            ChatIconBtn(DshGlyphs.Copy, stringResource(R.string.markdown_copy), tint = c.t2, iconSize = 18.dp) {
+            ChatIconBtn(DshGlyphs.Copy, stringResource(R.string.markdown_copy), tint = c.codeMuted, iconSize = 18.dp) {
                 (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
                     .setPrimaryClip(ClipData.newPlainText("code", code))
                 Toast.makeText(ctx, copied, Toast.LENGTH_SHORT).show()
             }
         }
-        Box(Modifier.fillMaxWidth().height(1.dp).background(c.line))
+        Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.08f)))
         Column(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 8.dp)) {
             Row(
                 Modifier
@@ -343,8 +343,8 @@ internal fun CodeBlock(code: String, lang: String = "") {
                         for (i in 0 until lineCount) {
                             val line = scanned.lines[i]
                             val bg = when {
-                                line.startsWith("+") -> c.okSoft
-                                line.startsWith("-") -> c.dangerSoft
+                                line.startsWith("+") -> c.codeString.copy(alpha = 0.14f)
+                                line.startsWith("-") -> c.codeDanger.copy(alpha = 0.14f)
                                 else -> Color.Transparent
                             }
                             if (bg != Color.Transparent) {
@@ -359,7 +359,7 @@ internal fun CodeBlock(code: String, lang: String = "") {
                 Text(
                     text = scanned.lineNumbersText,
                     style = monoStyle,
-                    color = c.t3.copy(alpha = 0.8f),
+                    color = c.codeMuted.copy(alpha = 0.78f),
                     textAlign = TextAlign.End,
                     softWrap = false,
                     modifier = Modifier.widthIn(min = 38.dp).padding(start = 10.dp, end = 12.dp),
@@ -368,7 +368,7 @@ internal fun CodeBlock(code: String, lang: String = "") {
                     Text(
                         text = bodyAnnotated,
                         style = monoStyle,
-                        color = c.termText,
+                        color = c.codeInk,
                         softWrap = false,
                         onTextLayout = { codeLayout = it },
                     )
@@ -376,7 +376,7 @@ internal fun CodeBlock(code: String, lang: String = "") {
                     Text(
                         text = scanned.plainBodyText,
                         style = monoStyle,
-                        color = c.termText,
+                        color = c.codeInk,
                         softWrap = false,
                         onTextLayout = { codeLayout = it },
                     )
@@ -384,7 +384,7 @@ internal fun CodeBlock(code: String, lang: String = "") {
             }
             if (scanned.totalLines > scanned.lines.size) Text(
                 stringResource(R.string.markdown_code_more, scanned.lines.size, scanned.totalLines),
-                style = ckBody(12.5.sp, 16.sp), color = c.t3,
+                style = ckBody(12.5.sp, 16.sp), color = c.codeMuted,
                 modifier = Modifier.padding(start = 50.dp, top = 6.dp, end = 14.dp),
             )
         }
@@ -400,7 +400,7 @@ internal fun MarkdownTable(
 ) {
     val c = Dsh.colors
     BoxWithConstraints(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(c.s1).border(1.dp, c.line, RoundedCornerShape(14.dp)),
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(c.bg).border(1.dp, c.line, RoundedCornerShape(14.dp)),
     ) {
         val cardWidth = maxWidth
         Box(Modifier.horizontalScroll(rememberScrollState())) {
@@ -409,11 +409,11 @@ internal fun MarkdownTable(
             val headStyle = ckBody(13.5.sp, 18.sp, FontWeight.SemiBold)
             val cellStyle = ckBody(13.5.sp, 18.sp, FontWeight.Normal)
             val columns = rows.maxOfOrNull { it.size } ?: 0
-            val widths = remember(rows, density, c.accent, c.t3, c.codeBg) {
+            val widths = remember(rows, density, c.accent, c.muted, c.codeBg) {
                 List(columns) { col ->
                     val px = rows.mapIndexed { index, cells ->
                         val cell = cells.getOrNull(col) ?: return@mapIndexed 0
-                        measurer.measure(inlineMarkdownOf(cell, c.accent, c.t3, c.codeBg), if (index == 0) headStyle else cellStyle, softWrap = false).size.width
+                        measurer.measure(inlineMarkdownOf(cell, c.accent, c.muted, c.codeBg), if (index == 0) headStyle else cellStyle, softWrap = false).size.width
                     }.maxOrNull() ?: 0
                     with(density) { px.toDp() }.coerceIn(64.dp, 220.dp) + 1.dp
                 }
@@ -421,7 +421,7 @@ internal fun MarkdownTable(
             Column(Modifier.widthIn(min = cardWidth).width(IntrinsicSize.Max)) {
                 rows.forEachIndexed { index, cells ->
                     Row(
-                        Modifier.fillMaxWidth().then(if (index == 0) Modifier.background(c.s2) else Modifier)
+                        Modifier.fillMaxWidth().then(if (index == 0) Modifier.background(c.low) else Modifier)
                             .drawBehind { if (index > 0) drawRect(c.line, size = Size(size.width, 1.dp.toPx())) }
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -430,7 +430,7 @@ internal fun MarkdownTable(
                             Text(
                                 inlineMarkdown(cell, textColor, citations, onCitationClick),
                                 style = if (index == 0) headStyle else cellStyle,
-                                color = if (index == 0) c.t2 else textColor,
+                                color = if (index == 0) c.soft else textColor,
                                 modifier = Modifier.width(widths.getOrElse(col) { 64.dp }),
                             )
                         }
@@ -447,7 +447,7 @@ internal fun ChecklistBox(checked: Boolean) {
     val c = Dsh.colors
     val shape = RoundedCornerShape(5.dp)
     Box(
-        Modifier.size(16.dp).clip(shape).background(if (checked) c.accent else Color.Transparent).border(1.5.dp, if (checked) c.accent else c.t3, shape),
+        Modifier.size(16.dp).clip(shape).background(if (checked) c.accent else Color.Transparent).border(1.5.dp, if (checked) c.accent else c.muted, shape),
         contentAlignment = Alignment.Center,
     ) { if (checked) Icon(DshGlyphs.Check, null, tint = c.onAccent, modifier = Modifier.size(11.dp)) }
 }

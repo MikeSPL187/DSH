@@ -67,12 +67,12 @@ internal fun inlineMarkdown(
     val ctx = LocalContext.current
     val openWebUrl = LocalOpenWebUrl.current
     val highlightQuery = LocalSearchHighlightQuery.current
-    val citationInk = lerp(c.t1, c.accent, 0.82f)
-    return remember(source, c.accent, c.t3, c.codeBg, c.accentSoft, citationInk, citations, onCitationClick, openWebUrl, highlightQuery) {
+    val citationInk = lerp(c.ink, c.accent, 0.82f)
+    return remember(source, c.accent, c.muted, c.codeBg, c.accentSoft, citationInk, citations, onCitationClick, openWebUrl, highlightQuery) {
         inlineMarkdownOf(
             source = source,
             accent = c.accent,
-            muted = c.t3,
+            muted = c.muted,
             codeBg = c.codeBg,
             onLink = { url -> if (openWebUrl != null) openWebUrl(url) else openHttpLink(ctx, url) },
             citations = citations,

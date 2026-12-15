@@ -1,18 +1,29 @@
 package com.dsh.feature.chat
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
@@ -27,14 +38,14 @@ import com.dsh.core.designsystem.DshSectionLabel
 import com.dsh.core.designsystem.DshSheetHint
 import com.dsh.core.designsystem.DshSheetScaffold
 import com.dsh.core.designsystem.DshSheetTitle
-import com.dsh.core.designsystem.DshTextInput
+import com.dsh.core.designsystem.DshSpace
 import com.dsh.core.designsystem.LocalScreenLocked
 import com.dsh.core.designsystem.ScreenLockState
 import com.dsh.core.model.PromptDeliveryMode
 
 /**
  * Тело нижнего листа `67-4` («Следующий запрос»):
- * редактируемое сообщение + выбор «В конец очереди» (`QUEUE`, по умолчанию) или «Уточнить сейчас» (`STEER`).
+ * редактируемое многострочное сообщение + выбор «В конец очереди» (`QUEUE`, по умолчанию) или «Уточнить сейчас» (`STEER`).
  */
 @Composable
 internal fun ColumnScope.QueueOrSteerSheetBody(
@@ -51,6 +62,10 @@ internal fun ColumnScope.QueueOrSteerSheetBody(
     val queueSub = stringResource(R.string.qs_queue_sub)
     val steerTitle = stringResource(R.string.qs_steer_title)
     val steerSub = stringResource(R.string.qs_steer_sub)
+    val messagePlaceholder = stringResource(R.string.qs_message_placeholder)
+    val inputInteraction = remember { MutableInteractionSource() }
+    val inputFocused by inputInteraction.collectIsFocusedAsState()
+    val inputShape = RoundedCornerShape(DshSpace.inputRadius)
 
     DshSheetTitle(text = stringResource(R.string.qs_title), onClose = onDismiss)
 
@@ -58,11 +73,29 @@ internal fun ColumnScope.QueueOrSteerSheetBody(
         text = stringResource(R.string.qs_message_label),
         modifier = Modifier.padding(bottom = 6.dp),
     )
-    DshTextInput(
+    BasicTextField(
         value = editedText,
         onValueChange = { editedText = it },
-        placeholder = stringResource(R.string.qs_message_placeholder),
-        modifier = Modifier.fillMaxWidth(),
+        interactionSource = inputInteraction,
+        textStyle = Dsh.type.body.copy(color = c.ink),
+        cursorBrush = SolidColor(c.accent),
+        minLines = 2,
+        maxLines = 5,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(inputShape)
+            .background(c.low)
+            .border(if (inputFocused) 1.5.dp else 1.dp, if (inputFocused) c.accent else c.line, inputShape)
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+            .semantics { contentDescription = messagePlaceholder },
+        decorationBox = { inner ->
+            Box(Modifier.fillMaxWidth()) {
+                if (editedText.isEmpty()) {
+                    Text(messagePlaceholder, style = Dsh.type.body, color = c.muted)
+                }
+                inner()
+            }
+        },
     )
 
     Spacer(Modifier.height(14.dp))

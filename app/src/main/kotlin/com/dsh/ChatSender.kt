@@ -3,8 +3,6 @@ package com.dsh
 import android.content.Context
 import androidx.compose.runtime.snapshots.SnapshotStateList
 import com.dsh.core.data.DshRepository
-import com.dsh.core.model.ChatMessage
-import com.dsh.core.model.MessageRole
 import com.dsh.feature.chat.ChatAttachment
 import com.dsh.runtime.host.HostRuntimeManager
 import com.dsh.runtime.host.RuntimePhase
