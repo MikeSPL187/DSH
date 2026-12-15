@@ -69,6 +69,8 @@ internal fun PluginDetail(
     toast: ToastState,
     onLog: () -> Unit,
     onReinstall: () -> Unit,
+    onRequestUpdate: (() -> Unit)? = null,
+    onOpenBlocked: (() -> Unit)? = null,
     extra: (@Composable (String) -> Unit)? = null,
 ) {
     val c = Dsh.colors
@@ -149,7 +151,7 @@ internal fun PluginDetail(
             AlertCard(
                 stringResource(R.string.pl_sig_changed),
                 stringResource(R.string.pl_sig_changed_text, p.trustedAt ?: "—"),
-                Modifier.padding(top = 14.dp),
+                Modifier.padding(top = 14.dp).then(if (onOpenBlocked != null) Modifier.rowClick(onClick = onOpenBlocked) else Modifier),
                 top = true,
                 subColor = c.t2,
                 extra = {
@@ -211,8 +213,12 @@ internal fun PluginDetail(
                 KBtn(
                     if (updating) "" else stringResource(R.string.pl_update),
                     {
-                        updating = true
-                        scope.launch { val ok = a.update(p.id); updating = false; toast.show(if (ok) updatedMsg else failedMsg) }
+                        if (onRequestUpdate != null) {
+                            onRequestUpdate()
+                        } else {
+                            updating = true
+                            scope.launch { val ok = a.update(p.id); updating = false; toast.show(if (ok) updatedMsg else failedMsg) }
+                        }
                     },
                     kind = BtnKind.Primary,
                     height = 40.dp,

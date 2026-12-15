@@ -36,7 +36,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -52,12 +51,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.dsh.core.designsystem.Dsh
+import com.dsh.core.designsystem.DshCircleBadge
 import com.dsh.core.designsystem.DshFonts
 import com.dsh.core.designsystem.DshGlyphs
 import com.dsh.core.designsystem.kit.BtnKind
 import com.dsh.core.designsystem.kit.Gl
 import com.dsh.core.designsystem.kit.KBtn
-import com.dsh.core.designsystem.kit.Si
 import com.dsh.core.designsystem.kit.Spinner
 import com.dsh.core.designsystem.kit.StRow
 import com.dsh.core.designsystem.kit.SubNote
@@ -129,14 +128,14 @@ internal fun InstructionsGroup(rows: List<InstructionRow>, onOpen: (InstructionS
     }
     Gl {
         rows.forEach { r ->
-            val (icon, tile) = when (r.scope) {
-                InstructionScope.GLOBAL -> DshGlyphs.Globe to Si.c2
-                InstructionScope.PROJECT -> DshGlyphs.Folder to Si.c1
-                InstructionScope.LOCAL -> DshGlyphs.Lock to Si.c6
+            val icon = when (r.scope) {
+                InstructionScope.GLOBAL -> DshGlyphs.Globe
+                InstructionScope.PROJECT -> DshGlyphs.Folder
+                InstructionScope.LOCAL -> DshGlyphs.Lock
             }
             row {
                 StRow(
-                    stringResource(instructionScopeTitle(r.scope)), icon = icon, tile = tile, sub = r.path, chevron = true,
+                    stringResource(instructionScopeTitle(r.scope)), icon = icon, sub = r.path, chevron = true,
                     value = r.bytes?.let { sizeText(it) } ?: stringResource(R.string.st_inst_none), onClick = { onOpen(r.scope) },
                 )
             }
@@ -321,8 +320,8 @@ private fun EmptyInstructions(onTemplate: () -> Unit, onBlank: () -> Unit, modif
         modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 28.dp, bottom = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Box(Modifier.size(56.dp).clip(RoundedCornerShape(18.dp)).background(Si.c1), contentAlignment = Alignment.Center) {
-            Icon(DshGlyphs.Text, null, tint = Color.White, modifier = Modifier.size(26.dp))
+        DshCircleBadge(size = 48.dp, bg = c.blueSoft, ink = c.accent) {
+            Icon(DshGlyphs.Text, null, modifier = Modifier.size(22.dp))
         }
         Text(stringResource(R.string.st_inst_empty), style = display(19.sp, 24.sp), color = c.t1, modifier = Modifier.padding(top = 14.dp, bottom = 6.dp))
         Text(

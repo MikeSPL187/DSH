@@ -1,18 +1,9 @@
 package com.dsh.feature.settings.ui
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -26,21 +17,23 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.pluralStringResource
-import androidx.compose.ui.res.stringArrayResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dsh.core.designsystem.Dsh
-import com.dsh.core.designsystem.DshGlyphs
-import com.dsh.core.designsystem.kit.*
+import com.dsh.core.designsystem.kit.DeviceSignInSheetBody
+import com.dsh.core.designsystem.kit.DshStackScreen
+import com.dsh.core.designsystem.kit.KSheet
+import com.dsh.core.designsystem.kit.LocalRise
+import com.dsh.core.designsystem.kit.PageStack
+import com.dsh.core.designsystem.kit.SBar
+import com.dsh.core.designsystem.kit.ToastHost
+import com.dsh.core.designsystem.kit.ToastState
+import com.dsh.core.designsystem.kit.display
+import com.dsh.core.designsystem.kit.rememberToast
+import com.dsh.core.designsystem.kit.small
 import com.dsh.feature.settings.R
 import com.dsh.feature.settings.logic.InstructionScope
 import com.dsh.feature.settings.logic.ProviderCatalog
@@ -58,48 +51,15 @@ internal const val HOOK_SHEET = "hook_edit"
 internal const val SKILL_SHEET = "skill_edit"
 internal const val MCP_OAUTH_SHEET = "mcp_oauth"
 
-private val PageIcon = mapOf(
-    StPage.Models to ("key" to Si.c1),
-    StPage.Look to ("sun" to Si.c8),
-    StPage.Agent to ("spark" to Si.c2),
-    StPage.Host to ("server" to Si.c3),
-    StPage.Storage to ("hdd2" to Si.c6),
-    StPage.Security to ("shield" to Si.c5),
-    StPage.Notif to ("bell" to Si.c4),
-    StPage.About to ("info" to Si.c6),
-    StPage.Mcp to ("puzzle" to Si.c7),
-    StPage.Lsp to ("code" to Si.c2),
-    StPage.Memory to ("mem" to Si.c3),
-    StPage.Subagents to ("cpu" to Si.c2),
-    StPage.Hooks to ("bolt" to Si.c4),
-    StPage.Skills to ("book" to Si.c3),
-    StPage.GitHub to ("git" to Si.c6),
-)
-
-internal val SearchableSettingsPages = listOf(
-    StPage.Models,
-    StPage.Look,
-    StPage.Agent,
-    StPage.Host,
-    StPage.Storage,
-    StPage.Security,
-    StPage.Notif,
-    StPage.About,
-    StPage.Mcp,
-    StPage.Memory,
-    StPage.Lsp,
-    StPage.Subagents,
-    StPage.Hooks,
-    StPage.Skills,
-    StPage.GitHub,
-)
-
 @Composable
-private fun pageTitle(p: StPage): String = stringResource(
+internal fun pageTitle(p: StPage): String = stringResource(
     when (p) {
         StPage.Root -> R.string.st_title
         StPage.Models -> R.string.st_models
+        StPage.Expenses -> R.string.st_expenses
+        StPage.Tools -> R.string.st_tools
         StPage.Look -> R.string.st_look
+        StPage.Accessibility -> R.string.st_accessibility
         StPage.Agent -> R.string.st_agent
         StPage.Host -> R.string.st_host
         StPage.HostAdd -> R.string.st_host_add_title
@@ -123,10 +83,13 @@ private fun pageTitle(p: StPage): String = stringResource(
 )
 
 @Composable
-private fun pageSub(p: StPage, ui: SettingsUi): String? = when (p) {
+internal fun pageSub(p: StPage, ui: SettingsUi): String? = when (p) {
     StPage.Root -> "DSH ${ui.appVersion}"
     StPage.Models -> stringResource(R.string.st_models_sub)
+    StPage.Expenses -> stringResource(R.string.st_expenses_sub)
+    StPage.Tools -> stringResource(R.string.st_tools_sub)
     StPage.Look -> stringResource(R.string.st_look_sub)
+    StPage.Accessibility -> stringResource(R.string.st_accessibility_sub)
     StPage.Agent -> stringResource(R.string.st_agent_sub)
     StPage.Host -> stringResource(R.string.st_host_sub)
     StPage.Storage -> stringResource(R.string.st_storage_sub)
@@ -143,8 +106,8 @@ private fun pageSub(p: StPage, ui: SettingsUi): String? = when (p) {
 }
 
 /**
- * «Настройки» по `#screen-settings` прототипа: корень с поиском, профилем и балансом,
- * вложенные страницы и листы ключа. [toast] общий с приложением — для итогов действий.
+ * «Настройки» Дизайн-системы 2.0: корень с профилем и мгновенным поиском (`28-1`, `62-1`),
+ * вложенные страницы (включая `Accessibility`, `Tools`, `Expenses`) и модальные листы.
  */
 @Composable
 fun SettingsHomeScreen(
@@ -163,7 +126,11 @@ fun SettingsHomeScreen(
     val stack = rememberSaveable(
         saver = listSaver<PageStack<StPage>, String>(
             save = { it.entries.map { page -> page.name } },
-            restore = { names -> PageStack(StPage.valueOf(names.first())).also { st -> names.drop(1).forEach { st.push(StPage.valueOf(it)) } } },
+            restore = { names ->
+                PageStack(StPage.valueOf(names.first())).also { st ->
+                    names.drop(1).forEach { st.push(StPage.valueOf(it)) }
+                }
+            },
         ),
     ) { PageStack(StPage.Root).also { if (initialPage != StPage.Root) it.push(initialPage) } }
     LaunchedEffect(initialPage) {
@@ -213,6 +180,7 @@ fun SettingsHomeScreen(
     val savedMsg = stringResource(R.string.st_inst_saved)
     val failedMsg = stringResource(R.string.st_inst_failed)
     val signedOutMsg = stringResource(R.string.st_gh_signed_out)
+
     var sheet by rememberSaveable { mutableStateOf(initialSheet) }
     var editingMcpName by rememberSaveable { mutableStateOf<String?>(null) }
     var oauthMcpName by rememberSaveable { mutableStateOf<String?>(null) }
@@ -267,8 +235,10 @@ fun SettingsHomeScreen(
     val provSheetOpen = provId != null && lastProv != null
     val memSheetOpen = memKey != null && (memKey == "new" || memKey == "newp" || lastMem != null)
     val hostSheetOpen = hostKey != null && lastHost != null
-    val anySheetOpen = sheet in setOf("key", "provider", "ollama", "lmstudio", "model", "automodel", "github", "discard") ||
-        limitSheetOpen || mcpSheetOpen || oauthSheetOpen || subagentSheetOpen || hookSheetOpen ||
+    val anySheetOpen = sheet in setOf(
+        "key", "provider", "ollama", "lmstudio", "model", "automodel", "github", "discard",
+        HOST_STOP_SHEET, A11Y_SHORTCUTS_SHEET, TOOL_LOG_SHEET,
+    ) || limitSheetOpen || mcpSheetOpen || oauthSheetOpen || subagentSheetOpen || hookSheetOpen ||
         skillSheetOpen || lspSheetOpen || provSheetOpen || memSheetOpen || hostSheetOpen
 
     DshStackScreen(
@@ -282,7 +252,9 @@ fun SettingsHomeScreen(
             } else if (p == StPage.ProvKey) {
                 val spec = ProviderCatalog.spec(provSel)
                 SBar(spec?.name.orEmpty(), spec?.let { stringResource(R.string.st_pv_key_sub, it.by) }, back, backDescription = stringResource(R.string.st_back))
-            } else SBar(pageTitle(p), pageSub(p, ui), back, backDescription = stringResource(R.string.st_back))
+            } else {
+                SBar(pageTitle(p), pageSub(p, ui), back, backDescription = stringResource(R.string.st_back))
+            }
         },
         overlay = {
             val effectiveAllowLan = ui.allowLanLocalModels
@@ -303,6 +275,15 @@ fun SettingsHomeScreen(
             }
             KSheet(sheet == "automodel", onDismiss = { sheet = null }) {
                 ModelSheet(stringResource(R.string.st_for_auto), ui.models, ui.autoModelName, ui.reasoningLevels, ui.autoReasoningIndex) { m, r -> actions.setAutomationModel(m, r); sheet = null }
+            }
+            KSheet(sheet == HOST_STOP_SHEET, onDismiss = { sheet = null }) {
+                HostStopConfirmSheet(ui, actions, toast) { sheet = null }
+            }
+            KSheet(sheet == A11Y_SHORTCUTS_SHEET, onDismiss = { sheet = null }) {
+                KeyboardShortcutsSheet { sheet = null }
+            }
+            KSheet(sheet == TOOL_LOG_SHEET, onDismiss = { sheet = null }) {
+                ToolLogSheet(ui.recentToolCalls) { sheet = null }
             }
             KSheet(limitSheetOpen, onDismiss = { sheet = null }) {
                 lastLimit?.let { v -> AgentLimitSheet(v, actions::setAgentLimit, toast) { sheet = null } }
@@ -378,7 +359,9 @@ fun SettingsHomeScreen(
                     ProviderSheet(r, actions, toast, onReplace = if (isCatalogProviderRow(r)) ({ sheet = null; provSel = r.id; stack.push(StPage.ProvKey) }) else null) { sheet = null }
                 }
             }
-            KSheet(memSheetOpen, onDismiss = { sheet = null }) { MemorySheet(ui.memory, lastMem, memForProject, actions, toast) { sheet = null } }
+            KSheet(memSheetOpen, onDismiss = { sheet = null }) {
+                MemorySheet(ui.memory, lastMem, memForProject, actions, toast) { sheet = null }
+            }
             KSheet(hostSheetOpen, onDismiss = { sheet = null }) {
                 lastHost?.let { r -> HostDetailSheet(r, actions, toast) { sheet = null } }
             }
@@ -399,8 +382,18 @@ fun SettingsHomeScreen(
     ) { p ->
         CompositionLocalProvider(LocalRise provides (rise && p == StPage.Root)) {
             when (p) {
-                StPage.Root -> RootPage(ui, actions, stack::push)
-                StPage.Models -> ModelsPage(ui, actions, toast, onSheet = { sheet = it }, onDeleted = { stack.pop() }, onAddProvider = { stack.push(StPage.ProvAdd) })
+                StPage.Root -> SettingsRootPage(ui, actions, stack::push)
+                StPage.Models -> ModelsPage(
+                    ui = ui,
+                    a = actions,
+                    toast = toast,
+                    onSheet = { sheet = it },
+                    onDeleted = { stack.pop() },
+                    onAddProvider = { stack.push(StPage.ProvAdd) },
+                    onOpenExpenses = { stack.push(StPage.Expenses) },
+                )
+                StPage.Expenses -> ExpensesPage(ui)
+                StPage.Tools -> ToolsOverviewPage(ui, actions, stack::push) { sheet = TOOL_LOG_SHEET }
                 StPage.ProvAdd -> ProviderAddPage(
                     ui = ui,
                     toast = toast,
@@ -411,9 +404,17 @@ fun SettingsHomeScreen(
                     onToggleAllowLan = { actions.setAllowLanLocalModels(it) },
                 )
                 StPage.ProvKey -> ProviderKeyPage(provSel, actions, toast, initialProviderKey) { while (stack.top != StPage.Models && stack.top != StPage.Root) stack.pop() }
-                StPage.Look -> LookPage(ui, actions, toast)
+                StPage.Look -> SettingsLookPage(ui, actions, toast) { stack.push(StPage.Accessibility) }
+                StPage.Accessibility -> AccessibilityPage(ui, actions) { sheet = A11Y_SHORTCUTS_SHEET }
                 StPage.Agent -> AgentPage(ui, actions, toast, stack::push, onInstruction = { editor.open(it); stack.push(StPage.Instructions) }) { sheet = LIMIT_SHEET + it.name }
-                StPage.Host -> HostPage(ui, actions, toast, onOpenHost = { sheet = HOST_SHEET + it }, onAddHost = { stack.push(StPage.HostAdd) })
+                StPage.Host -> HostPage(
+                    ui = ui,
+                    a = actions,
+                    toast = toast,
+                    onOpenHost = { sheet = HOST_SHEET + it },
+                    onAddHost = { stack.push(StPage.HostAdd) },
+                    onRequestStopHost = { sheet = HOST_STOP_SHEET },
+                )
                 StPage.HostAdd -> HostAddPage(actions, toast) { stack.pop() }
                 StPage.Storage -> StoragePage(ui, actions, toast)
                 StPage.Security -> SecurityPage(ui, actions, toast, stack::push)
@@ -463,114 +464,14 @@ fun SettingsHomeScreen(
 }
 
 @Composable
-private fun RootPage(ui: SettingsUi, a: SettingsActions, go: (StPage) -> Unit) {
-    var query by rememberSaveable { mutableStateOf("") }
-    val index = stringArrayResource(R.array.st_index)
-    val themeName = themeLabel(ui.theme)
-    FsView {
-        FsSearch(query, { query = it }, stringResource(R.string.st_search), Modifier.padding(bottom = 12.dp).rise(0))
-        if (query.isNotBlank()) {
-            val pages = SearchableSettingsPages
-            val titles = pages.map { pageTitle(it) }
-            val needle = query.trim().lowercase()
-            val hits = pages.indices.filter { i ->
-                (titles[i] + " " + index.getOrElse(i) { "" }).lowercase().contains(needle)
-            }
-            if (hits.isEmpty()) FsEmpty(stringResource(R.string.st_nothing))
-            else Gl { hits.forEach { i -> row { PageRow(pages[i], titles[i], null) { go(pages[i]) } } } }
-            return@FsView
-        }
-        Profile(ui, Modifier.rise(1)) { go(StPage.Models) }
-        StatRow(
-            listOf(
-                Triple(ui.balance ?: "—", stringResource(R.string.st_bal_balance), false),
-                Triple(ui.today ?: "—", stringResource(R.string.st_bal_today), false),
-                Triple(ui.monthSpent ?: "—", stringResource(R.string.st_bal_tokens), false),
-            ),
-            Modifier.padding(top = 8.dp).rise(2),
-        )
-        SubNote(stringResource(if (ui.usageIncomplete) R.string.st_usage_incomplete else R.string.st_usage_estimate))
-        GLabel(stringResource(R.string.st_g_work), Modifier.rise(3))
-        Gl(Modifier.rise(4)) {
-            row { PageRow(StPage.Models, pageTitle(StPage.Models), ui.defaultModel.ifBlank { null }) { go(StPage.Models) } }
-            row { PageRow(StPage.Agent, pageTitle(StPage.Agent), approveLabel(ui.autoApprove)) { go(StPage.Agent) } }
-            row { StRow(pageTitle(StPage.GitHub), icon = DshGlyphs.get("git"), tile = Si.c6, value = ui.github.login?.let { if (it.isEmpty()) stringResource(R.string.st_gh_on) else "@$it" } ?: stringResource(R.string.st_gh_off), chevron = true, onClick = { go(StPage.GitHub) }) }
-            row { PageRow(StPage.Memory, pageTitle(StPage.Memory), memoryValue(ui.memory)) { go(StPage.Memory) } }
-            row { PageRow(StPage.Mcp, pageTitle(StPage.Mcp), mcpCount(ui.mcp)) { go(StPage.Mcp) } }
-            row { PageRow(StPage.Lsp, pageTitle(StPage.Lsp), lspCount(ui.lsp)) { go(StPage.Lsp) } }
-            row { StRow(stringResource(R.string.st_plugins), icon = DshGlyphs.Puzzle, tile = Si.c8, value = ui.pluginsOn?.let { pluralStringResource(R.plurals.st_plugins_on, it, it) } ?: "—", chevron = true, onClick = a::openPlugins) }
-            row { StRow(stringResource(R.string.st_automation), icon = DshGlyphs.Clock, tile = Si.c7, value = pluralStringResource(R.plurals.st_auto_on, ui.automationsOn, ui.automationsOn), chevron = true, onClick = a::openAutomation) }
-        }
-        GLabel(stringResource(R.string.st_g_device), Modifier.rise(5))
-        Gl(Modifier.rise(6)) {
-            row { PageRow(StPage.Host, pageTitle(StPage.Host), stringResource(if (ui.hostRunning) R.string.st_host_running else R.string.st_host_stopped)) { go(StPage.Host) } }
-            row { PageRow(StPage.Storage, pageTitle(StPage.Storage), ui.storage?.let { bytes(it.total) }) { go(StPage.Storage) } }
-            row { PageRow(StPage.Notif, pageTitle(StPage.Notif), null) { go(StPage.Notif) } }
-        }
-        GLabel(stringResource(R.string.st_g_app), Modifier.rise(7))
-        Gl(Modifier.rise(8)) {
-            row { PageRow(StPage.Look, pageTitle(StPage.Look), themeName) { go(StPage.Look) } }
-            row { PageRow(StPage.Security, pageTitle(StPage.Security), null) { go(StPage.Security) } }
-            row { PageRow(StPage.About, pageTitle(StPage.About), ui.appVersion) { go(StPage.About) } }
-        }
-        VersionFooter(ui, Modifier.rise(9))
-    }
-}
-
-@Composable
-private fun PageRow(p: StPage, title: String, value: String?, onClick: () -> Unit) {
-    val (ic, tile) = PageIcon.getValue(p)
-    StRow(title, icon = DshGlyphs.get(ic), tile = tile, value = value, valueBelow = p == StPage.Models, chevron = true, onClick = onClick)
-}
-
-@Composable
-private fun themeLabel(theme: String) = stringResource(
-    when (theme) { "light" -> R.string.st_theme_light; "dark" -> R.string.st_theme_dark; else -> R.string.st_theme_system },
-)
-
-@Composable
-private fun approveLabel(auto: Boolean?) = when (auto) {
-    true -> stringResource(R.string.st_appr_auto_short)
-    false -> stringResource(R.string.st_appr_ask_short)
-    null -> null
-}
-
-/** Профиль `.st-prof`: аватар 52 с буквой, имя 18/600 и способ подключения. */
-@Composable
-private fun Profile(ui: SettingsUi, modifier: Modifier, onClick: () -> Unit) {
-    val hasAnyProvider = ui.keyState != KeyState.None || ui.customProviders.isNotEmpty()
-    val name = ui.accountName?.takeIf { it.isNotBlank() }
-        ?: if (ui.keyState == KeyState.None && ui.customProviders.size == 1) ui.customProviders.first().name else ui.provider.ifBlank { "DSH" }
-    val sub = when {
-        ui.keyState != KeyState.None -> stringResource(R.string.st_prof_key, ui.provider)
-        ui.customProviders.size == 1 -> stringResource(R.string.st_prof_provider_one, ui.customProviders.first().name)
-        ui.customProviders.size > 1 -> pluralStringResource(R.plurals.st_prof_providers_n, ui.customProviders.size, ui.customProviders.size)
-        else -> stringResource(R.string.st_prof_nokey)
-    }
-    val shape = RoundedCornerShape(22.dp)
-    Row(
-        modifier.actionSemantics(name, description = sub, action = onClick).fillMaxWidth().clip(shape).background(Dsh.colors.s1).border(1.dp, Dsh.colors.line, shape).rowClick(onClick = onClick).padding(15.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        Box(
-            Modifier.size(52.dp).clip(CircleShape).background(Brush.linearGradient(listOf(Color(0xFFB05A1A), Color(0xFFB4384C)))),
-            contentAlignment = Alignment.Center,
-        ) { Text(name.trim().take(1).uppercase().ifEmpty { "D" }, style = body(20.sp, 24.sp, FontWeight.SemiBold), color = Color.White) }
-        Column(Modifier.weight(1f)) {
-            Text(name, style = display(18.sp, 23.sp), color = Dsh.colors.t1, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(sub, style = small(13.sp, 17.sp), color = if (!hasAnyProvider) Dsh.colors.warn else Dsh.colors.t2)
-        }
-        Icon(DshGlyphs.Right, null, tint = Dsh.colors.t3, modifier = Modifier.size(18.dp))
-    }
-}
-
-@Composable
 internal fun VersionFooter(ui: SettingsUi, modifier: Modifier = Modifier, build: Boolean = false, top: Int = 22) {
     Column(modifier.fillMaxWidth().padding(top = top.dp, bottom = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Text("DSH ${ui.appVersion}" + if (build && ui.appBuild > 0) " (${ui.appBuild})" else "", style = display(15.sp, 20.sp), color = Dsh.colors.t2)
-        val parts = if (build) listOfNotNull(ui.hostVersion?.let { "Host $it" }, ui.sdkVersion?.let { "SDK $it" })
-        else listOfNotNull(ui.hostVersion?.let { "Host $it" }, ui.distro, ui.androidVersion.ifBlank { null })
-        Text(parts.joinToString(" · "), style = small(12.5.sp, 20.sp), color = Dsh.colors.t3, textAlign = TextAlign.Center)
+        Text("DSH ${ui.appVersion}" + if (build && ui.appBuild > 0) " (${ui.appBuild})" else "", style = display(15.sp, 20.sp), color = Dsh.colors.soft)
+        val parts = if (build) {
+            listOfNotNull(ui.hostVersion?.let { "Host $it" }, ui.sdkVersion?.let { "SDK $it" })
+        } else {
+            listOfNotNull(ui.hostVersion?.let { "Host $it" }, ui.distro, ui.androidVersion.ifBlank { null })
+        }
+        Text(parts.joinToString(" · "), style = small(12.5.sp, 20.sp), color = Dsh.colors.muted, textAlign = TextAlign.Center)
     }
 }

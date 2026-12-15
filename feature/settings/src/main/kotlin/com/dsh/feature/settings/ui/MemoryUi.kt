@@ -1,8 +1,6 @@
 package com.dsh.feature.settings.ui
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -11,7 +9,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -25,8 +22,6 @@ import androidx.compose.runtime.setValue
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
@@ -39,6 +34,7 @@ import androidx.compose.ui.unit.sp
 import com.dsh.core.data.AgentMemory
 import com.dsh.core.data.MemoryFact
 import com.dsh.core.designsystem.Dsh
+import com.dsh.core.designsystem.DshCircleBadge
 import com.dsh.core.designsystem.DshGlyphs
 import com.dsh.core.designsystem.kit.BtnKind
 import com.dsh.core.designsystem.kit.FsEmpty
@@ -48,7 +44,6 @@ import com.dsh.core.designsystem.kit.Gl
 import com.dsh.core.designsystem.kit.KBtn
 import com.dsh.core.designsystem.kit.MemoryFactSheet
 import com.dsh.core.designsystem.kit.MemoryFieldIssue
-import com.dsh.core.designsystem.kit.Si
 import com.dsh.core.designsystem.kit.StRow
 import com.dsh.core.designsystem.kit.StToggle
 import com.dsh.core.designsystem.kit.SubNote
@@ -129,7 +124,7 @@ internal fun MemoryPage(ui: MemoryUi, a: SettingsActions, toast: ToastState, onO
                             toast.show(if (!ok) saveFailed else if (on) onMsg else offMsg)
                         }
                     },
-                    icon = DshGlyphs.Mem, tile = Si.c3, sub = stringResource(if (ui.on) R.string.st_mem_on_sub else R.string.st_mem_off_sub),
+                    icon = DshGlyphs.Mem, sub = stringResource(if (ui.on) R.string.st_mem_on_sub else R.string.st_mem_off_sub),
                 )
             }
             if (ui.on) row {
@@ -140,7 +135,7 @@ internal fun MemoryPage(ui: MemoryUi, a: SettingsActions, toast: ToastState, onO
                             toast.show(if (!ok) saveFailed else if (on) autoOn else autoOff)
                         }
                     },
-                    icon = DshGlyphs.get("bolt"), tile = Si.c4, sub = stringResource(if (ui.auto) R.string.st_mem_auto_on_sub else R.string.st_mem_auto_off_sub),
+                    icon = DshGlyphs.Bolt, sub = stringResource(if (ui.auto) R.string.st_mem_auto_on_sub else R.string.st_mem_auto_off_sub),
                 )
             }
         }
@@ -167,7 +162,7 @@ internal fun MemoryPage(ui: MemoryUi, a: SettingsActions, toast: ToastState, onO
                 row {
                     StRow(
                         if (arm.armed) pluralStringResource(R.plurals.st_mem_clear_arm, ui.rows.size, ui.rows.size) else stringResource(R.string.st_mem_clear),
-                        icon = DshGlyphs.Trash, tile = Si.c5, titleColor = c.danger,
+                        icon = DshGlyphs.Trash, titleColor = c.danger,
                         onClick = {
                             arm.tap {
                                 scope.launch {
@@ -193,7 +188,7 @@ private fun MemoryGroup(title: String, rows: List<MemoryRow>, onAdd: (() -> Unit
     }
     Gl {
         rows.forEach { m -> row { FactRow(m, showProject) { onOpen(m.id, false) } } }
-        if (onAdd != null) row { StRow(stringResource(R.string.st_mem_add), icon = DshGlyphs.Plus, tile = Si.c6, chevron = true, onClick = onAdd) }
+        if (onAdd != null) row { StRow(stringResource(R.string.st_mem_add), icon = DshGlyphs.Plus, chevron = true, onClick = onAdd) }
     }
 }
 
@@ -220,8 +215,8 @@ private fun FactRow(m: MemoryRow, showProject: Boolean, onClick: () -> Unit) {
 private fun EmptyMemory(onAdd: () -> Unit) {
     val c = Dsh.colors
     Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 28.dp, bottom = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(Modifier.size(56.dp).clip(RoundedCornerShape(18.dp)).background(Si.c3), contentAlignment = Alignment.Center) {
-            Icon(DshGlyphs.Mem, null, tint = Color.White, modifier = Modifier.size(26.dp))
+        DshCircleBadge(size = 48.dp, bg = c.blueSoft, ink = c.accent) {
+            Icon(DshGlyphs.Mem, null, modifier = Modifier.size(22.dp))
         }
         Text(stringResource(R.string.st_mem_empty), style = display(19.sp, 24.sp), color = c.t1, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 14.dp, bottom = 6.dp))
         Text(

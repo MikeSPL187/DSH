@@ -5,8 +5,12 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.ui.res.stringArrayResource
 import com.dsh.feature.settings.R
 
-/** Страницы «Настроек» (как `PAGES` в прототипе). */
-enum class StPage { Root, Models, Look, Agent, Host, HostAdd, Storage, Security, Notif, About, Instructions, GitHub, Mcp, McpAdd, Lsp, LspAdd, ProvAdd, ProvKey, Memory, Subagents, Hooks, Skills }
+/** Страницы «Настроек» (Дизайн-система 2.0). */
+enum class StPage {
+    Root, Models, Look, Agent, Host, HostAdd, Storage, Security, Notif, About,
+    Instructions, GitHub, Mcp, McpAdd, Lsp, LspAdd, ProvAdd, ProvKey, Memory,
+    Subagents, Hooks, Skills, Accessibility, Tools, Expenses,
+}
 
 /** Состояние ключа провайдера. */
 enum class KeyState { Ok, Bad, Offline, Unknown, None }
@@ -68,6 +72,63 @@ data class RemoteHostRow(
 
 @Immutable
 data class TrustedPluginRow(val id: String, val name: String, val letter: String, val hue: Float, val cert: String, val blocked: Boolean)
+
+/** Активная фоновая задача на Host (показывается в подтверждении остановки `50-4`). */
+@Immutable
+data class HostRunningJobUi(
+    val id: String,
+    val title: String,
+    val subtitle: String = "",
+)
+
+/** Доля провайдера в расходах за период (`50-1`). */
+@Immutable
+data class ExpensesProviderUi(
+    val provider: String,
+    val costLabel: String,
+    val tokensLabel: String,
+    val shareFraction: Float,
+)
+
+/** Строка расхода по сессии за период (`50-1`). */
+@Immutable
+data class ExpensesSessionUi(
+    val sessionId: String,
+    val title: String,
+    val subtitle: String,
+    val costLabel: String,
+    val tokensLabel: String,
+)
+
+/** Сводка расходов за один период (`Сегодня` / `Неделя` / `Месяц`, `50-1`). */
+@Immutable
+data class ExpensesPeriodUi(
+    val totalLabel: String = "—",
+    val tokensLabel: String = "0",
+    val requests: Int = 0,
+    val incomplete: Boolean = false,
+    val providers: List<ExpensesProviderUi> = emptyList(),
+    val sessions: List<ExpensesSessionUi> = emptyList(),
+)
+
+/** Все три предвычисленных периода расходов для мгновенного переключения вкладок (`50-1`). */
+@Immutable
+data class ExpensesUi(
+    val today: ExpensesPeriodUi = ExpensesPeriodUi(),
+    val week: ExpensesPeriodUi = ExpensesPeriodUi(),
+    val month: ExpensesPeriodUi = ExpensesPeriodUi(),
+)
+
+/** Запись журнала вызовов инструментов для диагностики (`35-1`). */
+@Immutable
+data class ToolCallUi(
+    val toolName: String,
+    val source: String,
+    val durationMs: Long,
+    val ok: Boolean,
+    val timeLabel: String,
+    val summary: String = "",
+)
 
 /** Место на телефоне, байты; null — ещё считается. */
 @Immutable
@@ -138,15 +199,25 @@ data class SettingsUi(
     val subagents: SubagentsUi = SubagentsUi(),
     val hooks: HooksUi = HooksUi(),
     val skills: SkillsUi = SkillsUi(),
-    // Оформление
+    // Оформление и доступность
     val theme: String = "system",
     val language: String = "ru",
     val codeSize: Int = 13,
     val haptics: Boolean = true,
     val showCodingView: Boolean = true,
+    val textScalePercent: Int = 100,
+    val highContrast: Boolean = false,
+    val reducedMotion: Boolean = false,
+    val announceSummaries: Boolean = true,
+    val developerMode: Boolean = false,
     val directSearchProvider: String = "DEEPSEEK_SEARCH",
     val directSearchCustomUrl: String = "",
     val imageGenProvider: String = "OPENAI",
+    // Расходы, активный проект и диагностика инструментов
+    val expenses: ExpensesUi = ExpensesUi(),
+    val activeProjectName: String? = null,
+    val toolLogCount: Int = 0,
+    val recentToolCalls: List<ToolCallUi> = emptyList(),
     // Host
     val hostRunning: Boolean = false,
     val hostStopReason: String? = null,
@@ -160,6 +231,7 @@ data class SettingsUi(
     val remotes: List<RemoteHostRow> = emptyList(),
     val remoteHostsSupported: Boolean = true,
     val rootfsUpdated: String? = null,
+    val runningHostJobs: List<HostRunningJobUi> = emptyList(),
     // Хранилище
     val storage: StorageUsage? = null,
     // Безопасность
@@ -200,6 +272,11 @@ interface SettingsActions {
     fun setLanguage(tag: String) {}
     fun setCodeSize(size: Int) {}
     fun setHaptics(on: Boolean) {}
+    fun setTextScalePercent(percent: Int) {}
+    fun setHighContrast(on: Boolean) {}
+    fun setReducedMotion(on: Boolean) {}
+    fun setAnnounceSummaries(on: Boolean) {}
+    fun setDeveloperMode(on: Boolean) {}
     suspend fun setShowCodingView(on: Boolean): Boolean = false
     fun setDirectWebSearch(provider: String, customUrl: String) {}
     fun setImageGenProvider(provider: String) {}

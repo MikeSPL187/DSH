@@ -70,7 +70,7 @@ import java.util.Locale
 /**
  * Полный визуальный аудит ВСЕХ экранов, листов и режимов DSH на реальном KVM-эмуляторе Android.
  * Снимает реальные системные скриншоты (`cache/qa-audit-*.png`) при ширине 360dp в русской локали
- * (тёмная Graphite и светлая Porcelain темы) для живой визуальной приёмки каждого экрана.
+ * (тёмная и светлая темы 2.0) для живой визуальной приёмки каждого экрана.
  */
 class FullAppVisualAuditTest {
 
@@ -497,6 +497,9 @@ class FullAppVisualAuditTest {
                 StPage.Security to "51_settings_security_dark",
                 StPage.Notif to "52_settings_notif_dark",
                 StPage.About to "53_settings_about_dark",
+                StPage.Tools to "54_settings_tools_dark",
+                StPage.Expenses to "55_settings_expenses_dark",
+                StPage.Accessibility to "56_settings_accessibility_dark",
             )
             pages.forEach { (page, name) ->
                 add(AuditScreen(name) { SettingsHomeScreen(st, onClose = {}, initialPage = page) })

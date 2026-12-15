@@ -240,11 +240,11 @@ class QaRegressionUiTest {
         settle()
         compose.onNodeWithText("Оформление").performScrollTo().performClick()
         settle()
-        compose.onNodeWithText("Фарфор · Светлая").assertExists()
+        compose.onNodeWithText("Светлая").assertExists()
         restoration.emulateSavedInstanceStateRestore()
         settle()
-        compose.onNodeWithText("Фарфор · Светлая").assertExists()
-        compose.onNodeWithText("Графит · Тёмная").assertExists()
+        compose.onNodeWithText("Светлая").assertExists()
+        compose.onNodeWithText("Тёмная").assertExists()
         ScreenShots.capture(compose, "qa-round2-appearance-restored", compose.activity)
     }
 
@@ -267,7 +267,7 @@ class QaRegressionUiTest {
             }
         }
         settle()
-        compose.onNodeWithText("Графит · Тёмная").performClick()
+        compose.onNodeWithText("Тёмная").performClick()
         settle()
         compose.runOnIdle { assertEquals("dark", theme.preference); assertEquals(true, observedDark) }
         theme.init(compose.activity)

@@ -24,7 +24,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -39,6 +38,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dsh.core.designsystem.Dsh
+import com.dsh.core.designsystem.DshCircleBadge
 import com.dsh.core.designsystem.DshFonts
 import com.dsh.core.designsystem.DshGlyphs
 import com.dsh.core.designsystem.DshHeadlessModal
@@ -48,7 +48,6 @@ import com.dsh.core.designsystem.kit.GLabel
 import com.dsh.core.designsystem.kit.Gl
 import com.dsh.core.designsystem.kit.KBtn
 import com.dsh.core.designsystem.kit.SheetTitle
-import com.dsh.core.designsystem.kit.Si
 import com.dsh.core.designsystem.kit.Spinner
 import com.dsh.core.designsystem.kit.StRow
 import com.dsh.core.designsystem.kit.StToggle
@@ -68,15 +67,6 @@ import kotlinx.coroutines.withContext
  * лист подключённого — «Заменить ключ» и «Удалить ключ». Вход по подписке не предлагается нигде: он запрещён
  * правилами провайдеров в сторонних приложениях ([ProviderCatalog]).
  */
-
-/** Цвет плитки и описание провайдера каталога (`PCAT` прототипа). */
-private fun tileOf(id: String): Color = when (id) {
-    "anthropic", "exa" -> Si.c2
-    "openai", "tavily" -> Si.c4
-    "google" -> Si.c3
-    "openrouter", "perplexity" -> Si.c7
-    else -> Si.c6
-}
 
 @Composable
 private fun descOf(id: String): String = stringResource(
@@ -109,11 +99,16 @@ private fun subscriptionWhy(id: String): String = stringResource(
     },
 )
 
-/** `.si.pv-l`: буква бренда в цветной плитке 30 dp — крупная и жирная (контраст 3:1 для крупного текста). */
+/** Круглый бейдж 2.0 `.circ` провайдера каталога. */
 @Composable
-internal fun ProviderTile(name: String, id: String) {
-    Box(Modifier.size(30.dp).clip(RoundedCornerShape(9.dp)).background(tileOf(id)), contentAlignment = Alignment.Center) {
-        Text(name.take(1), style = androidx.compose.ui.text.TextStyle(fontFamily = DshFonts.display, fontWeight = FontWeight.Bold, fontSize = 19.sp), color = Color.White)
+internal fun ProviderTile(name: String, @Suppress("UNUSED_PARAMETER") id: String) {
+    val c = Dsh.colors
+    DshCircleBadge(size = 34.dp, bg = c.blueSoft, ink = c.accent) {
+        Text(
+            text = name.take(1).uppercase(),
+            style = androidx.compose.ui.text.TextStyle(fontFamily = DshFonts.display, fontWeight = FontWeight.SemiBold, fontSize = 15.sp),
+            color = c.accent,
+        )
     }
 }
 
@@ -129,14 +124,13 @@ internal data class SearchKeyPreset(
     val vaultRef: String,
     val site: String,
     val placeholder: String,
-    val tileColor: Color,
     val subRes: Int,
 )
 
 internal val Wave6SearchKeyPresets = listOf(
-    SearchKeyPreset("perplexity", "Perplexity", "PERPLEXITY_API_KEY", "perplexity.ai/settings/api", "pplx-…", Si.c7, R.string.w6_st_pv_perplexity_sub),
-    SearchKeyPreset("exa", "Exa", "EXA_API_KEY", "dashboard.exa.ai/api-keys", "exa-…", Si.c2, R.string.w6_st_pv_exa_sub),
-    SearchKeyPreset("tavily", "Tavily", "TAVILY_API_KEY", "app.tavily.com/home", "tvly-…", Si.c4, R.string.w6_st_pv_tavily_sub),
+    SearchKeyPreset("perplexity", "Perplexity", "PERPLEXITY_API_KEY", "perplexity.ai/settings/api", "pplx-…", R.string.w6_st_pv_perplexity_sub),
+    SearchKeyPreset("exa", "Exa", "EXA_API_KEY", "dashboard.exa.ai/api-keys", "exa-…", R.string.w6_st_pv_exa_sub),
+    SearchKeyPreset("tavily", "Tavily", "TAVILY_API_KEY", "app.tavily.com/home", "tvly-…", R.string.w6_st_pv_tavily_sub),
 )
 
 /** «Добавить провайдера» (`provadd`): модели по API-ключу, локальные Ollama / LM Studio, LAN-режим, ключи поиска и свой адрес. */
@@ -186,7 +180,6 @@ internal fun ProviderAddPage(
                 StRow(
                     stringResource(R.string.w6_st_pv_ollama),
                     icon = DshGlyphs.Server,
-                    tile = Si.c3,
                     sub = stringResource(R.string.w6_st_pv_ollama_sub),
                     chevron = true,
                     onClick = onOllama,
@@ -196,7 +189,6 @@ internal fun ProviderAddPage(
                 StRow(
                     stringResource(R.string.w6_st_pv_lmstudio),
                     icon = DshGlyphs.Server,
-                    tile = Si.c2,
                     sub = stringResource(R.string.w6_st_pv_lmstudio_sub),
                     chevron = true,
                     onClick = onLmStudio,
@@ -208,11 +200,10 @@ internal fun ProviderAddPage(
                     checked = ui.allowLanLocalModels,
                     onChange = onToggleAllowLan,
                     icon = DshGlyphs.Globe,
-                    tile = Si.c7,
                     sub = stringResource(R.string.w6_st_pv_allow_lan_sub),
                 )
             }
-            row { StRow(stringResource(R.string.st_custom), icon = DshGlyphs.Server, tile = Si.c6, sub = stringResource(R.string.st_pv_custom_sub), chevron = true, onClick = onCustom) }
+            row { StRow(stringResource(R.string.st_custom), icon = DshGlyphs.Server, sub = stringResource(R.string.st_pv_custom_sub), chevron = true, onClick = onCustom) }
         }
         GLabel(stringResource(R.string.w6_st_pv_search_group))
         Gl {
@@ -478,7 +469,7 @@ internal fun ProviderKeyPage(id: String, a: SettingsActions, toast: ToastState, 
             }
         }
         Gl(Modifier.padding(top = 16.dp)) {
-            row { StRow(stringResource(R.string.st_pv_where), icon = DshGlyphs.Link, tile = Si.c6, sub = spec.site, chevron = true, onClick = { a.openProviderSite(id) }) }
+            row { StRow(stringResource(R.string.st_pv_where), icon = DshGlyphs.Link, sub = spec.site, chevron = true, onClick = { a.openProviderSite(id) }) }
         }
         KBtn(
             stringResource(R.string.st_pv_connect), {
@@ -573,7 +564,7 @@ internal fun ProviderListRow(p: ProviderRow, onClick: () -> Unit) {
     }
     StRow(
         p.name, sub = sub,
-        leading = if (isCatalog) ({ ProviderTile(p.name, p.id) }) else null, icon = if (isCatalog) null else DshGlyphs.Server, tile = Si.c2,
+        leading = if (isCatalog) ({ ProviderTile(p.name, p.id) }) else null, icon = if (isCatalog) null else DshGlyphs.Server,
         value = when (p.ok) { true -> stringResource(R.string.st_key_ok); false -> stringResource(R.string.st_key_bad); null -> null },
         valueColor = if (p.ok == false) c.danger else c.ok, chevron = true, onClick = onClick,
     )

@@ -125,4 +125,20 @@
         <item quantity="one">call this week</item>
         <item quantity="other">calls this week</item>
     </plurals>
+    <!-- Wave 6: Design System 2.0 Extensions tabs & sheets -->
+    <string name="pl_tab_installed">Installed</string>
+    <string name="pl_tab_catalog">Catalog</string>
+    <string name="pl_tab_log">Log</string>
+    <string name="pl_catalog_empty">All catalog extensions are already installed</string>
+    <string name="pl_catalog_empty_hint">You can also install from a file, link, or create one with the agent.</string>
+    <string name="pl_update_sheet_title">Update extension?</string>
+    <string name="pl_update_versions">%1$s → %2$s</string>
+    <string name="pl_update_perms_title">Requested access</string>
+    <string name="pl_call_detail_title">Call details</string>
+    <string name="pl_call_output_label">Result / payload</string>
+    <string name="pl_blocked_sheet_title">Extension blocked</string>
+    <string name="pl_blocked_incompat">Incompatible with the current Host API version.</string>
+    <string name="pl_status_active">Active</string>
+    <string name="pl_status_update">Update</string>
+    <string name="pl_status_blocked">Blocked</string>
 </resources>

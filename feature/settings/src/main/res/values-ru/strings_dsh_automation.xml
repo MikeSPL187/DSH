@@ -141,4 +141,22 @@
     </string-array>
     <string name="au_required_fields">Укажите название и задачу — после этого станет доступна кнопка «Готово».</string>
 <string name="au_model_unset">Выберите модель</string>
+    <!-- Wave 6: Дизайн-система 2.0 — вкладки и листы Автоматизации -->
+    <string name="au_tab_schedule">Расписание</string>
+    <string name="au_tab_history">История</string>
+    <string name="au_history_all_empty">Запусков автоматизаций пока нет</string>
+    <string name="au_history_all_empty_hint">Запуски появятся здесь после работы по расписанию или вручную.</string>
+    <string name="au_schedule_sheet_title">Повторять</string>
+    <string name="au_time_sheet_title">Время запуска</string>
+    <string name="au_time_presets">Быстрый выбор</string>
+    <string name="au_project_search">Поиск проекта</string>
+    <string name="au_project_empty">Проекты не найдены</string>
+    <string name="au_run_detail_title">Подробности запуска</string>
+    <string name="au_run_error_title">Ошибка запуска</string>
+    <string name="au_run_open_session">Открыть сессию</string>
+    <string name="au_run_retry">Повторить</string>
+    <string name="au_run_status_ok">Выполнено</string>
+    <string name="au_run_status_err">Ошибка</string>
+    <string name="au_run_status_skip">Пропущено</string>
+    <string name="au_run_status_run">Выполняется</string>
 </resources>

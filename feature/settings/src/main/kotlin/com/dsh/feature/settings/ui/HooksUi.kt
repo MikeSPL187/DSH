@@ -51,7 +51,6 @@ import com.dsh.core.designsystem.kit.GLabel
 import com.dsh.core.designsystem.kit.Gl
 import com.dsh.core.designsystem.kit.KBtn
 import com.dsh.core.designsystem.kit.SheetTitle
-import com.dsh.core.designsystem.kit.Si
 import com.dsh.core.designsystem.kit.StChips
 import com.dsh.core.designsystem.kit.StRow
 import com.dsh.core.designsystem.kit.SubNote
@@ -247,7 +246,6 @@ internal fun HooksPage(
                         StRow(
                             title = rule.event.wireName + if (rule.matcher.isNotBlank()) " · ${rule.matcher}" else "",
                             icon = DshGlyphs.Bolt,
-                            tile = Si.c4,
                             sub = rule.command,
                             chevron = true,
                             onClick = { onEdit(rule) },
@@ -266,7 +264,6 @@ internal fun HooksPage(
                         StRow(
                             title = rule.event.wireName + if (rule.matcher.isNotBlank()) " · ${rule.matcher}" else "",
                             icon = DshGlyphs.Flow,
-                            tile = Si.c7,
                             sub = rule.command,
                             chevron = true,
                             onClick = { onEdit(rule) },
@@ -280,7 +277,6 @@ internal fun HooksPage(
                 StRow(
                     stringResource(R.string.st_hooks_add),
                     icon = DshGlyphs.Plus,
-                    tile = Si.c1,
                     chevron = true,
                     onClick = onAdd,
                 )

@@ -20,6 +20,31 @@ object UsageLedger {
         val input: Long? = null, val output: Long? = null,
         val cacheRead: Long? = null, val cacheWrite: Long? = null,
         val estimate: ModelTariffs.Estimate? = null,
+        val count: Int = 1,
+    )
+    enum class Period { TODAY, WEEK, MONTH }
+    data class ProviderBreakdown(
+        val provider: String,
+        val tokens: Long,
+        val cost: Costs,
+        val shareFraction: Float,
+        val requests: Int = 0,
+    )
+    data class SessionBreakdown(
+        val sessionId: String,
+        val hostId: String,
+        val tokens: Long,
+        val cost: Costs,
+        val lastAt: Long,
+        val requests: Int,
+    )
+    data class Breakdown(
+        val period: Period,
+        val totalTokens: Long,
+        val totalCost: Costs,
+        val requests: Int,
+        val providers: List<ProviderBreakdown>,
+        val todaySessions: List<SessionBreakdown>,
     )
     data class Costs(val currencies: Map<String, Pair<BigDecimal, BigDecimal>> = emptyMap(), val unknown: Int = 0) {
         /** Decimal, not binary floating point; retain small but nonzero charges. */
@@ -161,6 +186,30 @@ object UsageLedger {
         return summarize(loadCached(prefs), now)
     }
 
+    @Synchronized fun peekBreakdown(
+        context: Context,
+        period: Period,
+        now: Long = System.currentTimeMillis(),
+        zone: ZoneId = ZoneId.systemDefault(),
+    ): Breakdown {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        return breakdown(loadCached(prefs), period, now, zone)
+    }
+
+    @Synchronized fun peekAllBreakdowns(
+        context: Context,
+        now: Long = System.currentTimeMillis(),
+        zone: ZoneId = ZoneId.systemDefault(),
+    ): Map<Period, Breakdown> {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val entries = loadCached(prefs)
+        return mapOf(
+            Period.TODAY to breakdown(entries, Period.TODAY, now, zone),
+            Period.WEEK to breakdown(entries, Period.WEEK, now, zone),
+            Period.MONTH to breakdown(entries, Period.MONTH, now, zone),
+        )
+    }
+
     @Synchronized fun clearCache() {
         flushJob?.cancel()
         flushJob = null
@@ -231,21 +280,24 @@ object UsageLedger {
         fun rollupGroup(rows: List<Entry>, keyPrefix: String): List<Entry> =
             rows.groupBy { row ->
                 val day = Instant.ofEpochMilli(row.at).atZone(zone).toLocalDate()
-                day to row.estimate?.currency
+                Triple(day, row.provider?.trim()?.takeIf { it.isNotEmpty() }, row.estimate?.currency)
             }.map { (bucket, group) ->
-                val (day, currency) = bucket
+                val (day, provider, currency) = bucket
                 val dayAt = day.atStartOfDay(zone).toInstant().toEpochMilli()
                 val totalTokens = group.fold(0L) { acc, e -> runCatching { Math.addExact(acc, e.tokens) }.getOrDefault(Long.MAX_VALUE) }
+                val totalCount = group.fold(0) { acc, e -> runCatching { Math.addExact(acc, e.count.coerceAtLeast(1)) }.getOrDefault(Int.MAX_VALUE) }
                 val est = currency?.let { curr ->
                     val minSum = group.mapNotNull { it.estimate?.minimum }.fold(BigDecimal.ZERO, BigDecimal::add)
                     val maxSum = group.mapNotNull { it.estimate?.maximum }.fold(BigDecimal.ZERO, BigDecimal::add)
                     ModelTariffs.Estimate(curr, minSum, maxSum, "daily-rollup")
                 }
                 Entry(
-                    key = "$keyPrefix$day:${currency ?: "unpriced"}",
+                    key = "$keyPrefix$day:${provider ?: "unknown"}:${currency ?: "unpriced"}",
                     at = dayAt,
                     tokens = totalTokens,
+                    provider = provider,
                     estimate = est,
+                    count = totalCount,
                 )
             }
 
@@ -261,7 +313,8 @@ object UsageLedger {
         val overflow = sortedRecent.take(overflowCount)
         val keptRecent = sortedRecent.drop(overflowCount)
         val mergedRollups = rollupGroup(rolledOlder + overflow, ROLLUP_PREFIX)
-        return (mergedRollups + keptRecent).sortedBy { it.at }
+        val result = (mergedRollups + keptRecent).sortedBy { it.at }
+        return if (result.size <= maxEntries) result else result.takeLast(maxEntries)
     }
 
     internal fun encode(entries: List<Entry>): String = encodeWithPreserved(entries, emptyList())
@@ -282,6 +335,7 @@ object UsageLedger {
                         put("maximum", cost.maximum.toPlainString()); put("tariff", cost.tariff)
                     })
                 }
+                if (e.count > 1) put("count", e.count)
             }
         }
         return JsonArray(preservedRawItems + encodedEntries).toString()
@@ -312,11 +366,19 @@ object UsageLedger {
                 }
                 Entry(e.string("key")!!, e.number("at")!!, e.number("tokens")!!,
                     e.string("provider"), e.string("model"), e.number("input"), e.number("output"),
-                    e.number("cacheRead"), e.number("cacheWrite"), cost)
+                    e.number("cacheRead"), e.number("cacheWrite"), cost,
+                    e.number("count")?.toInt()?.coerceAtLeast(1) ?: 1)
             }.getOrNull()
             if (parsed != null) out += parsed else unparsed += value
         }
         return DecodeInspection(out, topLevelCorrupt = false, unparsedItems = unparsed)
+    }
+
+    private fun aggregateCosts(rows: List<Entry>): Costs {
+        val totals = rows.mapNotNull { it.estimate }.groupBy { it.currency }.mapValues { (_, estimates) ->
+            estimates.fold(BigDecimal.ZERO to BigDecimal.ZERO) { sum, e -> sum.first + e.minimum to sum.second + e.maximum }
+        }
+        return Costs(totals, rows.filter { it.estimate == null }.sumOf { it.count.coerceAtLeast(1) })
     }
 
     fun summarize(entries: List<Entry>, now: Long, zone: ZoneId = ZoneId.systemDefault()): Summary {
@@ -326,12 +388,78 @@ object UsageLedger {
         val unique = entries.associateBy { it.key }.values.filter { it.at <= now }
         val today = unique.filter { it.at >= startDay }
         val month = unique.filter { it.at >= startMonth }
-        fun costs(rows: List<Entry>): Costs {
-            val totals = rows.mapNotNull { it.estimate }.groupBy { it.currency }.mapValues { (_, estimates) ->
-                estimates.fold(BigDecimal.ZERO to BigDecimal.ZERO) { sum, e -> sum.first + e.minimum to sum.second + e.maximum }
+        return Summary(today.sumOf { it.tokens }, month.sumOf { it.tokens }, aggregateCosts(today), aggregateCosts(month))
+    }
+
+    fun breakdown(
+        entries: List<Entry>,
+        period: Period,
+        now: Long,
+        zone: ZoneId = ZoneId.systemDefault(),
+    ): Breakdown {
+        val day = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+        val startMs = when (period) {
+            Period.TODAY -> day.atStartOfDay(zone)
+            Period.WEEK -> day.minusDays(6).atStartOfDay(zone)
+            Period.MONTH -> day.withDayOfMonth(1).atStartOfDay(zone)
+        }.toInstant().toEpochMilli()
+        val unique = entries.associateBy { it.key }.values.filter { it.at in startMs..now }
+        val totalTokens = unique.sumOf { it.tokens }
+        val totalCost = aggregateCosts(unique)
+        val totalRequests = unique.sumOf { it.count.coerceAtLeast(1) }
+
+        val singleCurrency = totalCost.currencies.keys.singleOrNull()?.takeIf { totalCost.unknown == 0 }
+        val totalCurrencyHigh = singleCurrency?.let { totalCost.currencies[it]?.second }?.takeIf { it.signum() > 0 }
+
+        val providers = unique
+            .groupBy { it.provider?.trim()?.takeIf { p -> p.isNotEmpty() } ?: "other" }
+            .map { (provider, group) ->
+                val pTokens = group.sumOf { it.tokens }
+                val pCost = aggregateCosts(group)
+                val pRequests = group.sumOf { it.count.coerceAtLeast(1) }
+                val fraction = if (totalCurrencyHigh != null) {
+                    val pHigh = pCost.currencies[singleCurrency]?.second ?: BigDecimal.ZERO
+                    pHigh.divide(totalCurrencyHigh, 6, RoundingMode.HALF_UP).toFloat().coerceIn(0f, 1f)
+                } else if (totalTokens > 0L) {
+                    (pTokens.toDouble() / totalTokens.toDouble()).toFloat().coerceIn(0f, 1f)
+                } else {
+                    0f
+                }
+                ProviderBreakdown(provider, pTokens, pCost, fraction, pRequests)
             }
-            return Costs(totals, rows.count { it.estimate == null })
-        }
-        return Summary(today.sumOf { it.tokens }, month.sumOf { it.tokens }, costs(today), costs(month))
+            .sortedWith(
+                compareByDescending<ProviderBreakdown> { pb ->
+                    pb.cost.currencies.values.maxOfOrNull { it.second } ?: BigDecimal.ZERO
+                }.thenByDescending { it.tokens }.thenBy { it.provider },
+            )
+
+        val sessionRows = unique.filter { !it.key.startsWith(ROLLUP_PREFIX) }
+        val todaySessions = sessionRows
+            .mapNotNull { row ->
+                val parts = row.key.split('/')
+                if (parts.size < 2 || parts[1].isBlank()) return@mapNotNull null
+                (parts[0] to parts[1]) to row
+            }
+            .groupBy({ it.first }, { it.second })
+            .map { (hostAndSession, group) ->
+                SessionBreakdown(
+                    sessionId = hostAndSession.second,
+                    hostId = hostAndSession.first,
+                    tokens = group.sumOf { it.tokens },
+                    cost = aggregateCosts(group),
+                    lastAt = group.maxOf { it.at },
+                    requests = group.sumOf { it.count.coerceAtLeast(1) },
+                )
+            }
+            .sortedByDescending { it.lastAt }
+
+        return Breakdown(
+            period = period,
+            totalTokens = totalTokens,
+            totalCost = totalCost,
+            requests = totalRequests,
+            providers = providers,
+            todaySessions = todaySessions,
+        )
     }
 }

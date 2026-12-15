@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
@@ -48,7 +47,6 @@ import com.dsh.core.designsystem.kit.GLabel
 import com.dsh.core.designsystem.kit.Gl
 import com.dsh.core.designsystem.kit.KBtn
 import com.dsh.core.designsystem.kit.SheetTitle
-import com.dsh.core.designsystem.kit.Si
 import com.dsh.core.designsystem.kit.StChips
 import com.dsh.core.designsystem.kit.StRow
 import com.dsh.core.designsystem.kit.SubNote
@@ -75,12 +73,6 @@ internal fun hostTransportGlyph(transport: RemoteHostTransport) = when (transpor
     RemoteHostTransport.SSH -> DshGlyphs.Term
 }
 
-internal fun hostTransportTile(transport: RemoteHostTransport) = when (transport) {
-    RemoteHostTransport.GATEWAY_HTTPS -> Si.c2
-    RemoteHostTransport.CLOUD -> Si.c7
-    RemoteHostTransport.SSH -> Si.c6
-}
-
 /**
  * Секция «Удалённые хосты и SSH» на странице Host: локальный телефон, список удалённых
  * ПК / Облако (HTTPS + SHA-256) и SSH-воркспейсов (`@deepseek-ai/dsh-ssh`), кнопка добавления.
@@ -104,7 +96,6 @@ internal fun RemoteHostsSection(
             StRow(
                 stringResource(R.string.st_host_local_phone),
                 icon = DshGlyphs.Phone,
-                tile = Si.c3,
                 sub = stringResource(R.string.st_host_local_phone_sub),
                 value = if (localActive) stringResource(R.string.st_host_active) else null,
                 valueColor = Dsh.colors.ok,
@@ -139,7 +130,6 @@ internal fun RemoteHostsSection(
                 StRow(
                     r.name,
                     icon = hostTransportGlyph(r.transport),
-                    tile = hostTransportTile(r.transport),
                     sub = sub,
                     value = statusLabel,
                     valueColor = statusColor,
@@ -152,7 +142,6 @@ internal fun RemoteHostsSection(
             StRow(
                 stringResource(R.string.st_host_add_title),
                 icon = DshGlyphs.Plus,
-                tile = Si.c6,
                 sub = stringResource(R.string.st_host_add_sub),
                 chevron = true,
                 onClick = onAddHost,

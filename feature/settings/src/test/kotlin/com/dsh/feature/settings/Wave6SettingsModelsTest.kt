@@ -2,6 +2,7 @@ package com.dsh.feature.settings
 
 import com.dsh.feature.settings.ui.NoActions
 import com.dsh.feature.settings.ui.SettingsUi
+import com.dsh.feature.settings.ui.StPage
 import com.dsh.feature.settings.ui.Wave6SearchKeyPresets
 import com.dsh.feature.settings.ui.isLoopbackOllamaUrl
 import com.dsh.feature.settings.ui.isValidDirectSearchUrl
@@ -20,6 +21,14 @@ class Wave6SettingsModelsTest {
         assertEquals("DEEPSEEK_SEARCH", ui.directSearchProvider)
         assertEquals("", ui.directSearchCustomUrl)
         assertEquals("OPENAI", ui.imageGenProvider)
+        assertEquals(100, ui.textScalePercent)
+        assertFalse(ui.highContrast)
+        assertFalse(ui.reducedMotion)
+        assertTrue(ui.announceSummaries)
+        assertFalse(ui.developerMode)
+        assertTrue(StPage.Accessibility in StPage.entries)
+        assertTrue(StPage.Tools in StPage.entries)
+        assertTrue(StPage.Expenses in StPage.entries)
         assertFalse(NoActions.setShowCodingView(false))
     }
 

@@ -231,6 +231,31 @@ class DshScreensSweepTest {
                 "st-agent-limits-off" to @Composable { SettingsHomeScreen(st.copy(limits = emptyList(), webSearch = null), onClose = {}, initialPage = StPage.Agent) },
                 "st-limit-sheet" to @Composable { SettingsHomeScreen(st, onClose = {}, initialPage = StPage.Agent, initialSheet = "limit:COMMAND_TIME") },
                 "st-agent-net-full" to @Composable { SettingsHomeScreen(st.copy(networkFull = true, networkAllowed = listOf("api.moonshot.cn")), onClose = {}, initialPage = StPage.Agent) },
+                "st-host-stop-sheet" to @Composable {
+                    SettingsHomeScreen(
+                        st.copy(
+                            hostRunning = true,
+                            runningHostJobs = listOf(com.dsh.feature.settings.ui.HostRunningJobUi("j1", "vite dev", "localhost:5173")),
+                        ),
+                        onClose = {},
+                        initialPage = StPage.Host,
+                        initialSheet = "host_stop",
+                    )
+                },
+                "st-a11y-shortcuts" to @Composable {
+                    SettingsHomeScreen(st, onClose = {}, initialPage = StPage.Accessibility, initialSheet = "a11y_shortcuts")
+                },
+                "st-tools-log-sheet" to @Composable {
+                    SettingsHomeScreen(
+                        st.copy(
+                            toolLogCount = 1,
+                            recentToolCalls = listOf(com.dsh.feature.settings.ui.ToolCallUi("git_status", "Host", 42L, true, "14:20", "clean")),
+                        ),
+                        onClose = {},
+                        initialPage = StPage.Tools,
+                        initialSheet = "tool_log",
+                    )
+                },
             ),
         ),
     )
