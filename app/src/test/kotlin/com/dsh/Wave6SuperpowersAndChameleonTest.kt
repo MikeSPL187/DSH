@@ -11,7 +11,6 @@ import com.dsh.core.model.SessionInfo
 import com.dsh.core.protocol.ForwardedWaterfall
 import com.dsh.feature.runtime.OnboardingKey
 import com.dsh.feature.runtime.OnboardingProvider
-import com.dsh.feature.settings.logic.ApiKeyVault
 import com.dsh.feature.settings.logic.DshUserPrefs
 import com.dsh.tile.DshQuickTileService
 import com.dsh.widget.DshQuickWidgetProvider
@@ -311,6 +310,8 @@ class Wave6SuperpowersAndChameleonTest {
         assertTrue(ui.requiresLinuxRuntime)
         ui.activePage = ActivePage.AUTOMATION
         assertTrue(ui.requiresLinuxRuntime)
+        ui.activePage = ActivePage.MORE
+        assertFalse(ui.requiresLinuxRuntime)
         ui.activePage = ActivePage.CHAT
         assertFalse(ui.requiresLinuxRuntime)
 

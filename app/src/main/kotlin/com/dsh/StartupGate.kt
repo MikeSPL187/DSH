@@ -1,5 +1,6 @@
 package com.dsh
 
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -8,6 +9,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import com.dsh.runtime.host.HostRuntimeManager
 import com.dsh.runtime.host.RuntimePhase
 import com.dsh.runtime.host.RuntimeStatus
@@ -55,11 +57,49 @@ internal fun StartupGate(
     }
 
     if (runtimeUi.showRootfsUpdatePrompt) {
+        val c = com.dsh.core.designsystem.Dsh.colors
+        val installedVer = runtimeUi.installedRootfsVersion.orEmpty()
+        val availableVer = runtimeUi.availableRootfsVersion.orEmpty()
+        val transitionLine = when {
+            installedVer.isNotBlank() && availableVer.isNotBlank() -> "$installedVer  →  $availableVer"
+            availableVer.isNotBlank() -> availableVer
+            else -> installedVer
+        }
         com.dsh.core.designsystem.DshDialog(
             onDismiss = { runtimeUi.showRootfsUpdatePrompt = false },
             title = stringResource(R.string.runtime_update_title),
             closeLabel = stringResource(R.string.runtime_update_later),
-            description = stringResource(R.string.runtime_update_desc, runtimeUi.availableRootfsVersion ?: "", runtimeUi.installedRootfsVersion ?: ""),
+            description = stringResource(R.string.runtime_update_desc, availableVer, installedVer),
+            content = {
+                com.dsh.core.designsystem.DshBox {
+                    androidx.compose.foundation.layout.Row(
+                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp),
+                    ) {
+                        com.dsh.core.designsystem.DshCircleBadge(size = 42.dp, bg = c.blueSoft, ink = c.accent) {
+                            androidx.compose.material3.Icon(
+                                com.dsh.core.designsystem.DshGlyphs.Box,
+                                contentDescription = null,
+                                modifier = androidx.compose.ui.Modifier.size(20.dp),
+                            )
+                        }
+                        androidx.compose.foundation.layout.Column {
+                            androidx.compose.material3.Text(
+                                text = stringResource(R.string.runtime_linux_env),
+                                style = com.dsh.core.designsystem.Dsh.type.itemTitle,
+                                color = c.ink,
+                            )
+                            if (transitionLine.isNotEmpty()) {
+                                androidx.compose.material3.Text(
+                                    text = transitionLine,
+                                    style = com.dsh.core.designsystem.Dsh.type.footnote,
+                                    color = c.muted,
+                                )
+                            }
+                        }
+                    }
+                }
+            },
             footer = {
                 com.dsh.core.designsystem.DshDialogButton(
                     text = stringResource(R.string.runtime_update_later),

@@ -1,19 +1,16 @@
 package com.dsh.feature.runtime
 
+import android.os.StatFs
+import android.text.format.Formatter
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,159 +18,92 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
-import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dsh.core.designsystem.Dsh
+import com.dsh.core.designsystem.DshCobaltPanel
+import com.dsh.core.designsystem.DshFlatRows
 import com.dsh.core.designsystem.DshFonts
 import com.dsh.core.designsystem.DshGlyphs
+import com.dsh.core.designsystem.DshHeroHeading
+import com.dsh.core.designsystem.DshIconButton
 import com.dsh.core.designsystem.DshMotion
+import com.dsh.core.designsystem.DshNote
+import com.dsh.core.designsystem.DshNoteKind
+import com.dsh.core.designsystem.DshRibbonArt
+import com.dsh.core.designsystem.DshRow2
+import com.dsh.core.designsystem.DshScreenTitle
+import com.dsh.core.designsystem.DshSpace
 import com.dsh.core.designsystem.ProtectedTextField
-import com.dsh.core.designsystem.dshHideBehindOverlay
-import com.dsh.core.designsystem.pressScale
 import com.dsh.core.designsystem.rememberAnimationsReduced
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
-/** Шаг 0: знак, название, назначение и три возможности. */
+private const val OPENAI_BASE_URL = "https://api.openai.com/v1"
+private const val ANTHROPIC_BASE_URL = "https://api.anthropic.com/v1"
+
+private enum class ModelChoiceKind { DEEPSEEK, OPENAI, ANTHROPIC, CUSTOM }
+
+/** Шаг 0 (`02-1`): 3D-лента бренда DSH, editorial `.hero` Liberation Serif 45sp и краткое описание. */
 @Composable
 internal fun ColumnScope.Hero() {
     val c = Dsh.colors
-    val density = LocalDensity.current
-    val reduced = rememberAnimationsReduced()
-    val mark = remember(reduced) { Animatable(if (reduced) 1f else 0f) }
-    LaunchedEffect(reduced) {
-        if (!reduced) {
-            delay(40)
-            mark.animateTo(1f, DshMotion.lively())
-        }
-    }
-    @Composable
-    fun Modifier.rise(k: Int): Modifier {
-        if (reduced) return this
-        val p = remember { Animatable(0f) }
-        LaunchedEffect(Unit) { delay(80L + k * 45L); p.animateTo(1f, DshMotion.smooth()) }
-        val dy = with(density) { 14.dp.toPx() }
-        return graphicsLayer { alpha = p.value; translationY = (1f - p.value) * dy }
-    }
-    Spacer(Modifier.height(16.dp))
-    Box(
-        Modifier
-            .align(Alignment.CenterHorizontally)
-            .graphicsLayer {
-                val v = mark.value
-                alpha = v.coerceIn(0f, 1f)
-                scaleX = 0.6f + 0.4f * v
-                scaleY = 0.6f + 0.4f * v
-                rotationZ = -12f * (1f - v)
-            }
-            .shadow(28.dp, RoundedCornerShape(26.dp), ambientColor = c.accent.copy(alpha = 0.4f), spotColor = c.accent.copy(alpha = 0.4f))
-            .size(84.dp)
-            .clip(RoundedCornerShape(26.dp))
-            .background(Brush.linearGradient(listOf(c.accent2, c.accent), start = Offset(0f, 0f), end = Offset(Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY)))
-            .border(1.dp, Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.35f), Color.Transparent), endY = 6f), RoundedCornerShape(26.dp)),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(DshGlyphs.Dsh, contentDescription = null, tint = c.onAccent, modifier = Modifier.size(40.dp))
-    }
-    Spacer(Modifier.height(16.dp))
-    Text(
-        "DSH",
-        style = H1,
-        color = c.t1,
-        textAlign = TextAlign.Center,
-        modifier = Modifier.fillMaxWidth().semantics { heading() }.rise(0),
-    )
-    Spacer(Modifier.height(6.dp))
-    Text(
-        stringResource(R.string.ob_tagline),
-        style = TextStyle(fontFamily = DshFonts.body, fontSize = 16.sp, lineHeight = 24.sp),
-        color = c.t2,
-        textAlign = TextAlign.Center,
-        modifier = Modifier.align(Alignment.CenterHorizontally).widthIn(max = 280.dp).rise(1),
-    )
-    Spacer(Modifier.height(24.dp))
-    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Feature(DshGlyphs.Term, R.string.ob_feat_linux, R.string.ob_feat_linux_sub, Modifier.rise(2))
-        Feature(DshGlyphs.Spark, R.string.ob_feat_agent, R.string.ob_feat_agent_sub, Modifier.rise(3))
-        Feature(DshGlyphs.Shield, R.string.ob_feat_control, R.string.ob_feat_control_sub, Modifier.rise(4))
-    }
-}
-
-/** `.ob-feat`: плитка 38 и две строки. */
-@Composable
-private fun Feature(icon: ImageVector, title: Int, sub: Int, modifier: Modifier) {
-    val c = Dsh.colors
-    Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-        Box(Modifier.size(38.dp).clip(RoundedCornerShape(12.dp)).background(c.accentSoft), contentAlignment = Alignment.Center) {
-            Icon(icon, contentDescription = null, tint = c.accent, modifier = Modifier.size(18.dp))
-        }
-        Column(Modifier.weight(1f)) {
-            Text(stringResource(title), style = TextStyle(fontFamily = DshFonts.body, fontWeight = FontWeight.Medium, fontSize = 15.5.sp, lineHeight = 20.sp), color = c.t1)
-            Spacer(Modifier.height(2.dp))
-            Text(stringResource(sub), style = Small, color = c.t2)
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val artSize = if (maxWidth < 340.dp) 180.dp else 220.dp
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            DshRibbonArt(
+                size = artSize,
+                modifier = Modifier.align(Alignment.CenterHorizontally),
+            )
+            DshHeroHeading(
+                primaryLine = stringResource(R.string.ob_hero_line1),
+                italicLine = stringResource(R.string.ob_hero_line2),
+            )
+            Text(
+                text = stringResource(R.string.ob_hero_lead),
+                style = Dsh.type.body,
+                color = c.soft,
+            )
         }
     }
 }
 
-/** «Шаг N из 3», заголовок и вводный абзац. */
-@Composable
-internal fun StepHead(n: Int, title: String, lead: String, dir: Int) {
-    val c = Dsh.colors
-    Text(
-        stringResource(R.string.ob_step, n, 3),
-        style = TextStyle(fontFamily = DshFonts.body, fontWeight = FontWeight.Medium, fontSize = 12.5.sp, lineHeight = 16.sp),
-        color = c.accent,
-        modifier = Modifier.padding(top = 6.dp).enter(0, dir),
-    )
-    Spacer(Modifier.height(6.dp))
-    Text(title, style = H2, color = c.t1, modifier = Modifier.semantics { heading() }.enter(1, dir))
-    Spacer(Modifier.height(8.dp))
-    Text(lead, style = Lead, color = c.t2, modifier = Modifier.enter(2, dir))
-    Spacer(Modifier.height(22.dp))
-}
-
-/** Шаг 1: провайдер, ключ скрыт точками, «Показать» и «Вставить», проверка ключа. */
+/** Шаг 1 (`02-2`): плоские строки провайдеров, защищённый ввод API-ключа и живая проверка. */
 @Composable
 internal fun ModelStep(
     provider: OnboardingProvider,
@@ -187,56 +117,87 @@ internal fun ModelStep(
     checking: Boolean,
     check: KeyCheck?,
     onWhereKey: () -> Unit,
-    dir: Int,
+    @Suppress("UNUSED_PARAMETER") dir: Int,
 ) {
     val c = Dsh.colors
     val clipboard = LocalClipboardManager.current
-    StepHead(1, stringResource(R.string.ob_model_title), stringResource(R.string.ob_model_lead), dir)
-    Row(
-        Modifier
-            .enter(3, dir)
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(c.s2)
-            .padding(3.dp)
-            .selectableGroup(),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        listOf(OnboardingProvider.DEEPSEEK to "DeepSeek", OnboardingProvider.CUSTOM to stringResource(R.string.ob_prov_custom)).forEach { (p, label) ->
-            val on = p == provider
-            val bg by animateColorAsState(if (on) c.s1 else Color.Transparent, tween(250), label = "ob-prov")
-            val ink by animateColorAsState(if (on) c.t1 else c.t2, tween(250), label = "ob-prov-t")
-            Box(
-                Modifier
-                    .weight(1f)
-                    .heightIn(min = 40.dp)
-                    .then(if (on) Modifier.shadow(2.dp, RoundedCornerShape(11.dp), ambientColor = Color.Black.copy(alpha = 0.1f), spotColor = Color.Black.copy(alpha = 0.1f)) else Modifier)
-                    .clip(RoundedCornerShape(11.dp))
-                    .background(bg)
-                    .selectable(on, role = Role.RadioButton) { onProvider(p) }
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    label,
-                    style = TextStyle(fontFamily = DshFonts.body, fontSize = 14.sp, fontWeight = if (on) FontWeight.Medium else FontWeight.Normal),
-                    color = ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+    var choice by rememberSaveable {
+        mutableStateOf(
+            when {
+                provider == OnboardingProvider.DEEPSEEK -> ModelChoiceKind.DEEPSEEK
+                baseUrl.trim().equals(OPENAI_BASE_URL, ignoreCase = true) -> ModelChoiceKind.OPENAI
+                baseUrl.trim().equals(ANTHROPIC_BASE_URL, ignoreCase = true) -> ModelChoiceKind.ANTHROPIC
+                else -> ModelChoiceKind.CUSTOM
+            },
+        )
+    }
+
+    DshScreenTitle(
+        title = stringResource(R.string.ob_model_title),
+        subtitle = stringResource(R.string.ob_model_lead),
+    )
+
+    val choices = listOf(
+        Triple(ModelChoiceKind.DEEPSEEK, "DeepSeek", stringResource(R.string.ob_prov_deepseek_sub) to DshGlyphs.Spark),
+        Triple(ModelChoiceKind.OPENAI, "OpenAI", stringResource(R.string.ob_prov_openai_sub) to DshGlyphs.Cpu),
+        Triple(ModelChoiceKind.ANTHROPIC, "Anthropic", stringResource(R.string.ob_prov_anthropic_sub) to DshGlyphs.Bot),
+        Triple(ModelChoiceKind.CUSTOM, stringResource(R.string.ob_prov_custom), stringResource(R.string.ob_prov_custom_sub) to DshGlyphs.Globe),
+    )
+    DshFlatRows(modifier = Modifier.selectableGroup()) {
+        choices.forEach { (kind, title, subAndIcon) ->
+            val selected = choice == kind
+            row {
+                DshRow2(
+                    title = title,
+                    subtitle = subAndIcon.first,
+                    icon = subAndIcon.second,
+                    selected = selected,
+                    dense = true,
+                    trailing = if (selected) {
+                        { Icon(DshGlyphs.Check, contentDescription = null, tint = c.accent, modifier = Modifier.size(19.dp)) }
+                    } else null,
+                    modifier = Modifier.selectable(selected = selected, role = Role.RadioButton) {
+                        val switchingProvider = choice != kind
+                        choice = kind
+                        if (switchingProvider && key.isNotBlank()) {
+                            onKey("")
+                        }
+                        when (kind) {
+                            ModelChoiceKind.DEEPSEEK -> onProvider(OnboardingProvider.DEEPSEEK)
+                            ModelChoiceKind.OPENAI -> {
+                                onProvider(OnboardingProvider.CUSTOM)
+                                onBaseUrl(OPENAI_BASE_URL)
+                                onBaseUrlCommit()
+                            }
+                            ModelChoiceKind.ANTHROPIC -> {
+                                onProvider(OnboardingProvider.CUSTOM)
+                                onBaseUrl(ANTHROPIC_BASE_URL)
+                                onBaseUrlCommit()
+                            }
+                            ModelChoiceKind.CUSTOM -> {
+                                onProvider(OnboardingProvider.CUSTOM)
+                                if (baseUrl.trim().equals(OPENAI_BASE_URL, ignoreCase = true) ||
+                                    baseUrl.trim().equals(ANTHROPIC_BASE_URL, ignoreCase = true)
+                                ) {
+                                    onBaseUrl("")
+                                }
+                            }
+                        }
+                    },
                 )
             }
         }
     }
-    Spacer(Modifier.height(14.dp))
+
+    val showUrlField = choice == ModelChoiceKind.CUSTOM
     val custom = provider == OnboardingProvider.CUSTOM
-    Column(Modifier.enter(4, dir)) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
-            stringResource(if (custom) R.string.ob_key_label_custom else R.string.ob_key_label),
-            style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.sp, lineHeight = 17.sp),
-            color = c.t2,
-            modifier = Modifier.padding(start = 2.dp, end = 2.dp, bottom = 6.dp),
+            text = stringResource(if (showUrlField) R.string.ob_key_label_custom else R.string.ob_key_label).uppercase(),
+            style = Dsh.type.sectionLabel,
+            color = c.muted,
         )
-        if (custom) {
+        if (showUrlField) {
             Field(
                 value = baseUrl,
                 onValue = onBaseUrl,
@@ -247,12 +208,11 @@ internal fun ModelStep(
                 keyboard = KeyboardType.Uri,
                 onCommit = onBaseUrlCommit,
             )
-            Spacer(Modifier.height(8.dp))
         }
         Field(
             value = key,
             onValue = onKey,
-            placeholder = if (custom) stringResource(R.string.ob_key_ph_custom) else "sk-…",
+            placeholder = if (showUrlField) stringResource(R.string.ob_key_ph_custom) else "sk-…",
             icon = DshGlyphs.Key,
             secret = true,
             ok = check is KeyCheck.Ok,
@@ -269,44 +229,48 @@ internal fun ModelStep(
                     }
             },
         )
-        if (custom && !isLocalOllamaBaseUrl(baseUrl)) {
+        if (showUrlField && !isLocalOllamaBaseUrl(baseUrl)) {
             Row(
-                Modifier
-                    .padding(top = 8.dp)
-                    .heightIn(min = 40.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                modifier = Modifier
+                    .heightIn(min = DshSpace.touch)
+                    .clip(RoundedCornerShape(DshSpace.chipRadius))
                     .clickable(role = Role.Button) {
                         onBaseUrl("http://127.0.0.1:11434/v1")
                         onBaseUrlCommit()
                     }
                     .padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(DshGlyphs.Server, null, tint = c.accent, modifier = Modifier.size(16.dp))
-                Text(stringResource(R.string.ob_ollama_preset), style = TextStyle(fontFamily = DshFonts.body, fontWeight = FontWeight.Medium, fontSize = 13.5.sp), color = c.accent)
+                Icon(DshGlyphs.Server, contentDescription = null, tint = c.accent, modifier = Modifier.size(17.dp))
+                Text(
+                    text = stringResource(R.string.ob_ollama_preset),
+                    style = Dsh.type.callout.copy(fontWeight = FontWeight.Medium),
+                    color = c.accent,
+                )
             }
         }
     }
+
     val bad = check == KeyCheck.Bad || check == KeyCheck.Subscription || (custom && baseUrl.isNotBlank() && !urlOk)
     val stateColor = when {
         bad -> c.danger
         check is KeyCheck.Ok -> c.ok
-        checking -> c.t2
-        else -> c.t3
+        checking -> c.soft
+        else -> c.muted
     }
     Row(
-        Modifier.padding(start = 2.dp, end = 2.dp, top = 10.dp).heightIn(min = 20.dp).enter(5, dir),
+        modifier = Modifier.heightIn(min = 24.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(7.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         when {
-            checking -> Spinner(13.dp, 1.75.dp, stateColor)
-            bad -> Icon(DshGlyphs.xs("alert"), null, tint = stateColor, modifier = Modifier.size(15.dp))
-            check is KeyCheck.Ok -> Icon(DshGlyphs.xs("check"), null, tint = stateColor, modifier = Modifier.size(15.dp))
-            else -> Icon(DshGlyphs.xs("lock"), null, tint = stateColor, modifier = Modifier.size(15.dp))
+            checking -> Spinner(15.dp, 1.75.dp, stateColor)
+            bad -> Icon(DshGlyphs.CircleAlert, contentDescription = null, tint = stateColor, modifier = Modifier.size(16.dp))
+            check is KeyCheck.Ok -> Icon(DshGlyphs.CircleCheck, contentDescription = null, tint = stateColor, modifier = Modifier.size(16.dp))
+            else -> Icon(DshGlyphs.Lock, contentDescription = null, tint = stateColor, modifier = Modifier.size(16.dp))
         }
-        val text = when {
+        val statusText = when {
             custom && baseUrl.isNotBlank() && !urlOk -> stringResource(R.string.ob_url_bad)
             checking -> stringResource(R.string.ob_key_busy)
             check == KeyCheck.Subscription -> stringResource(R.string.ob_key_subscription)
@@ -317,27 +281,30 @@ internal fun ModelStep(
             check is KeyCheck.Ok -> stringResource(R.string.ob_key_ok)
             else -> stringResource(R.string.ob_key_idle)
         }
-        Text(text, style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.sp, lineHeight = 17.sp), color = stateColor)
+        Text(statusText, style = Dsh.type.footnote, color = stateColor)
     }
-    if (!custom) {
+
+    if (choice == ModelChoiceKind.DEEPSEEK) {
         Row(
-            Modifier
-                .padding(top = 12.dp)
-                .enter(6, dir)
-                .heightIn(min = 40.dp)
-                .clip(RoundedCornerShape(10.dp))
+            modifier = Modifier
+                .heightIn(min = DshSpace.touch)
+                .clip(RoundedCornerShape(DshSpace.chipRadius))
                 .clickable(role = Role.Button, onClick = onWhereKey)
                 .padding(horizontal = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Text(stringResource(R.string.ob_where), style = TextStyle(fontFamily = DshFonts.body, fontWeight = FontWeight.Medium, fontSize = 14.5.sp), color = c.accent)
-            Icon(DshGlyphs.xs("right"), null, tint = c.accent, modifier = Modifier.size(15.dp))
+            Text(
+                text = stringResource(R.string.ob_where),
+                style = Dsh.type.bodyMedium,
+                color = c.accent,
+            )
+            Icon(DshGlyphs.Right, contentDescription = null, tint = c.accent, modifier = Modifier.size(16.dp))
         }
     }
 }
 
-/** `.ob-in`: поле 54 dp; секрет скрыт точками, есть «Показать» и «Вставить». */
+/** Поле `.field` 2.0 (`minHeight = 51dp`, радиус `13dp`); секрет защищён через [ProtectedTextField]. */
 @Composable
 private fun Field(
     value: String,
@@ -351,80 +318,79 @@ private fun Field(
     onCommit: (() -> Unit)? = null,
 ) {
     val c = Dsh.colors
+    val reduced = rememberAnimationsReduced()
     var focused by remember { mutableStateOf(false) }
     var shown by remember { mutableStateOf(false) }
     val edge by animateColorAsState(
-        when {
+        targetValue = when {
             focused -> c.accent
-            ok -> lerp(c.line, c.ok, 0.6f)
+            ok -> c.ok
             else -> c.line
         },
-        tween(250),
+        animationSpec = DshMotion.swapSpec(reduced),
         label = "ob-in-edge",
     )
-    val ring by animateColorAsState(if (focused) c.accentSoft else Color.Transparent, tween(250), label = "ob-in-ring")
-    val shape = RoundedCornerShape(16.dp)
-    Box(Modifier.fillMaxWidth().outerRing(ring, 16.dp)) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .heightIn(min = 54.dp)
-                .clip(shape)
-                .background(c.s1)
-                .border(1.5.dp, edge, shape)
-                .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Icon(icon, null, tint = c.t3, modifier = Modifier.size(18.dp))
-            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                val style = TextStyle(fontFamily = DshFonts.mono, fontSize = 15.sp, color = c.t1)
-                if (value.isEmpty()) Text(placeholder, style = style.copy(color = c.t3), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                ProtectedTextField(
-                    value = value,
-                    onValueChange = { onValue(it.replace("\n", "").replace("\r", "").replace(" ", "")) },
-                    singleLine = true,
-                    textStyle = style,
-                    cursorBrush = SolidColor(c.accent),
-                    secret = secret,
-                    revealed = shown,
-                    label = if (secret) stringResource(R.string.ob_key_label) else placeholder,
-                    keyboardOptions = KeyboardOptions(keyboardType = keyboard, autoCorrectEnabled = false, imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = { onCommit?.invoke(); defaultKeyboardAction(ImeAction.Done) }),
-                    modifier = Modifier.fillMaxWidth().onFocusChanged {
-                        if (focused && !it.isFocused) onCommit?.invoke()
-                        focused = it.isFocused
-                    },
-                )
+    val shape = RoundedCornerShape(DshSpace.inputRadius)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = DshSpace.inputHeight)
+            .clip(shape)
+            .background(c.low)
+            .border(if (focused) 1.5.dp else 1.dp, edge, shape)
+            .padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Icon(icon, contentDescription = null, tint = c.muted, modifier = Modifier.size(18.dp))
+        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+            val style = TextStyle(fontFamily = DshFonts.mono, fontSize = 14.5.sp, color = c.ink)
+            if (value.isEmpty()) {
+                Text(placeholder, style = style.copy(color = c.muted), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            if (secret) {
-                val label = stringResource(if (shown) R.string.ob_hide_key else R.string.ob_show_key)
+            ProtectedTextField(
+                value = value,
+                onValueChange = { onValue(it.replace("\n", "").replace("\r", "").replace(" ", "")) },
+                singleLine = true,
+                textStyle = style,
+                cursorBrush = SolidColor(c.accent),
+                secret = secret,
+                revealed = shown,
+                label = if (secret) stringResource(R.string.ob_key_label) else placeholder,
+                keyboardOptions = KeyboardOptions(keyboardType = keyboard, autoCorrectEnabled = false, imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { onCommit?.invoke(); defaultKeyboardAction(ImeAction.Done) }),
+                modifier = Modifier.fillMaxWidth().onFocusChanged {
+                    if (focused && !it.isFocused) onCommit?.invoke()
+                    focused = it.isFocused
+                },
+            )
+        }
+        if (secret) {
+            DshIconButton(
+                icon = if (shown) DshGlyphs.EyeOff else DshGlyphs.Eye,
+                contentDescription = stringResource(if (shown) R.string.ob_hide_key else R.string.ob_show_key),
+                tint = if (shown) c.accent else c.muted,
+                onClick = { shown = !shown },
+            )
+        }
+        if (onPaste != null) {
+            Box(
+                modifier = Modifier
+                    .heightIn(min = DshSpace.touch)
+                    .clip(RoundedCornerShape(DshSpace.chipRadius))
+                    .clickable(role = Role.Button, onClick = onPaste)
+                    .padding(horizontal = 4.dp),
+                contentAlignment = Alignment.Center,
+            ) {
                 Box(
-                    Modifier
-                        .size(40.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable(role = Role.Button) { shown = !shown }
-                        .semantics { contentDescription = label },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(DshGlyphs.Eye, null, tint = if (shown) c.accent else c.t3, modifier = Modifier.size(18.dp))
-                }
-            }
-            if (onPaste != null) {
-                val interaction = remember { MutableInteractionSource() }
-                Box(
-                    Modifier
-                        .heightIn(min = 40.dp)
-                        .pressScale(interaction)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(c.accentSoft)
-                        .clickable(interaction, ripple(), role = Role.Button, onClick = onPaste)
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(DshSpace.chipRadius))
+                        .background(c.blueSoft)
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
                 ) {
                     Text(
-                        stringResource(R.string.ob_paste),
-                        style = TextStyle(fontFamily = DshFonts.body, fontWeight = FontWeight.Medium, fontSize = 14.sp),
+                        text = stringResource(R.string.ob_paste),
+                        style = Dsh.type.footnote.copy(fontWeight = FontWeight.SemiBold),
                         color = c.accent,
                         maxLines = 1,
                         softWrap = false,
@@ -435,118 +401,96 @@ private fun Field(
     }
 }
 
-/** Шаг 2: приватная папка или общая память телефона. */
+/** Шаг 2 (`02-3`): кобальтовая hero-панель хранилища, плоские строки выбора и `.note`. */
 @Composable
 internal fun WorkspaceStep(shared: Boolean, onShared: (Boolean) -> Unit, granted: Boolean, dir: Int) {
-    StepHead(2, stringResource(R.string.ob_ws_title), stringResource(R.string.ob_ws_lead), dir)
+    DshScreenTitle(
+        title = stringResource(R.string.ob_ws_title),
+        subtitle = stringResource(R.string.ob_ws_lead),
+    )
     WorkspaceOptions(shared, onShared, granted, dir)
 }
 
-/** Два варианта папки и предупреждение о разрешении. */
 @Composable
-internal fun WorkspaceOptions(shared: Boolean, onShared: (Boolean) -> Unit, granted: Boolean, dir: Int) {
-    val c = Dsh.colors
-    Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Option(
-            title = stringResource(R.string.ob_ws_private),
-            badge = stringResource(R.string.ob_recommended),
-            sub = stringResource(R.string.ob_ws_private_sub),
-            icon = DshGlyphs.Lock,
-            selected = !shared,
-            onClick = { onShared(false) },
-            modifier = Modifier.enter(3, dir),
-        )
-        Option(
-            title = stringResource(R.string.ob_ws_shared),
-            badge = null,
-            sub = stringResource(R.string.ob_ws_shared_sub),
-            icon = DshGlyphs.Folder,
-            selected = shared,
-            onClick = { onShared(true) },
-            modifier = Modifier.enter(4, dir),
-        )
-    }
-    val showNote = shared && !granted
-    val noteAlpha by animateFloatAsState(if (showNote) 1f else 0f, tween(250), label = "ob-note")
-    Row(
-        Modifier
-            .padding(top = 14.dp)
-            .fillMaxWidth()
-            .graphicsLayer { alpha = noteAlpha }
-            .dshHideBehindOverlay(!showNote)
-            .clip(RoundedCornerShape(14.dp))
-            .background(c.warnSoft)
-            .padding(horizontal = 13.dp, vertical = 11.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Icon(DshGlyphs.xs("shield"), null, tint = c.warn, modifier = Modifier.size(15.dp))
-        Text(stringResource(R.string.ob_ws_note), style = Small, color = c.warn)
-    }
-}
-
-/** `.ob-opt`: радиокнопка, заголовок с плашкой, описание и плитка. */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun Option(
-    title: String,
-    badge: String?,
-    sub: String,
-    icon: ImageVector,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
+internal fun WorkspaceOptions(
+    shared: Boolean,
+    onShared: (Boolean) -> Unit,
+    granted: Boolean,
+    @Suppress("UNUSED_PARAMETER") dir: Int,
 ) {
     val c = Dsh.colors
-    val edge by animateColorAsState(if (selected) c.accent else c.line, tween(250), label = "ob-opt-edge")
-    val ring by animateColorAsState(if (selected) c.accentSoft else Color.Transparent, tween(250), label = "ob-opt-ring")
-    val interaction = remember { MutableInteractionSource() }
-    Box(modifier.fillMaxWidth().pressScale(interaction, 0.98f).outerRing(ring, 20.dp)) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(20.dp))
-                .background(c.s1)
-                .border(1.5.dp, edge, RoundedCornerShape(20.dp))
-                .selectable(selected, interaction, ripple(), role = Role.RadioButton, onClick = onClick)
-                .padding(16.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            Radio(selected)
-            Column(Modifier.weight(1f)) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(title, style = TextStyle(fontFamily = DshFonts.body, fontWeight = FontWeight.Medium, fontSize = 16.sp, lineHeight = 22.sp), color = c.t1)
-                    if (badge != null) {
-                        Text(
-                            badge,
-                            style = TextStyle(fontFamily = DshFonts.body, fontWeight = FontWeight.SemiBold, fontSize = 11.5.sp, lineHeight = 15.sp),
-                            color = c.accent,
-                            modifier = Modifier.align(Alignment.CenterVertically).clip(CircleShape).background(c.accentSoft).padding(horizontal = 8.dp, vertical = 2.dp),
-                        )
-                    }
-                }
-                Spacer(Modifier.height(4.dp))
-                Text(sub, style = Small, color = c.t2)
-            }
-            Box(Modifier.size(30.dp).clip(RoundedCornerShape(9.dp)).background(c.s2), contentAlignment = Alignment.Center) {
-                Icon(icon, null, tint = c.t2, modifier = Modifier.size(18.dp))
-            }
+    val context = LocalContext.current
+    val availableBytes by produceState<Long?>(null, context) {
+        value = withContext(Dispatchers.IO) {
+            runCatching { StatFs(context.filesDir.absolutePath).availableBytes }.getOrNull()
         }
     }
-}
+    val freeSpaceLabel = availableBytes?.let { bytes ->
+        stringResource(R.string.ob_ws_free_space, Formatter.formatShortFileSize(context, bytes))
+    }
 
-@Composable
-private fun Radio(selected: Boolean) {
-    val c = Dsh.colors
-    val edge by animateColorAsState(if (selected) c.accent else c.t3, tween(200), label = "ob-radio")
-    val dot by animateFloatAsState(if (selected) 1f else 0f, DshMotion.lively(), label = "ob-radio-dot")
-    Box(
-        Modifier.padding(top = 1.dp).size(22.dp).clip(CircleShape).border(1.75.dp, edge, CircleShape),
-        contentAlignment = Alignment.Center,
-    ) {
-        Box(Modifier.size(11.dp).graphicsLayer { scaleX = dot; scaleY = dot; alpha = dot.coerceIn(0f, 1f) }.clip(CircleShape).background(c.accent))
+    DshCobaltPanel {
+        Icon(
+            imageVector = if (shared) DshGlyphs.Phone else DshGlyphs.HardDrive,
+            contentDescription = null,
+            tint = Color.White,
+            modifier = Modifier.size(22.dp),
+        )
+        Spacer(Modifier.height(10.dp))
+        Text(
+            text = stringResource(if (shared) R.string.ob_ws_shared else R.string.ob_ws_private),
+            style = Dsh.type.title,
+            color = Color.White,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (freeSpaceLabel != null) {
+            Text(
+                text = freeSpaceLabel,
+                style = Dsh.type.footnote,
+                color = Color(0xFFDEE7FF),
+            )
+        }
+    }
+
+    DshFlatRows(modifier = Modifier.selectableGroup()) {
+        row {
+            DshRow2(
+                title = stringResource(R.string.ob_ws_private),
+                subtitle = stringResource(R.string.ob_ws_private_sub),
+                icon = DshGlyphs.Lock,
+                selected = !shared,
+                trailing = if (!shared) {
+                    { Icon(DshGlyphs.Check, contentDescription = null, tint = c.accent, modifier = Modifier.size(19.dp)) }
+                } else null,
+                modifier = Modifier.selectable(selected = !shared, role = Role.RadioButton) { onShared(false) },
+            )
+        }
+        row {
+            DshRow2(
+                title = stringResource(R.string.ob_ws_shared),
+                subtitle = stringResource(R.string.ob_ws_shared_sub),
+                icon = DshGlyphs.Folder,
+                selected = shared,
+                trailing = if (shared) {
+                    { Icon(DshGlyphs.Check, contentDescription = null, tint = c.accent, modifier = Modifier.size(19.dp)) }
+                } else null,
+                modifier = Modifier.selectable(selected = shared, role = Role.RadioButton) { onShared(true) },
+            )
+        }
+    }
+
+    if (shared && !granted) {
+        DshNote(
+            text = stringResource(R.string.ob_ws_note),
+            kind = DshNoteKind.Warn,
+            icon = DshGlyphs.Shield,
+        )
+    } else {
+        DshNote(
+            text = stringResource(R.string.ob_ws_private_backup_note),
+            kind = DshNoteKind.Neutral,
+            icon = DshGlyphs.Info,
+        )
     }
 }

@@ -79,4 +79,21 @@
     <string name="ob_err_host">Linux is installed but didn\'t start. Tap Retry; if it doesn\'t help, copy the report.</string>
     <string name="ob_key_subscription">Subscription tokens cannot be used as API keys — please create an API key</string>
     <string name="ob_lang_desc">Language: %1$s</string>
+    <string name="ob_hero_line1">Your code.</string>
+    <string name="ob_hero_line2">Anywhere.</string>
+    <string name="ob_hero_lead">Work on projects with AI, Git and a terminal right on your phone.</string>
+    <string name="ob_step_counter">%1$d / %2$d</string>
+    <string name="ob_prov_deepseek_sub">DeepSeek V3.2</string>
+    <string name="ob_prov_openai_sub">GPT-5</string>
+    <string name="ob_prov_anthropic_sub">Claude Sonnet</string>
+    <string name="ob_prov_custom_sub">OpenAI-compatible</string>
+    <string name="ob_ws_free_space">%1$s available</string>
+    <string name="ob_ws_private_backup_note">Back up your projects elsewhere before uninstalling the app.</string>
+    <string name="ob_ready_lead">Linux and the local Host are running.</string>
+    <string name="ob_lang_sheet_title">App language</string>
+    <string name="ob_storage_used_title">Phone storage</string>
+    <string name="ob_storage_free_of">%1$s free of %2$s</string>
+    <string name="ob_stage_waiting">Waiting</string>
+    <string name="ob_stage_error">Error</string>
+    <string name="ob_stage_done">Done</string>
 </resources>

@@ -7,4 +7,6 @@
     <string name="st_copy">Copy report</string>
     <string name="st_open_anyway">Open without Host</string>
     <string name="st_access_lead">All-files access is off. Turn it back on, or work in a private folder inside DSH.</string>
+    <string name="st_storage_bar">Storage</string>
+    <string name="st_setup_bar">Setup</string>
 </resources>

@@ -15,15 +15,22 @@ import com.dsh.core.data.backfillFtsIfNeeded
 import com.dsh.core.protocol.HostCookieJar
 import com.dsh.core.protocol.LoopbackProxySelector
 import com.dsh.core.protocol.RemoteClient
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 class DshApplication : Application() {
+
+    private companion object {
+        private val transportEofGuardInstalled = AtomicBoolean(false)
+    }
 
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
@@ -38,6 +45,7 @@ class DshApplication : Application() {
      * Сужаем фильтр до потоков `OkHttp*` и/или фреймов `okhttp3.internal.ws`, чтобы не скрывать чужие `EOFException`.
      */
     private fun installTransportEofGuard() {
+        if (!transportEofGuardInstalled.compareAndSet(false, true)) return
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
             if (isOkHttpWebSocketEof(thread, error)) {
@@ -68,7 +76,11 @@ class DshApplication : Application() {
         )
     }
 
-    val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val appJob = SupervisorJob()
+    private val appExceptionHandler = CoroutineExceptionHandler { _, error ->
+        android.util.Log.w("DshApp", "Unhandled background coroutine failure: ${error.message}", error)
+    }
+    val applicationScope = CoroutineScope(appJob + Dispatchers.Default + appExceptionHandler)
     val backupExport by lazy { BackupExportController(applicationScope) }
     val chatRunJournal by lazy { ChatRunJournal(java.io.File(filesDir, "chat-outbox-v1.json"), applicationScope) }
     val remoteHostRegistry by lazy {
@@ -449,7 +461,13 @@ class DshApplication : Application() {
         // Host прогревается при открытии интерфейса (MainAppHost, StartupGate), а не здесь (G-39): процесс поднимается
         // и ради JobScheduler в фоне, где foreground-служба запрещена (Android 12+), — proot и Node работали бы без
         // службы и уведомления. Миграция папки Default — там же, перед прогревом. Автоматизации запускают Host сами.
-        applicationScope.launch(Dispatchers.IO) { dshRepository.pruneMessageCache() }
+        applicationScope.launch(Dispatchers.IO) {
+            com.dsh.core.model.runSuspendCatching {
+                dshRepository.pruneMessageCache()
+            }.onFailure { err ->
+                android.util.Log.w("DshApp", "pruneMessageCache failed: ${err.message}")
+            }
+        }
         applicationScope.launch(Dispatchers.IO) {
             val prefs = getSharedPreferences("dsh_app_meta", MODE_PRIVATE)
             if (prefs.getBoolean("fts_backfill_v6_done", false)) return@launch
@@ -505,13 +523,21 @@ class DshApplication : Application() {
         }
         // Память агента: факты — в личных файлах, для агента — блок в ~/.agents/AGENTS.md (если Linux уже установлен).
         applicationScope.launch(Dispatchers.IO) {
-            com.dsh.core.data.AgentMemory.init(java.io.File(filesDir, "agent-memory.json"), java.io.File(runtimeLayout.agentsHomeDir, "AGENTS.md"))
+            com.dsh.core.model.runSuspendCatching {
+                com.dsh.core.data.AgentMemory.init(java.io.File(filesDir, "agent-memory.json"), java.io.File(runtimeLayout.agentsHomeDir, "AGENTS.md"))
+            }.onFailure { err ->
+                android.util.Log.w("DshApp", "AgentMemory.init failed: ${err.message}")
+            }
         }
         applicationScope.launch(Dispatchers.IO) {
-            val loaded = remoteHostRegistry.load()
-            val active = loaded.hosts.firstOrNull { it.id == loaded.activeHostId }
-            if (active?.transport != com.dsh.core.model.RemoteHostTransport.SSH) {
-                sshKeyManager.wipeAllMaterializedKeys()
+            com.dsh.core.model.runSuspendCatching {
+                val loaded = remoteHostRegistry.load()
+                val active = loaded.hosts.firstOrNull { it.id == loaded.activeHostId }
+                if (active?.transport != com.dsh.core.model.RemoteHostTransport.SSH) {
+                    sshKeyManager.wipeAllMaterializedKeys()
+                }
+            }.onFailure { err ->
+                android.util.Log.w("DshApp", "remoteHostRegistry.load failed: ${err.message}")
             }
         }
         // Страхующий фоновый приёмник MCP OAuth 2.1 PKCE: если пользователь вернулся из браузера, когда лист
@@ -548,6 +574,12 @@ class DshApplication : Application() {
                 }
             }
         }
+    }
+
+    override fun onTerminate() {
+        appJob.cancelChildren()
+        TestCrashRecorder.detach(this)
+        super.onTerminate()
     }
 
     private fun currentProcessName(): String {

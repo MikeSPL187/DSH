@@ -14,8 +14,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -59,11 +57,12 @@ internal fun pageTitleOf(page: ActivePage): String = when (page) {
     ActivePage.FILES -> stringResource(R.string.page_files)
     ActivePage.TERMINAL -> stringResource(R.string.tm_title)
     ActivePage.SETTINGS -> stringResource(R.string.page_settings)
-    ActivePage.CHAT -> "deepseek"
+    ActivePage.MORE -> stringResource(R.string.nav_more)
+    ActivePage.CHAT -> "DSH"
 }
 
 
-/** Плашка «Доступно обновление Linux» над чатом: версия «было → станет», «Обновить» и «Скрыть». */
+/** Плашка «Доступно обновление Linux» над чатом (`.note` 2.0): версия «было → станет», «Обновить» и «Скрыть». */
 @Composable
 internal fun RootfsUpdateBanner(
     installed: String,
@@ -82,29 +81,29 @@ internal fun RootfsUpdateBanner(
     Box(modifier = modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
-                .padding(horizontal = 12.dp, vertical = 4.dp)
+                .padding(horizontal = com.dsh.core.designsystem.DshSpace.composerMargin, vertical = 6.dp)
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .background(c.accentSoft)
+                .clip(RoundedCornerShape(com.dsh.core.designsystem.DshSpace.noteRadius))
+                .background(c.blueSoft)
                 .clickable(role = Role.Button, onClick = onUpdate)
-                .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                .padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Icon(com.dsh.core.designsystem.DshGlyphs.Down, null, tint = c.accent, modifier = Modifier.size(18.dp))
+            Icon(com.dsh.core.designsystem.DshGlyphs.Box, null, tint = c.accent, modifier = Modifier.size(19.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     stringResource(R.string.runtime_update_available),
-                    style = com.dsh.feature.chat.ckBody(14.sp, 18.sp, FontWeight.Medium),
-                    color = c.t1,
+                    style = com.dsh.core.designsystem.Dsh.type.callout.copy(fontWeight = FontWeight.Medium),
+                    color = c.ink,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (versionLine.isNotEmpty()) {
                     Text(
                         versionLine,
-                        style = com.dsh.feature.chat.ckBody(12.5.sp, 16.sp),
-                        color = c.t2,
+                        style = com.dsh.core.designsystem.Dsh.type.footnote,
+                        color = c.soft,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -112,15 +111,17 @@ internal fun RootfsUpdateBanner(
             }
             Text(
                 stringResource(R.string.action_update),
-                style = com.dsh.feature.chat.ckBody(14.sp, 18.sp, FontWeight.SemiBold),
+                style = com.dsh.core.designsystem.Dsh.type.callout.copy(fontWeight = FontWeight.SemiBold),
                 color = c.accent,
                 maxLines = 1,
                 softWrap = false,
             )
-            Box(
-                Modifier.size(40.dp).clip(CircleShape).clickable(role = Role.Button, onClick = onDismiss),
-                contentAlignment = Alignment.Center,
-            ) { Icon(com.dsh.core.designsystem.DshGlyphs.X, stringResource(R.string.dismiss_reminder), tint = c.t2, modifier = Modifier.size(18.dp)) }
+            com.dsh.core.designsystem.DshIconButton(
+                icon = com.dsh.core.designsystem.DshGlyphs.X,
+                contentDescription = stringResource(R.string.dismiss_reminder),
+                tint = c.soft,
+                onClick = onDismiss,
+            )
         }
     }
 }
@@ -264,49 +265,61 @@ fun ModernTopAppBar(
                 }
             }
             if (narrow && hasCodingOverflow) {
-                Box {
-                    com.dsh.feature.chat.ChatIconBtn(
-                        com.dsh.core.designsystem.DshGlyphs.More,
-                        stringResource(R.string.action_more),
-                        tint = if (teamRunning) c.accent else c.t1,
-                        onClick = { overflowOpen = true },
-                    )
-                    DropdownMenu(
-                        expanded = overflowOpen,
-                        onDismissRequest = { overflowOpen = false },
-                        containerColor = c.s1,
-                        shape = RoundedCornerShape(16.dp),
-                    ) {
-                        if (teamEnabled) {
-                            val teamLabel = if (teamMemberCount > 1) {
-                                stringResource(R.string.header_agents_count, teamMemberCount)
-                            } else {
-                                stringResource(R.string.official_agent_team_title)
-                            }
-                            DropdownMenuItem(
-                                text = { Text(teamLabel, style = com.dsh.core.designsystem.Dsh.type.body, color = c.t1) },
-                                leadingIcon = { Icon(AgentTeamPluginUi.usersIcon, null, tint = if (teamRunning) c.accent else c.t2, modifier = Modifier.size(18.dp)) },
-                                onClick = { overflowOpen = false; teamPanelOpen = true },
-                            )
-                        }
-                        if (onToggleRightPane != null) {
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.plugin_panes_title), style = com.dsh.core.designsystem.Dsh.type.body, color = c.t1) },
-                                leadingIcon = { Icon(com.dsh.core.designsystem.DshGlyphs.Puzzle, null, tint = c.t2, modifier = Modifier.size(18.dp)) },
-                                onClick = { overflowOpen = false; onToggleRightPane() },
-                            )
-                        }
-                        if (inspectorEnabled) {
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.session_diagnostics), style = com.dsh.core.designsystem.Dsh.type.body, color = c.t1) },
-                                leadingIcon = { Icon(com.dsh.core.designsystem.DshGlyphs.Bug, null, tint = c.t2, modifier = Modifier.size(18.dp)) },
-                                onClick = { overflowOpen = false; onOpenInspector() },
-                            )
-                        }
-                    }
-                }
+                com.dsh.feature.chat.ChatIconBtn(
+                    com.dsh.core.designsystem.DshGlyphs.More,
+                    stringResource(R.string.action_more),
+                    tint = if (teamRunning) c.accent else c.ink,
+                    onClick = { overflowOpen = true },
+                )
             }
             trailingSlot?.invoke(this)
+        }
+        if (overflowOpen) {
+            val teamLabel = if (teamMemberCount > 1) {
+                stringResource(R.string.header_agents_count, teamMemberCount)
+            } else {
+                stringResource(R.string.official_agent_team_title)
+            }
+            com.dsh.core.designsystem.DshDialog(
+                onDismiss = { overflowOpen = false },
+                title = stringResource(R.string.action_more),
+                closeLabel = stringResource(R.string.action_close),
+                content = {
+                    com.dsh.core.designsystem.DshFlatRows {
+                        if (teamEnabled) {
+                            row {
+                                com.dsh.core.designsystem.DshRow2(
+                                    title = teamLabel,
+                                    icon = com.dsh.core.designsystem.DshGlyphs.Users,
+                                    iconTint = if (teamRunning) c.accent else c.soft,
+                                    chevron = true,
+                                    onClick = { overflowOpen = false; teamPanelOpen = true },
+                                )
+                            }
+                        }
+                        if (onToggleRightPane != null) {
+                            row {
+                                com.dsh.core.designsystem.DshRow2(
+                                    title = stringResource(R.string.plugin_panes_title),
+                                    icon = com.dsh.core.designsystem.DshGlyphs.Puzzle,
+                                    chevron = true,
+                                    onClick = { overflowOpen = false; onToggleRightPane() },
+                                )
+                            }
+                        }
+                        if (inspectorEnabled) {
+                            row {
+                                com.dsh.core.designsystem.DshRow2(
+                                    title = stringResource(R.string.session_diagnostics),
+                                    icon = com.dsh.core.designsystem.DshGlyphs.Bug,
+                                    chevron = true,
+                                    onClick = { overflowOpen = false; onOpenInspector() },
+                                )
+                            }
+                        }
+                    }
+                },
+            )
         }
         // Команда агента — системный лист.
         if (teamPanelOpen) {

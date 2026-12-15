@@ -4,22 +4,9 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.widget.Toast
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.consumeWindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -36,8 +23,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.core.content.FileProvider
 import com.dsh.core.data.getDirectSessions
@@ -46,7 +31,6 @@ import com.dsh.core.designsystem.DshSheetScaffold
 import com.dsh.core.designsystem.dshHideBehindOverlay
 import com.dsh.core.model.ChatMode
 import com.dsh.core.model.HostDescriptor
-import com.dsh.core.model.runSuspendCatching
 import com.dsh.core.protocol.DirectChatClient
 import com.dsh.feature.chat.CanvasArtifact
 import com.dsh.feature.chat.ChatAttachment
@@ -429,15 +413,16 @@ fun MainAppHost(
         }
     }
     var terminalPrefill by remember { mutableStateOf<String?>(null) }
-    val terminalRoute: @Composable (Boolean) -> Unit = { page ->
+    val terminalRoute: @Composable (Boolean, Boolean) -> Unit = { showBack, padStatusBar ->
         val openTermUrl = remember(ui) { { url: String -> ui.browser = BrowserTarget(url) } }
         CompositionLocalProvider(LocalOpenUrl provides openTermUrl) {
             DshTerminalRoute(
                 repository = dshRepository, hostId = ui.activeHostId,
                 sessionId = ui.selectedSessionId?.takeUnless { it.startsWith("direct-") },
                 workspacePath = "/workspace/${runtimeUi.activeWorkspaceName}", distro = terminalDistro,
-                onBack = if (page) ({ ui.activePage = ActivePage.CHAT }) else null,
+                onBack = if (showBack) ({ ui.activePage = ActivePage.CHAT }) else null,
                 prefill = terminalPrefill, onPrefilled = { terminalPrefill = null },
+                applyStatusBarPadding = padStatusBar,
             )
         }
     }
@@ -538,6 +523,12 @@ fun MainAppHost(
                 }
             }
         }
+        var bottomNavVisible by remember { mutableStateOf(false) }
+        val hostLiveNow = !runtimeUi.hostAuthFailed && (
+            if (ui.activeHostId == HostDescriptor.Local().id || ui.activeHostId.startsWith("ssh_")) {
+                status.phase == RuntimePhase.RUNNING && runtimeUi.localHostBound
+            } else true
+        )
         IdeHardwareShortcutsBox(ui = ui, rightPaneFocused = ideRightPaneFocused, terminalSupported = terminalSupported) {
             DshSheetScaffold(
                 sheet = drawerUi.sheet, onDismiss = { drawerUi.sheet = null },
@@ -546,16 +537,11 @@ fun MainAppHost(
                 DshPushDrawer(
                     state = drawerState,
                     drawer = {
-                        val drawerHostLive = !runtimeUi.hostAuthFailed && (
-                            if (ui.activeHostId == HostDescriptor.Local().id || ui.activeHostId.startsWith("ssh_")) {
-                                status.phase == RuntimePhase.RUNNING && runtimeUi.localHostBound
-                            } else true
-                        )
                         AppDrawer(
                             state = drawerUi, ui = ui, runtimeUi = runtimeUi, repository = dshRepository, scope = scope,
                             folders = workspaceFolders, hostWorkspaces = hostWorkspaces, workspaceRoot = activeWorkspace,
                             sessions = sessions, runningIds = runningSessionIds, waitingIds = pendingApprovalWaterfalls.mapNotNull { it.agentId }.toSet(),
-                            previews = sessionPreviews, hostLive = drawerHostLive, defaultWorkspaceLabel = defaultWorkspaceLabel,
+                            previews = sessionPreviews, hostLive = hostLiveNow, defaultWorkspaceLabel = defaultWorkspaceLabel,
                             pluginsOn = bridgePluginCatalog.bundles.count { it.enabled } +
                                 runtimeUi.nativePluginItems.count { it.statusLabel == context.getString(R.string.plugin_status_installed) },
                             pluginsAwaitingTrust = nativePlugins.pendingApprovals.size, userName = accountState.profile?.name,
@@ -569,23 +555,6 @@ fun MainAppHost(
                         )
                     },
                 ) {
-                    BackHandler(enabled = ui.activePage != ActivePage.CHAT) {
-                        if (ui.activePage == ActivePage.FILES) ui.filesDir = activeWorkspace
-                        if (ui.activePage == ActivePage.PLUGINS) ui.closePlugins() else ui.activePage = ActivePage.CHAT
-                    }
-                    LaunchedEffect(Unit) {
-                        if (AppLanguage.consumeReturnToLook(context)) {
-                            ui.settingsInitialSection = StPage.Look
-                            ui.activePage = ActivePage.SETTINGS
-                        }
-                    }
-                    val pageFocus = LocalFocusManager.current
-                    val pageKeyboard = LocalSoftwareKeyboardController.current
-                    LaunchedEffect(ui.activePage) {
-                        if (ui.activePage == ActivePage.CHAT) return@LaunchedEffect
-                        pageFocus.clearFocus(force = true)
-                        pageKeyboard?.hide()
-                    }
                     val hasActiveMessages = when (ui.chatMode) {
                         ChatMode.INCOGNITO -> incognitoState.messages.isNotEmpty()
                         ChatMode.DIRECT -> !ui.selectedSessionId.isNullOrBlank()
@@ -603,75 +572,47 @@ fun MainAppHost(
                             hasApiKey = accountState.hasApiKey, scope = scope,
                         )
                     }
-                    val chatPage = ui.activePage == ActivePage.CHAT
-                    val pageHasOwnHeader = chatPage || ui.activePage == ActivePage.SETTINGS || ui.activePage == ActivePage.FILES ||
-                        ui.activePage == ActivePage.PLUGINS || ui.activePage == ActivePage.AUTOMATION || ui.activePage == ActivePage.TERMINAL
-                    val showRootfsBanner = runtimeUi.rootfsUpdateAvailable && !runtimeUi.rootfsUpdateBannerDismissed &&
-                        !runtimeUi.forceRootfsInstall && runtimeUi.rootfsReady == true
-                    Scaffold(
-                        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-                        topBar = {
-                            Box(modifier = Modifier.fillMaxWidth()) {
-                                Column {
-                                    when {
-                                        chatPage -> Unit
-                                        !pageHasOwnHeader -> PageBackBar(title = pageTitleOf(ui.activePage), onBack = { ui.activePage = ActivePage.CHAT })
-                                    }
-                                }
-                            }
-                        },
-                    ) { innerPadding ->
-                        Box(
-                            modifier = Modifier.fillMaxSize().padding(innerPadding)
-                                .then(if (chatPage) Modifier else Modifier.navigationBarsPadding()),
-                        ) {
-                            Column(modifier = Modifier.fillMaxSize()) {
-                                if (showRootfsBanner) {
-                                    RootfsUpdateBanner(
-                                        installed = runtimeUi.installedRootfsVersion.orEmpty(),
-                                        available = runtimeUi.availableRootfsVersion.orEmpty(),
-                                        onUpdate = { runtimeUi.showRootfsUpdatePrompt = true },
-                                        onDismiss = { runtimeUi.rootfsUpdateBannerDismissed = true },
-                                        modifier = Modifier.background(Dsh.colors.bg)
-                                            .then(if (pageHasOwnHeader) Modifier.statusBarsPadding() else Modifier),
-                                    )
-                                }
-                                Box(
-                                    modifier = Modifier.weight(1f).then(
-                                        if (showRootfsBanner && pageHasOwnHeader) Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier,
-                                    ),
-                                ) {
-                                    pageState.SaveableStateProvider(ui.activePage.name) {
-                                            MainAppHostPageSwitch(
-                                            context = context, ui = ui, runtimeUi = runtimeUi, dshRepository = dshRepository,
-                                            settingsRepository = settingsRepository, runtimeManager = runtimeManager,
-                                            layout = layout, backupAndDiag = backupAndDiag, oauthManager = oauthManager,
-                                            modelProviders = modelProviders, appPluginInstaller = appPluginInstaller,
-                                            bundleToggle = bundleToggle, nativePlugins = nativePlugins,
-                                            chatTopBar = chatTopBar, userName = accountState.profile?.name,
-                                            hasApiKey = accountState.hasApiKey, sessions = sessions,
-                                            directSessions = directSessions, activeSession = activeSession,
-                                            runningSessionIds = runningSessionIds, messages = messages,
-                                            chatApproval = resolvedApprovals.chatApproval, catalogInfo = effectiveCatalogInfo,
-                                            cachedModelGroups = activeCachedModels?.groups.orEmpty(), availableModelNames = availableModelNames,
-                                            effectiveModelIdByName = effectiveModelIdByName, activeWorkspace = activeWorkspace,
-                                            activeWorkspaceFolderPath = activeWorkspaceFolderPath,
-                                            workspaceLabelOf = { workspaceLabelOf(it) }, workspaceFolders = workspaceFolders,
-                                            chatSender = chatSender, directCoordinator = directCoordinator, arenaCoordinator = arenaCoordinator,
-                                            voice = voice, voiceEnabled = voiceEnabled, cotTranslationEnabled = cotTranslationEnabled, chatAttachments = chatAttachments,
-                                            onPickAttachments = { attachmentPickerLauncher.launch(arrayOf("*/*")) },
-                                            onPickPhotos = { photoPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                                            onTakePhoto = takePhotoAction, terminalSupported = terminalSupported, terminalRoute = terminalRoute,
-                                            bridgePluginCatalog = bridgePluginCatalog, pluginSlotEntries = pluginSlotEntries,
-                                            pluginSettingsPages = pluginSettingsPages, officialModelNamespaces = officialModelNamespaces,
-                                            availableHosts = availableHosts, status = status, openAllFilesSettings = openAllFilesSettings,
-                                            onWorkspaceChanged = { workspaceChoiceKey++ }, onOpenDrawer = { scope.launch { drawerState.open() } },
-                                            scope = scope, ideBlockedPorts = ideBlockedPorts, onIdeRightPaneFocusChanged = { ideRightPaneFocused = it },
-                                        )
-                                    }
-                                }
-                            }
-                        }
+                    MainAppShell(
+                        ui = ui,
+                        runtimeUi = runtimeUi,
+                        activeWorkspace = activeWorkspace,
+                        activeWorkspaceFolderPath = activeWorkspaceFolderPath,
+                        workspaceLabel = workspaceLabelOf(runtimeUi.activeWorkspaceName),
+                        hostLive = hostLiveNow,
+                        hasActiveMessages = hasActiveMessages,
+                        unreadChatsCount = unreadSessionIds.size,
+                        activeTasksCount = hostJobs.count { it.finishedAt == null },
+                        moreBadgeCount = nativePlugins.pendingApprovals.size,
+                        drawerOrSheetOpen = drawerState.isOpen || drawerUi.sheet != null,
+                        onOpenDrawer = { scope.launch { drawerState.open() } },
+                        onBottomNavVisibleChanged = { bottomNavVisible = it },
+                    ) { windowClass, hasPrimaryNavChrome ->
+                        MainAppHostPageSwitch(
+                            context = context, ui = ui, runtimeUi = runtimeUi, pageState = pageState,
+                            windowClass = windowClass, hasPrimaryNavChrome = hasPrimaryNavChrome,
+                            dshRepository = dshRepository, settingsRepository = settingsRepository,
+                            runtimeManager = runtimeManager, layout = layout, backupAndDiag = backupAndDiag,
+                            oauthManager = oauthManager, modelProviders = modelProviders,
+                            appPluginInstaller = appPluginInstaller, bundleToggle = bundleToggle,
+                            nativePlugins = nativePlugins, chatTopBar = chatTopBar, userName = accountState.profile?.name,
+                            hasApiKey = accountState.hasApiKey, sessions = sessions, directSessions = directSessions,
+                            activeSession = activeSession, runningSessionIds = runningSessionIds, messages = messages,
+                            chatApproval = resolvedApprovals.chatApproval, catalogInfo = effectiveCatalogInfo,
+                            cachedModelGroups = activeCachedModels?.groups.orEmpty(), availableModelNames = availableModelNames,
+                            effectiveModelIdByName = effectiveModelIdByName, activeWorkspace = activeWorkspace,
+                            activeWorkspaceFolderPath = activeWorkspaceFolderPath,
+                            workspaceLabelOf = { workspaceLabelOf(it) }, workspaceFolders = workspaceFolders,
+                            chatSender = chatSender, directCoordinator = directCoordinator, arenaCoordinator = arenaCoordinator,
+                            voice = voice, voiceEnabled = voiceEnabled, cotTranslationEnabled = cotTranslationEnabled, chatAttachments = chatAttachments,
+                            onPickAttachments = { attachmentPickerLauncher.launch(arrayOf("*/*")) },
+                            onPickPhotos = { photoPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                            onTakePhoto = takePhotoAction, terminalSupported = terminalSupported, terminalRoute = terminalRoute,
+                            bridgePluginCatalog = bridgePluginCatalog, pluginSlotEntries = pluginSlotEntries,
+                            pluginSettingsPages = pluginSettingsPages, officialModelNamespaces = officialModelNamespaces,
+                            availableHosts = availableHosts, status = status, openAllFilesSettings = openAllFilesSettings,
+                            onWorkspaceChanged = { workspaceChoiceKey++ }, onOpenDrawer = { scope.launch { drawerState.open() } },
+                            scope = scope, ideBlockedPorts = ideBlockedPorts, onIdeRightPaneFocusChanged = { ideRightPaneFocused = it },
+                        )
                     }
                 }
             }
@@ -682,11 +623,12 @@ fun MainAppHost(
                 pluginSlotEntries = pluginSlotEntries, slotPluginRpc = slotPluginRpc,
                 rightPanePluginTabs = rightPanePluginTabs, rightPaneGuideEntries = rightPaneGuideEntries,
                 pluginPanesOpen = pluginPanesOpen, onDismissPluginPanes = { pluginPanesOpen = false }, openUrl = openUrl,
+                bottomNavVisible = bottomNavVisible,
             )
             MainAppHostApprovalOverlays(
                 context = context, ui = ui, dshRepository = dshRepository, sessions = sessions,
                 bannerWaterfall = resolvedApprovals.bannerWaterfall, pendingQuestions = pendingQuestions,
-                scope = scope, onSwitchHost = switchHost,
+                scope = scope, onSwitchHost = switchHost, bottomNavVisible = bottomNavVisible,
             )
         }
     }

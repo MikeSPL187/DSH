@@ -443,19 +443,27 @@ class ScreensGalleryTest {
     private fun renderHostFailed(name: String, dark: Boolean = false) {
         var copied = false
         renderOb(name, dark = dark, install = hostFailed, onCopyReport = { copied = true }) {
+            fun scrollIntoView(node: androidx.compose.ui.test.SemanticsNodeInteraction): androidx.compose.ui.test.SemanticsNodeInteraction {
+                mainClock.autoAdvance = true
+                return try {
+                    node.performScrollTo()
+                } finally {
+                    mainClock.autoAdvance = false
+                }
+            }
             keyOk(); tap("Продолжить"); tap("Продолжить")
             onNodeWithText("Linux не запустился").assertExists()
             onNodeWithText("Запуск").assertExists()
             onNodeWithText("SHA-256").assertDoesNotExist()
             ScreenShots.capture(this, "${name}_collapsed", activity)
-            onNodeWithText("Подробности").performScrollTo().performClick()
+            scrollIntoView(onNodeWithText("Подробности")).performClick()
             mainClock.advanceTimeBy(500)
             val density = activity.resources.displayMetrics.density
-            val journal = onNodeWithText(hostFailed.errorDetail!!).performScrollTo()
+            val journal = scrollIntoView(onNodeWithText(hostFailed.errorDetail!!))
             org.junit.Assert.assertTrue("Журнал ограничен десятью строками", journal.fetchSemanticsNode().boundsInRoot.height <= 170 * density)
             journal.performTouchInput { swipeUp() }
             mainClock.advanceTimeBy(500)
-            val copy = onNodeWithText("Скопировать отчёт").performScrollTo()
+            val copy = scrollIntoView(onNodeWithText("Скопировать отчёт"))
             val bounds = copy.fetchSemanticsNode().boundsInRoot
             org.junit.Assert.assertTrue("Кнопка отчёта не меньше 40 dp", bounds.height >= 40 * density)
             copy.performClick()

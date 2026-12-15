@@ -1,6 +1,15 @@
 package com.dsh
 
-/** Страницы приложения; чат — главная, остальные открываются поверх и закрываются «Назад». */
+/** Пять верхнеуровневых вкладок Дизайн-системы 2.0 (`.nav` / `.rail`). */
+enum class NavTab {
+    CHATS,
+    FILES,
+    TERMINAL,
+    TASKS,
+    MORE,
+}
+
+/** Страницы приложения; чат — главная, остальные открываются через вкладки или хаб «Ещё». */
 enum class ActivePage {
     CHAT,
     FILES,
@@ -8,6 +17,40 @@ enum class ActivePage {
     AUTOMATION,
     TERMINAL,
     SETTINGS,
+    MORE,
+}
+
+internal fun ActivePage.toNavTab(): NavTab = when (this) {
+    ActivePage.CHAT -> NavTab.CHATS
+    ActivePage.FILES -> NavTab.FILES
+    ActivePage.TERMINAL -> NavTab.TERMINAL
+    ActivePage.AUTOMATION -> NavTab.TASKS
+    ActivePage.MORE, ActivePage.PLUGINS, ActivePage.SETTINGS -> NavTab.MORE
+}
+
+internal fun NavTab.toDefaultPage(): ActivePage = when (this) {
+    NavTab.CHATS -> ActivePage.CHAT
+    NavTab.FILES -> ActivePage.FILES
+    NavTab.TERMINAL -> ActivePage.TERMINAL
+    NavTab.TASKS -> ActivePage.AUTOMATION
+    NavTab.MORE -> ActivePage.MORE
+}
+
+internal fun ActivePage.isTopLevelTab(): Boolean =
+    this == ActivePage.CHAT ||
+        this == ActivePage.FILES ||
+        this == ActivePage.TERMINAL ||
+        this == ActivePage.AUTOMATION ||
+        this == ActivePage.MORE
+
+internal fun ActivePage.paneKey(): String = when (this) {
+    ActivePage.CHAT -> "pane:chat"
+    ActivePage.FILES -> "pane:files"
+    ActivePage.TERMINAL -> "pane:terminal"
+    ActivePage.AUTOMATION -> "pane:tasks"
+    ActivePage.MORE -> "pane:more"
+    ActivePage.PLUGINS -> "pane:plugins"
+    ActivePage.SETTINGS -> "pane:settings"
 }
 
 internal const val PLUGIN_SELECTION_PREFS = "dsh_plugin_selection"

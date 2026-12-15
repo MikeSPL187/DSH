@@ -169,13 +169,19 @@ internal fun MainAppHostApprovalOverlays(
         ui.activeHostId = id
         after?.invoke()
     },
+    bottomNavVisible: Boolean = false,
 ) {
     val screenLocked = LocalScreenLocked.current || ScreenLockState.locked
     if (bannerWaterfall != null && !screenLocked) {
         Popup(alignment = Alignment.BottomCenter) {
             val c = Dsh.colors
             val shape = RoundedCornerShape(22.dp)
-            val bottomClearance = if (ui.activePage == ActivePage.CHAT) 96.dp else 16.dp
+            val bottomClearance = when {
+                ui.activePage == ActivePage.CHAT && bottomNavVisible -> 160.dp
+                ui.activePage == ActivePage.CHAT -> 96.dp
+                bottomNavVisible -> 80.dp
+                else -> 16.dp
+            }
             Row(
                 Modifier
                     .navigationBarsPadding()

@@ -7,12 +7,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -24,8 +23,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -33,11 +30,15 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.dsh.core.designsystem.Dsh
+import com.dsh.core.designsystem.DshButton
+import com.dsh.core.designsystem.DshButtonKind
+import com.dsh.core.designsystem.DshCircleBadge
 import com.dsh.core.designsystem.DshGlyphs
+import com.dsh.core.designsystem.DshLogoWordmark
+import com.dsh.core.designsystem.DshSpace
+import com.dsh.core.designsystem.DshTopBar2
 import com.dsh.core.designsystem.dshHideBehindOverlay
 import com.dsh.feature.settings.logic.DshUserPrefs
-import com.dsh.core.designsystem.kit.BtnKind
-import com.dsh.core.designsystem.kit.KBtn
 
 /**
  * «Вход по отпечатку» из «Настройки → Безопасность»: при запуске и после минуты в фоне
@@ -330,29 +331,39 @@ fun BiometricGate(onBack: (() -> Unit)? = null) {
     }
     LaunchedEffect(Unit) { ask() }
     val c = Dsh.colors
-    Box(
-        Modifier
+    Column(
+        modifier = Modifier
             .fillMaxSize()
             .background(c.bg)
             .pointerInput(Unit) { detectTapGestures { } },
-        contentAlignment = Alignment.Center,
     ) {
+        DshTopBar2(
+            leading = { DshLogoWordmark() },
+        )
         Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(14.dp),
             modifier = Modifier
-                .statusBarsPadding()
-                .navigationBarsPadding()
+                .weight(1f)
+                .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(24.dp),
+                .padding(horizontal = DshSpace.screenMargin, vertical = 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterVertically),
         ) {
-            Box(
-                Modifier.size(64.dp).clip(RoundedCornerShape(20.dp)).background(Brush.linearGradient(listOf(c.accent2, c.accent))),
-                contentAlignment = Alignment.Center,
-            ) { Icon(DshGlyphs.Lock, null, tint = c.onAccent, modifier = Modifier.size(28.dp)) }
-            Text(title, style = Dsh.type.title, color = c.t1, textAlign = TextAlign.Center)
-            Text(sub, style = Dsh.type.callout, color = c.t2, textAlign = TextAlign.Center)
-            KBtn(stringResource(R.string.bio_unlock), { ask() }, kind = BtnKind.Primary, height = 50.dp, radius = 16.dp)
+            DshCircleBadge(size = 52.dp, bg = c.blueSoft, ink = c.accent) {
+                Icon(DshGlyphs.Fingerprint, contentDescription = null, modifier = Modifier.size(24.dp))
+            }
+            Text(title, style = Dsh.type.title, color = c.ink, textAlign = TextAlign.Center)
+            Text(sub, style = Dsh.type.body, color = c.soft, textAlign = TextAlign.Center)
         }
+        DshButton(
+            text = stringResource(R.string.bio_unlock),
+            onClick = { ask() },
+            kind = DshButtonKind.Primary,
+            icon = DshGlyphs.Fingerprint,
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = DshSpace.screenMargin, vertical = 16.dp),
+        )
     }
 }

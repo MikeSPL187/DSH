@@ -138,6 +138,10 @@ android {
             }
             test.maxHeapSize = "3g"
             test.testLogging {
+                events(
+                    org.gradle.api.tasks.testing.logging.TestLogEvent.STARTED,
+                    org.gradle.api.tasks.testing.logging.TestLogEvent.FAILED,
+                )
                 exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
                 showExceptions = true
                 showCauses = true
@@ -213,7 +217,7 @@ dependencies {
 // их не запускаем — те же экраны проверяются в testDebugUnitTest.
 tasks.withType<Test>().configureEach {
     if (name == "testReleaseUnitTest") {
-        exclude("**/ScreensGalleryTest*", "**/ScreensGalleryExtendedTest*", "**/DesignSystemGalleryTest*", "**/DshScreensSweepTest*", "**/KeyCheckTargetTest*", "**/TerminalPasteTest*", "**/LockedContentTest*", "**/QaRegressionUiTest*", "**/AutomationHomeScreenEditNameTest*", "**/Wave3UiRegressionTest*", "**/Wave4HostsUiTest*", "**/Wave4CodeIntelUiTest*", "**/Wave5UiRegressionTest*", "**/Wave6UiRegressionTest*", "**/Wave6StageBUiRegressionTest*", "**/ChatComposerSendRegressionTest*")
+        exclude("**/ScreensGalleryTest*", "**/ScreensGalleryExtendedTest*", "**/DesignSystemGalleryTest*", "**/DshScreensSweepTest*", "**/KeyCheckTargetTest*", "**/TerminalPasteTest*", "**/LockedContentTest*", "**/QaRegressionUiTest*", "**/AutomationHomeScreenEditNameTest*", "**/Wave1NavShellAndMoreHubUiTest*", "**/Wave3UiRegressionTest*", "**/Wave4HostsUiTest*", "**/Wave4CodeIntelUiTest*", "**/Wave5UiRegressionTest*", "**/Wave6UiRegressionTest*", "**/Wave6StageBUiRegressionTest*", "**/ChatComposerSendRegressionTest*")
     }
 }
 
