@@ -22,8 +22,8 @@ android {
         applicationId = "app.dsh.mobile"
         minSdk = 26
         targetSdk = 35
-        versionCode = 201
-        versionName = "2.1.0"
+        versionCode = 202
+        versionName = "2.1.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Client id OAuth App владельца для входа в GitHub (device flow, без client secret): не секрет, его видно всем.
