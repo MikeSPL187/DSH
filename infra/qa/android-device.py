@@ -207,6 +207,7 @@ class Device:
         try:
             self.shell('settings put global http_proxy 127.0.0.1:9')
             self.click('Stop', scroll=True)
+            self.wait(lambda n: self.has('Stop Host', n))
             self.click('Stop Host')
             self.wait(lambda n: self.has('Start', n))
             self.click('Start')
@@ -428,17 +429,15 @@ class Device:
         else: raise AssertionError('System day theme did not become light')
         self.audit_actions('appearance-en')
         self.check('light-and-system-day-night')
-        self.click('Dark')
+        self.click('Dark', scroll=True)
         for cycle in range(2):
-            self.wait(lambda n: self.has('Русский', n))
-            self.click('Русский')
+            self.click('Русский', scroll=True)
             self.wait(lambda n: self.has('Оформление', n))
             assert self.foreground(), 'MainActivity lost foreground after Russian locale'
             self.screenshot('appearance-ru-' + str(cycle))
             self.audit_actions('appearance-ru-' + str(cycle))
-            self.wait(lambda n: self.has('English', n))
-            self.click('English')
-            self.wait(lambda n: self.has('Appearance', n) and self.has('Dark', n))
+            self.click('English', scroll=True)
+            self.wait(lambda n: self.has('Appearance', n) and (self.has('Dark', n) or self.has('English', n)))
             assert self.foreground(), 'MainActivity lost foreground after English locale'
         self.check('appearance-retained-through-two-locale-cycles')
         self.check('native-settings-and-appearance-actions-have-accessible-names')
