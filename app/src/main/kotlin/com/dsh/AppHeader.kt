@@ -142,6 +142,9 @@ fun ModernTopAppBar(
     hostJobs: List<com.dsh.core.protocol.HostJobInfo> = emptyList(),
     onKillJob: (com.dsh.core.protocol.HostJobInfo) -> Unit = {},
     onOpenJobOutput: (com.dsh.core.protocol.HostJobInfo) -> Unit = {},
+    onOpenJobUrl: ((String) -> Unit)? = null,
+    onOpenNewTerminalTab: (() -> Unit)? = null,
+    blockedPorts: Set<Int> = emptySet(),
     /** Команда текущей сессии (данные действия команды в шапке). */
     agentTeam: com.dsh.core.model.AgentTeamSummary? = null,
     /** Команда читается впервые (панель показывает «Загрузка команды…»). */
@@ -349,6 +352,13 @@ fun ModernTopAppBar(
                                 jobsPanelOpen = false
                                 onOpenJobOutput(job)
                             },
+                            onOpenUrl = onOpenJobUrl?.let { open ->
+                                { url -> jobsPanelOpen = false; open(url) }
+                            },
+                            onOpenNewTerminalTab = onOpenNewTerminalTab?.let { open ->
+                                { jobsPanelOpen = false; open() }
+                            },
+                            blockedPorts = blockedPorts,
                         )
                     }
         }

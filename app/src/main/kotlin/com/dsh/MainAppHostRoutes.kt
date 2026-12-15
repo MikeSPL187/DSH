@@ -109,6 +109,7 @@ internal fun MainAppHostChatTopBar(
     onOpenDrawer: () -> Unit,
     onStopDirect: () -> Unit = {},
     hasApiKey: Boolean = false,
+    blockedPorts: Set<Int> = emptySet(),
     scope: CoroutineScope,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -217,6 +218,9 @@ internal fun MainAppHostChatTopBar(
             }
         },
         onOpenJobOutput = { job -> runtimeUi.jobOutputTarget = job },
+        onOpenJobUrl = { url -> ui.browser = BrowserTarget(url) },
+        onOpenNewTerminalTab = if (codingMode) ({ ui.activePage = ActivePage.TERMINAL }) else null,
+        blockedPorts = blockedPorts,
         inspectorEnabled = codingMode && sessionInspectorEnabled,
         onOpenInspector = { ui.sessionInspectorOpen = true },
         agentTeam = agentTeam,
@@ -299,6 +303,8 @@ internal fun MainAppHostPageSwitch(
     onIdeRightPaneFocusChanged: (Boolean) -> Unit = {},
     application: DshApplication? = null,
     pendingApprovalWaterfalls: List<com.dsh.core.protocol.ForwardedWaterfall> = emptyList(),
+    hostJobs: List<HostJobInfo> = emptyList(),
+    pendingQuestions: List<com.dsh.core.protocol.ForwardedWaterfall> = emptyList(),
     onStopDirect: () -> Unit = {},
 ) {
     when (ui.activePage) {
@@ -479,6 +485,27 @@ internal fun MainAppHostPageSwitch(
                         ui.activePage = ActivePage.CHAT
                     },
                     onClose = { ui.activePage = ActivePage.CHAT },
+                    hostJobs = hostJobs,
+                    runningSessions = sessions.filter { it.sessionId in runningSessionIds },
+                    pendingApprovals = pendingApprovalWaterfalls,
+                    pendingQuestions = pendingQuestions,
+                    workspaceLabel = workspaceLabelOf(runtimeUi.activeWorkspaceName),
+                    blockedPorts = ideBlockedPorts,
+                    onKillJob = { job ->
+                        val sid = job.owner?.takeIf { it.isNotBlank() } ?: ui.selectedSessionId.orEmpty()
+                        scope.launch {
+                            val result = dshRepository.tasks.killJobResult(ui.activeHostId, sid, job.id)
+                            if (result is com.dsh.core.protocol.RemoteResult.Failure) {
+                                Toast.makeText(context, context.getString(R.string.job_stop_failed, result.message), Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    },
+                    onOpenJobOutput = { job -> runtimeUi.jobOutputTarget = job },
+                    onOpenBrowserUrl = { url -> ui.browser = BrowserTarget(url) },
+                    onOpenNotificationSettings = {
+                        ui.settingsInitialSection = com.dsh.feature.settings.ui.StPage.Notif
+                        ui.activePage = ActivePage.SETTINGS
+                    },
                 )
             }
         }
