@@ -267,7 +267,7 @@ class ChatSenderQueueTest {
         assertFalse("Incognito must never write model to disk", prefs.all.values.any { it.toString().contains("claude-secret") })
     }
 
-    @Test fun steerDeliveryModeReachesProtocolAndPersistsInJournal() = runBlocking {
+    @Test fun steerDeliveryModeReachesProtocolAndPersistsInJournal(): Unit = runBlocking {
         val app = ApplicationProvider.getApplicationContext<DshApplication>()
         val connectivity = app.getSystemService(android.net.ConnectivityManager::class.java)
         val shadow = org.robolectric.Shadows.shadowOf(connectivity)
