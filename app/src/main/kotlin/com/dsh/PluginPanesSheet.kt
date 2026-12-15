@@ -1,20 +1,16 @@
 package com.dsh
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -25,58 +21,107 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.dsh.core.designsystem.Dsh
+import com.dsh.core.designsystem.DshButton
+import com.dsh.core.designsystem.DshButtonKind
+import com.dsh.core.designsystem.DshFlatRows
+import com.dsh.core.designsystem.DshGlyphs
 import com.dsh.core.designsystem.DshHeadlessModal
+import com.dsh.core.designsystem.DshRow2
 import com.dsh.core.designsystem.DshSheetTitle
-import com.dsh.feature.chat.ckBody
+import com.dsh.core.designsystem.DshSpace
 import com.dsh.plugin.nativehost.NativeGuideEntry
 import com.dsh.plugin.nativehost.NativeRightPaneTab
 
+private data class PluginPaneItem(
+    val title: String,
+    val subtitle: String?,
+    val render: @Composable () -> Unit,
+)
+
 /**
- * Панели, которые добавили нативные плагины (слоты `RIGHT_PANEL` и `RIGHT_PANEL_GUIDE_ENTRY`),
- * системным листом: вкладки-«таблетки», под ними — содержимое выбранной панели.
- * Кнопка в шапке чата видна, только если такие панели есть.
+ * Лист панелей нативных плагинов (`49-1` «Панели») в Дизайн-системе 2.0:
+ * плоские строки `DshFlatRows` / `DshRow2` с активной галочкой, контейнер выбранной панели
+ * и кнопка «Управлять расширениями». Защищён от экрана блокировки внутри [DshHeadlessModal].
  */
 @Composable
 internal fun PluginPanesSheet(
     tabs: List<NativeRightPaneTab>,
     entries: List<NativeGuideEntry>,
     onDismiss: () -> Unit,
+    onManagePlugins: (() -> Unit)? = null,
 ) {
     val c = Dsh.colors
-    val panes: List<Pair<String, @Composable () -> Unit>> = tabs.map { it.title to it.render } + entries.map { it.title to it.render }
+    val panes: List<PluginPaneItem> = tabs.map { PluginPaneItem(it.title, null, it.render) } +
+        entries.map { PluginPaneItem(it.title, it.description?.takeIf { d -> d.isNotBlank() }, it.render) }
     if (panes.isEmpty()) {
         LaunchedEffect(Unit) { onDismiss() }
         return
     }
     var selected by rememberSaveable { mutableIntStateOf(0) }
     val activeIndex = selected.coerceIn(0, panes.lastIndex)
+    val activePane = panes[activeIndex]
     DshHeadlessModal(onDismiss = onDismiss) {
         DshSheetTitle(stringResource(R.string.plugin_panes_title))
         if (panes.size > 1) {
-            Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).selectableGroup().padding(bottom = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                panes.forEachIndexed { i, (title, _) ->
-                    val on = i == activeIndex
-                    Box(
-                        Modifier.height(40.dp).clip(CircleShape).background(if (on) c.t1 else c.s2)
-                            .selectable(on, role = Role.Tab) { selected = i }.padding(horizontal = 14.dp),
-                        contentAlignment = androidx.compose.ui.Alignment.Center,
-                    ) { Text(title, style = ckBody(14.sp, 18.sp, FontWeight.Medium), color = if (on) c.bg else c.t1, maxLines = 1) }
+            DshFlatRows(bottomRule = true) {
+                panes.forEachIndexed { i, pane ->
+                    row {
+                        val isSelected = i == activeIndex
+                        DshRow2(
+                            title = pane.title,
+                            subtitle = pane.subtitle,
+                            icon = DshGlyphs.Puzzle,
+                            selected = isSelected,
+                            dense = true,
+                            trailing = {
+                                if (isSelected) {
+                                    Icon(
+                                        imageVector = DshGlyphs.Check,
+                                        contentDescription = null,
+                                        tint = c.accent,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            },
+                            onClick = { selected = i },
+                        )
+                    }
                 }
             }
+            Spacer(Modifier.height(12.dp))
+        } else if (!activePane.subtitle.isNullOrBlank()) {
+            Text(
+                text = activePane.subtitle,
+                style = Dsh.type.callout,
+                color = c.soft,
+                modifier = Modifier.padding(bottom = 10.dp),
+            )
         }
-        entries.getOrNull(activeIndex - tabs.size)?.description?.takeIf { it.isNotBlank() }?.let {
-            Text(it, style = ckBody(14.sp, 20.sp), color = c.t2, modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 10.dp))
+        val paneShape = RoundedCornerShape(DshSpace.cardRadius)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 160.dp)
+                .clip(paneShape)
+                .background(c.low)
+                .border(1.dp, c.line, paneShape),
+        ) {
+            activePane.render()
         }
-        Column(Modifier.fillMaxWidth().heightIn(min = 160.dp).clip(RoundedCornerShape(18.dp)).background(c.s2)) {
-            panes.getOrNull(activeIndex)?.second?.invoke()
+        if (onManagePlugins != null) {
+            Spacer(Modifier.height(14.dp))
+            DshButton(
+                text = stringResource(R.string.plugin_panes_manage),
+                onClick = {
+                    onDismiss()
+                    onManagePlugins()
+                },
+                kind = DshButtonKind.Ghost,
+                icon = DshGlyphs.Puzzle,
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
     }
 }

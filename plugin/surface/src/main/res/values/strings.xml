@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="surface_close">Close</string>
+    <string name="surface_minimize">Minimize</string>
+    <string name="surface_expand_overlay">Expand overlay</string>
+</resources>

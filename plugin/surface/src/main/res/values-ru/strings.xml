@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="surface_close">Закрыть</string>
+    <string name="surface_minimize">Свернуть</string>
+    <string name="surface_expand_overlay">Развернуть окно</string>
+</resources>

@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Терминал 2.0 (01-4, 22-1..23-4, 53-1, 59-1, 59-2) -->
+    <string name="tm_secret_banner">Символы скрыты при вводе.</string>
+    <string name="tm_secret_mode_toggle">Скрытый ввод</string>
+    <string name="tm_secret_show">Показать пароль</string>
+    <string name="tm_secret_hide">Скрыть пароль</string>
+    <string name="tm_secret_exit">Отключить скрытый ввод</string>
+    <string name="tm_settings_title">Терминал</string>
+    <string name="tm_settings_font_size">Кегль</string>
+    <string name="tm_settings_font_px">%1$d px</string>
+    <string name="tm_settings_font_dec">Уменьшить кегль</string>
+    <string name="tm_settings_font_inc">Увеличить кегль</string>
+    <string name="tm_settings_word_wrap">Перенос строк</string>
+    <string name="tm_settings_keys_row">Ряд клавиш</string>
+    <string name="tm_settings_history">История команд</string>
+    <string name="tm_settings_history_clear">Очистить историю</string>
+    <string name="tm_settings_history_cleared">История команд очищена</string>
+    <string name="tm_settings_history_empty">История команд пуста</string>
+    <string name="tm_close_tab_title">Закрыть вкладку?</string>
+    <string name="tm_tab_keep">Оставить</string>
+    <string name="tm_explain_apply">Подставить</string>
+    <string name="tm_explain_to_chat">В чат ↗</string>
+    <string name="tm_running_stop">Остановить</string>
+    <string name="tm_connecting_title">Подключение к Host</string>
+    <string name="tm_no_session_title">Нет активной сессии</string>
+    <string name="tm_open_terminal">Открыть терминал</string>
+    <string name="tm_ide_host_connected">Host подключён</string>
+    <string name="tm_ide_host_offline">Host отключён</string>
+    <string name="tm_key_enter">Ввод</string>
+    <string name="tm_quick_commands">Быстрые команды</string>
+
+    <!-- Инспектор браузера 2.0 (41-2, 54-1) -->
+    <string name="dt_tab_element">Элемент</string>
+    <string name="dt_tab_styles">Стили</string>
+    <string name="dt_tab_console">Консоль</string>
+    <string name="dt_prop_selector">Селектор</string>
+    <string name="dt_prop_font">Шрифт</string>
+    <string name="dt_prop_size">Размер</string>
+    <string name="dt_prop_color">Цвет</string>
+    <string name="dt_filter_all">Все</string>
+    <string name="dt_filter_errors">Ошибки</string>
+    <string name="dt_filter_network">Сеть</string>
+
+    <!-- Фоновые задачи и процессы 2.0 (41-4, 59-3, 70-2) -->
+    <string name="bg_tasks_tab_automations">Автоматизации</string>
+    <string name="bg_tasks_tab_background">Фоновые</string>
+    <string name="bg_tasks_title">Фоновые задачи</string>
+    <string name="bg_tasks_active">В работе</string>
+    <string name="bg_tasks_done">Завершены</string>
+    <string name="bg_tasks_team_arrow">Команда ↗</string>
+    <string name="bg_tasks_open_arrow">Открыть ↗</string>
+    <string name="bg_tasks_output_arrow">Вывод ↗</string>
+    <string name="bg_tasks_action_needed">Нужно действие</string>
+    <string name="bg_tasks_approval_sub">Запрос на запуск команды</string>
+    <string name="bg_tasks_question_sub">Вопрос агента</string>
+    <string name="bg_tasks_notif_settings">Настроить уведомления</string>
+    <string name="bg_tasks_empty_active">Сейчас нет запущенных задач.</string>
+    <string name="bg_tasks_empty_done">Завершённые фоновые задачи появятся здесь.</string>
+    <string name="jobs_open_url">Открыть</string>
+    <string name="jobs_open_url_arrow">Открыть ↗</string>
+    <string name="jobs_view_output">Вывод</string>
+    <string name="jobs_output_recent">Последние строки</string>
+    <string name="jobs_status_running">Работает</string>
+    <string name="jobs_status_done">Завершён</string>
+    <string name="jobs_status_failed">Ошибка</string>
+
+    <!-- Плагины и диагностика Node.js 2.0 (41-3, 49-1, 49-4, 72-3, 72-4) -->
+    <string name="plugin_panes_manage">Управлять расширениями</string>
+    <string name="plugin_launch_title">Открыть %1$s?</string>
+    <string name="plugin_launch_open">Открыть</string>
+    <string name="restart_failed_title">Не удалось перезапустить</string>
+    <string name="restart_retry">Повторить попытку</string>
+    <string name="inspector_connected">Подключён</string>
+    <string name="inspector_disconnected">Отключён</string>
+    <string name="inspector_disconnect">Отключиться</string>
+    <string name="inspector_reconnect">Подключиться</string>
+    <string name="inspector_tab_devtools">DevTools</string>
+    <string name="inspector_tab_status">Состояние</string>
+    <string name="inspector_status_port">Порт</string>
+    <string name="inspector_status_phase">Состояние среды</string>
+    <string name="inspector_status_endpoint">Адрес</string>
+    <string name="inspector_status_crashes">Перезапуски рендерера</string>
+    <string name="inspector_status_note">DevTools проксирует Chrome DevTools Protocol локально по loopback через изолированный клиент сессии.</string>
+</resources>

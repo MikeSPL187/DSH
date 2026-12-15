@@ -131,8 +131,10 @@ class AppUiState(
     var nativeCompanionAvailable by mutableStateOf<BridgeNativeCompanion?>(null)
 
     var pluginChangeNotice by mutableStateOf<List<String>?>(null)
+    var pluginChangeTitle by mutableStateOf<String?>(null)
     var pluginRestartRunning by mutableStateOf(false)
     var pluginRestartError by mutableStateOf<String?>(null)
+    var pendingPluginLaunch by mutableStateOf<PendingPluginLaunch?>(null)
 
     /** Боковая панель чата: открыта ли, текущая вкладка и файл для просмотра. */
     var sessionInspectorOpen by mutableStateOf(false)

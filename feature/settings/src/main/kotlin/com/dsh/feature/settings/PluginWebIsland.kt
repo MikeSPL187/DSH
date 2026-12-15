@@ -1,12 +1,15 @@
 package com.dsh.feature.settings
 
-import com.dsh.core.designsystem.kit.*
-import androidx.compose.ui.unit.sp
 import android.annotation.SuppressLint
 import android.widget.FrameLayout
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -19,32 +22,20 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.dsh.core.designsystem.Dsh
+import com.dsh.core.designsystem.DshCircleBadge
+import com.dsh.core.designsystem.DshGlyphs
+import com.dsh.core.designsystem.DshSpace
 import com.dsh.plugin.runtimeweb.WebIslandContainer
 
 /**
- * «Полный интерфейс» плагина: веб-клиент Host в островке WebView.
+ * «Полный интерфейс» плагина (`49-2`): веб-клиент Host в островке WebView.
  *
- * Статическая копия даёт лишь **объявленную структуру**; список сервисов, вход, живое потребление,
- * вход, выход и обновление токенов требуют JS плагина и его RPC к Host.
- * Вместо имитации здесь работает настоящий интерфейс: островок загружает тот же Host
- * с тем же cookie сессии, поэтому действия в нём настоящие, как в браузере.
- *
- * Компонент отвечает только за **один WebView**: размер даёт вызывающий (высота должна быть ограничена,
- * не внутри `verticalScroll`), загрузка и ошибка уходят через [onLoadingChanged] / [onFailed].
- *
- * WebView обёрнут в `FrameLayout`: исправлению вьюпорта WebView нужен настоящий
- * перерасчёт раскладки родителя (`nudgeViewport` в [WebIslandContainer]), а Compose
- * `AndroidView` гарантирует размер только своего прямого View; LayoutParams самого
- * WebView измерение Compose не учитывает.
- *
- * @param port порт loopback локального Host; 0 — Host не запущен.
- * @param token токен запуска: в WebView он меняется на cookie сессии.
- * @param reloadKey изменился — перезагрузить (кнопка обновления в шапке).
- * @param focusSettingsLabels подписи раздела настроек, который открыть сразу.
- * @param onLoadingChanged начало и конец загрузки основного фрейма.
- * @param onFailed основной фрейм не загрузился или веб-клиент не запустился.
+ * WebView обёрнут в `FrameLayout` для перерасчёта раскладки родителя (`nudgeViewport`).
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -59,18 +50,25 @@ fun PluginWebIsland(
     onFailed: (String) -> Unit = {},
 ) {
     if (port <= 0) {
-        Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        val c = Dsh.colors
+        Column(
+            modifier = modifier.fillMaxSize().padding(DshSpace.screenMargin),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            DshCircleBadge(size = 42.dp, bg = c.blueSoft, ink = c.accent) {
+                Icon(DshGlyphs.Server, contentDescription = null, modifier = Modifier.size(20.dp))
+            }
+            Spacer(Modifier.height(14.dp))
             Text(
-                text = androidx.compose.ui.res.stringResource(com.dsh.feature.settings.R.string.pwi_host_not_running),
-                style = com.dsh.core.designsystem.kit.body(14.5.sp, 21.sp),
-                color = com.dsh.core.designsystem.Dsh.colors.t3,
-                modifier = Modifier.padding(24.dp),
+                text = stringResource(R.string.pwi_host_not_running),
+                style = Dsh.type.body,
+                color = c.soft,
+                textAlign = TextAlign.Center,
             )
         }
         return
     }
-    // Пересоздаём WebIslandContainer при смене положительного порта/токена (DSH-072)
-    // и при повторе после падения рендерера WebView (DSH-073).
     var generation by remember(port, token) { mutableIntStateOf(0) }
     var needsRecreate by remember(port, token) { mutableStateOf(false) }
     var lastSeenReloadKey by remember(port, token) { mutableIntStateOf(reloadKey) }
@@ -115,10 +113,7 @@ fun PluginWebIsland(
                     ),
                 )
                 web.apply {
-                    // Сразу к разделу настроек этого плагина в веб-клиенте; не вышло — остаёмся на клиенте.
                     focusSettingsSection(focusSettingsLabels, focusSectionId)
-                    // Загрузка без изоляции: страница плагина — слой веб-клиента без своего маршрута;
-                    // островок даёт весь интерфейс, пользователь идёт в Настройки → раздел плагина.
                     loadSurface(
                         surfaceSlot = "settings.section",
                         pluginId = "",

@@ -438,10 +438,16 @@ fun MainAppHost(
         activeWorkspace = activeWorkspace, sessions = sessions, messages = messages,
         pendingApprovalWaterfalls = pendingApprovalWaterfalls, scope = scope,
     )
+    val ideBlockedPorts = remember(application.localHostPort, status.port, runtimeManager.bridgePort, runtimeManager.proxyPort) {
+        setOf(application.localHostPort, status.port ?: 0, runtimeManager.bridgePort, runtimeManager.proxyPort)
+            .filter { it in 1..65535 }.toSet()
+    }
     runtimeUi.jobOutputTarget?.let { job ->
         JobOutputDialog(
             job = job, output = runtimeUi.jobOutputText, statusLine = runtimeUi.jobOutputStatus,
             onDismiss = { runtimeUi.jobOutputTarget = null },
+            onOpenUrl = { url -> ui.browser = BrowserTarget(url) },
+            blockedPorts = ideBlockedPorts,
         )
     }
 
@@ -466,6 +472,10 @@ fun MainAppHost(
                 onBack = if (showBack) ({ ui.activePage = ActivePage.CHAT }) else null,
                 prefill = terminalPrefill, onPrefilled = { terminalPrefill = null },
                 applyStatusBarPadding = padStatusBar,
+                onSendToChat = { text -> ui.pendingComposerText = text; ui.activePage = ActivePage.CHAT },
+                activeJobsCount = hostJobs.count { it.finishedAt == null },
+                onOpenJobs = { ui.activePage = ActivePage.AUTOMATION },
+                wideIdeMode = !showBack && !padStatusBar,
             )
         }
     }
@@ -549,10 +559,6 @@ fun MainAppHost(
         } == true
 
         var ideRightPaneFocused by remember { mutableStateOf(false) }
-        val ideBlockedPorts = remember(application.localHostPort, status.port, runtimeManager.bridgePort, runtimeManager.proxyPort) {
-            setOf(application.localHostPort, status.port ?: 0, runtimeManager.bridgePort, runtimeManager.proxyPort)
-                .filter { it in 1..65535 }.toSet()
-        }
         if (ui.commandPaletteOpen) {
             IdeCommandPaletteDialog(
                 ui = ui, sessions = sessions, directSessions = directSessions, terminalSupported = terminalSupported,
@@ -607,7 +613,7 @@ fun MainAppHost(
                             workspaceLabel = workspaceLabelOf(runtimeUi.activeWorkspaceName), scrolled = scrolled, contextChip = contextChip,
                             onToggleRightPane = { pluginPanesOpen = true }, onOpenDrawer = { scope.launch { drawerState.open() } },
                             onStopDirect = { directCoordinator.stopStreaming(); arenaCoordinator.cancel() },
-                            hasApiKey = accountState.hasApiKey, scope = scope,
+                            hasApiKey = accountState.hasApiKey, blockedPorts = ideBlockedPorts, scope = scope,
                         )
                     }
                     MainAppShell(
@@ -652,6 +658,7 @@ fun MainAppHost(
                             scope = scope, ideBlockedPorts = ideBlockedPorts, onIdeRightPaneFocusChanged = { ideRightPaneFocused = it },
                             application = application,
                             pendingApprovalWaterfalls = pendingApprovalWaterfalls,
+                            hostJobs = hostJobs, pendingQuestions = pendingQuestions,
                             onStopDirect = stopDirectSession,
                         )
                     }

@@ -110,6 +110,24 @@ internal fun BoxScope.MainAppHostOverlays(
         },
     )
     if (pluginPanesOpen) {
-        PluginPanesSheet(rightPanePluginTabs, rightPaneGuideEntries, onDismiss = onDismissPluginPanes)
+        PluginPanesSheet(
+            tabs = rightPanePluginTabs,
+            entries = rightPaneGuideEntries,
+            onDismiss = onDismissPluginPanes,
+            onManagePlugins = {
+                onDismissPluginPanes()
+                ui.activePage = ActivePage.PLUGINS
+            },
+        )
+    }
+    ui.pendingPluginLaunch?.let { pending ->
+        PluginLaunchConfirmSheet(
+            pending = pending,
+            onConfirm = {
+                ui.pendingPluginLaunch = null
+                ui.pluginUiOpen = pending.id
+            },
+            onDismiss = { ui.pendingPluginLaunch = null },
+        )
     }
 }

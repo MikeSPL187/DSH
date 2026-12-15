@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -448,14 +449,17 @@ internal fun IdeEmbeddedBrowserPane(
                 else -> false
             }
         }
-        BrowserScreen(
-            target = target,
-            onClose = { ui.ideBrowserTarget = null },
-            blockedPorts = blockedPorts,
-            isolatedProcess = false,
-            skipDevToolsJs = isSvgCanvas,
-            onSendToChat = { md -> ui.pendingComposerText = md },
-        )
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            BrowserScreen(
+                target = target,
+                onClose = { ui.ideBrowserTarget = null },
+                blockedPorts = blockedPorts,
+                isolatedProcess = false,
+                skipDevToolsJs = isSvgCanvas,
+                onSendToChat = { md -> ui.pendingComposerText = md },
+                sideInspector = maxWidth >= 720.dp,
+            )
+        }
         return
     }
 

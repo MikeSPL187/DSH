@@ -2,26 +2,35 @@ package com.dsh
 
 import android.content.Context
 import android.widget.Toast
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.dsh.core.data.DshRepository
 import com.dsh.core.designsystem.Dsh
+import com.dsh.core.designsystem.DshBox
+import com.dsh.core.designsystem.DshCircleBadge
 import com.dsh.core.designsystem.DshDialog
 import com.dsh.core.designsystem.DshDialogButton
+import com.dsh.core.designsystem.DshGlyphs
+import com.dsh.core.designsystem.DshNote
+import com.dsh.core.designsystem.DshNoteKind
 import com.dsh.core.model.HostDescriptor
-import com.dsh.feature.chat.ckBody
 import com.dsh.runtime.host.HostProcessRunner
 import com.dsh.runtime.host.HostRuntimeHolder
 import com.dsh.runtime.host.HostRuntimeManager
@@ -35,16 +44,14 @@ import java.io.File
 
 /**
  * Экспериментальные bundle, включённые пользователем через приложение.
- *
- * Профиль на устройстве пересоздаётся из шаблона при каждом запуске Host (проверено:
- * записанный `dsh.profile.bundles` пропадает), поэтому выбор хранится и локально
- * и возвращается в профиль после запуска Host ([PluginPollingEffect]).
  */
 internal class BundleSelection(context: Context) {
     private val prefs = context.getSharedPreferences(PLUGIN_SELECTION_PREFS, Context.MODE_PRIVATE)
     init {
-        if (!prefs.contains(PLUGIN_SELECTION_KEY)) prefs.edit().putStringSet(PLUGIN_SELECTION_KEY,
-            setOf("@deepseek-ai/dsh-experimental-terminal-bundle")).apply()
+        if (!prefs.contains(PLUGIN_SELECTION_KEY)) prefs.edit().putStringSet(
+            PLUGIN_SELECTION_KEY,
+            setOf("@deepseek-ai/dsh-experimental-terminal-bundle"),
+        ).apply()
     }
 
     fun set(name: String, enabled: Boolean) {
@@ -57,10 +64,7 @@ internal class BundleSelection(context: Context) {
 }
 
 /**
- * Включить или выключить bundle Host и дождаться ответа. Если Host просит перезапуск — перезапустить
- * и дождаться RUNNING: тогда новая функция (команда агентов, голос, терминал, диагностика, перевод,
- * магазин) появляется сразу; не вышло — окно «Нужен перезапуск» с причиной.
- * @return принял ли Host изменение; переключатель потом берёт состояние из обновлённого каталога.
+ * Включить или выключить bundle Host и дождаться ответа.
  */
 internal class BundleToggle(
     private val context: Context,
@@ -76,8 +80,13 @@ internal class BundleToggle(
                 selection.set(packageName, enabled)
                 if (outcome.restartRequired) {
                     toast(context.getString(R.string.plugin_toggle_restarting))
-                    ui.pluginChangeNotice = if (restartHost()) null
-                    else listOf(context.getString(R.string.restart_dsh_hint), restartReasonText(outcome.restartReason))
+                    ui.pluginChangeTitle = pluginDisplayName(null, packageName)
+                    ui.pluginChangeNotice = if (restartHost()) {
+                        ui.pluginChangeTitle = null
+                        null
+                    } else {
+                        listOf(context.getString(R.string.restart_dsh_hint), restartReasonText(outcome.restartReason))
+                    }
                 } else if (outcome.warnings.isNotEmpty()) {
                     toast(outcome.warnings.first().take(120), long = true)
                 }
@@ -103,7 +112,6 @@ internal class BundleToggle(
         return finished
     }
 
-    /** `restartReason` Host → пояснение к «Перезапустите DSH, чтобы применить изменения». */
     private fun restartReasonText(reason: String?): String = context.getString(
         when (reason) {
             "package-moved" -> R.string.restart_reason_package_moved
@@ -119,56 +127,124 @@ internal class BundleToggle(
         Toast.makeText(context, text, if (long) Toast.LENGTH_LONG else Toast.LENGTH_SHORT).show()
 }
 
-/** Окно «Нужен перезапуск» после переключения плагина: причины от Host и «Перезапустить сейчас». */
+/**
+ * Лист «Нужен перезапуск» (`72-3`) и состояние ошибки перезапуска (`72-4`) в Дизайн-системе 2.0.
+ */
 @Composable
 internal fun PluginChangeNoticeDialog(ui: AppUiState, scope: CoroutineScope) {
     val lines = ui.pluginChangeNotice ?: return
     val context = LocalContext.current
     val c = Dsh.colors
+    val hasError = !ui.pluginRestartError.isNullOrBlank()
     val close = {
         if (!ui.pluginRestartRunning) {
             ui.pluginChangeNotice = null
+            ui.pluginChangeTitle = null
             ui.pluginRestartError = null
         }
     }
+    val triggerRestart = {
+        if (!ui.pluginRestartRunning) {
+            ui.pluginRestartRunning = true
+            ui.pluginRestartError = null
+            scope.launch {
+                val restart = try {
+                    HostRuntimeHolder.restartHost?.invoke()
+                        ?: Result.failure(IllegalStateException(context.getString(R.string.host_not_ready)))
+                } catch (e: Throwable) {
+                    if (e is kotlinx.coroutines.CancellationException) throw e
+                    Result.failure(e)
+                } finally {
+                    ui.pluginRestartRunning = false
+                }
+                if (restart.isSuccess) {
+                    ui.pluginChangeNotice = null
+                    ui.pluginChangeTitle = null
+                } else {
+                    ui.pluginRestartError = restart.exceptionOrNull()?.message ?: context.getString(R.string.restart_failed)
+                }
+            }
+        }
+    }
+
     DshDialog(
         onDismiss = close,
-        title = stringResource(R.string.restart_needed_title),
+        title = stringResource(if (hasError) R.string.restart_failed_title else R.string.restart_needed_title),
         closeLabel = stringResource(R.string.action_close),
-        description = stringResource(R.string.restart_needed_desc),
+        description = if (hasError) null else stringResource(R.string.restart_needed_desc),
         content = {
-            lines.forEach { line ->
-                Text(line, style = ckBody(14.sp, 20.sp), color = c.t2, modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 6.dp))
-            }
-            ui.pluginRestartError?.let { message ->
-                Text(message, style = ckBody(13.5.sp, 19.sp), color = c.danger, modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 4.dp))
+            if (hasError) {
+                DshNote(
+                    text = ui.pluginRestartError.orEmpty(),
+                    kind = DshNoteKind.Danger,
+                )
+            } else {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    val headline = ui.pluginChangeTitle?.takeIf { it.isNotBlank() }
+                        ?: lines.firstOrNull().orEmpty()
+                    val detailLines = if (ui.pluginChangeTitle.isNullOrBlank()) lines.drop(1) else lines
+                    DshBox(padding = 14.dp) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            DshCircleBadge(size = 42.dp, bg = c.blueSoft, ink = c.accent) {
+                                Icon(DshGlyphs.Puzzle, contentDescription = null, modifier = Modifier.size(20.dp))
+                            }
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                if (headline.isNotBlank()) {
+                                    Text(
+                                        text = headline,
+                                        style = Dsh.type.itemTitle,
+                                        color = c.ink,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                detailLines.firstOrNull()?.let { sub ->
+                                    Text(
+                                        text = sub,
+                                        style = Dsh.type.footnote,
+                                        color = c.muted,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    detailLines.drop(1).forEach { line ->
+                        Text(text = line, style = Dsh.type.callout, color = c.soft)
+                    }
+                }
             }
         },
         footer = {
-            DshDialogButton(text = stringResource(R.string.restart_later), primary = false, enabled = !ui.pluginRestartRunning, onClick = close)
             DshDialogButton(
-                text = stringResource(if (ui.pluginRestartRunning) R.string.restarting else R.string.restart_now),
+                text = stringResource(R.string.restart_later),
+                primary = false,
+                enabled = !ui.pluginRestartRunning,
+                onClick = close,
+            )
+            DshDialogButton(
+                text = stringResource(
+                    when {
+                        ui.pluginRestartRunning -> R.string.restarting
+                        hasError -> R.string.restart_retry
+                        else -> R.string.restart_now
+                    },
+                ),
                 primary = true,
                 enabled = !ui.pluginRestartRunning,
-                onClick = {
-                    scope.launch {
-                        ui.pluginRestartRunning = true
-                        ui.pluginRestartError = null
-                        val restart = HostRuntimeHolder.restartHost?.invoke()
-                            ?: Result.failure(IllegalStateException(context.getString(R.string.host_not_ready)))
-                        ui.pluginRestartRunning = false
-                        if (restart.isSuccess) ui.pluginChangeNotice = null
-                        else ui.pluginRestartError = restart.exceptionOrNull()?.message ?: context.getString(R.string.restart_failed)
-                    }
-                },
+                onClick = { triggerRestart() },
             )
         },
     )
 }
 
 /**
- * Связка Host для runtime: работающая версия bridge-плагина (manifest моста) и перезапуск Host с
- * новым кодом. Это знает только приложение — модуль runtime не видит слоя данных и рабочей папки.
+ * Связка Host для runtime: работающая версия bridge-плагина и перезапуск Host.
  */
 @Composable
 internal fun HostRestartBridgeEffect(hostId: String, repository: DshRepository, runtimeManager: HostRuntimeManager, workspace: File) {
@@ -188,13 +264,7 @@ internal fun HostRestartBridgeEffect(hostId: String, repository: DshRepository, 
 }
 
 /**
- * Периодическая работа с плагинами, пока приложение на экране и Host запущен (раз в 4 с):
- * - каталог моста: мост сканирует клиентские bundle постепенно, обновление двигает сканирование;
- * - включённые пользователем bundle возвращаются в профиль (Host сбрасывает его при запуске),
- *   каждый — один раз за сеанс, чтобы Host не перезагружался снова и снова;
- * - точки входа плагинов: при холодном старте первый запрос моста может опередить cookie сессии,
- *   поэтому, пока их нет, — чаще;
- * - состояние команды агентов и короткие сообщения плагинов (`client/refresh`, тосты).
+ * Периодическая работа с плагинами, пока приложение на экране и Host запущен (раз в 4 с).
  */
 @Composable
 internal fun PluginPollingEffect(ui: AppUiState, repository: DshRepository, runner: HostProcessRunner, selection: BundleSelection) {
@@ -204,22 +274,18 @@ internal fun PluginPollingEffect(ui: AppUiState, repository: DshRepository, runn
     val localStatus by runner.statusFlow.collectAsState()
     val plugins = repository.plugins
     LaunchedEffect(hostId, localStatus.pid, localStatus.phase == RuntimePhase.RUNNING) {
-        // The profile can reset on every Host start, not just on Activity creation.
         val restored = mutableSetOf<String>()
         var ticks = 0
         while (true) {
             delay(4_000)
-            // Опрос нужен только видимому интерфейсу: в фоне он лишь будил бы радио и CPU.
             if (!UserActivity.isForeground) continue
             val isLocal = hostId == HostDescriptor.Local().id
             if (isLocal && runner.statusFlow.value.phase != RuntimePhase.RUNNING) continue
             ticks += 1
-            // Одна ошибка (Host перезапускается, мост не ответил) не должна остановить цикл навсегда.
             com.dsh.core.model.runSuspendCatching {
                 if (ticks % 4 == 1) {
                     plugins.refreshBridgePluginCatalog()
                     val catalog = plugins.bridgePluginCatalogFlow.value
-                    // Локальный BundleSelection телефона никогда не накатывается на удалённый сервер.
                     if (isLocal) {
                         val missing = selection.enabled().filter { name ->
                             name !in restored && catalog.bundles.none { it.name == name && it.enabled }

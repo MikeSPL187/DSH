@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Terminal 2.0 (01-4, 22-1..23-4, 53-1, 59-1, 59-2) -->
+    <string name="tm_secret_banner">Characters are hidden while typing.</string>
+    <string name="tm_secret_mode_toggle">Hidden input</string>
+    <string name="tm_secret_show">Show password</string>
+    <string name="tm_secret_hide">Hide password</string>
+    <string name="tm_secret_exit">Disable hidden input</string>
+    <string name="tm_settings_title">Terminal</string>
+    <string name="tm_settings_font_size">Font size</string>
+    <string name="tm_settings_font_px">%1$d px</string>
+    <string name="tm_settings_font_dec">Decrease font size</string>
+    <string name="tm_settings_font_inc">Increase font size</string>
+    <string name="tm_settings_word_wrap">Word wrap</string>
+    <string name="tm_settings_keys_row">Special keys row</string>
+    <string name="tm_settings_history">Command history</string>
+    <string name="tm_settings_history_clear">Clear history</string>
+    <string name="tm_settings_history_cleared">Command history cleared</string>
+    <string name="tm_settings_history_empty">No commands saved yet</string>
+    <string name="tm_close_tab_title">Close tab?</string>
+    <string name="tm_tab_keep">Keep</string>
+    <string name="tm_explain_apply">Insert</string>
+    <string name="tm_explain_to_chat">To chat ↗</string>
+    <string name="tm_running_stop">Stop</string>
+    <string name="tm_connecting_title">Connecting to Host</string>
+    <string name="tm_no_session_title">No active session</string>
+    <string name="tm_open_terminal">Open terminal</string>
+    <string name="tm_ide_host_connected">Host connected</string>
+    <string name="tm_ide_host_offline">Host offline</string>
+    <string name="tm_key_enter">Enter</string>
+    <string name="tm_quick_commands">Quick commands</string>
+
+    <!-- Browser DevTools 2.0 (41-2, 54-1) -->
+    <string name="dt_tab_element">Element</string>
+    <string name="dt_tab_styles">Styles</string>
+    <string name="dt_tab_console">Console</string>
+    <string name="dt_prop_selector">Selector</string>
+    <string name="dt_prop_font">Font</string>
+    <string name="dt_prop_size">Size</string>
+    <string name="dt_prop_color">Color</string>
+    <string name="dt_filter_all">All</string>
+    <string name="dt_filter_errors">Errors</string>
+    <string name="dt_filter_network">Network</string>
+
+    <!-- Background Tasks & Jobs 2.0 (41-4, 59-3, 70-2) -->
+    <string name="bg_tasks_tab_automations">Automations</string>
+    <string name="bg_tasks_tab_background">Background</string>
+    <string name="bg_tasks_title">Background tasks</string>
+    <string name="bg_tasks_active">Running</string>
+    <string name="bg_tasks_done">Completed</string>
+    <string name="bg_tasks_team_arrow">Team ↗</string>
+    <string name="bg_tasks_open_arrow">Open ↗</string>
+    <string name="bg_tasks_output_arrow">Output ↗</string>
+    <string name="bg_tasks_action_needed">Action required</string>
+    <string name="bg_tasks_approval_sub">Command approval requested</string>
+    <string name="bg_tasks_question_sub">Agent question</string>
+    <string name="bg_tasks_notif_settings">Notification settings</string>
+    <string name="bg_tasks_empty_active">No tasks running right now.</string>
+    <string name="bg_tasks_empty_done">Completed background tasks will appear here.</string>
+    <string name="jobs_open_url">Open</string>
+    <string name="jobs_open_url_arrow">Open ↗</string>
+    <string name="jobs_view_output">Output</string>
+    <string name="jobs_output_recent">Recent output</string>
+    <string name="jobs_status_running">Running</string>
+    <string name="jobs_status_done">Completed</string>
+    <string name="jobs_status_failed">Failed</string>
+
+    <!-- Plugins & Node.js Inspector 2.0 (41-3, 49-1, 49-4, 72-3, 72-4) -->
+    <string name="plugin_panes_manage">Manage extensions</string>
+    <string name="plugin_launch_title">Open %1$s?</string>
+    <string name="plugin_launch_open">Open</string>
+    <string name="restart_failed_title">Restart failed</string>
+    <string name="restart_retry">Try again</string>
+    <string name="inspector_connected">Connected</string>
+    <string name="inspector_disconnected">Disconnected</string>
+    <string name="inspector_disconnect">Disconnect</string>
+    <string name="inspector_reconnect">Reconnect</string>
+    <string name="inspector_tab_devtools">DevTools</string>
+    <string name="inspector_tab_status">Status</string>
+    <string name="inspector_status_port">Port</string>
+    <string name="inspector_status_phase">Runtime phase</string>
+    <string name="inspector_status_endpoint">Endpoint</string>
+    <string name="inspector_status_crashes">Renderer restarts</string>
+    <string name="inspector_status_note">DevTools proxies Chrome DevTools Protocol locally over loopback through the isolated session client.</string>
+</resources>

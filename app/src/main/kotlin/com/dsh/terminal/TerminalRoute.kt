@@ -25,6 +25,7 @@ import com.dsh.core.designsystem.LocalCodeFontSize
 import com.dsh.core.designsystem.kit.rememberToast
 import com.dsh.core.model.TerminalInfo
 import com.dsh.core.model.runSuspendCatching
+import com.dsh.feature.settings.logic.DshUserPrefs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -47,6 +48,10 @@ fun DshTerminalRoute(
     onPrefilled: () -> Unit = {},
     workspacePath: String? = null,
     applyStatusBarPadding: Boolean = (onBack != null),
+    onSendToChat: ((String) -> Unit)? = null,
+    activeJobsCount: Int = 0,
+    onOpenJobs: (() -> Unit)? = null,
+    wideIdeMode: Boolean = false,
 ) {
     var createdSessionId by remember(hostId, sessionId, workspacePath) {
         mutableStateOf(if (sessionId == null) TerminalHub.standaloneSession(hostId, workspacePath) else null)
@@ -175,6 +180,39 @@ fun DshTerminalRoute(
         toast = toast,
         onBack = onBack,
         applyStatusBarPadding = applyStatusBarPadding,
+        wordWrap = DshUserPrefs.termWordWrap,
+        onWordWrapChange = { DshUserPrefs.termWordWrap = it },
+        showKeysRow = DshUserPrefs.termShowKeysRow,
+        onShowKeysRowChange = { DshUserPrefs.termShowKeysRow = it },
+        onFontChange = { next ->
+            val clamped = next.coerceIn(11f, 16f)
+            fontSize = clamped
+            TerminalHub.setFontSize(clamped)
+            DshUserPrefs.codeSize = kotlin.math.round(clamped).toInt()
+        },
+        onClearHistory = {
+            TermHistory.clear(context, appScope)
+            toast.show(context.getString(R.string.tm_settings_history_cleared))
+        },
+        onRunSecret = { rawCmd ->
+            val s = sid ?: return@TerminalScreen
+            val a = active ?: return@TerminalScreen
+            val m = model ?: return@TerminalScreen
+            if (!tabState.writable || m.live != null || !TerminalHub.isConnected(hostId, s, a.id)) return@TerminalScreen
+            val cleaned = TermPaste.clean(rawCmd)
+            if (cleaned.isBlank()) return@TerminalScreen
+            val block = m.submit(cleaned, masked = true)
+            // Ведущий пробел на каждой строке подавляет запись в bash-историю (`HISTCONTROL=ignorespace`), локальная `TermHistory` не вызывается.
+            val spacePrefixed = cleaned.lines().joinToString("\n") { line -> if (line.startsWith(" ")) line else " $line" }
+            if (!TerminalHub.write(hostId, s, a.id, TermPaste.toPtyPayload(spacePrefixed))) {
+                m.rollbackSubmit(block)
+                toast.show(context.getString(R.string.tm_send_failed))
+            }
+        },
+        onSendToChat = onSendToChat,
+        activeJobsCount = activeJobsCount,
+        onOpenJobs = onOpenJobs,
+        wideIdeMode = wideIdeMode,
         onFont = {
             fontSize = if (fontSize >= 14f) 11.5f else fontSize + 1.25f
             TerminalHub.setFontSize(fontSize)
