@@ -35,6 +35,11 @@ object DshUserPrefs {
     private var _quickPromptsEnabled by mutableStateOf(true)
     private var _quickPromptsJson by mutableStateOf("")
     private var _lspAutoFeedErrors by mutableStateOf(false)
+    private var _textScalePercent by mutableIntStateOf(100)
+    private var _highContrast by mutableStateOf(false)
+    private var _reducedMotion by mutableStateOf(false)
+    private var _announceSummaries by mutableStateOf(true)
+    private var _developerMode by mutableStateOf(false)
 
     var codeSize: Int get() = _codeSize; set(v) { _codeSize = v.coerceIn(11, 16); edit { putInt("codeSize", _codeSize) } }
     var haptics: Boolean get() = _haptics; set(v) { _haptics = v; edit { putBoolean("haptics", v) } }
@@ -55,6 +60,17 @@ object DshUserPrefs {
     var quickPromptsEnabled: Boolean get() = _quickPromptsEnabled; set(v) { _quickPromptsEnabled = v; edit { putBoolean("quickPromptsEnabled", v) } }
     var quickPromptsJson: String get() = _quickPromptsJson; set(v) { _quickPromptsJson = v; edit { putString("quickPromptsJson", v) } }
     var lspAutoFeedErrors: Boolean get() = _lspAutoFeedErrors; set(v) { _lspAutoFeedErrors = v; edit { putBoolean("lspAutoFeedErrors", v) } }
+    var textScalePercent: Int
+        get() = _textScalePercent
+        set(v) {
+            val snapped = ((v.coerceIn(100, 200) + 5) / 10) * 10
+            _textScalePercent = snapped.coerceIn(100, 200)
+            edit { putInt("textScalePercent", _textScalePercent) }
+        }
+    var highContrast: Boolean get() = _highContrast; set(v) { _highContrast = v; edit { putBoolean("highContrast", v) } }
+    var reducedMotion: Boolean get() = _reducedMotion; set(v) { _reducedMotion = v; edit { putBoolean("reducedMotion", v) } }
+    var announceSummaries: Boolean get() = _announceSummaries; set(v) { _announceSummaries = v; edit { putBoolean("announceSummaries", v) } }
+    var developerMode: Boolean get() = _developerMode; set(v) { _developerMode = v; edit { putBoolean("developerMode", v) } }
 
     fun init(context: Context) {
         app = context.applicationContext
@@ -77,6 +93,11 @@ object DshUserPrefs {
         _quickPromptsEnabled = p.getBoolean("quickPromptsEnabled", true)
         _quickPromptsJson = p.getString("quickPromptsJson", "").orEmpty()
         _lspAutoFeedErrors = p.getBoolean("lspAutoFeedErrors", false)
+        _textScalePercent = (((p.getInt("textScalePercent", 100).coerceIn(100, 200) + 5) / 10) * 10).coerceIn(100, 200)
+        _highContrast = p.getBoolean("highContrast", false)
+        _reducedMotion = p.getBoolean("reducedMotion", false)
+        _announceSummaries = p.getBoolean("announceSummaries", true)
+        _developerMode = p.getBoolean("developerMode", false)
     }
 
     private fun edit(block: android.content.SharedPreferences.Editor.() -> Unit) {

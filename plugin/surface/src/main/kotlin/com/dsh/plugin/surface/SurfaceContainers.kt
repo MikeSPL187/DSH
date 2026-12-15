@@ -18,9 +18,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Minimize
-import androidx.compose.material.icons.filled.Widgets
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -37,7 +34,6 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -45,6 +41,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.dsh.core.designsystem.DshGlyphs
 import com.dsh.core.designsystem.DshSheetPanel
 import com.dsh.core.designsystem.dshPanelColors
 import com.dsh.core.model.SurfaceItem
@@ -70,7 +67,7 @@ fun SurfaceSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(520.dp)
-                .padding(horizontal = 20.dp, vertical = 16.dp)
+                .padding(vertical = 8.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -166,10 +163,10 @@ fun PluginOverlayContainer(
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = Icons.Default.Widgets,
+                    imageVector = DshGlyphs.LayoutGrid,
                     contentDescription = "Expand Overlay",
                     tint = colors.labelPrimary,
-                    modifier = Modifier.size(20.dp)
+                    modifier = Modifier.size(21.dp)
                 )
             }
         } else {
@@ -206,10 +203,10 @@ fun PluginOverlayContainer(
                     )
                     PanelIconSeat(onClick = { isMinimized = true }) {
                         Icon(
-                            imageVector = Icons.Default.Minimize,
+                            imageVector = DshGlyphs.Minus,
                             contentDescription = "Minimize",
                             tint = colors.labelSecondary,
-                            modifier = Modifier.size(14.dp)
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                     PanelCloseButton(onClick = onClose, label = "Close")
@@ -242,22 +239,22 @@ internal fun sanitizeFiniteFloat(value: Float, fallback: Float = 0f): Float =
 internal fun safeRoundOffset(value: Float, fallback: Int = 0): Int =
     if (value.isFinite()) value.roundToInt() else fallback
 
-/** Закрыть окно: квадратная зона 28dp и значок ic_close 14dp цвета labelSecondary. */
+/** Закрыть окно: зона 48dp и значок Lucide X цвета labelSecondary. */
 @Composable
 private fun PanelCloseButton(onClick: () -> Unit, label: String) {
     val colors = dshPanelColors()
     PanelIconSeat(onClick = onClick) {
         Icon(
-            painter = painterResource(id = com.dsh.core.designsystem.R.drawable.ic_close),
+            imageVector = DshGlyphs.X,
             contentDescription = label,
             tint = colors.labelSecondary,
-            modifier = Modifier.size(14.dp)
+            modifier = Modifier.size(18.dp)
         )
     }
 }
 
 /**
- * Зона значка 28dp (закрыть): радиус 8dp, нажатие — заливкой, без ряби Material.
+ * Зона значка 48dp (мин. касаемая зона 2.0): радиус 10dp, нажатие — заливкой.
  */
 @Composable
 private fun PanelIconSeat(onClick: () -> Unit, content: @Composable () -> Unit) {
@@ -266,8 +263,8 @@ private fun PanelIconSeat(onClick: () -> Unit, content: @Composable () -> Unit) 
     val pressed by interaction.collectIsPressedAsState()
     Box(
         modifier = Modifier
-            .size(40.dp)
-            .clip(RoundedCornerShape(8.dp))
+            .size(48.dp)
+            .clip(RoundedCornerShape(10.dp))
             .background(if (pressed) colors.interactiveHover else Color.Transparent)
             .clickable(
                 interactionSource = interaction,

@@ -67,13 +67,13 @@ fun ColumnScope.MemoryFactSheet(
     SheetTitle(stringResource(if (isNew) R.string.ds_mem_new else R.string.ds_mem_fact))
     if (scopes.size > 1) Segm(scopes, scope, { scope = it }, Modifier.padding(bottom = 10.dp), fontSize = 13.5.sp)
     val bad = why == MemoryFieldIssue.SECRET
-    val shape = RoundedCornerShape(16.dp)
-    val style = body(15.sp, 22.5.sp).copy(color = c.t1)
+    val shape = RoundedCornerShape(13.dp)
+    val style = body(15.sp, 22.5.sp).copy(color = c.ink)
     val label = stringResource(R.string.ds_mem_field)
     Box(
-        Modifier.fillMaxWidth().heightIn(min = 112.dp).clip(shape).background(c.s1)
-            .border(1.5.dp, if (bad) lerp(c.line, c.danger, 0.6f) else c.line, shape)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+        Modifier.fillMaxWidth().heightIn(min = 112.dp).clip(shape).background(c.low)
+            .border(1.dp, if (bad) lerp(c.line, c.danger, 0.7f) else c.line, shape)
+            .padding(horizontal = 15.dp, vertical = 13.dp),
     ) {
         if (text.isEmpty()) Text(stringResource(R.string.ds_mem_hint), style = style.copy(color = c.t3))
         BasicTextField(
@@ -93,24 +93,24 @@ fun ColumnScope.MemoryFactSheet(
         Text(msg, style = small(12.5.sp, 17.5.sp), color = c.danger, modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite })
         Text("${text.length} / $maxChars", style = small(12.5.sp, 17.5.sp), color = c.t3)
     }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         if (onDelete == null) {
             KBtn(
                 stringResource(R.string.ds_mem_cancel), onCancel,
-                Modifier.weight(1f), height = 52.dp, radius = 16.dp, fontSize = 14.5.sp, horizontal = 8.dp,
+                Modifier.weight(1f), height = 52.dp, radius = 15.dp, fontSize = 15.sp, horizontal = 8.dp,
             )
             KBtn(
                 stringResource(if (isNew) R.string.ds_mem_remember else R.string.ds_mem_save), { onSave(text, scope) },
-                Modifier.weight(1.35f), kind = BtnKind.Primary, height = 52.dp, radius = 16.dp, fontSize = 14.5.sp, enabled = canSave, horizontal = 8.dp,
+                Modifier.weight(1.35f), kind = BtnKind.Primary, height = 52.dp, radius = 15.dp, fontSize = 15.sp, enabled = canSave, horizontal = 8.dp,
             )
         } else {
             KBtn(
                 stringResource(if (arm.armed) R.string.ds_mem_delete_sure else R.string.ds_mem_delete), { arm.tap(onDelete) },
-                Modifier.weight(1.15f), ink = c.danger, height = 52.dp, radius = 16.dp, fontSize = 14.5.sp, horizontal = 8.dp,
+                Modifier.weight(1.15f), ink = c.danger, height = 52.dp, radius = 15.dp, fontSize = 15.sp, horizontal = 8.dp,
             )
             KBtn(
                 stringResource(if (isNew) R.string.ds_mem_remember else R.string.ds_mem_save), { onSave(text, scope) },
-                Modifier.weight(1f), kind = BtnKind.Primary, height = 52.dp, radius = 16.dp, fontSize = 14.5.sp, enabled = canSave, horizontal = 8.dp,
+                Modifier.weight(1f), kind = BtnKind.Primary, height = 52.dp, radius = 15.dp, fontSize = 15.sp, enabled = canSave, horizontal = 8.dp,
             )
         }
     }

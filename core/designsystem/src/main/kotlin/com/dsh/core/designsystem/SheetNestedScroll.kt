@@ -33,9 +33,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
 /**
- * Координирует вертикальную прокрутку содержимого листа и смахивание вниз для закрытия:
- * скроллируемое содержимое (включая вложенный `LazyColumn`) прокручивается первым,
- * а жест смахивания вниз включается только когда контент достиг верха (`onPostScroll`).
+ * Координирует вертикальную прокрутку содержимого листа и смахивание вниз для закрытия.
  */
 @Composable
 fun rememberSheetDismissNestedScroll(
@@ -47,6 +45,7 @@ fun rememberSheetDismissNestedScroll(
 ): NestedScrollConnection {
     val latestHeightProvider by rememberUpdatedState(heightProvider)
     val latestOnDismiss by rememberUpdatedState(onDismiss)
+    val latestReduced by rememberUpdatedState(rememberAnimationsReduced())
     return remember(scrollState, drag, scope) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
@@ -71,7 +70,7 @@ fun rememberSheetDismissNestedScroll(
 
             override suspend fun onPreFling(available: Velocity): Velocity {
                 if (drag.value > 0f) {
-                    settleSheetDrag(drag, latestHeightProvider(), available.y, latestOnDismiss)
+                    settleSheetDrag(drag, latestHeightProvider(), available.y, latestReduced, latestOnDismiss)
                     return available
                 }
                 return Velocity.Zero
@@ -79,7 +78,7 @@ fun rememberSheetDismissNestedScroll(
 
             override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
                 if (drag.value > 0f) {
-                    settleSheetDrag(drag, latestHeightProvider(), available.y, latestOnDismiss)
+                    settleSheetDrag(drag, latestHeightProvider(), available.y, latestReduced, latestOnDismiss)
                 }
                 return Velocity.Zero
             }
@@ -91,16 +90,17 @@ private suspend fun settleSheetDrag(
     drag: Animatable<Float, AnimationVector1D>,
     height: Int,
     velocityY: Float,
+    reduced: Boolean,
     onDismiss: () -> Unit,
 ) {
     if (drag.value > height.coerceAtLeast(1) * 0.25f || velocityY > 1800f) {
         onDismiss()
     } else {
-        drag.animateTo(0f, DshMotion.snappy())
+        drag.animateTo(0f, DshMotion.swapSpec(reduced))
     }
 }
 
-/** Ручка листа `.grab` с увеличенной зоной захвата для мгновенного смахивания вниз. */
+/** Ручка листа `.handle` Дизайн-системы 2.0 (`40×4dp`, цвет `line`). */
 @Composable
 fun SheetGrabHandle(
     drag: Animatable<Float, AnimationVector1D>,
@@ -113,10 +113,11 @@ fun SheetGrabHandle(
     val label = closeLabel?.takeIf { it.isNotBlank() }
     val latestHeightProvider by rememberUpdatedState(heightProvider)
     val latestOnDismiss by rememberUpdatedState(onDismiss)
+    val latestReduced by rememberUpdatedState(rememberAnimationsReduced())
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(24.dp)
+            .height(22.dp)
             .then(
                 if (label != null) {
                     Modifier.semantics {
@@ -134,16 +135,16 @@ fun SheetGrabHandle(
                     scope.launch { drag.snapTo((drag.value + d).coerceAtLeast(0f)) }
                 },
                 onDragStopped = { v ->
-                    settleSheetDrag(drag, latestHeightProvider(), v, latestOnDismiss)
+                    settleSheetDrag(drag, latestHeightProvider(), v, latestReduced, latestOnDismiss)
                 },
             ),
         contentAlignment = Alignment.Center,
     ) {
         Box(
             Modifier
-                .size(width = 38.dp, height = 5.dp)
+                .size(width = 40.dp, height = 4.dp)
                 .clip(RoundedCornerShape(3.dp))
-                .background(Dsh.colors.s3),
+                .background(Dsh.colors.line),
         )
     }
 }

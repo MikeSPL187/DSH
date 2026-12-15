@@ -1,0 +1,103 @@
+{
+  "theme": {
+    "phone": {
+      "bg": "#fff",
+      "ink": "#13151b",
+      "soft": "#404550",
+      "m": "#656b79",
+      "line": "#e6e8ed",
+      "b": "#1d4bfa",
+      "g": "#06704d",
+      "r": "#c63532",
+      "a": "#996013",
+      "low": "#f5f6f8",
+      "blue": "#eff3ff",
+      "green": "#e9f8f2",
+      "red": "#fff0ec",
+      "amber": "#fff6e6",
+      "shade": "#1a25360d"
+    },
+    "dark": {
+      "bg": "#13151b",
+      "ink": "#f6f7fa",
+      "soft": "#c7cbd4",
+      "m": "#9fa8b9",
+      "line": "#2c303a",
+      "b": "#8faaff",
+      "g": "#6bd3a5",
+      "r": "#ff9388",
+      "a": "#efbf72",
+      "low": "#1e212a",
+      "blue": "#202c4d",
+      "green": "#13392d",
+      "red": "#402326",
+      "amber": "#3a3125",
+      "shade": "#0001"
+    },
+    "oled": {
+      "bg": "#000",
+      "ink": "#fff",
+      "soft": "#c7cbd4",
+      "m": "#b0b3bf",
+      "line": "#29292f",
+      "b": "#8faaff",
+      "g": "#6bd3a5",
+      "r": "#ff9388",
+      "a": "#efbf72",
+      "low": "#121214",
+      "blue": "#101c40",
+      "green": "#13392d",
+      "red": "#402326",
+      "amber": "#3a3125",
+      "shade": "#0001"
+    }
+  },
+  "button": {
+    "primary": "#1d4bfa",
+    "danger": "#c33230",
+    "height": 52,
+    "radius": 15
+  },
+  "spacing": [
+    4,
+    8,
+    12,
+    16,
+    20,
+    22,
+    24,
+    32,
+    40,
+    48
+  ],
+  "radius": {
+    "chip": 10,
+    "input": 13,
+    "button": 15,
+    "card": 18,
+    "composer": 22,
+    "sheet": 28
+  },
+  "motionMs": {
+    "press": 90,
+    "swap": 180,
+    "sheet": 240,
+    "reduce": 0
+  },
+  "typeSp": {
+    "display": 45,
+    "title": 32,
+    "section": 22,
+    "item": 17,
+    "body": 15,
+    "secondary": 13,
+    "label": 11,
+    "code": 13
+  },
+  "minTouchDp": 48,
+  "breakpointsDp": [
+    600,
+    840,
+    1200
+  ]
+}

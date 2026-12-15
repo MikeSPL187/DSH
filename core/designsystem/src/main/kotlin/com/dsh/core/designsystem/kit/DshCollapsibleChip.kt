@@ -3,7 +3,6 @@ package com.dsh.core.designsystem.kit
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -25,8 +24,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -35,15 +32,18 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dsh.core.designsystem.Dsh
 import com.dsh.core.designsystem.DshMotion
+import com.dsh.core.designsystem.DshSpace
 import com.dsh.core.designsystem.R
 import com.dsh.core.designsystem.pressScale
+import com.dsh.core.designsystem.rememberAnimationsReduced
 
 /**
- * Компактная пилюля статуса/этапа (например, этапов Deep Research или доменов источников).
+ * Компактная метка-чип статуса 2.0 (`.chip` радиус `10dp`, тонированный фон).
  */
 @Composable
 fun DshStagePill(
@@ -54,37 +54,37 @@ fun DshStagePill(
     tone: Tone = Tone.Plain,
 ) {
     val c = Dsh.colors
+    val reduced = rememberAnimationsReduced()
     val targetBg = when {
-        active -> c.accentSoft
-        tone == Tone.Ok -> c.okSoft
-        tone == Tone.Warn -> c.warnSoft
-        tone == Tone.Red -> c.dangerSoft
-        else -> c.s2
+        active -> c.blueSoft
+        tone == Tone.Ok -> c.greenSoft
+        tone == Tone.Warn -> c.amberSoft
+        tone == Tone.Red -> c.redSoft
+        else -> c.low
     }
     val targetInk = when {
-        active -> lerp(c.t1, c.accent, 0.82f)
-        tone == Tone.Ok -> lerp(c.t1, c.ok, 0.85f)
-        tone == Tone.Warn -> lerp(c.t1, c.warn, 0.85f)
-        tone == Tone.Red -> lerp(c.t1, c.danger, 0.85f)
-        else -> c.t2
+        active -> c.accent
+        tone == Tone.Ok -> c.ok
+        tone == Tone.Warn -> c.warn
+        tone == Tone.Red -> c.danger
+        else -> c.soft
     }
-    val bg by animateColorAsState(targetBg, DshMotion.snappy(), label = "stageBg")
-    val ink by animateColorAsState(targetInk, DshMotion.snappy(), label = "stageInk")
+    val bg by animateColorAsState(targetBg, DshMotion.swapSpec(reduced), label = "stageBg")
+    val ink by animateColorAsState(targetInk, DshMotion.swapSpec(reduced), label = "stageInk")
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(DshSpace.chipRadius))
             .background(bg)
-            .border(1.dp, if (active) c.accent.copy(alpha = 0.25f) else c.line, RoundedCornerShape(16.dp))
             .padding(horizontal = 10.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         if (icon != null) {
-            Icon(icon, contentDescription = null, tint = ink, modifier = Modifier.size(13.dp))
+            Icon(icon, contentDescription = null, tint = ink, modifier = Modifier.size(14.dp))
         }
         Text(
             text = text,
-            style = small(12.sp, 15.sp, FontWeight.Medium),
+            style = small(12.5.sp, 16.sp, FontWeight.Medium),
             color = ink,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -93,8 +93,8 @@ fun DshStagePill(
 }
 
 /**
- * Интерактивный чип фильтрации (папки чатов, режимы общения, опции).
- * Минимальная зона касания >= 40 dp по сетке DSH.
+ * Интерактивный чип `.chip` / `.chip.active` Дизайн-системы 2.0:
+ * радиус `10dp`, фон `low` (активный `blueSoft` / `accent`), касаемая зона `48dp`.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -106,18 +106,18 @@ fun DshFilterChip(
     icon: ImageVector? = null,
     count: Int? = null,
     onLongClick: (() -> Unit)? = null,
-    horizontalPadding: androidx.compose.ui.unit.Dp = 12.dp,
+    horizontalPadding: Dp = 12.dp,
 ) {
     val c = Dsh.colors
+    val reduced = rememberAnimationsReduced()
     val ia = remember { MutableInteractionSource() }
-    val bg by animateColorAsState(if (selected) c.accentSoft else c.s2, DshMotion.snappy(), label = "filterBg")
-    val ink = if (selected) lerp(c.t1, c.accent, 0.82f) else c.t2
-    val border = if (selected) c.accent.copy(alpha = 0.35f) else Color.Transparent
-    val shape = RoundedCornerShape(20.dp)
+    val bg by animateColorAsState(if (selected) c.blueSoft else c.low, DshMotion.swapSpec(reduced), label = "filterBg")
+    val ink = if (selected) c.accent else c.soft
+    val shape = RoundedCornerShape(DshSpace.chipRadius)
     val clickMod = if (onLongClick != null) {
         Modifier.combinedClickable(
             interactionSource = ia,
-            indication = ripple(),
+            indication = ripple(bounded = false),
             role = Role.Button,
             onClick = onClick,
             onLongClick = onLongClick,
@@ -125,54 +125,59 @@ fun DshFilterChip(
     } else {
         Modifier.clickable(
             interactionSource = ia,
-            indication = ripple(),
+            indication = ripple(bounded = false),
             role = Role.Button,
             onClick = onClick,
         )
     }
-    Row(
+    Box(
         modifier = modifier
-            .heightIn(min = 40.dp)
-            .pressScale(ia, 0.96f)
-            .clip(shape)
-            .background(bg)
-            .border(1.dp, border, shape)
+            .heightIn(min = DshSpace.touch)
+            .pressScale(ia)
             .then(clickMod)
-            .semantics { this.selected = selected }
-            .padding(horizontal = horizontalPadding, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+            .semantics { this.selected = selected },
+        contentAlignment = Alignment.Center,
     ) {
-        if (icon != null) {
-            Icon(icon, contentDescription = null, tint = ink, modifier = Modifier.size(15.dp))
-        }
-        Text(
-            text = label,
-            style = small(13.sp, 16.sp, if (selected) FontWeight.SemiBold else FontWeight.Medium),
-            color = ink,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        if (count != null && count > 0) {
-            Box(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(if (selected) c.accent.copy(alpha = 0.18f) else c.s3)
-                    .padding(horizontal = 6.dp, vertical = 1.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = count.toString(),
-                    style = small(11.sp, 14.sp, FontWeight.SemiBold),
-                    color = ink,
-                )
+        Row(
+            modifier = Modifier
+                .heightIn(min = 36.dp)
+                .clip(shape)
+                .background(bg)
+                .padding(horizontal = horizontalPadding, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            if (icon != null) {
+                Icon(icon, contentDescription = null, tint = ink, modifier = Modifier.size(16.dp))
+            }
+            Text(
+                text = label,
+                style = small(13.sp, 16.sp, if (selected) FontWeight.SemiBold else FontWeight.Medium),
+                color = ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (count != null && count > 0) {
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(if (selected) c.accent.copy(alpha = 0.16f) else c.line)
+                        .padding(horizontal = 6.dp, vertical = 1.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = count.toString(),
+                        style = small(11.sp, 14.sp, FontWeight.SemiBold),
+                        color = ink,
+                    )
+                }
             }
         }
     }
 }
 
 /**
- * Компактный бейдж сноски `[1]` в стиле `accentSoft`/`accent` с контрастным текстом.
+ * Компактный бейдж сноски `[1]` в стиле `blueSoft`/`accent`, касаемая зона `48dp` при нажатии.
  */
 @Composable
 fun DshCitationBadge(
@@ -181,21 +186,19 @@ fun DshCitationBadge(
     onClick: (() -> Unit)? = null,
 ) {
     val c = Dsh.colors
-    val ink = lerp(c.t1, c.accent, 0.82f)
-    val badgeShape = RoundedCornerShape(8.dp)
+    val badgeShape = RoundedCornerShape(DshSpace.chipRadius)
     val badge: @Composable (Modifier) -> Unit = { badgeModifier ->
         Box(
             modifier = badgeModifier
                 .clip(badgeShape)
-                .background(c.accentSoft)
-                .border(1.dp, c.accent.copy(alpha = 0.25f), badgeShape)
-                .padding(horizontal = 6.dp, vertical = 2.dp),
+                .background(c.blueSoft)
+                .padding(horizontal = 7.dp, vertical = 2.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(
                 text = "[$index]",
-                style = small(11.5.sp, 14.sp, FontWeight.SemiBold),
-                color = ink,
+                style = small(12.sp, 15.sp, FontWeight.SemiBold),
+                color = c.accent,
                 maxLines = 1,
             )
         }
@@ -204,8 +207,8 @@ fun DshCitationBadge(
         val label = stringResource(R.string.ds_citation, index)
         Box(
             modifier = modifier
-                .sizeIn(minWidth = 40.dp, minHeight = 40.dp)
-                .clip(RoundedCornerShape(10.dp))
+                .sizeIn(minWidth = DshSpace.touch, minHeight = DshSpace.touch)
+                .clip(badgeShape)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = ripple(),

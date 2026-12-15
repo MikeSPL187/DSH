@@ -5,10 +5,9 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
@@ -17,11 +16,13 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -43,9 +44,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -71,10 +74,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.progressBarRangeInfo
@@ -91,39 +94,49 @@ import androidx.compose.ui.unit.sp
 import com.dsh.core.designsystem.Dsh
 import com.dsh.core.designsystem.DshGlyphs
 import com.dsh.core.designsystem.DshMotion
+import com.dsh.core.designsystem.DshSheetTitle
+import com.dsh.core.designsystem.DshSpace
+import com.dsh.core.designsystem.DshSpinner
+import com.dsh.core.designsystem.LocalScreenLocked
+import com.dsh.core.designsystem.LocalSheetDismiss
+import com.dsh.core.designsystem.ScreenLockState
 import com.dsh.core.designsystem.SheetGrabHandle
 import com.dsh.core.designsystem.pressScale
+import com.dsh.core.designsystem.rememberAnimationsReduced
 import com.dsh.core.designsystem.rememberSheetDismissNestedScroll
 import kotlinx.coroutines.delay
 
 // ---------- Выбор ----------
 
-/** Маленькие варианты `.opts`: фон s2, внутренний отступ 2, кнопки 40 dp. [wide] — на всю ширину поровну. */
+/** Компактный переключатель вариантов 2.0: `low` трек, активная пилюля `bg` + `1dp line`. */
 @Composable
 fun Opts(options: List<String>, selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier, wide: Boolean = false) {
+    val c = Dsh.colors
+    val reduced = rememberAnimationsReduced()
     Row(
-        modifier.then(if (wide) Modifier.fillMaxWidth() else Modifier).clip(RoundedCornerShape(10.dp)).background(Dsh.colors.s2).padding(2.dp).selectableGroup(),
+        modifier.then(if (wide) Modifier.fillMaxWidth() else Modifier).clip(RoundedCornerShape(DshSpace.inputRadius)).background(c.low).padding(3.dp).selectableGroup(),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         options.forEachIndexed { i, o ->
             val on = i == selected
-            val bg by animateColorAsState(if (on) Dsh.colors.s1 else Color.Transparent, DshMotion.snappy(), label = "opt")
+            val bg by animateColorAsState(if (on) c.bg else Color.Transparent, DshMotion.swapSpec(reduced), label = "opt")
+            val pillShape = RoundedCornerShape(DshSpace.chipRadius)
             Box(
                 Modifier
-                    .then(if (wide) Modifier.weight(1f) else Modifier.widthIn(min = 40.dp))
-                    .height(40.dp)
-                    .then(if (on) Modifier.shadow(1.5.dp, RoundedCornerShape(8.dp)) else Modifier)
-                    .clip(RoundedCornerShape(8.dp))
+                    .then(if (wide) Modifier.weight(1f) else Modifier.widthIn(min = 44.dp))
+                    .height(42.dp)
+                    .clip(pillShape)
                     .background(bg)
+                    .then(if (on) Modifier.border(1.dp, c.line, pillShape) else Modifier)
                     .actionSemantics(o, role = Role.RadioButton, selected = on) { onSelect(i) }
                     .selectable(on, role = Role.RadioButton) { onSelect(i) }
-                    .padding(horizontal = if (wide) 2.dp else 10.dp),
+                    .padding(horizontal = if (wide) 4.dp else 10.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     o,
-                    style = small(12.5.sp, 16.sp, if (on) FontWeight.Medium else FontWeight.Normal),
-                    color = if (on) Dsh.colors.t1 else Dsh.colors.t2,
+                    style = small(13.sp, 16.sp, if (on) FontWeight.SemiBold else FontWeight.Medium),
+                    color = if (on) c.ink else c.soft,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -132,55 +145,61 @@ fun Opts(options: List<String>, selected: Int, onSelect: (Int) -> Unit, modifier
     }
 }
 
-/** Сегменты `.segm` с бегунком, который переезжает пружиной. */
+/** Сегменты 2.0: `low` трек `13dp`, скользящая пилюля `bg` с `1dp line`. */
 @Composable
 fun Segm(options: List<String>, selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier, fontSize: TextUnit = 14.sp) {
     if (options.isEmpty()) return
     val count = options.size.coerceAtLeast(1)
     val clampedSelected = selected.coerceIn(0, count - 1)
-    BoxWithConstraints(modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Dsh.colors.s2).padding(3.dp)) {
+    val c = Dsh.colors
+    val reduced = rememberAnimationsReduced()
+    BoxWithConstraints(modifier.fillMaxWidth().clip(RoundedCornerShape(DshSpace.inputRadius)).background(c.low).padding(3.dp)) {
         val w = maxWidth / count
-        val x by animateDpAsState(w * clampedSelected, DshMotion.snappy(), label = "seg")
+        val x by animateDpAsState(w * clampedSelected, DshMotion.swapSpec(reduced), label = "seg")
         var rowHeightPx by remember { mutableIntStateOf(0) }
-        val indicatorHeight = if (rowHeightPx > 0) with(LocalDensity.current) { rowHeightPx.toDp() } else 40.dp
-        Box(Modifier.offset(x = x).width(w).height(indicatorHeight).shadow(2.dp, RoundedCornerShape(11.dp)).clip(RoundedCornerShape(11.dp)).background(Dsh.colors.s1))
+        val indicatorHeight = if (rowHeightPx > 0) with(LocalDensity.current) { rowHeightPx.toDp() } else 42.dp
+        val pillShape = RoundedCornerShape(DshSpace.chipRadius)
+        Box(Modifier.offset(x = x).width(w).height(indicatorHeight).clip(pillShape).background(c.bg).border(1.dp, c.line, pillShape))
         Row(Modifier.fillMaxWidth().selectableGroup().onSizeChanged { rowHeightPx = it.height }) {
             options.forEachIndexed { i, label ->
                 val on = i == clampedSelected
                 Box(
                     Modifier
                         .weight(1f)
-                        .heightIn(min = 40.dp)
-                        .clip(RoundedCornerShape(11.dp))
+                        .heightIn(min = 42.dp)
+                        .clip(pillShape)
                         .actionSemantics(label, role = Role.RadioButton, selected = on) { onSelect(i) }
                         .selectable(on, role = Role.RadioButton) { onSelect(i) }
                         .padding(horizontal = 6.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(label, style = body(fontSize, 18.sp, if (on) FontWeight.Medium else FontWeight.Normal), color = if (on) Dsh.colors.t1 else Dsh.colors.t2, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(label, style = body(fontSize, 18.sp, if (on) FontWeight.SemiBold else FontWeight.Medium), color = if (on) c.ink else c.soft, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
     }
 }
 
-/** Варианты-«таблетки» `.st-chips`: поровну, фон s2, выбранный — s1 с тенью. */
+/** Варианты-пилюли 2.0. */
 @Composable
 fun StChips(options: List<String>, selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
+    val c = Dsh.colors
+    val reduced = rememberAnimationsReduced()
     Row(
-        modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Dsh.colors.s2).padding(3.dp).selectableGroup(),
+        modifier.fillMaxWidth().clip(RoundedCornerShape(DshSpace.inputRadius)).background(c.low).padding(3.dp).selectableGroup(),
         horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
         options.forEachIndexed { i, o ->
             val on = i == selected
-            val bg by animateColorAsState(if (on) Dsh.colors.s1 else Color.Transparent, tween(250), label = "chip")
+            val bg by animateColorAsState(if (on) c.bg else Color.Transparent, DshMotion.swapSpec(reduced), label = "chip")
+            val pillShape = RoundedCornerShape(DshSpace.chipRadius)
             Box(
                 Modifier
                     .weight(1f)
-                    .heightIn(min = 40.dp)
-                    .then(if (on) Modifier.shadow(2.dp, RoundedCornerShape(11.dp)) else Modifier)
-                    .clip(RoundedCornerShape(11.dp))
+                    .heightIn(min = 42.dp)
+                    .clip(pillShape)
                     .background(bg)
+                    .then(if (on) Modifier.border(1.dp, c.line, pillShape) else Modifier)
                     .actionSemantics(o, role = Role.RadioButton, selected = on) { onSelect(i) }
                     .selectable(on, role = Role.RadioButton) { onSelect(i) }
                     .padding(horizontal = 6.dp),
@@ -188,8 +207,8 @@ fun StChips(options: List<String>, selected: Int, onSelect: (Int) -> Unit, modif
             ) {
                 Text(
                     o,
-                    style = body(14.sp, 18.sp, if (on) FontWeight.Medium else FontWeight.Normal),
-                    color = if (on) Dsh.colors.t1 else Dsh.colors.t2,
+                    style = body(14.sp, 18.sp, if (on) FontWeight.SemiBold else FontWeight.Medium),
+                    color = if (on) c.ink else c.soft,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -198,40 +217,51 @@ fun StChips(options: List<String>, selected: Int, onSelect: (Int) -> Unit, modif
     }
 }
 
-/** Круг выбора `.ob-radio`: 22, линия 1,75; выбранный — акцент и точка 11. */
+/** Радио-круг 2.0 (`22dp`, кобальт `accent`). */
 @Composable
 fun RadioDot(on: Boolean) {
     val c = Dsh.colors
-    val border by animateColorAsState(if (on) c.accent else c.t3, tween(200), label = "radio")
-    val dot by animateDpAsState(if (on) 11.dp else 0.dp, DshMotion.lively(), label = "dot")
+    val reduced = rememberAnimationsReduced()
+    val border by animateColorAsState(if (on) c.accent else c.muted, DshMotion.swapSpec(reduced), label = "radio")
+    val dot by animateDpAsState(if (on) 11.dp else 0.dp, DshMotion.swapSpec(reduced), label = "dot")
     Box(Modifier.padding(top = 1.dp).size(22.dp).border(1.75.dp, border, CircleShape), contentAlignment = Alignment.Center) {
         if (dot > 0.dp) Box(Modifier.size(dot).clip(CircleShape).background(c.accent))
     }
 }
 
-/** Строка выбора `.rad`: круг, заголовок 15 и подпись 12,5. */
+/** Плоская радио-строка 2.0 (мин. `55dp`). */
 @Composable
 fun Rad(title: String, sub: String?, on: Boolean, onClick: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().actionSemantics(title, description = sub, role = Role.RadioButton, selected = on, action = onClick).selectable(on, role = Role.RadioButton, onClick = onClick).padding(horizontal = 14.dp, vertical = 13.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = DshSpace.rowMin)
+            .actionSemantics(title, description = sub, role = Role.RadioButton, selected = on, action = onClick)
+            .selectable(on, role = Role.RadioButton, onClick = onClick)
+            .padding(vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         RadioDot(on)
-        Column(Modifier.weight(1f)) {
-            Text(title, style = body(15.sp, 20.sp), color = Dsh.colors.t1)
-            if (sub != null) Text(sub, style = small(12.5.sp, 17.sp), color = Dsh.colors.t3, modifier = Modifier.padding(top = 2.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = Dsh.type.rowTitle, color = Dsh.colors.ink)
+            if (sub != null) Text(sub, style = Dsh.type.footnote, color = Dsh.colors.muted)
         }
     }
 }
 
-/** Неотключаемое правило `.rad.never`: красный крестик вместо круга. */
+/** Неотключаемое правило: красный крестик вместо круга. */
 @Composable
 fun RadNever(title: String, sub: String) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 13.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Icon(DshGlyphs.X, null, tint = Dsh.colors.danger, modifier = Modifier.padding(top = 2.dp).size(18.dp))
-        Column(Modifier.weight(1f)) {
-            Text(title, style = body(15.sp, 20.sp), color = Dsh.colors.t2)
-            Text(sub, style = small(12.5.sp, 17.sp), color = Dsh.colors.t3, modifier = Modifier.padding(top = 2.dp))
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = DshSpace.rowMin).padding(vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(DshGlyphs.X, null, tint = Dsh.colors.danger, modifier = Modifier.size(21.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = Dsh.type.rowTitle, color = Dsh.colors.soft)
+            Text(sub, style = Dsh.type.footnote, color = Dsh.colors.muted)
         }
     }
 }
@@ -241,8 +271,7 @@ fun RadNever(title: String, sub: String) {
 enum class BtnKind { Primary, Ghost, Surface }
 
 /**
- * Кнопка `.btn` с настраиваемыми размерами: по умолчанию 44 dp, радиус 14, текст 15/500.
- * [Surface] — белая карточка с обводкой (`.pd-dev button`, `.au-act2 button`).
+ * Кнопка `.btn` Дизайн-системы 2.0: по умолчанию `52dp`, радиус `15dp`, Primary `#1D4BFA` + белый.
  */
 @Composable
 fun KBtn(
@@ -251,74 +280,77 @@ fun KBtn(
     modifier: Modifier = Modifier,
     kind: BtnKind = BtnKind.Ghost,
     icon: ImageVector? = null,
-    height: Dp = 44.dp,
-    radius: Dp = 14.dp,
+    height: Dp = DshSpace.buttonHeight,
+    radius: Dp = DshSpace.buttonRadius,
     fontSize: TextUnit = 15.sp,
     ink: Color? = null,
     enabled: Boolean = true,
     busy: Boolean = false,
-    horizontal: Dp = 18.dp,
+    horizontal: Dp = 16.dp,
 ) {
     val c = Dsh.colors
     val (fill, defInk) = when {
-        !enabled -> c.s3 to c.t3
-        kind == BtnKind.Primary -> c.accent to c.onAccent
-        kind == BtnKind.Ghost -> c.s2 to c.t1
-        else -> c.s1 to c.t1
+        !enabled -> c.line to c.muted
+        kind == BtnKind.Primary -> c.primaryBtn to Color.White
+        kind == BtnKind.Ghost -> c.low to c.ink
+        else -> c.bg to c.ink
     }
-    val color = if (!enabled) c.t3 else (ink ?: defInk)
+    val color = if (!enabled) c.muted else (ink ?: defInk)
     val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
     val shape = RoundedCornerShape(radius)
-    Row(
+    val focusColor = if (fill == c.accent) c.ink else c.accent
+    val focusRing = if (focused) Modifier.border(3.dp, focusColor, shape) else Modifier
+    Box(
         modifier
-            .height(height)
+            .heightIn(min = height)
             .pressScale(interaction)
+            .then(focusRing)
             .clip(shape)
             .background(fill)
             .then(if (kind == BtnKind.Surface) Modifier.border(1.dp, c.line, shape) else Modifier)
             .clickable(interaction, ripple(), enabled = enabled && !busy, role = Role.Button, onClick = onClick)
             .padding(horizontal = horizontal),
-        horizontalArrangement = Arrangement.spacedBy(if (kind == BtnKind.Surface) 8.dp else 6.dp, Alignment.CenterHorizontally),
-        verticalAlignment = Alignment.CenterVertically,
+        contentAlignment = Alignment.Center,
     ) {
-        if (busy) Spinner(color, 16.dp) else if (icon != null) Icon(icon, null, tint = color, modifier = Modifier.size(18.dp))
-        if (text.isNotEmpty()) Text(text, style = body(fontSize, fontSize * 1.3f, FontWeight.Medium), color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Row(
+            modifier = Modifier.graphicsLayer { alpha = if (busy) 0f else 1f },
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (icon != null) Icon(icon, null, tint = color, modifier = Modifier.size(19.dp))
+            if (text.isNotEmpty()) Text(text, style = body(fontSize, fontSize * 1.3f, FontWeight.SemiBold), color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (busy) Spinner(color, 18.dp)
     }
 }
 
-/** Вращающийся круг `.spin-w`. */
+/** Вращающийся индикатор. */
 @Composable
-fun Spinner(color: Color, size: Dp = 16.dp, stroke: Dp = 2.dp) { com.dsh.core.designsystem.DshSpinner(color, size, stroke) }
+fun Spinner(color: Color, size: Dp = 16.dp, stroke: Dp = 2.dp) { DshSpinner(color, size, stroke) }
 
 // ---------- Буквенная иконка плагина ----------
 
-/** Иконка плагина `.pl-ic`: буква на фоне оттенка [hue]; выключенный — серый и бледный. */
 @Composable
-fun PlIc(letter: String, hue: Float, big: Boolean = false, off: Boolean = false, size: Dp = if (big) 56.dp else 40.dp, radius: Dp = if (big) 17.dp else 12.dp, fontSize: TextUnit = if (big) 24.sp else 17.sp) {
-    val dark = Dsh.colors.isDark
-    var bg = if (dark) Color.hsl(hue, 0.40f, 0.20f) else Color.hsl(hue, 0.70f, 0.92f)
-    var fg = if (dark) Color.hsl(hue, 0.80f, 0.78f) else Color.hsl(hue, 0.60f, 0.26f)
-    if (off) { bg = gray(bg); fg = gray(fg) }
+fun PlIc(letter: String, hue: Float, big: Boolean = false, off: Boolean = false, size: Dp = if (big) 52.dp else 42.dp, radius: Dp = if (big) 16.dp else 12.dp, fontSize: TextUnit = if (big) 22.sp else 16.sp) {
+    val c = Dsh.colors
+    var bg = if (c.isDark) Color.hsl(hue, 0.36f, 0.20f) else Color.hsl(hue, 0.65f, 0.93f)
+    var fg = if (c.isDark) Color.hsl(hue, 0.78f, 0.78f) else Color.hsl(hue, 0.58f, 0.28f)
+    if (off) { bg = c.low; fg = c.muted }
     Box(
-        Modifier.size(size).graphicsLayer { alpha = if (off) 0.6f else 1f }.clip(RoundedCornerShape(radius)).background(bg),
+        Modifier.size(size).graphicsLayer { alpha = if (off) 0.65f else 1f }.clip(RoundedCornerShape(radius)).background(bg),
         contentAlignment = Alignment.Center,
     ) { Text(letter, style = display(fontSize, fontSize * 1.2f), color = fg) }
 }
 
-private fun gray(c: Color): Color {
-    val l = 0.2126f * c.red + 0.7152f * c.green + 0.0722f * c.blue
-    return Color(l, l, l, c.alpha)
-}
-
-/** Мягкий градиент «акцентной» карточки (`.pl-create`, `.au-next`). */
+/** Мягкий фон акцентной карточки 2.0 (`blueSoft` -> `bg`). */
 @Composable
 fun accentCardBrush(mix: Float = 0.4f): Brush {
     val c = Dsh.colors
-    val soft = c.accentSoft.compositeOver(c.s1)
-    return Brush.linearGradient(listOf(soft, lerp(c.s1, soft, mix)), start = Offset.Zero, end = Offset.Infinite)
+    val soft = c.blueSoft.compositeOver(c.bg)
+    return Brush.linearGradient(listOf(soft, lerp(c.bg, soft, mix)), start = Offset.Zero, end = Offset.Infinite)
 }
 
-/** Смесь цветов, как `color-mix(in srgb, a p%, b)`. */
 fun mix(a: Color, p: Float, b: Color): Color = lerp(b, a, p)
 
 // ---------- Тост ----------
@@ -337,10 +369,11 @@ class ToastState {
 @Composable
 fun rememberToast(): ToastState = remember { ToastState() }
 
-/** Тост `.toast`: тёмная «таблетка» над низом экрана (112 dp), 2,3 с. */
+/** Тост 2.0: контрастная пилюля `ink`/`bg`, `bottomPadding` настраивается под нижнюю панель. */
 @Composable
-fun ToastHost(state: ToastState, modifier: Modifier = Modifier) {
+fun ToastHost(state: ToastState, modifier: Modifier = Modifier, bottomPadding: Dp = 96.dp) {
     val msg = state.message
+    val reduced = rememberAnimationsReduced()
     var shown by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(state.serial) {
         if (msg == null) return@LaunchedEffect
@@ -354,26 +387,26 @@ fun ToastHost(state: ToastState, modifier: Modifier = Modifier) {
             .fillMaxSize()
             .imePadding()
             .navigationBarsPadding()
-            .padding(bottom = 112.dp, start = 16.dp, end = 16.dp),
+            .padding(bottom = bottomPadding, start = DshSpace.screenMargin, end = DshSpace.screenMargin),
         contentAlignment = Alignment.BottomCenter,
     ) {
         AnimatedVisibility(
             visible = shown != null,
-            enter = fadeIn(DshMotion.lively()) + slideInVertically(DshMotion.lively()) { -it / 2 } + scaleIn(DshMotion.lively(), initialScale = 0.96f),
-            exit = fadeOut(DshMotion.snappy()) + slideOutVertically(DshMotion.snappy()) { -it / 3 },
+            enter = fadeIn(DshMotion.swapSpec(reduced)) + slideInVertically(DshMotion.swapSpec(reduced)) { 12 },
+            exit = fadeOut(DshMotion.swapSpec(reduced)),
         ) {
             val text = shown ?: msg.orEmpty()
             Box(
                 Modifier
-                    .shadow(10.dp, CircleShape)
-                    .clip(CircleShape)
-                    .background(Dsh.colors.t1)
+                    .shadow(8.dp, RoundedCornerShape(DshSpace.noteRadius))
+                    .clip(RoundedCornerShape(DshSpace.noteRadius))
+                    .background(Dsh.colors.ink)
                     .semantics { liveRegion = LiveRegionMode.Polite }
-                    .padding(horizontal = 16.dp, vertical = 11.dp),
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
             ) {
                 Text(
                     text,
-                    style = body(14.sp, 18.sp),
+                    style = body(14.sp, 18.sp, FontWeight.Medium),
                     color = Dsh.colors.bg,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -384,25 +417,28 @@ fun ToastHost(state: ToastState, modifier: Modifier = Modifier) {
     }
 }
 
-// ---------- Лист ----------
+// ---------- Единый лист 2.0 ----------
 
 /**
- * Лист `.sheet`: отступ 8 от краёв, радиус 34, «ручка» 38 × 5, затемнение под ним.
- * Открывается пружиной снизу; «Назад» и нажатие на затемнение закрывают.
+ * Единый bottom-docked лист `.sheet` 2.0 (`topStart = 28dp`, `scrim #0A122D52`, `240ms`, защита `LocalScreenLocked`).
  */
 @Composable
 fun KSheet(visible: Boolean, onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    if (LocalScreenLocked.current || ScreenLockState.locked) return
     if (visible) BackHandler(onBack = onDismiss)
+    val c = Dsh.colors
+    val reduced = rememberAnimationsReduced()
     val drag = remember { Animatable(0f) }
     val scrollState = rememberScrollState()
     val scope = rememberCoroutineScope()
     var height by remember { mutableIntStateOf(1) }
     val nested = rememberSheetDismissNestedScroll(scrollState, drag, { height }, onDismiss, scope)
     LaunchedEffect(visible) { if (visible) drag.snapTo(0f) }
+    val sheetShape = RoundedCornerShape(topStart = DshSpace.sheetRadius, topEnd = DshSpace.sheetRadius)
     Box(Modifier.fillMaxSize()) {
-        AnimatedVisibility(visible, enter = fadeIn(DshMotion.smooth()), exit = fadeOut(DshMotion.smooth())) {
+        AnimatedVisibility(visible, enter = fadeIn(DshMotion.sheetSpec(reduced)), exit = fadeOut(DshMotion.swapSpec(reduced))) {
             Box(
-                Modifier.fillMaxSize().background(Dsh.colors.scrim)
+                Modifier.fillMaxSize().background(c.scrim)
                     .clearAndSetSemantics { }
                     .clickable(remember { MutableInteractionSource() }, indication = null, onClick = onDismiss),
             )
@@ -410,43 +446,48 @@ fun KSheet(visible: Boolean, onDismiss: () -> Unit, content: @Composable ColumnS
         AnimatedVisibility(
             visible,
             modifier = Modifier.align(Alignment.BottomCenter).imePadding().statusBarsPadding(),
-            enter = slideInVertically(DshMotion.smooth()) { it + it / 20 },
-            exit = slideOutVertically(DshMotion.smooth()) { it + it / 20 },
+            enter = slideInVertically(DshMotion.sheetSpec(reduced)) { it },
+            exit = slideOutVertically(DshMotion.swapSpec(reduced)) { it },
         ) {
             Column(
                 Modifier
-                    .navigationBarsPadding()
-                    .padding(8.dp)
+                    .widthIn(max = 560.dp)
                     .fillMaxWidth()
                     .onSizeChanged { height = it.height }
                     .graphicsLayer { translationY = drag.value }
-                    .shadow(24.dp, RoundedCornerShape(34.dp))
-                    .clip(RoundedCornerShape(34.dp))
-                    .background(Dsh.colors.s1)
+                    .shadow(16.dp, sheetShape, ambientColor = Color.Black.copy(alpha = 0.12f), spotColor = Color.Black.copy(alpha = 0.12f))
+                    .clip(sheetShape)
+                    .background(c.bg)
                     .semantics { isTraversalGroup = true }
                     .pointerInput(Unit) { detectTapGestures { } }
                     .nestedScroll(nested)
                     .verticalScroll(scrollState)
-                    .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 18.dp),
+                    .navigationBarsPadding()
+                    .padding(start = DshSpace.screenMargin, end = DshSpace.screenMargin, top = 8.dp, bottom = 20.dp),
             ) {
                 SheetGrabHandle(drag, { height }, onDismiss, scope, Modifier.padding(bottom = 4.dp))
-                content()
+                CompositionLocalProvider(
+                    LocalContentColor provides c.ink,
+                    LocalSheetDismiss provides onDismiss,
+                ) {
+                    content()
+                }
             }
         }
     }
 }
 
-/** Заголовок листа `h3`: 19 / 600, отступы 2 / 4 / 14. */
+/** Заголовок листа `24sp` SemiBold + кнопка закрытия `X` (`48×48dp`). */
 @Composable
 fun SheetTitle(text: String) {
-    Text(text, style = display(19.sp, 24.sp), color = Dsh.colors.t1, modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 2.dp, bottom = 14.dp).semantics { heading() })
+    DshSheetTitle(text)
 }
 
-/** Список листа `.list`: фон s2, радиус 18; строки `.li` с плиткой `.lic` 32. */
+/** Плоский список строк внутри листа 2.0 (без `s2`-карточки). */
 @Composable
 fun SheetList(build: GlScope.() -> Unit) {
     val scope = GlScope().apply(build)
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Dsh.colors.s2)) {
+    Column(Modifier.fillMaxWidth()) {
         scope.rows.forEachIndexed { i, r ->
             if (i > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(Dsh.colors.line))
             r()
@@ -455,104 +496,104 @@ fun SheetList(build: GlScope.() -> Unit) {
 }
 
 @Composable
-fun SheetItem(icon: ImageVector, title: String, sub: String?, iconTint: Color = Dsh.colors.t1, onClick: () -> Unit) {
+fun SheetItem(icon: ImageVector, title: String, sub: String?, iconTint: Color = Dsh.colors.soft, onClick: () -> Unit) {
+    val titleColor = if (iconTint == Dsh.colors.danger) Dsh.colors.danger else Dsh.colors.ink
     Row(
-        Modifier.fillMaxWidth().rowClick(onClick = onClick).padding(horizontal = 14.dp, vertical = 13.dp),
+        Modifier.fillMaxWidth().heightIn(min = DshSpace.rowMin).rowClick(onClick = onClick).padding(vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Box(Modifier.size(32.dp).clip(RoundedCornerShape(10.dp)).background(Dsh.colors.s1), contentAlignment = Alignment.Center) {
-            Icon(icon, null, tint = iconTint, modifier = Modifier.size(18.dp))
-        }
-        Column(Modifier.weight(1f)) {
-            Text(title, style = body(15.sp, 19.sp), color = Dsh.colors.t1)
-            if (sub != null) Text(sub, style = small(12.5.sp, 17.sp), color = Dsh.colors.t3, modifier = Modifier.padding(top = 1.dp))
+        Icon(icon, null, tint = iconTint, modifier = Modifier.size(21.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = Dsh.type.rowTitle, color = titleColor)
+            if (sub != null) Text(sub, style = Dsh.type.footnote, color = Dsh.colors.muted)
         }
     }
 }
 
-/** Подсказка с иконкой (`.au-host`, `.tr-note`): 12,5 t3, иконка 15. */
+/** Подсказка с иконкой. */
 @Composable
 fun IconNote(icon: ImageVector, text: String, modifier: Modifier = Modifier) {
     Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Icon(icon, null, tint = Dsh.colors.t3, modifier = Modifier.padding(top = 1.dp).size(15.dp))
-        Text(text, style = small(12.5.sp, 18.sp), color = Dsh.colors.t3, modifier = Modifier.weight(1f))
+        Icon(icon, null, tint = Dsh.colors.muted, modifier = Modifier.padding(top = 2.dp).size(16.dp))
+        Text(text, style = Dsh.type.footnote, color = Dsh.colors.muted, modifier = Modifier.weight(1f))
     }
 }
 
-/** Индикатор «живой» точки `.live-dot` 7 dp с ореолом. */
+/** Индикатор статуса `.dot` `7dp`. */
 @Composable
 fun LiveDot(on: Boolean) {
     val c = Dsh.colors
     Box(Modifier.size(13.dp), contentAlignment = Alignment.Center) {
-        if (on) Box(Modifier.size(13.dp).clip(CircleShape).background(c.okSoft))
-        Box(Modifier.size(7.dp).clip(CircleShape).background(if (on) c.ok else c.t3))
+        if (on) Box(Modifier.size(13.dp).clip(CircleShape).background(c.greenSoft))
+        Box(Modifier.size(7.dp).clip(CircleShape).background(if (on) c.ok else c.muted))
     }
 }
 
-/** Полоса заполнения `.st-m .bar`: 6 dp, трек s3, заливка акцентом. */
+/** Полоса заполнения `.bar`: `6dp`, трек `line`, заливка `accent`. */
 @Composable
 fun MeterBar(fraction: Float, modifier: Modifier = Modifier, color: Color = Dsh.colors.accent) {
-    val f by androidx.compose.animation.core.animateFloatAsState(fraction.coerceIn(0f, 1f), DshMotion.smooth(), label = "meter")
-    Box(modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)).background(Dsh.colors.s3)) {
-        Box(Modifier.fillMaxWidth(f).height(6.dp).clip(RoundedCornerShape(3.dp)).background(color))
+    val reduced = rememberAnimationsReduced()
+    val f by animateFloatAsState(fraction.coerceIn(0f, 1f), DshMotion.swapSpec(reduced), label = "meter")
+    Box(modifier.fillMaxWidth().height(6.dp).clip(CircleShape).background(Dsh.colors.line)) {
+        Box(Modifier.fillMaxWidth(f).height(6.dp).clip(CircleShape).background(color))
     }
 }
 
-/** Счётчик-«метр» `.st-m`: подпись слева, значение справа, полоса. */
+/** Счётчик-метр: подпись, значение, полоса. */
 @Composable
 fun Meter(label: String, value: String, fraction: Float) {
-    Column(Modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth().padding(bottom = 5.dp)) {
-            Text(label, style = small(), color = Dsh.colors.t2, modifier = Modifier.weight(1f))
-            Text(value, style = small(weight = FontWeight.Medium), color = Dsh.colors.t1)
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.fillMaxWidth()) {
+            Text(label, style = Dsh.type.footnote, color = Dsh.colors.soft, modifier = Modifier.weight(1f))
+            Text(value, style = Dsh.type.footnote.copy(fontWeight = FontWeight.Medium), color = Dsh.colors.ink)
         }
         MeterBar(fraction)
     }
 }
 
-/** Карточка `.st-card` / `.st-hostcard`: радиус 22, отступ 16. */
+/** Карточка `.card` 2.0: фон `bg`, обводка `1dp line`, радиус `18dp`, padding `16dp`. */
 @Composable
 fun StCard(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
-    val shape = RoundedCornerShape(22.dp)
-    Column(modifier.fillMaxWidth().clip(shape).background(Dsh.colors.s1).border(1.dp, Dsh.colors.line, shape).padding(17.dp), content = content)
+    val shape = RoundedCornerShape(DshSpace.cardRadius)
+    Column(modifier.fillMaxWidth().clip(shape).background(Dsh.colors.bg).border(1.dp, Dsh.colors.line, shape).padding(16.dp), content = content)
 }
 
-/** Ряд из трёх чисел `.st-bal` / `.pd-stats` с разделителями. */
+/** Ряд из чисел `.card` с `1dp line` разделителями. */
 @Composable
-fun StatRow(items: List<Triple<String, String, Boolean>>, modifier: Modifier = Modifier, valueSize: TextUnit = 17.sp, padV: Dp = 10.dp) {
-    val shape = RoundedCornerShape(18.dp)
+fun StatRow(items: List<Triple<String, String, Boolean>>, modifier: Modifier = Modifier, valueSize: TextUnit = 17.sp, padV: Dp = 12.dp) {
+    val shape = RoundedCornerShape(DshSpace.cardRadius)
     val valueStyle = display(valueSize, valueSize * 1.25f)
-    val labelStyle = small(11.5.sp, 14.5.sp)
+    val labelStyle = Dsh.type.footnote
     val measurer = androidx.compose.ui.text.rememberTextMeasurer()
-    BoxWithConstraints(modifier.fillMaxWidth().clip(shape).background(Dsh.colors.s1).border(1.dp, Dsh.colors.line, shape).padding(1.dp)) {
+    BoxWithConstraints(modifier.fillMaxWidth().clip(shape).background(Dsh.colors.bg).border(1.dp, Dsh.colors.line, shape).padding(1.dp)) {
         val density = LocalDensity.current
         val cellWidth = with(density) { ((maxWidth - (items.size - 1).coerceAtLeast(0).dp) / items.size.coerceAtLeast(1) - 24.dp).toPx() }
         val stacked = items.any { (value, label, _) ->
             measurer.measure(value, valueStyle, softWrap = false).size.width > cellWidth ||
                 measurer.measure(label, labelStyle, softWrap = false).size.width > cellWidth
         }
-        // Keep the compact card when it fits. Long amounts/ranges and larger fonts get
-        // full-width rows; neither digits nor currency may disappear behind an ellipsis.
         if (stacked) {
             Column(Modifier.fillMaxWidth()) {
                 items.forEachIndexed { i, (value, label, danger) ->
                     if (i > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(Dsh.colors.line))
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = padV),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(label, style = labelStyle, color = Dsh.colors.t3, modifier = Modifier.weight(1f))
-                        Text(value, style = valueStyle, color = if (danger) Dsh.colors.danger else Dsh.colors.t1,
-                            textAlign = TextAlign.End, modifier = Modifier.weight(2f))
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = padV),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(label, style = labelStyle, color = Dsh.colors.muted, modifier = Modifier.weight(1f))
+                        Text(value, style = valueStyle, color = if (danger) Dsh.colors.danger else Dsh.colors.ink, textAlign = TextAlign.End, modifier = Modifier.weight(2f))
                     }
                 }
             }
         } else {
-            Row(Modifier.fillMaxWidth().height(androidx.compose.foundation.layout.IntrinsicSize.Min)) {
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
                 items.forEachIndexed { i, (value, label, danger) ->
                     if (i > 0) Box(Modifier.width(1.dp).fillMaxHeight().background(Dsh.colors.line))
-                    Column(Modifier.weight(1f).padding(horizontal = 12.dp, vertical = padV)) {
-                        Text(value, style = valueStyle, color = if (danger) Dsh.colors.danger else Dsh.colors.t1)
-                        Text(label, style = labelStyle, color = Dsh.colors.t3)
+                    Column(Modifier.weight(1f).padding(horizontal = 14.dp, vertical = padV)) {
+                        Text(value, style = valueStyle, color = if (danger) Dsh.colors.danger else Dsh.colors.ink)
+                        Text(label, style = labelStyle, color = Dsh.colors.muted)
                     }
                 }
             }
@@ -585,21 +626,21 @@ class ArmState {
 fun rememberArm(): ArmState = remember { ArmState() }.also { it.AutoDisarm() }
 
 /**
- * Ползунок `input[type=range]` прототипа: дорожка 4 dp (заполнена акцентом слева),
- * круглый бегунок 16 dp, шаги [range] целыми. Тянуть и нажимать можно по всей высоте 40 dp.
+ * Ползунок 2.0: касаемая зона `48dp`, дорожка `4dp` (`line` / `accent`), бегунок `18dp`.
  */
 @Composable
 fun KSlider(value: Int, range: IntRange, onChange: (Int) -> Unit, onDone: () -> Unit, description: String, modifier: Modifier = Modifier) {
     val c = Dsh.colors
+    val reduced = rememberAnimationsReduced()
     val steps = (range.last - range.first).coerceAtLeast(1)
     val frac = ((value - range.first).toFloat() / steps).coerceIn(0f, 1f)
-    val animRaw by androidx.compose.animation.core.animateFloatAsState(frac, DshMotion.snappy(), label = "slider")
+    val animRaw by animateFloatAsState(frac, DshMotion.swapSpec(reduced), label = "slider")
     val anim = animRaw.coerceIn(0f, 1f)
     val currentOnChange by rememberUpdatedState(onChange)
     val currentOnDone by rememberUpdatedState(onDone)
     BoxWithConstraints(
         modifier
-            .height(40.dp)
+            .height(DshSpace.touch)
             .semantics {
                 contentDescription = description
                 stateDescription = value.toString()
@@ -607,7 +648,7 @@ fun KSlider(value: Int, range: IntRange, onChange: (Int) -> Unit, onDone: () -> 
                     val v = if (target.isNaN()) value else target.roundToIntCompat().coerceIn(range)
                     currentOnChange(v); currentOnDone(); true
                 }
-                progressBarRangeInfo = androidx.compose.ui.semantics.ProgressBarRangeInfo(value.toFloat(), range.first.toFloat()..range.last.toFloat(), steps - 1)
+                progressBarRangeInfo = ProgressBarRangeInfo(value.toFloat(), range.first.toFloat()..range.last.toFloat(), steps - 1)
             }
             .pointerInput(range) {
                 fun at(x: Float): Int {
@@ -629,9 +670,9 @@ fun KSlider(value: Int, range: IntRange, onChange: (Int) -> Unit, onDone: () -> 
         contentAlignment = Alignment.CenterStart,
     ) {
         val w = maxWidth
-        Box(Modifier.fillMaxWidth().height(4.dp).clip(CircleShape).background(c.s3))
+        Box(Modifier.fillMaxWidth().height(4.dp).clip(CircleShape).background(c.line))
         Box(Modifier.width(w * anim).height(4.dp).clip(CircleShape).background(c.accent))
-        Box(Modifier.offset(x = (w - 16.dp) * anim).size(16.dp).shadow(1.dp, CircleShape).clip(CircleShape).background(c.accent))
+        Box(Modifier.offset(x = (w - 18.dp) * anim).size(18.dp).shadow(1.5.dp, CircleShape).clip(CircleShape).background(c.accent))
     }
 }
 

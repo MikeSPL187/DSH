@@ -104,7 +104,12 @@ class BrowserActivity : ComponentActivity() {
                     else -> false
                 }
             }
-            DshTheme(darkTheme = effectiveDark) {
+            DshTheme(
+                darkTheme = effectiveDark,
+                highContrast = intent.getBooleanExtra(EXTRA_HIGH_CONTRAST, com.dsh.feature.settings.logic.DshUserPrefs.highContrast),
+                reducedMotion = intent.getBooleanExtra(EXTRA_REDUCED_MOTION, com.dsh.feature.settings.logic.DshUserPrefs.reducedMotion),
+                textScalePercent = intent.getIntExtra(EXTRA_TEXT_SCALE_PERCENT, com.dsh.feature.settings.logic.DshUserPrefs.textScalePercent),
+            ) {
                 val barBackground = Dsh.colors.bg.toArgb()
                 SideEffect {
                     applyRecentsProtection(this@BrowserActivity, protectRecents)
@@ -141,6 +146,9 @@ class BrowserActivity : ComponentActivity() {
         const val EXTRA_BLOCKED_PORTS = "dsh.browser.blockedPorts"
         const val EXTRA_PROTECT_RECENTS = "dsh.browser.protectRecents"
         const val EXTRA_THEME_PREFERENCE = "dsh.browser.themePreference"
+        const val EXTRA_HIGH_CONTRAST = "dsh.browser.highContrast"
+        const val EXTRA_REDUCED_MOTION = "dsh.browser.reducedMotion"
+        const val EXTRA_TEXT_SCALE_PERCENT = "dsh.browser.textScalePercent"
 
         fun launch(
             context: Context,
@@ -157,6 +165,9 @@ class BrowserActivity : ComponentActivity() {
                 putExtra(EXTRA_BLOCKED_PORTS, blockedPorts.filter { it in 1..65535 }.toIntArray())
                 putExtra(EXTRA_PROTECT_RECENTS, protectRecents)
                 putExtra(EXTRA_THEME_PREFERENCE, themePreference)
+                putExtra(EXTRA_HIGH_CONTRAST, com.dsh.feature.settings.logic.DshUserPrefs.highContrast)
+                putExtra(EXTRA_REDUCED_MOTION, com.dsh.feature.settings.logic.DshUserPrefs.reducedMotion)
+                putExtra(EXTRA_TEXT_SCALE_PERCENT, com.dsh.feature.settings.logic.DshUserPrefs.textScalePercent)
                 if (context !is android.app.Activity) {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }

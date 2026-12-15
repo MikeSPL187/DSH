@@ -140,7 +140,12 @@ class MainActivity : ComponentActivity() {
             // Хост нативных плагинов и снимок темы создаются внутри DshTheme: PluginTheme
             // строится из MaterialTheme и цветов панели, и снаружи темы всегда получал бы
             // светлые токены (из-за этого текст тёмных страниц плагинов был нечитаем).
-            DshTheme(darkTheme = effectiveDark) {
+            DshTheme(
+                darkTheme = effectiveDark,
+                highContrast = com.dsh.feature.settings.logic.DshUserPrefs.highContrast,
+                reducedMotion = com.dsh.feature.settings.logic.DshUserPrefs.reducedMotion,
+                textScalePercent = com.dsh.feature.settings.logic.DshUserPrefs.textScalePercent,
+            ) {
                 val nativeTheme = com.dsh.plugin.nativehost.rememberPluginTheme()
                 val nativeHost = com.dsh.plugin.nativehost.rememberNativeHostApi(
                     dispatcher = { componentId, event, payload ->

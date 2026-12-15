@@ -8,6 +8,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,8 +31,6 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -62,18 +61,23 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /**
- * Пружинное сжатие при нажатии — отклик для кнопок и карточек.
+ * Отклик нажатия Дизайн-системы 2.0 (`motionMs.press = 90ms`, opacity `0.75`, `0ms` при reduced motion).
  */
 @Composable
-fun Modifier.pressScale(interaction: MutableInteractionSource, pressed: Float = 0.96f): Modifier {
+fun Modifier.pressScale(interaction: MutableInteractionSource, pressed: Float = 0.75f): Modifier {
     val isPressed by interaction.collectIsPressedAsState()
-    val scale by animateFloatAsState(if (isPressed) pressed else 1f, DshMotion.lively(), label = "press")
-    return this.graphicsLayer { scaleX = scale; scaleY = scale }
+    val reduced = rememberAnimationsReduced()
+    val targetAlpha = if (isPressed) pressed.coerceIn(0.62f, 0.85f) else 1f
+    val alpha by animateFloatAsState(
+        targetValue = targetAlpha,
+        animationSpec = DshMotion.pressSpec(reduced),
+        label = "press-alpha",
+    )
+    return this.graphicsLayer { this.alpha = alpha }
 }
 
 /**
- * Шапка вложенного экрана — та же `.sbar` прототипа, что [com.dsh.core.designsystem.kit.SBar]:
- * «Назад», заголовок с подписью и действия справа.
+ * Шапка вложенного экрана (обёртывает `SBar`).
  */
 @Composable
 fun DshTopBar(
@@ -85,86 +89,104 @@ fun DshTopBar(
     actions: @Composable RowScope.() -> Unit = {},
 ) = com.dsh.core.designsystem.kit.SBar(title, subtitle, onBack, modifier, backDescription, actions = actions)
 
-/** Круглая кнопка-иконка 44 dp. */
+/** Круглая кнопка-иконка 48×48 dp (мин. касаемая зона 2.0) с иконкой Lucide 21 dp. */
 @Composable
 fun DshIconButton(
     icon: ImageVector,
     contentDescription: String,
     modifier: Modifier = Modifier,
-    tint: Color = Dsh.colors.t1,
+    tint: Color = Dsh.colors.ink,
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val focusRing = if (focused) Modifier.border(3.dp, Dsh.colors.accent, CircleShape) else Modifier
     Box(
         modifier = modifier
             .size(DshSpace.touch)
-            .pressScale(interaction, 0.9f)
+            .pressScale(interaction)
+            .then(focusRing)
             .clip(CircleShape)
-            .clickable(interaction, indication = androidx.compose.material3.ripple(bounded = true), enabled = enabled, role = Role.Button, onClick = onClick)
+            .clickable(
+                interactionSource = interaction,
+                indication = androidx.compose.material3.ripple(bounded = true),
+                enabled = enabled,
+                role = Role.Button,
+                onClick = onClick,
+            )
             .semantics { this.contentDescription = contentDescription },
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, contentDescription = null, tint = if (enabled) tint else tint.copy(alpha = 0.4f), modifier = Modifier.size(22.dp))
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (enabled) tint else tint.copy(alpha = 0.4f),
+            modifier = Modifier.size(21.dp),
+        )
     }
 }
 
-/** Подпись раздела над группой: «ПРОВАЙДЕРЫ», с необязательным значением справа. */
+/** Подпись раздела `.label`: `11sp` Mono uppercase `+1sp` tracking. */
 @Composable
 fun DshSectionLabel(text: String, modifier: Modifier = Modifier, trailing: String? = null) {
     Row(
-        modifier = modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp, top = 16.dp, bottom = 8.dp),
+        modifier = modifier.fillMaxWidth().padding(top = 18.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(text.uppercase(), style = Dsh.type.sectionLabel, color = Dsh.colors.t3, modifier = Modifier.weight(1f).semantics { heading() })
-        if (trailing != null) Text(trailing, style = Dsh.type.footnote, color = Dsh.colors.t3)
+        Text(
+            text = text.uppercase(),
+            style = Dsh.type.sectionLabel,
+            color = Dsh.colors.muted,
+            modifier = Modifier.weight(1f).semantics { heading() },
+        )
+        if (trailing != null) Text(trailing, style = Dsh.type.footnote, color = Dsh.colors.muted)
     }
 }
 
-/** Сгруппированный блок строк с разделителями — основа экранов настроек и списков. */
+/**
+ * Плоский контейнер строк 2.0 (заменяет старую карточку-группу; временное имя `DshGroup` удаляется в Wave 7).
+ */
 @Composable
 fun DshGroup(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(DshSpace.groupRadius))
-            .background(Dsh.colors.s1)
-            .border(BorderStroke(1.dp, Dsh.colors.line), RoundedCornerShape(DshSpace.groupRadius)),
+        modifier = modifier.fillMaxWidth().background(Dsh.colors.bg),
         content = content,
     )
 }
 
-/** Разделитель между строками группы, начинается от текста, а не от края. */
+/** Тонкий `1dp line` разделитель между строками. */
 @Composable
 fun DshDivider(inset: Dp = 0.dp) {
     Box(Modifier.fillMaxWidth().padding(start = inset).height(1.dp).background(Dsh.colors.line))
 }
 
-/** Цветная плитка 30 dp под иконкой строки. */
+/**
+ * Временная обёртка совместимости (удаляется в Wave 7): рендерит чистую монохромную Lucide-иконку 21 dp без цветной плитки.
+ */
 @Composable
-fun DshIconTile(icon: ImageVector, color: Color, modifier: Modifier = Modifier, size: Dp = 30.dp) {
-    Box(
-        modifier = modifier.size(size).clip(RoundedCornerShape(DshSpace.tileRadius)).background(color),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(size * 0.57f))
-    }
+fun DshIconTile(icon: ImageVector, @Suppress("UNUSED_PARAMETER") color: Color, modifier: Modifier = Modifier, size: Dp = 21.dp) {
+    Icon(
+        imageVector = icon,
+        contentDescription = null,
+        tint = Dsh.colors.soft,
+        modifier = modifier.size(size.coerceAtMost(24.dp)),
+    )
 }
 
-/** Цвета плиток строк настроек, как в iOS: каждый раздел узнаётся по цвету. */
+/** Временные константы совместимости (удаляются в Wave 7). */
 object DshTileColors {
-    val indigo = Color(0xFF5A4CF0)
-    val blue = Color(0xFF2F7DE1)
-    val green = Color(0xFF128A5C)
-    val orange = Color(0xFFD97706)
-    val red = Color(0xFFC4323A)
-    val gray = Color(0xFF6B7280)
-    val violet = Color(0xFFA855F7)
+    val indigo = Color(0xFF1D4BFA)
+    val blue = Color(0xFF1D4BFA)
+    val green = Color(0xFF06704D)
+    val orange = Color(0xFF996013)
+    val red = Color(0xFFC63532)
+    val gray = Color(0xFF656B79)
+    val violet = Color(0xFF1D4BFA)
 }
 
 /**
- * Строка группы: плитка, заголовок с подписью, значение и стрелка или свой элемент справа.
- * Нажатие подсвечивает строку и сразу гаснет — как в системных настройках.
+ * Плоская строка 2.0 (`.row`, мин. высота 55 dp, Lucide-иконка, стрелка `DshGlyphs.Right`).
  */
 @Composable
 fun DshRow(
@@ -173,29 +195,39 @@ fun DshRow(
     subtitle: String? = null,
     leading: (@Composable () -> Unit)? = null,
     value: String? = null,
-    valueColor: Color = Dsh.colors.t3,
-    titleColor: Color = Dsh.colors.t1,
-    subtitleColor: Color = Dsh.colors.t3,
+    valueColor: Color = Dsh.colors.muted,
+    titleColor: Color = Dsh.colors.ink,
+    subtitleColor: Color = Dsh.colors.muted,
     chevron: Boolean = false,
     onClick: (() -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
 ) {
+    val interaction = remember { MutableInteractionSource() }
     val base = modifier.fillMaxWidth().heightIn(min = DshSpace.rowMin)
-    val clickableModifier = if (onClick != null) base.clickable(role = Role.Button, onClick = onClick) else base
+    val clickableModifier = if (onClick != null) {
+        base.pressScale(interaction).clickable(
+            interactionSource = interaction,
+            indication = androidx.compose.material3.ripple(color = Dsh.colors.ink),
+            role = Role.Button,
+            onClick = onClick,
+        )
+    } else {
+        base
+    }
     Row(
-        modifier = clickableModifier.padding(start = 14.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
+        modifier = clickableModifier.padding(vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         leading?.invoke()
-        Column(Modifier.weight(1f)) {
-            Text(title, style = Dsh.type.body, color = titleColor)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = Dsh.type.rowTitle, color = titleColor)
             if (!subtitle.isNullOrEmpty()) Text(subtitle, style = Dsh.type.footnote, color = subtitleColor)
         }
         if (value != null) {
             Text(
-                value,
-                style = Dsh.type.callout,
+                text = value,
+                style = Dsh.type.footnote,
                 color = valueColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -204,45 +236,69 @@ fun DshRow(
         }
         trailing?.invoke()
         if (chevron) {
-            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = Dsh.colors.t3, modifier = Modifier.size(20.dp))
+            Icon(DshGlyphs.Right, contentDescription = null, tint = Dsh.colors.muted, modifier = Modifier.size(18.dp))
         }
     }
 }
 
 /**
- * Переключатель с пружинным бегунком и лёгким тактильным откликом.
+ * Переключатель `.switch` Дизайн-системы 2.0: дорожка `42×25dp` (`#1D4BFA` при вкл., `line` при выкл.)
+ * внутри касаемой зоны `48×48dp`.
  */
 @Composable
-fun DshSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, contentDescription: String? = null) {
+fun DshSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    contentDescription: String? = null,
+) {
     val haptics = LocalHapticFeedback.current
-    val track by animateColorAsState(if (checked) Dsh.colors.accent else Dsh.colors.s3, DshMotion.smooth(), label = "track")
-    val offset by animateDpAsState(if (checked) 15.dp else 0.dp, DshMotion.lively(), label = "thumb")
+    val reduced = rememberAnimationsReduced()
+    val c = Dsh.colors
+    val track by animateColorAsState(
+        targetValue = if (checked) c.primaryBtn else c.line,
+        animationSpec = DshMotion.swapSpec(reduced),
+        label = "track",
+    )
+    val offset by animateDpAsState(
+        targetValue = if (checked) 17.dp else 0.dp,
+        animationSpec = DshMotion.swapSpec(reduced),
+        label = "thumb",
+    )
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val focusRing = if (focused) Modifier.border(3.dp, c.accent, CircleShape) else Modifier
     Box(
         modifier = modifier
-            .size(width = 46.dp, height = 44.dp)
+            .size(DshSpace.touch)
             .toggleable(
                 value = checked,
                 enabled = enabled,
                 role = Role.Switch,
-                interactionSource = remember { MutableInteractionSource() },
+                interactionSource = interaction,
                 indication = null,
-            ) { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); onCheckedChange(it) }
+            ) {
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onCheckedChange(it)
+            }
             .then(if (contentDescription != null) Modifier.semantics { this.contentDescription = contentDescription } else Modifier),
         contentAlignment = Alignment.Center,
     ) {
         Box(
             Modifier
-                .size(width = 38.dp, height = 23.dp)
-                .graphicsLayer { alpha = if (enabled) 1f else 0.5f }
+                .then(focusRing)
+                .size(width = 42.dp, height = 25.dp)
+                .graphicsLayer { alpha = if (enabled) 1f else 0.48f }
                 .clip(CircleShape)
                 .background(track)
-                .padding(2.5.dp),
+                .padding(3.dp),
         ) {
             Box(
                 Modifier
                     .offset(x = offset)
-                    .size(18.dp)
-                    .shadow(1.5.dp, CircleShape)
+                    .size(19.dp)
+                    .shadow(1.dp, CircleShape)
                     .clip(CircleShape)
                     .background(Color.White),
             )
@@ -251,32 +307,34 @@ fun DshSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit, modifier: Mo
 }
 
 /**
- * Сегменты одинаковой ширины с бегунком, который переезжает пружиной.
+ * Сегменты Дизайн-системы 2.0 (`low` контейнер `13dp`, активная пилюля `bg` с `1dp line` обводкой).
  */
 @Composable
 fun DshSegmented(options: List<String>, selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
     if (options.isEmpty()) return
     val count = options.size.coerceAtLeast(1)
     val clampedSelected = selected.coerceIn(0, count - 1)
+    val reduced = rememberAnimationsReduced()
+    val c = Dsh.colors
     BoxWithConstraints(
         modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(DshSpace.controlRadius))
-            .background(Dsh.colors.s2)
+            .clip(RoundedCornerShape(DshSpace.inputRadius))
+            .background(c.low)
             .padding(3.dp),
     ) {
         val w = maxWidth / count
-        val x by animateDpAsState(w * clampedSelected, DshMotion.snappy(), label = "segment")
+        val x by animateDpAsState(w * clampedSelected, DshMotion.swapSpec(reduced), label = "segment")
         var rowHeightPx by remember { mutableIntStateOf(0) }
-        val indicatorHeight = if (rowHeightPx > 0) with(LocalDensity.current) { rowHeightPx.toDp() } else 40.dp
+        val indicatorHeight = if (rowHeightPx > 0) with(LocalDensity.current) { rowHeightPx.toDp() } else 42.dp
         Box(
             Modifier
                 .offset(x = x)
                 .width(w)
                 .height(indicatorHeight)
-                .shadow(1.dp, RoundedCornerShape(11.dp))
-                .clip(RoundedCornerShape(11.dp))
-                .background(Dsh.colors.s1),
+                .clip(RoundedCornerShape(DshSpace.chipRadius))
+                .background(c.bg)
+                .border(1.dp, c.line, RoundedCornerShape(DshSpace.chipRadius)),
         )
         Row(Modifier.fillMaxWidth().selectableGroup().onSizeChanged { rowHeightPx = it.height }) {
             options.forEachIndexed { i, label ->
@@ -284,16 +342,16 @@ fun DshSegmented(options: List<String>, selected: Int, onSelect: (Int) -> Unit, 
                 Box(
                     Modifier
                         .weight(1f)
-                        .heightIn(min = 40.dp)
-                        .clip(RoundedCornerShape(11.dp))
+                        .heightIn(min = 42.dp)
+                        .clip(RoundedCornerShape(DshSpace.chipRadius))
                         .selectable(selected = on, role = Role.RadioButton, onClick = { onSelect(i) })
                         .padding(horizontal = 6.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         label,
-                        style = if (on) Dsh.type.callout.copy(fontWeight = FontWeight.Medium) else Dsh.type.callout,
-                        color = if (on) Dsh.colors.t1 else Dsh.colors.t2,
+                        style = if (on) Dsh.type.callout.copy(fontWeight = FontWeight.SemiBold) else Dsh.type.callout.copy(fontWeight = FontWeight.Medium),
+                        color = if (on) c.ink else c.soft,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -303,9 +361,18 @@ fun DshSegmented(options: List<String>, selected: Int, onSelect: (Int) -> Unit, 
     }
 }
 
-enum class DshButtonKind { Primary, Ghost, Danger, Text }
+enum class DshButtonKind { Primary, Ghost, Danger, Ink, Text }
 
-/** Кнопка 44 dp (большая — 52 dp на всю ширину), пружинное нажатие, как `.btn` в прототипе. */
+/**
+ * Кнопка `.btn` Дизайн-системы 2.0 (`DSH2-Tokens.json`):
+ * - высота `52dp` (для `Text`/Link — `44dp`), радиус `15dp`;
+ * - `Primary` — `#1D4BFA` + белый текст (в обеих темах!);
+ * - `Danger` — `#C33230` + белый текст;
+ * - `Ghost` — `low` + `ink`;
+ * - `Ink` — `ink` + `bg`;
+ * - `Text` — прозрачный + `accent`;
+ * - нажатие `90ms` opacity `0.75`, фокус-контур `3dp`, стабильная ширина при `busy`.
+ */
 @Composable
 fun DshButton(
     text: String,
@@ -314,43 +381,72 @@ fun DshButton(
     kind: DshButtonKind = DshButtonKind.Primary,
     enabled: Boolean = true,
     icon: ImageVector? = null,
-    contentPadding: PaddingValues = PaddingValues(horizontal = 18.dp),
-    big: Boolean = false,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp),
+    @Suppress("UNUSED_PARAMETER") big: Boolean = true,
+    busy: Boolean = false,
 ) {
     val c = Dsh.colors
     val (fill, ink) = when {
-        !enabled -> c.s3 to c.t3
-        kind == DshButtonKind.Primary -> c.accent to c.onAccent
-        kind == DshButtonKind.Danger -> c.dangerFill to Color.White
-        kind == DshButtonKind.Ghost -> c.s2 to c.t1
+        !enabled -> c.line to c.muted
+        kind == DshButtonKind.Primary -> c.primaryBtn to Color.White
+        kind == DshButtonKind.Danger -> c.dangerBtn to Color.White
+        kind == DshButtonKind.Ghost -> c.low to c.ink
+        kind == DshButtonKind.Ink -> c.ink to c.bg
         else -> Color.Transparent to c.accent
     }
     val interaction = remember { MutableInteractionSource() }
-    Row(
+    val focused by interaction.collectIsFocusedAsState()
+    val shape = RoundedCornerShape(DshSpace.buttonRadius)
+    val minH = if (kind == DshButtonKind.Text) DshSpace.touch else DshSpace.buttonHeight
+    val focusColor = if (fill == c.accent) c.ink else c.accent
+    val focusRing = if (focused) Modifier.border(3.dp, focusColor, shape) else Modifier
+    Box(
         modifier = modifier
-            .heightIn(min = if (big) 52.dp else 44.dp)
+            .heightIn(min = minH)
             .pressScale(interaction)
-            .clip(RoundedCornerShape(if (big) 16.dp else DshSpace.controlRadius))
+            .then(focusRing)
+            .clip(shape)
             .background(fill)
-            .clickable(interaction, indication = androidx.compose.material3.ripple(), enabled = enabled, role = Role.Button, onClick = onClick)
+            .clickable(
+                interactionSource = interaction,
+                indication = androidx.compose.material3.ripple(),
+                enabled = enabled && !busy,
+                role = Role.Button,
+                onClick = onClick,
+            )
             .padding(contentPadding),
-        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-        verticalAlignment = Alignment.CenterVertically,
+        contentAlignment = Alignment.Center,
     ) {
-        if (icon != null) Icon(icon, contentDescription = null, tint = ink, modifier = Modifier.size(18.dp))
-        Text(text, style = Dsh.type.bodyMedium.copy(fontSize = if (big) 16.sp else 15.sp), color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Row(
+            modifier = Modifier.graphicsLayer { alpha = if (busy) 0f else 1f },
+            horizontalArrangement = Arrangement.spacedBy(9.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (icon != null) Icon(icon, contentDescription = null, tint = ink, modifier = Modifier.size(19.dp))
+            Text(
+                text = text,
+                style = Dsh.type.bodyMedium.copy(fontWeight = FontWeight.SemiBold, fontSize = 15.sp),
+                color = ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (busy) {
+            DshSpinner(color = ink, size = 18.dp, stroke = 2.dp)
+        }
     }
 }
 
-/** Карточка-контейнер с крупным радиусом для сводок и героев экранов. */
+/** Карточка `.card` Дизайн-системы 2.0: фон `bg`, обводка `1dp line`, радиус `18dp`, padding `16dp`. */
 @Composable
 fun DshCard(modifier: Modifier = Modifier, padding: Dp = 16.dp, content: @Composable ColumnScope.() -> Unit) {
+    val shape = RoundedCornerShape(DshSpace.cardRadius)
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(DshSpace.cardRadius))
-            .background(Dsh.colors.s1)
-            .border(BorderStroke(1.dp, Dsh.colors.line), RoundedCornerShape(DshSpace.cardRadius))
+            .clip(shape)
+            .background(Dsh.colors.bg)
+            .border(BorderStroke(1.dp, Dsh.colors.line), shape)
             .padding(padding),
         content = content,
     )

@@ -5,7 +5,6 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -64,7 +63,6 @@ import com.dsh.core.designsystem.DshTheme
 import com.dsh.core.designsystem.kit.BtnKind
 import com.dsh.core.designsystem.kit.DshFilterChip
 import com.dsh.core.designsystem.kit.KBtn
-import com.dsh.core.model.runSuspendCatching
 import com.dsh.core.protocol.DirectChatClient
 import com.dsh.core.protocol.DirectStreamEvent
 import com.dsh.core.protocol.DirectTurnMessage
@@ -125,7 +123,12 @@ class ProcessTextActivity : ComponentActivity() {
                 "light" -> false
                 else -> isSystemInDarkTheme()
             }
-            DshTheme(darkTheme = effectiveDark) {
+            DshTheme(
+                darkTheme = effectiveDark,
+                highContrast = DshUserPrefs.highContrast,
+                reducedMotion = DshUserPrefs.reducedMotion,
+                textScalePercent = DshUserPrefs.textScalePercent,
+            ) {
                 val app = applicationContext as DshApplication
                 val locked = biometricGateActive()
                 if (locked) {

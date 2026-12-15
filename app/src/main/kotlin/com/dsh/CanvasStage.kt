@@ -242,7 +242,7 @@ object CanvasStage {
  * Сборщик автономного HTML-документа для `:browser` Live Canvas (`https://dsh.canvas/`).
  *
  * Все режимы (`html`, `svg`, `mermaid`, `latex`) работают полностью офлайн при
- * `connect-src 'none'`, адаптируются под «Фарфор»/«Графит» (`color-scheme: light dark`),
+ * `connect-src 'none'`, адаптируются под Светлую/Тёмную тему 2.0 (`color-scheme: light dark`),
  * используют `100dvh` и безопасную вставку DOM.
  */
 object CanvasHtmlBuilder {
@@ -261,10 +261,10 @@ object CanvasHtmlBuilder {
         return """
             :root {
               color-scheme: $scheme;
-              --bg-light: #F6F6F9; --s1-light: #FFFFFF; --s2-light: #EFEFF4;
-              --t1-light: #14141B; --t2-light: #4A4B58; --line-light: rgba(24,24,48,0.12); --accent-light: #5A4CF0;
-              --bg-dark: #0E0F12; --s1-dark: #16171B; --s2-dark: #1E1F24;
-              --t1-dark: #EDEDF2; --t2-dark: #A9AAB6; --line-dark: rgba(255,255,255,0.10); --accent-dark: #8B80FF;
+              --bg-light: #FFFFFF; --s1-light: #FFFFFF; --s2-light: #F5F6F8;
+              --t1-light: #13151B; --t2-light: #404550; --line-light: #E6E8ED; --accent-light: #1D4BFA;
+              --bg-dark: #13151B; --s1-dark: #13151B; --s2-dark: #1E212A;
+              --t1-dark: #F6F7FA; --t2-dark: #C7CBD4; --line-dark: #2C303A; --accent-dark: #8FAAFF;
               --bg: var(--bg-$scheme);
               --s1: var(--s1-$scheme);
               --s2: var(--s2-$scheme);
