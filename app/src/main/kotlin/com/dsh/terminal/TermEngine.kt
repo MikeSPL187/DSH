@@ -113,13 +113,15 @@ class TermModel(
     }
 
     /** Пользователь отправил команду: новый блок, эхо команды (включая многострочную вставку) пропускается. */
-    fun submit(cmd: String): TermBlock {
+    fun submit(cmd: String, masked: Boolean = false): TermBlock {
         live?.let { finish(it, null) }
         awaitingAttachOutput = false
         passwordPrompt = false
         val normalized = TermPaste.normalizeNewlines(cmd).trimEnd('\n')
-        val b = TermBlock(nextId++, normalized, clock())
-        if (!echoEnabled) b.hadMaskedInput = true
+        val isMasked = masked || !echoEnabled
+        val displayCmd = if (isMasked) MASKED_CMD_PLACEHOLDER else normalized
+        val b = TermBlock(nextId++, displayCmd, clock())
+        if (isMasked) b.hadMaskedInput = true
         if (!integrated) b.state = BlockState.Plain
         blocks.add(b)
         // H-3: блоки вкладки не копятся без предела (каждый — до 3000 строк); самые старые уходят.
@@ -474,6 +476,7 @@ class TermModel(
         internal const val MAX_TAB_CHARS = 2 * 1024 * 1024
         /** Пока команда идёт, рисуется хвост вывода: весь блок пересобирается только по её завершении. */
         const val LIVE_TAIL_LINES = 400
+        internal const val MASKED_CMD_PLACEHOLDER = "••••••••"
         private const val NONCE_BYTES = 12
         private val HEX = charArrayOf('0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f')
         private val SECURE_RANDOM = SecureRandom()

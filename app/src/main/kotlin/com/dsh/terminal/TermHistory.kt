@@ -193,6 +193,22 @@ object TermHistory {
         }
     }
 
+    fun clear(context: Context, scope: CoroutineScope) {
+        loaded = true
+        items.clear()
+        addVersion.incrementAndGet()
+        pendingSnapshot.set(emptyList())
+        val appContext = context.applicationContext
+        scope.launch(Dispatchers.IO) {
+            loadDeferred?.await()
+            synchronized(writeLock) {
+                loaded = true
+                val latest = pendingSnapshot.get() ?: emptyList()
+                saveSnapshotLocked(appContext, latest)
+            }
+        }
+    }
+
     private fun saveSnapshotLocked(context: Context, snapshot: List<String>) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit()

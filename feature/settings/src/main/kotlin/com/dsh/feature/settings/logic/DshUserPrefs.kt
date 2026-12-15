@@ -40,6 +40,8 @@ object DshUserPrefs {
     private var _reducedMotion by mutableStateOf(false)
     private var _announceSummaries by mutableStateOf(true)
     private var _developerMode by mutableStateOf(false)
+    private var _termWordWrap by mutableStateOf(true)
+    private var _termShowKeysRow by mutableStateOf(true)
 
     var codeSize: Int get() = _codeSize; set(v) { _codeSize = v.coerceIn(11, 16); edit { putInt("codeSize", _codeSize) } }
     var haptics: Boolean get() = _haptics; set(v) { _haptics = v; edit { putBoolean("haptics", v) } }
@@ -71,6 +73,8 @@ object DshUserPrefs {
     var reducedMotion: Boolean get() = _reducedMotion; set(v) { _reducedMotion = v; edit { putBoolean("reducedMotion", v) } }
     var announceSummaries: Boolean get() = _announceSummaries; set(v) { _announceSummaries = v; edit { putBoolean("announceSummaries", v) } }
     var developerMode: Boolean get() = _developerMode; set(v) { _developerMode = v; edit { putBoolean("developerMode", v) } }
+    var termWordWrap: Boolean get() = _termWordWrap; set(v) { _termWordWrap = v; edit { putBoolean("termWordWrap", v) } }
+    var termShowKeysRow: Boolean get() = _termShowKeysRow; set(v) { _termShowKeysRow = v; edit { putBoolean("termShowKeysRow", v) } }
 
     fun init(context: Context) {
         app = context.applicationContext
@@ -98,6 +102,8 @@ object DshUserPrefs {
         _reducedMotion = p.getBoolean("reducedMotion", false)
         _announceSummaries = p.getBoolean("announceSummaries", true)
         _developerMode = p.getBoolean("developerMode", false)
+        _termWordWrap = p.getBoolean("termWordWrap", true)
+        _termShowKeysRow = p.getBoolean("termShowKeysRow", true)
     }
 
     private fun edit(block: android.content.SharedPreferences.Editor.() -> Unit) {

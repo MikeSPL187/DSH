@@ -4,55 +4,11 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import com.dsh.core.designsystem.Dsh
-import com.dsh.core.designsystem.DshFonts
-import com.dsh.core.designsystem.DshGlyphs
-import com.dsh.core.designsystem.DshSpace
-import com.dsh.core.designsystem.kit.BtnKind
-import com.dsh.core.designsystem.kit.KBtn
 import com.dsh.core.model.parseBoundedJson
 import com.dsh.core.protocol.optString
 import kotlinx.serialization.json.Json
@@ -84,6 +40,8 @@ data class InspectedElement(
     val height: Float,
     val viewportWidth: Float,
     val viewportHeight: Float,
+    val fontSize: String = "",
+    val color: String = "",
 )
 
 @Stable
@@ -164,11 +122,6 @@ object BrowserDevTools {
         return bytes.joinToString("") { "%02x".format(it) }
     }
 
-    /**
-     * Строковая сериализация доверенного Web Origin (`scheme://authority`) для `postWebMessage`:
-     * разрешены только `https://` с непустым хостом или `http://` на `BrowserUrls.isLoopback(host)`.
-     * Для `about:blank`, `data:`, `blob:`, `javascript:`, `file:` и `"null"` возвращает `null`.
-     */
     fun trustedTargetOriginString(pageUrl: String): String? {
         val raw = pageUrl.trim()
         if (raw.isEmpty() || raw.equals("null", ignoreCase = true)) return null
@@ -185,13 +138,11 @@ object BrowserDevTools {
         return "$scheme://${host.lowercase()}$portPart"
     }
 
-    /** Доверенный `Uri` (`scheme://authority`) для `WebView.postWebMessage`, либо `null` для opaque/недоверенных схем. */
     fun trustedTargetOrigin(pageUrl: String): Uri? {
         val originStr = trustedTargetOriginString(pageUrl) ?: return null
         return Uri.parse(originStr)
     }
 
-    /** Обрезать строку строго до [maxBytes] UTF-8 байт без разрыва суррогатных пар и многобайтных символов. */
     fun truncateUtf8(text: String, maxBytes: Int = MAX_OUTER_HTML_BYTES): String {
         if (maxBytes <= 0 || text.isEmpty()) return ""
         val bytes = text.toByteArray(StandardCharsets.UTF_8)
@@ -342,12 +293,16 @@ object BrowserDevTools {
                   var r = target.getBoundingClientRect();
                   var vw = Math.max(1, window.innerWidth || document.documentElement.clientWidth || 1);
                   var vh = Math.max(1, window.innerHeight || document.documentElement.clientHeight || 1);
+                  var cs = null;
+                  try { cs = window.getComputedStyle ? window.getComputedStyle(target) : null; } catch (_) {}
                   post({
                     type: 'inspect',
                     selector: cssSelectorOf(target),
                     tag: String(target.tagName || '').toLowerCase(),
                     outerHtml: clipUtf8(target.outerHTML || '', $MAX_OUTER_HTML_BYTES),
-                    x: r.left, y: r.top, w: r.width, h: r.height, vw: vw, vh: vh
+                    x: r.left, y: r.top, w: r.width, h: r.height, vw: vw, vh: vh,
+                    fontSize: cs ? clipChars(cs.fontSize || '', 48) : '',
+                    color: cs ? clipChars(cs.color || '', 48) : ''
                   });
                 }, true);
               }
@@ -396,7 +351,9 @@ object BrowserDevTools {
                 val h = ((obj["h"] as? JsonPrimitive)?.doubleOrNull ?: 0.0).toFloat().coerceAtLeast(0f)
                 val vw = ((obj["vw"] as? JsonPrimitive)?.doubleOrNull ?: 1.0).toFloat().coerceAtLeast(1f)
                 val vh = ((obj["vh"] as? JsonPrimitive)?.doubleOrNull ?: 1.0).toFloat().coerceAtLeast(1f)
-                state.inspectedElement = InspectedElement(selector, tag, outerHtml, x, y, w, h, vw, vh)
+                val fontSize = obj.optString("fontSize").orEmpty().take(48)
+                val color = obj.optString("color").orEmpty().take(48)
+                state.inspectedElement = InspectedElement(selector, tag, outerHtml, x, y, w, h, vw, vh, fontSize, color)
                 state.inspectMode = false
                 state.panelOpen = true
             }
@@ -448,204 +405,5 @@ object BrowserDevTools {
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)
-    }
-}
-
-/** Compose-оверлей подсветки выбранного DOM-элемента поверх WebView (не перехватывает касания). */
-@Composable
-internal fun BrowserInspectHighlightOverlay(element: InspectedElement, modifier: Modifier = Modifier) {
-    val accent = Dsh.colors.accent
-    Canvas(modifier = modifier.fillMaxSize()) {
-        val scale = size.width / element.viewportWidth.coerceAtLeast(1f)
-        val rawLeft = element.x * scale
-        val rawTop = element.y * scale
-        val rawRight = (element.x + element.width) * scale
-        val rawBottom = (element.y + element.height) * scale
-        if (rawRight <= 0f || rawBottom <= 0f || rawLeft >= size.width || rawTop >= size.height) return@Canvas
-        val left = rawLeft.coerceIn(0f, size.width)
-        val top = rawTop.coerceIn(0f, size.height)
-        val minDim = 4.dp.toPx()
-        val w = (rawRight.coerceIn(left, size.width) - left).coerceAtLeast(minDim).coerceAtMost((size.width - left).coerceAtLeast(0f))
-        val h = (rawBottom.coerceIn(top, size.height) - top).coerceAtLeast(minDim).coerceAtMost((size.height - top).coerceAtLeast(0f))
-        if (w <= 0f || h <= 0f) return@Canvas
-        val corner = CornerRadius(4.dp.toPx())
-        drawRoundRect(color = accent.copy(alpha = 0.18f), topLeft = Offset(left, top), size = Size(w, h), cornerRadius = corner)
-        drawRoundRect(color = accent, topLeft = Offset(left, top), size = Size(w, h), cornerRadius = corner, style = Stroke(width = 2.dp.toPx()))
-    }
-}
-
-/** Кнопка открытия `DevTools Mini` в тулбаре браузера (>= 44 dp) со счётчиком ошибок. */
-@Composable
-internal fun DevToolsToolbarButton(active: Boolean, errorCount: Int, onClick: () -> Unit) {
-    val c = Dsh.colors
-    val desc = stringResource(R.string.dt_title)
-    Box(
-        modifier = Modifier
-            .size(DshSpace.touch)
-            .clip(CircleShape)
-            .background(if (active) c.accentSoft else androidx.compose.ui.graphics.Color.Transparent)
-            .clickable(role = Role.Button, onClick = onClick)
-            .semantics { contentDescription = desc },
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = DshGlyphs.Bug,
-            contentDescription = null,
-            tint = if (active) c.accent else if (errorCount > 0) c.danger else c.t2,
-            modifier = Modifier.size(22.dp),
-        )
-        if (errorCount > 0) {
-            Box(
-                modifier = Modifier.align(Alignment.TopEnd).padding(top = 4.dp, end = 3.dp)
-                    .clip(CircleShape).background(c.dangerFill).padding(horizontal = 5.dp, vertical = 1.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = if (errorCount > 99) "99+" else errorCount.toString(),
-                    style = TextStyle(fontFamily = DshFonts.body, fontWeight = FontWeight.SemiBold, fontSize = 10.sp, lineHeight = 12.sp),
-                    color = androidx.compose.ui.graphics.Color.White,
-                    maxLines = 1,
-                )
-            }
-        }
-    }
-}
-
-/** Компактная панель `DevTools Mini` в нижней части экрана браузера. */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-internal fun DevToolsMiniPanel(
-    pageUrl: String,
-    state: DevToolsState,
-    onSendToChat: ((String) -> Unit)?,
-    onClose: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val c = Dsh.colors
-    val inspected = state.inspectedElement
-    val entries = state.entries
-    val panelShape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)
-    Column(
-        modifier = modifier.fillMaxWidth().heightIn(max = 260.dp)
-            .clip(panelShape).background(c.s1).border(1.dp, c.line, panelShape)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Icon(DshGlyphs.Bug, contentDescription = null, tint = c.accent, modifier = Modifier.size(18.dp))
-            Text(
-                text = stringResource(R.string.dt_title),
-                style = TextStyle(fontFamily = DshFonts.display, fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp, lineHeight = 18.sp),
-                color = c.t1,
-                modifier = Modifier.weight(1f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Box(Modifier.size(40.dp).clip(CircleShape).clickable(role = Role.Button, onClick = onClose), contentAlignment = Alignment.Center) {
-                Icon(DshGlyphs.X, contentDescription = stringResource(R.string.dt_close), tint = c.t2, modifier = Modifier.size(18.dp))
-            }
-        }
-        FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            KBtn(
-                text = stringResource(R.string.dt_clear),
-                onClick = { state.clear() },
-                kind = BtnKind.Ghost,
-                height = 40.dp,
-                radius = 12.dp,
-                fontSize = 12.5.sp,
-                horizontal = 10.dp,
-                enabled = inspected != null || entries.isNotEmpty(),
-            )
-            if (onSendToChat != null) {
-                KBtn(
-                    text = stringResource(R.string.dt_send_to_chat),
-                    onClick = { onSendToChat(BrowserDevTools.formatMarkdownReport(pageUrl, inspected, entries)) },
-                    kind = BtnKind.Primary,
-                    icon = DshGlyphs.Share,
-                    height = 40.dp,
-                    radius = 12.dp,
-                    fontSize = 12.5.sp,
-                    horizontal = 12.dp,
-                )
-            }
-        }
-
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (inspected != null) {
-                Column(
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(c.s2)
-                        .border(1.dp, c.accent.copy(alpha = 0.35f), RoundedCornerShape(12.dp)).padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        text = stringResource(R.string.dt_selected_element, inspected.width.toInt(), inspected.height.toInt()),
-                        style = TextStyle(fontFamily = DshFonts.body, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, lineHeight = 16.sp),
-                        color = c.accent,
-                    )
-                    Text(
-                        text = inspected.selector,
-                        style = TextStyle(fontFamily = DshFonts.mono, fontWeight = FontWeight.Medium, fontSize = 12.sp, lineHeight = 16.sp),
-                        color = c.t1,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (inspected.outerHtml.isNotBlank()) {
-                        Text(
-                            text = inspected.outerHtml,
-                            style = TextStyle(fontFamily = DshFonts.mono, fontSize = 11.5.sp, lineHeight = 15.sp),
-                            color = c.t2,
-                            maxLines = 4,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
-
-            if (inspected == null && entries.isEmpty()) {
-                Text(
-                    text = stringResource(R.string.dt_empty),
-                    style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.sp, lineHeight = 18.sp),
-                    color = c.t3,
-                    modifier = Modifier.padding(vertical = 10.dp),
-                )
-            } else {
-                entries.asReversed().forEach { entry ->
-                    val (badgeBg, badgeInk) = when (entry.level) {
-                        DevToolsLevel.ERROR -> c.dangerSoft to c.danger
-                        DevToolsLevel.WARN -> c.warnSoft to c.warn
-                        DevToolsLevel.NETWORK -> c.accentSoft to c.accent
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(c.s2).padding(horizontal = 10.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.Top,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            text = entry.level.name,
-                            style = TextStyle(fontFamily = DshFonts.mono, fontWeight = FontWeight.SemiBold, fontSize = 10.5.sp, lineHeight = 14.sp),
-                            color = badgeInk,
-                            modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(badgeBg).padding(horizontal = 6.dp, vertical = 2.dp),
-                        )
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                text = entry.message,
-                                style = TextStyle(fontFamily = DshFonts.mono, fontSize = 12.sp, lineHeight = 16.sp),
-                                color = c.t1,
-                                maxLines = 3,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (entry.source.isNotBlank()) {
-                                val loc = if (entry.line > 0) "${entry.source}:${entry.line}" else entry.source
-                                Text(loc, style = TextStyle(fontFamily = DshFonts.mono, fontSize = 11.sp, lineHeight = 14.sp), color = c.t3, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-                    }
-                }
-            }
-        }
     }
 }

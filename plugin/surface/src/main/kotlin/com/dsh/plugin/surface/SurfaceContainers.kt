@@ -32,68 +32,57 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.dsh.core.designsystem.Dsh
 import com.dsh.core.designsystem.DshGlyphs
 import com.dsh.core.designsystem.DshSheetPanel
-import com.dsh.core.designsystem.dshPanelColors
+import com.dsh.core.designsystem.DshSheetTitle
+import com.dsh.core.designsystem.DshSpace
+import com.dsh.core.designsystem.LocalScreenLocked
+import com.dsh.core.designsystem.ScreenLockState
 import com.dsh.core.model.SurfaceItem
 import com.dsh.plugin.runtimeweb.WebIslandContainer
 import kotlin.math.roundToInt
 
 /**
- * Контейнер содержимого плагина (лист поверхности).
- *
- * Оболочка — нижний лист ([DshSheetPanel] с ручкой и отступом 4dp по бокам),
- * внутри ещё 12dp по горизонтали и 16dp по вертикали — до края экрана 16dp.
+ * Контейнер содержимого плагина (лист поверхности) в Дизайн-системе 2.0.
  */
 @Composable
 fun SurfaceSheet(
     item: SurfaceItem,
     hostPort: Int,
     token: String? = null,
-    onDismissRequest: () -> Unit
+    onDismissRequest: () -> Unit,
 ) {
-    val colors = dshPanelColors()
+    val c = Dsh.colors
+    val islandShape = RoundedCornerShape(DshSpace.noteRadius)
     DshSheetPanel(onDismiss = onDismissRequest) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(520.dp)
-                .padding(vertical = 8.dp)
+                .padding(vertical = 4.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = item.title ?: item.pluginId,
-                    color = colors.labelPrimary,
-                    fontSize = 16.sp,
-                    lineHeight = 24.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                PanelCloseButton(onClick = onDismissRequest, label = "Close")
-            }
+            DshSheetTitle(
+                text = item.title ?: item.pluginId,
+                closeDescription = stringResource(R.string.surface_close),
+            )
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(6.dp))
 
             key(item.pluginId, item.slot, hostPort, token) {
                 AndroidView(
                     factory = { ctx ->
                         WebIslandContainer(
                             context = ctx,
-                            allowedPort = hostPort
+                            allowedPort = hostPort,
                         ).apply {
                             loadSurface(surfaceSlot = item.slot, pluginId = item.pluginId, isolated = true, token = token)
                         }
@@ -103,7 +92,8 @@ fun SurfaceSheet(
                     },
                     modifier = Modifier
                         .fillMaxSize()
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(islandShape)
+                        .border(1.dp, c.line, islandShape),
                 )
             }
         }
@@ -112,9 +102,7 @@ fun SurfaceSheet(
 
 /**
  * Плавающее окно плагина (перетаскивается, сворачивается в пузырь; одно на плагин).
- *
- * Оболочка — как у выпадающего меню: радиус 16dp, полупрозрачный фон меню, граница 0.5dp и мягкая тень;
- * заголовок 13/20 основным цветом, зона закрытия 28dp со значком 14dp. Перетаскивание и сворачивание не меняются.
+ * Никогда не монтируется поверх заблокированного экрана (`LocalScreenLocked || ScreenLockState.locked`).
  */
 @Composable
 fun PluginOverlayContainer(
@@ -122,16 +110,15 @@ fun PluginOverlayContainer(
     hostPort: Int,
     token: String? = null,
     onClose: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
 ) {
+    if (LocalScreenLocked.current || ScreenLockState.locked) return
     var offsetX by remember(item.pluginId, item.slot) { mutableFloatStateOf(100f) }
     var offsetY by remember(item.pluginId, item.slot) { mutableFloatStateOf(300f) }
     var isMinimized by remember(item.pluginId, item.slot) { mutableStateOf(false) }
 
-    val colors = dshPanelColors()
-    val popupShape = RoundedCornerShape(16.dp)
-    // Как меню дизайн-системы: полупрозрачный материал поверх основного слоя, сквозь него ничего не видно.
-    val menuFill = colors.menuSurfaceFill.compositeOver(colors.bgBase)
+    val c = Dsh.colors
+    val popupShape = RoundedCornerShape(DshSpace.cardRadius)
 
     Box(
         modifier = modifier
@@ -142,82 +129,78 @@ fun PluginOverlayContainer(
                     if (dragAmount.x.isFinite()) offsetX = sanitizeFiniteFloat(offsetX + dragAmount.x, offsetX)
                     if (dragAmount.y.isFinite()) offsetY = sanitizeFiniteFloat(offsetY + dragAmount.y, offsetY)
                 }
-            }
+            },
     ) {
         if (isMinimized) {
-            // Свёрнуто: круглый плавающий пузырь (тот же материал меню).
             Box(
                 modifier = Modifier
                     .size(56.dp)
                     .shadow(
-                        elevation = 5.dp,
+                        elevation = 6.dp,
                         shape = CircleShape,
                         clip = false,
-                        ambientColor = Color.Black.copy(alpha = 0.04f),
-                        spotColor = Color.Black.copy(alpha = 0.05f),
+                        ambientColor = Color.Black.copy(alpha = 0.06f),
+                        spotColor = Color.Black.copy(alpha = 0.08f),
                     )
                     .clip(CircleShape)
-                    .background(menuFill)
-                    .border(0.5.dp, if (colors.isDark) colors.borderL3 else colors.borderL1, CircleShape)
-                    .clickable(onClick = { isMinimized = false }),
-                contentAlignment = Alignment.Center
+                    .background(c.bg)
+                    .border(1.dp, c.line, CircleShape)
+                    .clickable(role = Role.Button, onClick = { isMinimized = false }),
+                contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     imageVector = DshGlyphs.LayoutGrid,
-                    contentDescription = "Expand Overlay",
-                    tint = colors.labelPrimary,
-                    modifier = Modifier.size(21.dp)
+                    contentDescription = stringResource(R.string.surface_expand_overlay),
+                    tint = c.ink,
+                    modifier = Modifier.size(21.dp),
                 )
             }
         } else {
-            // Развёрнуто: небольшое плавающее окно.
             Column(
                 modifier = Modifier
                     .size(width = 280.dp, height = 360.dp)
                     .shadow(
-                        elevation = 5.dp,
+                        elevation = 8.dp,
                         shape = popupShape,
                         clip = false,
-                        ambientColor = Color.Black.copy(alpha = 0.04f),
-                        spotColor = Color.Black.copy(alpha = 0.05f),
+                        ambientColor = Color.Black.copy(alpha = 0.08f),
+                        spotColor = Color.Black.copy(alpha = 0.10f),
                     )
                     .clip(popupShape)
-                    .background(menuFill)
-                    .border(0.5.dp, if (colors.isDark) colors.borderL3 else colors.borderL1, popupShape)
+                    .background(c.bg)
+                    .border(1.dp, c.line, popupShape),
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
                         text = item.title ?: item.pluginId,
-                        color = colors.labelPrimary,
-                        fontSize = 13.sp,
-                        lineHeight = 20.sp,
-                        fontWeight = FontWeight.Medium,
+                        color = c.ink,
+                        style = Dsh.type.callout.copy(fontWeight = FontWeight.SemiBold),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f),
                     )
                     PanelIconSeat(onClick = { isMinimized = true }) {
                         Icon(
                             imageVector = DshGlyphs.Minus,
-                            contentDescription = "Minimize",
-                            tint = colors.labelSecondary,
-                            modifier = Modifier.size(18.dp)
+                            contentDescription = stringResource(R.string.surface_minimize),
+                            tint = c.soft,
+                            modifier = Modifier.size(18.dp),
                         )
                     }
-                    PanelCloseButton(onClick = onClose, label = "Close")
+                    PanelCloseButton(onClick = onClose, label = stringResource(R.string.surface_close))
                 }
-
+                Box(Modifier.fillMaxWidth().height(1.dp).background(c.line))
                 key(item.pluginId, item.slot, hostPort, token) {
                     AndroidView(
                         factory = { ctx ->
                             WebIslandContainer(
                                 context = ctx,
-                                allowedPort = hostPort
+                                allowedPort = hostPort,
                             ).apply {
                                 loadSurface(surfaceSlot = item.slot, pluginId = item.pluginId, isolated = true, token = token)
                             }
@@ -225,7 +208,7 @@ fun PluginOverlayContainer(
                         onRelease = { web ->
                             runCatching { web.release() }
                         },
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier.fillMaxSize(),
                     )
                 }
             }
@@ -239,33 +222,29 @@ internal fun sanitizeFiniteFloat(value: Float, fallback: Float = 0f): Float =
 internal fun safeRoundOffset(value: Float, fallback: Int = 0): Int =
     if (value.isFinite()) value.roundToInt() else fallback
 
-/** Закрыть окно: зона 48dp и значок Lucide X цвета labelSecondary. */
 @Composable
 private fun PanelCloseButton(onClick: () -> Unit, label: String) {
-    val colors = dshPanelColors()
+    val c = Dsh.colors
     PanelIconSeat(onClick = onClick) {
         Icon(
             imageVector = DshGlyphs.X,
             contentDescription = label,
-            tint = colors.labelSecondary,
-            modifier = Modifier.size(18.dp)
+            tint = c.soft,
+            modifier = Modifier.size(18.dp),
         )
     }
 }
 
-/**
- * Зона значка 48dp (мин. касаемая зона 2.0): радиус 10dp, нажатие — заливкой.
- */
 @Composable
 private fun PanelIconSeat(onClick: () -> Unit, content: @Composable () -> Unit) {
-    val colors = dshPanelColors()
+    val c = Dsh.colors
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     Box(
         modifier = Modifier
-            .size(48.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (pressed) colors.interactiveHover else Color.Transparent)
+            .size(DshSpace.touch)
+            .clip(RoundedCornerShape(DshSpace.chipRadius))
+            .background(if (pressed) c.low else Color.Transparent)
             .clickable(
                 interactionSource = interaction,
                 indication = null,
@@ -273,6 +252,6 @@ private fun PanelIconSeat(onClick: () -> Unit, content: @Composable () -> Unit) 
                 onClick = onClick,
             ),
         contentAlignment = Alignment.Center,
-        content = { content() }
+        content = { content() },
     )
 }

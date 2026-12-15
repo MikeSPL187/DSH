@@ -1,34 +1,72 @@
 package com.dsh
 
 import android.content.Context
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import com.dsh.core.designsystem.Dsh
+import com.dsh.core.designsystem.DshSpace
+import com.dsh.core.designsystem.DshTabs
+import com.dsh.core.designsystem.kit.SBar
+import com.dsh.core.designsystem.kit.rememberToast
 import com.dsh.core.model.ScheduleInfo
+import com.dsh.core.model.SessionInfo
 import com.dsh.core.model.runSuspendCatching
+import com.dsh.core.protocol.ForwardedWaterfall
+import com.dsh.core.protocol.HostJobInfo
 import com.dsh.feature.settings.logic.Automation
 import com.dsh.feature.settings.logic.AutomationStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
-/** «Автоматизация» поверх хранилища, планировщика и расписания Host. */
-@androidx.compose.runtime.Composable
+/** «Автоматизация» и «Фоновые задачи» (`70-2`) поверх хранилища, планировщика и процессов Host. */
+@Composable
 internal fun DshAutomationRoute(
     projects: List<com.dsh.feature.settings.ui.AutoProject>,
     models: List<String>,
     hostTasks: List<ScheduleInfo>,
     onOpenSession: (String) -> Unit,
     onClose: () -> Unit,
+    hostJobs: List<HostJobInfo> = emptyList(),
+    runningSessions: List<SessionInfo> = emptyList(),
+    pendingApprovals: List<ForwardedWaterfall> = emptyList(),
+    pendingQuestions: List<ForwardedWaterfall> = emptyList(),
+    workspaceLabel: String = "",
+    blockedPorts: Set<Int> = emptySet(),
+    onKillJob: (HostJobInfo) -> Unit = {},
+    onOpenJobOutput: (HostJobInfo) -> Unit = {},
+    onOpenBrowserUrl: (String) -> Unit = {},
+    onOpenNotificationSettings: () -> Unit = {},
 ) {
-    val context = androidx.compose.ui.platform.LocalContext.current
+    val context = LocalContext.current
     val app = context.applicationContext as DshApplication
-    val toast = com.dsh.core.designsystem.kit.rememberToast()
+    val toast = rememberToast()
     val reasoning = com.dsh.feature.chat.ReasoningLevel.entries.map { context.getString(it.labelResId) }
-    androidx.compose.runtime.LaunchedEffect(Unit) { HostSchedules.refresh?.invoke() }
+    LaunchedEffect(Unit) { HostSchedules.refresh?.invoke() }
     val rawCatalog by app.dshRepository.hostSettings.modelCatalogFlow.collectAsState()
-    val fallbackGroups = androidx.compose.runtime.remember(rawCatalog) {
+    val fallbackGroups = remember(rawCatalog) {
         if (rawCatalog.groups.isEmpty()) DirectProfileResolver.availableDirectModelGroups() else emptyList()
     }
-    val modelCatalog = androidx.compose.runtime.remember(rawCatalog, fallbackGroups) {
+    val modelCatalog = remember(rawCatalog, fallbackGroups) {
         if (rawCatalog.groups.isNotEmpty() || fallbackGroups.isEmpty()) rawCatalog
         else com.dsh.core.model.ModelCatalogInfo(
             groups = fallbackGroups,
@@ -38,7 +76,7 @@ internal fun DshAutomationRoute(
     }
     val appSettings by app.settingsRepository.settingsFlow.collectAsState()
     val default = automationDefault(AutomationStore.defaultModel, appSettings, modelCatalog)
-    androidx.compose.runtime.LaunchedEffect(modelCatalog, default) {
+    LaunchedEffect(modelCatalog, default) {
         AutomationStore.items.filter { it.model.isBlank() }.forEach { legacy ->
             resolveAutomationModel(legacy, modelCatalog, default)?.let { resolved ->
                 AutomationStore.updateIfPresent(legacy.id) { current ->
@@ -56,7 +94,7 @@ internal fun DshAutomationRoute(
     val activeRunIds by AutomationRunner.activeRunIdsFlow.collectAsState()
     val scheduleStatuses by AutomationScheduler.statusesFlow.collectAsState()
     val itemsSnapshot = AutomationStore.items.toList()
-    androidx.compose.runtime.LaunchedEffect(itemsSnapshot, activeRunIds) {
+    LaunchedEffect(itemsSnapshot, activeRunIds) {
         AutomationScheduler.refreshStatuses(context)
     }
     val actions = object : com.dsh.feature.settings.ui.AutomationActions {
@@ -125,21 +163,97 @@ internal fun DshAutomationRoute(
     val tasks = hostTasks.filter { it.status.isBlank() || it.status == "pending" || it.status == "scheduled" || it.status == "active" }.map { s ->
         com.dsh.feature.settings.ui.AgentTask(s.id, s.title.ifBlank { s.prompt.take(60) }, scheduleText(context, s), s.sessionId.ifBlank { null })
     }
-    com.dsh.feature.settings.ui.AutomationHomeScreen(
-        items = AutomationStore.items.map { a ->
-            val group = modelCatalog.groups.find { it.id == a.providerId }
-            val model = group?.models?.find { it.id == a.modelId }
-            if (group != null && model != null) a.copy(model = automationModelLabel(modelCatalog, group, model)) else a
-        },
-        onClose = onClose,
-        actions = actions,
-        agentTasks = tasks,
-        projects = projects,
-        models = modelCatalog.groups.flatMap { group -> group.models.map { automationModelLabel(modelCatalog, group, it) } }.ifEmpty { models },
-        reasoningLevels = reasoning,
-        defaultModel = default,
-        toast = toast,
-    )
+    val activeAutomations = remember(itemsSnapshot, activeRunIds) {
+        itemsSnapshot.filter { it.id in activeRunIds }.map { it.id to it.name }
+    }
+    val bgItems = remember(hostJobs, runningSessions, activeAutomations, workspaceLabel, blockedPorts) {
+        buildBackgroundTaskItems(
+            hostJobs = hostJobs,
+            runningSessions = runningSessions,
+            activeAutomations = activeAutomations,
+            workspaceLabel = workspaceLabel,
+            blockedPorts = blockedPorts,
+        )
+    }
+    val approvalSub = stringResource(R.string.bg_tasks_approval_sub)
+    val questionSub = stringResource(R.string.bg_tasks_question_sub)
+    val pendingActions = remember(pendingApprovals, pendingQuestions, approvalSub, questionSub) {
+        buildPendingTaskActions(pendingApprovals, pendingQuestions, approvalSub, questionSub)
+    }
+    val activeCount = remember(bgItems, pendingActions) {
+        bgItems.count { it.active } + pendingActions.size
+    }
+
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    val stateHolder = rememberSaveableStateHolder()
+    val bgBaseLabel = stringResource(R.string.bg_tasks_tab_background)
+    val bgTabLabel = if (activeCount > 0) "$bgBaseLabel · $activeCount" else bgBaseLabel
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Dsh.colors.bg)
+            .statusBarsPadding(),
+    ) {
+        DshTabs(
+            tabs = listOf(stringResource(R.string.bg_tasks_tab_automations), bgTabLabel),
+            selectedIndex = selectedTab,
+            onSelect = { selectedTab = it },
+            scrollable = false,
+            modifier = Modifier.padding(horizontal = DshSpace.screenMargin),
+        )
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxSize()
+                .consumeWindowInsets(WindowInsets.statusBars),
+        ) {
+            if (selectedTab == 0) {
+                stateHolder.SaveableStateProvider("tasks:automations") {
+                    com.dsh.feature.settings.ui.AutomationHomeScreen(
+                        items = AutomationStore.items.map { a ->
+                            val group = modelCatalog.groups.find { it.id == a.providerId }
+                            val model = group?.models?.find { it.id == a.modelId }
+                            if (group != null && model != null) a.copy(model = automationModelLabel(modelCatalog, group, model)) else a
+                        },
+                        onClose = onClose,
+                        actions = actions,
+                        agentTasks = tasks,
+                        projects = projects,
+                        models = modelCatalog.groups.flatMap { group -> group.models.map { automationModelLabel(modelCatalog, group, it) } }.ifEmpty { models },
+                        reasoningLevels = reasoning,
+                        defaultModel = default,
+                        toast = toast,
+                    )
+                }
+            } else {
+                BackHandler(onBack = onClose)
+                stateHolder.SaveableStateProvider("tasks:background") {
+                    Column(Modifier.fillMaxSize()) {
+                        SBar(
+                            title = stringResource(R.string.bg_tasks_tab_background),
+                            subtitle = null,
+                            onBack = onClose,
+                            backDescription = stringResource(R.string.action_back),
+                        )
+                        BackgroundTasksPane(
+                            items = bgItems,
+                            pendingActions = pendingActions,
+                            onOpenSession = onOpenSession,
+                            onOpenUrl = onOpenBrowserUrl,
+                            onOpenJobOutput = onOpenJobOutput,
+                            onKillJob = onKillJob,
+                            onOpenPendingAction = { action ->
+                                action.sessionId?.let(onOpenSession) ?: onClose()
+                            },
+                            onOpenNotificationSettings = onOpenNotificationSettings,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+        }
+    }
 }
 
 private fun scheduleText(context: Context, s: ScheduleInfo): String {
@@ -159,15 +273,12 @@ private fun scheduleText(context: Context, s: ScheduleInfo): String {
  * Список — `schedule/catalog`, отмена — `schedule/delete`.
  */
 object HostSchedules {
-    /** Расписания Host как поток (после отмены обновляется сам). */
     var flow: kotlinx.coroutines.flow.StateFlow<List<ScheduleInfo>>? = null
         private set
 
-    /** Прочитать при входе на страницу (о новых напоминаниях Host клиенту не сообщает). */
     var refresh: (suspend () -> Unit)? = null
         private set
 
-    /** Вызывается один раз из эффекта сессии в MainAppHost. */
     fun wire(
         repository: com.dsh.core.data.DshRepository,
         hostId: String,

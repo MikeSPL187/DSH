@@ -4,8 +4,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.dsh.core.designsystem.DshSpace
 import com.dsh.core.designsystem.dshPanelColors
 import com.deepseek.dsh.plugin.nativesdk.theme.PluginTheme
 
@@ -36,7 +36,7 @@ fun rememberPluginTheme(): PluginTheme {
         colorOutline = c.outline,
         colorPopupSurface = panel.menuSurfaceFill.compositeOver(panel.bgBase),
         colorPopupBorder = if (panel.isDark) panel.borderL3 else panel.borderL1,
-        cornerPopup = 16.dp,
+        cornerPopup = DshSpace.cardRadius,
         textTitle = t.titleMedium,
         textBody = t.bodyMedium,
         textCaption = t.bodySmall,
@@ -53,8 +53,8 @@ fun rememberPluginTheme(): PluginTheme {
         colorLabelSecondary = panel.labelSecondary,
         colorLabelTertiary = panel.labelTertiary,
         colorLink = c.primary,
-        panelCorner = 16.dp,
-        rowMinHeight = 44.dp,
+        panelCorner = DshSpace.cardRadius,
+        rowMinHeight = DshSpace.denseRowMin,
         // Кнопки, переключатели и поля — те же, что DshDialogButton / DshSwitch приложения.
         colorButtonPrimary = panel.buttonPrimaryFill,
         colorButtonPrimaryHover = panel.buttonPrimaryHover,
