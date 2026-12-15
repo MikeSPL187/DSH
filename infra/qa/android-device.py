@@ -588,11 +588,12 @@ def main():
         def run_ui_layout_and_visual_audit(run_full_visual_sweep):
             try:
                 result = device.instrument('am instrument -w -r -e class com.dsh.ChatTextLayoutTest ' + PACKAGE + '.test/androidx.test.runner.AndroidJUnitRunner', 'text-layout-instrumentation.log', 300)
-                assert 'OK (4 tests)' in result, 'Text clipping / active reasoning / home layout regression failed'
+                assert 'OK (5 tests)' in result, 'Text clipping / active reasoning / home layout / composer char-by-char regression failed'
                 device.check('native-money-and-model-text-complete-at-320-360dp-font10-13')
                 device.check('native-composer-chips-wrap-and-permission-remains-clickable')
                 device.check('native-reasoning-shows-done-only-after-run-completion')
                 device.check('native-empty-home-and-composer-no-overlap-no-split')
+                device.check('native-composer-char-by-char-send-complete-message')
                 if run_full_visual_sweep:
                     audit = device.instrument('am instrument -w -r -e class com.dsh.FullAppVisualAuditTest ' + PACKAGE + '.test/androidx.test.runner.AndroidJUnitRunner', 'full-visual-audit-instrumentation.log', 420)
                     assert 'OK (4 tests)' in audit, 'Full-app visual audit sweep failed'

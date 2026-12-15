@@ -622,7 +622,7 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
         context = context,
         d = d,
         reasoningLevels = reasoningLevels,
-        saveSettings = ::saveSettings,
+        saveSettings = { saveSettings(it) },
         setLanguageTag = setLanguage,
         agent = SettingsAgentActions(
             context = context, d = d, hostId = hostId, toast = toast,
@@ -640,7 +640,7 @@ internal fun DshSettingsRoute(d: SettingsDeps, status: RuntimeStatus?, initialPa
         ),
         host = SettingsHostActions(
             context = context, app = app, d = d, scope = scope, exportController = exportController,
-            saveSettings = ::saveSettings, onRunningSinceUpdated = { runningSince = it },
+            saveSettings = { saveSettings(it) }, onRunningSinceUpdated = { runningSince = it },
             onStorageCleaned = { tick++ },
             onRestoreRequested = backupRestore.launch,
             onAwaitingSharedAccess = {

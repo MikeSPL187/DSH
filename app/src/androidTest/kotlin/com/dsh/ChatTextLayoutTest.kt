@@ -214,4 +214,53 @@ class ChatTextLayoutTest {
         )
         screenshot("home-ime-360")
     }
+
+    @Test fun composerSendsFullMessageAfterCharacterByCharacterTyping() {
+        val sent = mutableListOf<String>()
+        var mode by mutableStateOf(com.dsh.core.model.ChatMode.DIRECT)
+        compose.setContent {
+            Frame(Frame(360, 1f)) {
+                ModernChatScreen(
+                    messages = emptyList(),
+                    onSendMessage = { sent += it },
+                    hostId = "direct-local",
+                    pendingChatId = "kvm-char-by-char-regression",
+                    wave6State = ChatWave6State(chatMode = mode, isCodingMode = false),
+                )
+            }
+        }
+        compose.waitForIdle()
+
+        val field = compose.onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag("chat-composer")))
+        val sendBtn = compose.onNode(hasContentDescription("Отправить"))
+
+        fun typeCharByChar(text: String) {
+            field.performClick()
+            compose.waitForIdle()
+            for (ch in text) {
+                field.performTextInput(ch.toString())
+                compose.waitForIdle()
+            }
+        }
+
+        val firstPrompt = "Расскажи про Deepseek V4.1 Flash 1214"
+        typeCharByChar(firstPrompt)
+        assertEquals(firstPrompt, field.fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.EditableText].text)
+        screenshot("composer-char-send")
+        sendBtn.performClick()
+        compose.runOnIdle { assertEquals(listOf(firstPrompt), sent) }
+        assertEquals("", field.fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.EditableText].text)
+
+        val secondPrompt = "Второе сообщение после очистки"
+        typeCharByChar(secondPrompt)
+        sendBtn.performClick()
+        compose.runOnIdle { assertEquals(listOf(firstPrompt, secondPrompt), sent) }
+
+        compose.runOnIdle { mode = com.dsh.core.model.ChatMode.INCOGNITO }
+        compose.waitForIdle()
+        val incognitoPrompt = "Инкогнито тест 2026"
+        typeCharByChar(incognitoPrompt)
+        sendBtn.performClick()
+        compose.runOnIdle { assertEquals(listOf(firstPrompt, secondPrompt, incognitoPrompt), sent) }
+    }
 }

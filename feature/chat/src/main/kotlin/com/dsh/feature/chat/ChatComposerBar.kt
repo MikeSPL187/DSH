@@ -41,6 +41,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -188,6 +189,17 @@ internal fun ChatComposerArea(
     val localContext = LocalContext.current
     val compactHeight = LocalConfiguration.current.screenHeightDp < 480
     val isScreenLocked = LocalScreenLocked.current
+    val latestInputValue by rememberUpdatedState(inputValue)
+    val latestMention by rememberUpdatedState(mention)
+    val latestCanSend by rememberUpdatedState(canSend)
+    val latestIsThinking by rememberUpdatedState(isThinking)
+    val latestVoiceEnabled by rememberUpdatedState(voiceEnabled)
+    val latestScreenLocked by rememberUpdatedState(isScreenLocked)
+    val latestOnSend by rememberUpdatedState(onSend)
+    val latestOnStopClick by rememberUpdatedState(onStopClick)
+    val latestOnVoiceStart by rememberUpdatedState(onVoiceStart)
+    val latestOnUpdateInputValue by rememberUpdatedState(onUpdateInputValue)
+    val latestOnUpdateInputText by rememberUpdatedState(onUpdateInputText)
     val defaultQuickChips = remember(localContext) { defaultQuickPromptChips(localContext) }
     val resolvedQuickChips = if (wave6State.quickPromptChips.isNotEmpty()) wave6State.quickPromptChips else defaultQuickChips
     var quickPromptsDialogOpen by remember { mutableStateOf(false) }
@@ -315,7 +327,7 @@ internal fun ChatComposerArea(
                             enabled = wave6State.quickPromptsEnabled,
                             chips = filteredQuickChips,
                             onInsertPrompt = { chipPrompt ->
-                                onUpdateInputValue(insertTextAtSelection(inputValue, chipPrompt))
+                                latestOnUpdateInputValue(insertTextAtSelection(latestInputValue, chipPrompt))
                                 onComposerFocusChange(true)
                                 localFocusTick++
                             },
@@ -350,12 +362,12 @@ internal fun ChatComposerArea(
                     OfficialSlot(slot = NativeSlot.COMPOSER_BAR, arrangement = SlotArrangement.BLOCK) {
                         ChatComposer(
                             text = inputValue.text,
-                            onText = onUpdateInputText,
+                            onText = { latestOnUpdateInputText(it) },
                             textFieldValue = inputValue,
-                            onTextFieldValueChange = onUpdateInputValue,
+                            onTextFieldValueChange = { latestOnUpdateInputValue(it) },
                             modifier = Modifier.onPreviewKeyEvent { keyEvent ->
-                                if (isCtrlOrCmdEnterSend(keyEvent, isScreenLocked, canSend)) {
-                                    onSend()
+                                if (isCtrlOrCmdEnterSend(keyEvent, latestScreenLocked, latestCanSend)) {
+                                    latestOnSend()
                                     true
                                 } else {
                                     false
@@ -374,9 +386,9 @@ internal fun ChatComposerArea(
                             onPlus = onPlus,
                             onSend = {
                                 when {
-                                    isThinking && !canSend -> onStopClick()
-                                    canSend -> onSend()
-                                    voiceEnabled -> onVoiceStart()
+                                    latestIsThinking && !latestCanSend -> latestOnStopClick()
+                                    latestCanSend -> latestOnSend()
+                                    latestVoiceEnabled -> latestOnVoiceStart()
                                 }
                             },
                             chipsOpen = mention == null,
@@ -425,13 +437,17 @@ internal fun ChatComposerArea(
                                             query = q,
                                             state = mentionUi,
                                             onPick = { candidate ->
+                                                val liveQ = latestMention ?: return@MentionPanel
                                                 if (candidate.kind == ReferenceCandidate.Kind.CLIPBOARD) {
                                                     val clipText = readClipboardMentionOnce(localContext)
                                                     wave6Actions.onCaptureClipboardMention(clipText)
                                                 }
-                                                onUpdateInputValue(applyMention(inputValue, q, candidate))
+                                                latestOnUpdateInputValue(applyMention(latestInputValue, liveQ, candidate))
                                             },
-                                            onDrill = { dir -> onUpdateInputValue(drillMention(inputValue, q, dir)) },
+                                            onDrill = { dir ->
+                                                val liveQ = latestMention ?: return@MentionPanel
+                                                latestOnUpdateInputValue(drillMention(latestInputValue, liveQ, dir))
+                                            },
                                             onRetry = onRetryMention,
                                         )
                                         Box(Modifier.fillMaxWidth().padding(bottom = 4.dp).height(1.dp).background(c.line))
@@ -439,9 +455,9 @@ internal fun ChatComposerArea(
                                 }
                                 val secrets = remember(inputValue.text) { SecretMask.ranges(inputValue.text) }
                                 if (secrets.isNotEmpty()) SecretWarning(SecretMask.shown(inputValue.text.substring(secrets.first()))) {
-                                    var t = inputValue.text
-                                    secrets.reversed().forEach { r -> t = t.removeRange(r) }
-                                    onUpdateInputText(t.replace(MULTI_SPACE_REGEX, " "))
+                                    var t = latestInputValue.text
+                                    SecretMask.ranges(t).reversed().forEach { r -> t = t.removeRange(r) }
+                                    latestOnUpdateInputText(t.replace(MULTI_SPACE_REGEX, " "))
                                 }
                                 if (activeCommandLabel != null) Row(Modifier.padding(start = 6.dp, top = 4.dp, bottom = 2.dp)) {
                                     ComposerChip("/$activeCommandLabel", DshGlyphs.X, accent = true, onClick = onClearActiveCommand)

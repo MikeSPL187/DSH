@@ -48,8 +48,9 @@ import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -501,6 +502,10 @@ fun ChatComposer(
         internalField = androidx.compose.ui.text.input.TextFieldValue(text, androidx.compose.ui.text.TextRange(text.length))
     }
     val activeField = textFieldValue ?: internalField
+    val latestText by rememberUpdatedState(text)
+    val latestOnText by rememberUpdatedState(onText)
+    val latestOnFieldChange by rememberUpdatedState(onTextFieldValueChange)
+    val latestOnSend by rememberUpdatedState(onSend)
     Column(
         modifier.fillMaxWidth().floatShadow(shape, c.isDark).clip(shape).background(c.glass.compositeOn(c.bg))
             .border(1.dp, c.glassLine, shape).padding(6.dp),
@@ -531,12 +536,8 @@ fun ChatComposer(
             BasicTextField(
                 value = activeField,
                 onValueChange = { next ->
-                    if (onTextFieldValueChange != null) {
-                        onTextFieldValueChange(next)
-                    } else {
-                        internalField = next
-                        if (next.text != text) onText(next.text)
-                    }
+                    val fieldCb = latestOnFieldChange
+                    if (fieldCb != null) fieldCb(next) else { internalField = next; if (next.text != latestText) latestOnText(next.text) }
                 },
                 visualTransformation = visualTransformation,
                 textStyle = ckBody(16.sp, 22.4.sp).copy(color = c.t1),
@@ -553,7 +554,7 @@ fun ChatComposer(
                     }
                 },
             )
-            SendButton(mode, onSend)
+            SendButton(mode) { latestOnSend() }
         }
     }
 }
@@ -563,6 +564,7 @@ fun ChatComposer(
 private fun SendButton(mode: SendMode, onClick: () -> Unit) {
     val c = Dsh.colors
     val ia = remember { MutableInteractionSource() }
+    val latestOnClick by rememberUpdatedState(onClick)
     val bg by animateColorAsState(if (mode == SendMode.Send) c.accent else c.t1, DshMotion.smooth(), label = "send")
     val fg = if (mode == SendMode.Send) c.onAccent else c.bg
     val desc = stringResource(
@@ -574,7 +576,7 @@ private fun SendButton(mode: SendMode, onClick: () -> Unit) {
     )
     Box(
         Modifier.size(42.dp).pressScale(ia, 0.9f).clip(CircleShape).background(bg)
-            .clickable(ia, ripple(), enabled = mode != SendMode.Idle, role = Role.Button, onClick = onClick)
+            .clickable(ia, ripple(), enabled = mode != SendMode.Idle, role = Role.Button) { latestOnClick() }
             .semantics { contentDescription = desc },
         contentAlignment = Alignment.Center,
     ) {
@@ -626,26 +628,14 @@ fun rememberOnline(): Boolean {
         state.value = now()
         val cb = object : android.net.ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: android.net.Network) {
-                val hasInternet = cm?.getNetworkCapabilities(network)
-                    ?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                    ?: true
+                val hasInternet = cm?.getNetworkCapabilities(network)?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) ?: true
                 state.value = hasInternet || now()
             }
-
-            override fun onCapabilitiesChanged(
-                network: android.net.Network,
-                networkCapabilities: android.net.NetworkCapabilities,
-            ) {
+            override fun onCapabilitiesChanged(network: android.net.Network, networkCapabilities: android.net.NetworkCapabilities) {
                 state.value = networkCapabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) || now()
             }
-
-            override fun onLost(network: android.net.Network) {
-                state.value = now(excludeLost = network)
-            }
-
-            override fun onUnavailable() {
-                state.value = false
-            }
+            override fun onLost(network: android.net.Network) { state.value = now(excludeLost = network) }
+            override fun onUnavailable() { state.value = false }
         }
         runCatching { cm?.registerDefaultNetworkCallback(cb) }
         onDispose { runCatching { cm?.unregisterNetworkCallback(cb) } }

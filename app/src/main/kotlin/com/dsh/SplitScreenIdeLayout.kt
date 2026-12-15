@@ -44,6 +44,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -488,9 +489,10 @@ private fun IdeEmbeddedBrowserPane(
 
     var urlInput by remember { mutableStateOf("http://127.0.0.1:5173") }
     var urlError by remember { mutableStateOf(false) }
+    val latestBlockedPorts by rememberUpdatedState(blockedPorts)
     val addressLabel = stringResource(R.string.br_address)
     fun openAddress() {
-        val normalized = BrowserUrls.normalize(urlInput, blockedPorts)
+        val normalized = BrowserUrls.normalize(urlInput, latestBlockedPorts)
         if (normalized != null) {
             urlError = false
             ui.ideBrowserTarget = BrowserTarget(normalized)
@@ -551,7 +553,7 @@ private fun IdeEmbeddedBrowserPane(
             }
             KBtn(
                 text = stringResource(R.string.ide_canvas_go),
-                onClick = ::openAddress,
+                onClick = { openAddress() },
                 kind = BtnKind.Primary,
                 height = 42.dp,
                 radius = 12.dp,

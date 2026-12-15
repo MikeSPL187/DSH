@@ -129,9 +129,9 @@ private fun DshModalSheet(
             }
         }
     }
-    val nested = rememberSheetDismissNestedScroll(scrollState, drag, { height }, ::close, scope)
+    val nested = rememberSheetDismissNestedScroll(scrollState, drag, { height }, { close() }, scope)
     Dialog(
-        onDismissRequest = ::close,
+        onDismissRequest = { close() },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         NoWindowDim()
@@ -146,7 +146,7 @@ private fun DshModalSheet(
                     .fillMaxSize()
                     .background(c.scrim)
                     .clearAndSetSemantics { }
-                    .clickable(remember { MutableInteractionSource() }, indication = null, onClick = ::close),
+                    .clickable(remember { MutableInteractionSource() }, indication = null, onClick = { close() }),
             )
             Column(
                 Modifier
@@ -168,7 +168,7 @@ private fun DshModalSheet(
                     .verticalScroll(scrollState)
                     .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 18.dp),
             ) {
-                SheetGrabHandle(drag, { height }, ::close, scope, Modifier.padding(bottom = 4.dp), closeLabel = closeLabel)
+                SheetGrabHandle(drag, { height }, { close() }, scope, Modifier.padding(bottom = 4.dp), closeLabel = closeLabel)
                 CompositionLocalProvider(LocalContentColor provides c.t1) { content() }
             }
         }

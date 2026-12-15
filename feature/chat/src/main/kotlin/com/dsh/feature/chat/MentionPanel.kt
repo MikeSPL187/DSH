@@ -96,37 +96,41 @@ internal fun ReferenceCandidate.Kind.isRichContextKind(): Boolean = when (this) 
 
 /** Черновик после выбора [candidate]: ссылка заменяет отрезок `[query.start, query.end)`, сохраняя хвост. */
 internal fun applyMention(text: String, query: MentionQuery, candidate: ReferenceCandidate): String {
-    val safeEnd = query.end.coerceIn(query.start, text.length)
+    val safeStart = query.start.coerceIn(0, text.length)
+    val safeEnd = query.end.coerceIn(safeStart, text.length)
     val tail = text.substring(safeEnd)
     val sep = if (candidate.isPrefixMention() || (tail.isNotEmpty() && tail[0].isWhitespace())) "" else " "
-    return text.substring(0, query.start) + candidate.mention + sep + tail
+    return text.substring(0, safeStart) + candidate.mention + sep + tail
 }
 
 /** Версия [applyMention] для [TextFieldValue]: сохраняет хвост и ставит курсор сразу после вставленной ссылки. */
 internal fun applyMention(value: TextFieldValue, query: MentionQuery, candidate: ReferenceCandidate): TextFieldValue {
-    val safeEnd = query.end.coerceIn(query.start, value.text.length)
+    val safeStart = query.start.coerceIn(0, value.text.length)
+    val safeEnd = query.end.coerceIn(safeStart, value.text.length)
     val tail = value.text.substring(safeEnd)
     val sep = if (candidate.isPrefixMention() || (tail.isNotEmpty() && tail[0].isWhitespace())) "" else " "
     val inserted = candidate.mention + sep
-    val nextText = value.text.substring(0, query.start) + inserted + tail
-    val nextCursor = (query.start + inserted.length).coerceAtMost(nextText.length)
+    val nextText = value.text.substring(0, safeStart) + inserted + tail
+    val nextCursor = (safeStart + inserted.length).coerceAtMost(nextText.length)
     return TextFieldValue(nextText, TextRange(nextCursor))
 }
 
 /** Черновик для перехода в папку [dir] (`app/src/`): список остаётся открытым, хвост сохраняется. */
 internal fun drillMention(text: String, query: MentionQuery, dir: String): String {
-    val safeEnd = query.end.coerceIn(query.start, text.length)
+    val safeStart = query.start.coerceIn(0, text.length)
+    val safeEnd = query.end.coerceIn(safeStart, text.length)
     val prefix = if (query.quoted || dir.any { it.isWhitespace() }) "@\"" else "@"
-    return text.substring(0, query.start) + prefix + dir + text.substring(safeEnd)
+    return text.substring(0, safeStart) + prefix + dir + text.substring(safeEnd)
 }
 
 /** Версия [drillMention] для [TextFieldValue]: сохраняет хвост и ставит курсор в конец пути папки. */
 internal fun drillMention(value: TextFieldValue, query: MentionQuery, dir: String): TextFieldValue {
-    val safeEnd = query.end.coerceIn(query.start, value.text.length)
+    val safeStart = query.start.coerceIn(0, value.text.length)
+    val safeEnd = query.end.coerceIn(safeStart, value.text.length)
     val prefix = if (query.quoted || dir.any { it.isWhitespace() }) "@\"" else "@"
     val inserted = prefix + dir
-    val nextText = value.text.substring(0, query.start) + inserted + value.text.substring(safeEnd)
-    val nextCursor = (query.start + inserted.length).coerceAtMost(nextText.length)
+    val nextText = value.text.substring(0, safeStart) + inserted + value.text.substring(safeEnd)
+    val nextCursor = (safeStart + inserted.length).coerceAtMost(nextText.length)
     return TextFieldValue(nextText, TextRange(nextCursor))
 }
 

@@ -19,6 +19,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
@@ -54,18 +55,20 @@ fun AccountBonusHost(
     }
     if (bonuses.isEmpty()) return
     val c = com.dsh.core.designsystem.Dsh.colors
+    val latestHostId by rememberUpdatedState(hostId)
     fun acknowledge() {
         val id = accountId
         val pending = bonuses
+        val targetHostId = latestHostId
         bonuses = emptyList()
         if (id != null) {
             scope.launch {
-                pending.forEach { bonus -> runCatching { repository.account.ackBonusNotified(hostId, id, bonus.orderId) } }
+                pending.forEach { bonus -> runCatching { repository.account.ackBonusNotified(targetHostId, id, bonus.orderId) } }
             }
         }
     }
     com.dsh.core.designsystem.DshDialog(
-        onDismiss = ::acknowledge,
+        onDismiss = { acknowledge() },
         title = stringResource(R.string.account_bonus_title),
         closeLabel = stringResource(R.string.account_bonus_ok),
         content = {
@@ -87,7 +90,7 @@ fun AccountBonusHost(
             }
         },
         footer = {
-            com.dsh.core.designsystem.DshDialogButton(stringResource(R.string.account_bonus_ok), primary = true, enabled = true, onClick = ::acknowledge)
+            com.dsh.core.designsystem.DshDialogButton(stringResource(R.string.account_bonus_ok), primary = true, enabled = true, onClick = { acknowledge() })
         },
     )
 }

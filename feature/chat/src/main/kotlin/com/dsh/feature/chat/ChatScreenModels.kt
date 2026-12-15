@@ -99,7 +99,7 @@ internal object SessionDraftStore {
 
     fun put(sessionKey: String, value: TextFieldValue) = synchronized(lock) {
         if (value.text.isEmpty() || SecretMask.ranges(value.text).isNotEmpty()) drafts.remove(sessionKey)
-        else drafts[sessionKey] = value
+        else drafts[sessionKey] = value.copy(composition = null)
     }
 
     fun clear(sessionKey: String) = synchronized(lock) {

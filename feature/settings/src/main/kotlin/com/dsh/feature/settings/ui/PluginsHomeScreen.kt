@@ -206,7 +206,7 @@ fun PluginsHomeScreen(
                     raw.startsWith("log:") -> PlPage.Log(raw.removePrefix("log:"))
                     else -> PlPage.List
                 }
-                val pages = encoded.map(::decode).ifEmpty { listOf(PlPage.List) }
+                val pages = encoded.map { decode(it) }.ifEmpty { listOf(PlPage.List) }
                 PageStack(pages.first()).also { st -> pages.drop(1).forEach(st::push) }
             },
         ),

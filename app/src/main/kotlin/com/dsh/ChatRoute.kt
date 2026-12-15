@@ -250,7 +250,7 @@ internal fun ChatRoute(d: ChatDeps) {
                 ""
             }
             if (capturedMode == ChatMode.INCOGNITO || !containsRichMentions(text, allowLocalSources = allowLocalMentions)) {
-                dispatchCapturedChatSend(text, captured, d, context, scope, ::toast)
+                dispatchCapturedChatSend(text, captured, d, context, scope) { msg, long -> toast(msg, long) }
             } else {
                 val blockedPorts = setOf(
                     app.localHostPort,
@@ -274,7 +274,7 @@ internal fun ChatRoute(d: ChatDeps) {
                         okHttpClient = app.okHttpClient,
                         allowLocalSources = allowLocalMentions,
                     )
-                    dispatchCapturedChatSend(expanded, captured, d, context, scope, ::toast)
+                    dispatchCapturedChatSend(expanded, captured, d, context, scope) { msg, long -> toast(msg, long) }
                 }
             }
         }

@@ -50,7 +50,6 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import com.deepseek.dsh.plugin.nativesdk.slots.NativeSlot
@@ -210,29 +209,30 @@ fun ModernChatScreen(
     val persistedDraftKey = if (wave6State.isIncognito) null else SessionDraftStore.keyFor(hostId, sessionId, pendingChatId)
     val draftKey = persistedDraftKey ?: "incognito:$hostId:${sessionId ?: pendingChatId}"
     // В режиме Инкогнито черновик хранится только в RAM (без rememberSaveable Bundle на диске).
-    var persistedInput by rememberSaveable(draftKey, stateSaver = DraftValueSaver) {
+    val persistedInputState = rememberSaveable(draftKey, stateSaver = DraftValueSaver) {
         mutableStateOf(persistedDraftKey?.let { SessionDraftStore.get(it) } ?: TextFieldValue(""))
     }
-    var incognitoInput by remember(draftKey, wave6State.isIncognito) { mutableStateOf(TextFieldValue("")) }
-    val inputValue = if (wave6State.isIncognito) incognitoInput else persistedInput
-    fun updateInputValue(next: TextFieldValue) {
-        if (wave6State.isIncognito) {
-            incognitoInput = next
-        } else {
-            persistedInput = next
-            if (persistedDraftKey != null) SessionDraftStore.put(persistedDraftKey, next)
-        }
-    }
-    fun updateInputText(nextText: String) {
-        updateInputValue(TextFieldValue(nextText, TextRange(nextText.length)))
-    }
-    fun insertAtCursor(snippet: String) {
-        updateInputValue(insertTextAtSelection(inputValue, snippet))
-    }
+    val incognitoInputState = remember(draftKey, wave6State.isIncognito) { mutableStateOf(TextFieldValue("")) }
+    val activeCommandTokenState = rememberSaveable { mutableStateOf<String?>(null) }
+    var stickyToBottom by rememberSaveable { mutableStateOf(true) }
+    val inputValue = if (wave6State.isIncognito) incognitoInputState.value else persistedInputState.value
+    val activeCommandToken = activeCommandTokenState.value
+    val composer = rememberChatComposerController(
+        persistedInputState = persistedInputState,
+        incognitoInputState = incognitoInputState,
+        activeCommandTokenState = activeCommandTokenState,
+        persistedDraftKey = persistedDraftKey,
+        draftKey = draftKey,
+        wave6State = wave6State,
+        attachments = attachments,
+        onBtwPrompt = onBtwPrompt,
+        onSendMessage = onSendMessage,
+        onStickToBottom = { stickyToBottom = true },
+    )
 
     LaunchedEffect(voiceTranscript) {
         val transcript = voiceTranscript?.trim()
-        if (!transcript.isNullOrEmpty()) insertAtCursor(transcript)
+        if (!transcript.isNullOrEmpty()) composer.insertAtCursor(transcript)
         if (voiceTranscript != null) onVoiceTranscriptConsumed()
     }
 
@@ -243,7 +243,6 @@ fun ModernChatScreen(
     val sheetScope = rememberCoroutineScope()
     LaunchedEffect(skills) { if (skills.isNotEmpty()) sheetSkills.value = skills }
 
-    var activeCommandToken by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(sheets.changeDiffIndex) {
         val index = sheets.changeDiffIndex ?: return@LaunchedEffect
         sheets.changeDiff = null; sheets.changeDiffLoading = true
@@ -261,7 +260,6 @@ fun ModernChatScreen(
     }
 
     val listState = rememberLazyListState()
-    var stickyToBottom by rememberSaveable { mutableStateOf(true) }
     LaunchedEffect(draftKey) { stickyToBottom = true }
     val stickyScrollConnection = remember {
         object : NestedScrollConnection {
@@ -331,29 +329,6 @@ fun ModernChatScreen(
         mentionUi = if (result == null || result.failed) MentionUi.Failed else MentionUi.Ready(result.items)
     }
 
-    fun send() {
-        if (!canSend) return
-        val attachmentBlock = if (wave6State.chatMode == com.dsh.core.model.ChatMode.AGENT) {
-            attachments.filterNot { it.isImageAttachment() }
-                .joinToString(" ") { it.asMessageReference() }
-                .let { block -> if (block.isBlank()) "" else block + "\n\n" }
-        } else {
-            ""
-        }
-        val commandPrefix = activeCommandToken?.let { "/$it " } ?: ""
-        val text = commandPrefix + attachmentBlock + inputValue.text.trim()
-        updateInputValue(TextFieldValue(""))
-        if (!wave6State.isIncognito) SessionDraftStore.clear(draftKey)
-        activeCommandToken = null
-        val btwPrompt = parseBtwCommand(text)
-        if (btwPrompt != null && onBtwPrompt != null) {
-            onBtwPrompt(btwPrompt)
-            return
-        }
-        stickyToBottom = true
-        onSendMessage(text)
-    }
-
     val density = LocalDensity.current
     val statusTop = with(density) { WindowInsets.statusBars.getTop(this).toDp() }
     val (net, onRetryNet) = rememberChatNetState(online, hostDenied)
@@ -401,9 +376,9 @@ fun ModernChatScreen(
         onPlanModeChange = onPlanModeChange,
         sheetSkills = sheetSkills.value,
         hostCommands = hostCommands,
-        onAppendToComposer = { text -> insertAtCursor(text); composerFocused = true },
-        onInsertReference = { insertAtCursor("@"); composerFocusTick++ },
-        onSetActiveCommand = { activeCommandToken = it },
+        onAppendToComposer = { text -> composer.insertAtCursor(text); composerFocused = true },
+        onInsertReference = { composer.insertAtCursor("@"); composerFocusTick++ },
+        onSetActiveCommand = { composer.setActiveCommand(it) },
         memory = memory,
         memProject = memProject,
         reader = reader,
@@ -438,10 +413,10 @@ fun ModernChatScreen(
         },
         onDismiss = { sheets.wave6Sheet = null },
         composerText = inputValue.text,
-        onClearComposer = { updateInputValue(TextFieldValue("")) },
+        onClearComposer = { composer.updateInputValue(TextFieldValue("")) },
     )
 
-    DshSheetScaffold(sheet = sheet, onDismiss = sheets::closeAll, modifier = modifier) {
+    DshSheetScaffold(sheet = sheet, onDismiss = { sheets.closeAll() }, modifier = modifier) {
         val dangerOverlayOpen = dangerOpen && destructive
         Box(
             modifier = Modifier
@@ -464,7 +439,7 @@ fun ModernChatScreen(
                             resume = resume,
                             onResume = onResume,
                             onCardPrompt = { prompt ->
-                                updateInputText(prompt)
+                                composer.updateInputText(prompt)
                                 composerFocused = true
                                 composerFocusTick++
                             },
@@ -491,7 +466,7 @@ fun ModernChatScreen(
                             destructive = destructive,
                             dangerInfo = dangerInfo,
                             decided = decided,
-                            onDecide = ::decide,
+                            onDecide = { a, ok -> decide(a, ok) },
                             onOpenDanger = { dangerOpen = true },
                             onOpenToolDetail = { sheets.toolDetail = it },
                             onOpenTrajectory = { sheets.trajectoryOpen = true },
@@ -603,7 +578,7 @@ fun ModernChatScreen(
                     destructive = destructive,
                     pendingApproval = pendingApproval,
                     dangerInfo = dangerInfo,
-                    onDecide = ::decide,
+                    onDecide = { a, ok -> decide(a, ok) },
                     subagentView = subagentView,
                     btwState = btwState,
                     onDismissBtw = onDismissBtw,
@@ -622,8 +597,8 @@ fun ModernChatScreen(
                     onVoiceStop = onVoiceStop,
                     onVoiceCancel = onVoiceCancel,
                     inputValue = inputValue,
-                    onUpdateInputValue = ::updateInputValue,
-                    onUpdateInputText = ::updateInputText,
+                    onUpdateInputValue = { composer.updateInputValue(it) },
+                    onUpdateInputText = { composer.updateInputText(it) },
                     canSend = canSend,
                     onPlus = {
                         onRefreshSkills()
@@ -633,11 +608,11 @@ fun ModernChatScreen(
                             if (loaded.isNotEmpty()) sheetSkills.value = loaded
                         }
                     },
-                    onSend = ::send,
+                    onSend = { composer.send() },
                     onStopClick = onStopClick,
                     composerFocusTick = composerFocusTick,
                     activeCommandToken = activeCommandToken,
-                    onClearActiveCommand = { activeCommandToken = null },
+                    onClearActiveCommand = { composer.clearActiveCommand() },
                     mention = mention,
                     mentionUi = mentionUi,
                     onRetryMention = { mentionRetry++ },

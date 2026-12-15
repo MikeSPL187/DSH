@@ -15,6 +15,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -83,13 +84,23 @@ internal fun PluginDetail(
     val restartedMsg = stringResource(R.string.pl_restarted)
     val failedMsg = stringResource(R.string.pl_failed)
     val pendingDialogMsg = stringResource(R.string.pl_uninstall_confirm_android)
+    val latestPlugin by rememberUpdatedState(p)
+    val latestActions by rememberUpdatedState(a)
+    val latestRemoved by rememberUpdatedState(removed)
+    val latestPendingDialogMsg by rememberUpdatedState(pendingDialogMsg)
+    val latestFailedMsg by rememberUpdatedState(failedMsg)
     fun launchUninstall() {
+        val pluginId = latestPlugin.id
+        val actions = latestActions
+        val removedText = latestRemoved
+        val pendingText = latestPendingDialogMsg
+        val failedText = latestFailedMsg
         scope.launch {
             toast.show(
-                when (a.uninstallOutcome(p.id)) {
-                    UninstallOutcome.REMOVED -> removed
-                    UninstallOutcome.PENDING_SYSTEM_DIALOG -> pendingDialogMsg
-                    UninstallOutcome.FAILED -> failedMsg
+                when (actions.uninstallOutcome(pluginId)) {
+                    UninstallOutcome.REMOVED -> removedText
+                    UninstallOutcome.PENDING_SYSTEM_DIALOG -> pendingText
+                    UninstallOutcome.FAILED -> failedText
                 },
             )
         }
@@ -145,7 +156,7 @@ internal fun PluginDetail(
                     Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         KBtn(
                             stringResource(R.string.pl_delete_short),
-                            ::launchUninstall,
+                            { launchUninstall() },
                             Modifier.weight(0.85f),
                             kind = BtnKind.Surface,
                             height = 42.dp,
@@ -326,7 +337,7 @@ internal fun PluginDetail(
         if (p.removable) {
             KBtn(
                 stringResource(if (arm.armed) R.string.pl_delete_arm else R.string.pl_delete),
-                { arm.tap(::launchUninstall) },
+                { arm.tap { launchUninstall() } },
                 Modifier.fillMaxWidth().padding(top = if (!p.native && !p.blocked && p.hasSource) 8.dp else 20.dp),
                 kind = BtnKind.Surface,
                 icon = DshGlyphs.Trash,

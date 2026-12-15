@@ -54,6 +54,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -168,15 +169,17 @@ fun TerminalScreen(
     val c = Dsh.colors
     // Черновик, история recall, модификаторы Ctrl/Alt и pasteConfirm изолированы по вкладке activeId (DSH-190).
     val tabKey = activeId.orEmpty()
+    val latestTabKey by rememberUpdatedState(tabKey)
     val draftsByTab = remember { mutableStateMapOf<String, TabInputDraft>() }
     LaunchedEffect(tabs) {
         val validKeys = tabs.mapTo(HashSet()) { it.id } + ""
         draftsByTab.keys.retainAll(validKeys)
     }
-    fun currentDraft(): TabInputDraft = draftsByTab[tabKey] ?: TabInputDraft()
-    val draft = currentDraft()
+    fun currentDraft(): TabInputDraft = draftsByTab[latestTabKey] ?: TabInputDraft()
+    val draft = draftsByTab[tabKey] ?: TabInputDraft()
     fun updateDraft(transform: (TabInputDraft) -> TabInputDraft) {
-        draftsByTab[tabKey] = transform(currentDraft())
+        val key = latestTabKey
+        draftsByTab[key] = transform(draftsByTab[key] ?: TabInputDraft())
     }
     val input = draft.input
     val ctrl = draft.ctrl
@@ -197,6 +200,13 @@ fun TerminalScreen(
     val secretInput = model?.maskInput == true
     val canType = writable && status == TermStatus.Ready
     val canRetry = canType && !busy
+    val latestBusy by rememberUpdatedState(busy)
+    val latestSecretInput by rememberUpdatedState(secretInput)
+    val latestHistory by rememberUpdatedState(history)
+    val latestOnRun by rememberUpdatedState(onRun)
+    val latestOnStdin by rememberUpdatedState(onStdin)
+    val latestOnRaw by rememberUpdatedState(onRaw)
+    val latestOnClear by rememberUpdatedState(onClear)
 
     fun setInput(t: String) { updateDraft { it.copy(input = TextFieldValue(t, TextRange(t.length))) } }
     val prefillHint = stringResource(R.string.tm_prefilled)
@@ -204,18 +214,19 @@ fun TerminalScreen(
         if (prefill != null && activeId != null) { setInput(prefill.trimEnd('\n')); toast.show(prefillHint); onPrefilled() }
     }
     fun recallBy(d: Int) {
-        if (secretInput || history.isEmpty()) return
+        val hist = latestHistory
+        if (latestSecretInput || hist.isEmpty()) return
         val cur = currentDraft()
-        val nextRecall = (cur.recall + d).coerceIn(-1, history.lastIndex)
-        val nextText = if (nextRecall < 0) "" else history[history.lastIndex - nextRecall]
+        val nextRecall = (cur.recall + d).coerceIn(-1, hist.lastIndex)
+        val nextText = if (nextRecall < 0) "" else hist[hist.lastIndex - nextRecall]
         updateDraft { it.copy(recall = nextRecall, input = TextFieldValue(nextText, TextRange(nextText.length))) }
     }
     fun send(t: String) {
         when {
-            busy && t.isEmpty() -> { onRaw("\u0003"); toast.show("^C") }
-            busy -> onStdin(t)
+            latestBusy && t.isEmpty() -> { latestOnRaw("\u0003"); toast.show("^C") }
+            latestBusy -> latestOnStdin(t)
             t.isBlank() -> return
-            else -> onRun(t)
+            else -> latestOnRun(t)
         }
         updateDraft { it.copy(input = TextFieldValue(""), recall = -1) }
     }
@@ -232,16 +243,16 @@ fun TerminalScreen(
         if (added != null && (cur.ctrl || cur.alt)) {
             if (cur.ctrl) {
                 when (added.lowercaseChar()) {
-                    'c', 'с' -> { onRaw("\u0003"); toast.show("^C") }
-                    'l', 'д' -> onClear()
+                    'c', 'с' -> { latestOnRaw("\u0003"); toast.show("^C") }
+                    'l', 'д' -> latestOnClear()
                     else -> {
                         val ch = added.lowercaseChar()
-                        if (ch in 'a'..'z') onRaw(((ch - 'a') + 1).toChar().toString())
+                        if (ch in 'a'..'z') latestOnRaw(((ch - 'a') + 1).toChar().toString())
                     }
                 }
                 updateDraft { it.copy(ctrl = false) }
             } else {
-                onRaw("\u001b$added"); updateDraft { it.copy(alt = false) }
+                latestOnRaw("\u001b$added"); updateDraft { it.copy(alt = false) }
             }
             return
         }
@@ -341,7 +352,7 @@ fun TerminalScreen(
                     Box(Modifier.weight(1f).height(42.dp), contentAlignment = Alignment.CenterStart) {
                         BasicTextField(
                             value = input,
-                            onValueChange = ::typed,
+                            onValueChange = { typed(it) },
                             enabled = canType,
                             singleLine = true,
                             visualTransformation = if (secretInput) PasswordVisualTransformation() else VisualTransformation.None,

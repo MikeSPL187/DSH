@@ -327,7 +327,8 @@ fun MainAppHost(
     }
 
     val defaultWorkspaceLabel = stringResource(R.string.workspace_default)
-    fun workspaceLabelOf(name: String) = if (name == DEFAULT_WORKSPACE_DIR_NAME) defaultWorkspaceLabel else name
+    val latestDefaultWorkspaceLabel by rememberUpdatedState(defaultWorkspaceLabel)
+    fun workspaceLabelOf(name: String) = if (name == DEFAULT_WORKSPACE_DIR_NAME) latestDefaultWorkspaceLabel else name
     val chatSender = remember(dshRepository, runtimeManager) {
         ChatSender(
             context, application.applicationScope, dshRepository, ui, runtimeUi, runtimeManager, chatAttachments,
@@ -348,7 +349,7 @@ fun MainAppHost(
         if (uris.isEmpty()) return
         val isIncognito = ui.chatMode == ChatMode.INCOGNITO
         val targetContext = listOf(ui.activeHostId, ui.selectedSessionId, ui.pendingChatId, ui.chatMode, runtimeUi.activeWorkspaceName)
-        val workspaceDir = File(activeWorkspace, runtimeUi.activeWorkspaceName)
+        val workspaceDir = File(currentWorkspace.value, runtimeUi.activeWorkspaceName)
         scope.launch {
             val isStillSame: () -> Boolean = {
                 targetContext == listOf(ui.activeHostId, ui.selectedSessionId, ui.pendingChatId, ui.chatMode, runtimeUi.activeWorkspaceName)
@@ -390,11 +391,11 @@ fun MainAppHost(
     MainAppHostPostGateEffects(
         context = context, application = application, ui = ui, runtimeUi = runtimeUi,
         dshRepository = dshRepository, runtimeManager = runtimeManager, layout = layout,
-        status = status, activeWorkspaceFolderPath = activeWorkspaceFolderPath, importAttachments = ::importAttachments,
+        status = status, activeWorkspaceFolderPath = activeWorkspaceFolderPath, importAttachments = { uris, after -> importAttachments(uris, after) },
     )
     AppWave6PostGateEffects(
         context = context, ui = ui, voice = voice, voiceEnabled = voiceEnabled,
-        importAttachments = ::importAttachments,
+        importAttachments = { uris, after -> importAttachments(uris, after) },
         onLaunchCamera = takePhotoAction,
     )
     HostRestartBridgeEffect(ui.activeHostId, dshRepository, runtimeManager, activeWorkspace)
@@ -655,7 +656,7 @@ fun MainAppHost(
                                             cachedModelGroups = activeCachedModels?.groups.orEmpty(), availableModelNames = availableModelNames,
                                             effectiveModelIdByName = effectiveModelIdByName, activeWorkspace = activeWorkspace,
                                             activeWorkspaceFolderPath = activeWorkspaceFolderPath,
-                                            workspaceLabelOf = ::workspaceLabelOf, workspaceFolders = workspaceFolders,
+                                            workspaceLabelOf = { workspaceLabelOf(it) }, workspaceFolders = workspaceFolders,
                                             chatSender = chatSender, directCoordinator = directCoordinator, arenaCoordinator = arenaCoordinator,
                                             voice = voice, voiceEnabled = voiceEnabled, cotTranslationEnabled = cotTranslationEnabled, chatAttachments = chatAttachments,
                                             onPickAttachments = { attachmentPickerLauncher.launch(arrayOf("*/*")) },

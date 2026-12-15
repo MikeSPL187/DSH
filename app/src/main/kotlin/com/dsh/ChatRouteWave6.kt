@@ -8,6 +8,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import com.dsh.core.data.DshRepository
@@ -213,18 +214,22 @@ internal fun rememberWave6ChatPresentation(
         persistedTablesByMessageId + dataTables
     }
 
+    val latestActiveMessages by rememberUpdatedState(activeMessages)
+    val latestWorkspaceRoot by rememberUpdatedState(workspaceRoot)
+
     fun launchEscalation() {
         directCoordinator.stopStreaming()
         arenaCoordinator.cancel()
         val wasIncognito = ui.chatMode == ChatMode.INCOGNITO
         val incognitoAttachments = if (wasIncognito) attachments.toList() else emptyList()
+        val targetWorkspaceRoot = latestWorkspaceRoot
         scope.launch {
             val outcome = DirectEscalation.escalate(
                 ui = ui,
                 runtimeUi = runtimeUi,
                 repository = repository,
                 runtimeManager = runtimeManager,
-                workspaceRoot = workspaceRoot,
+                workspaceRoot = targetWorkspaceRoot,
                 onIncognitoCleared = {
                     incognitoAttachments.forEach { it.inMemoryBytes?.fill(0) }
                     attachments.forEach { it.inMemoryBytes?.fill(0) }
@@ -287,7 +292,7 @@ internal fun rememberWave6ChatPresentation(
                 }
                 ui.chatMode = ChatMode.DIRECT
                 ui.escalatedToAgent = false
-                if (leavingIncognito || sessionId?.startsWith("direct-") != true) {
+                if (leavingIncognito || ui.selectedSessionId?.startsWith("direct-") != true) {
                     ui.selectedSessionId = null
                 }
                 ui.activeDirectQuote = null
@@ -295,7 +300,7 @@ internal fun rememberWave6ChatPresentation(
             ChatMode.AGENT -> {
                 if (ui.chatMode == ChatMode.INCOGNITO && IncognitoStore.isActiveWithData()) {
                     ui.showIncognitoEscalateConfirm = true
-                } else if (ui.chatMode == ChatMode.DIRECT && activeMessages.isNotEmpty()) {
+                } else if (ui.chatMode == ChatMode.DIRECT && latestActiveMessages.isNotEmpty()) {
                     launchEscalation()
                 } else {
                     directCoordinator.stopStreaming()
@@ -354,7 +359,7 @@ internal fun rememberWave6ChatPresentation(
     )
 
     val wave6Actions = ChatWave6Actions(
-        onSelectChatMode = ::switchToMode,
+        onSelectChatMode = { switchToMode(it) },
         onMarkupAttachment = {},
         onMarkupExported = { bytes, sourceAttachment, _ ->
             val targetContext = listOf(ui.activeHostId, ui.selectedSessionId, ui.pendingChatId, ui.chatMode, runtimeUi.activeWorkspaceName)

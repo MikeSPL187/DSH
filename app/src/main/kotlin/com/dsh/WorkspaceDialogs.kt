@@ -48,7 +48,7 @@ internal fun WorkspaceDialogs(
                         scope.launch {
                             ops.create(name).onSuccess { created ->
                                 runtimeUi.activeWorkspaceName = created
-                            }.onFailure(::report)
+                            }.onFailure { report(it) }
                             runtimeUi.workspaceRevision += 1
                         }
                     },
@@ -129,7 +129,7 @@ internal fun WorkspaceDialogs(
                                 if (folder.name == runtimeUi.activeWorkspaceName) runtimeUi.activeWorkspaceName = DEFAULT_WORKSPACE_DIR_NAME
                                 // Открытая сессия удалённого проекта больше не выбрана.
                                 if (folder.sessions.any { it.sessionId == ui.selectedSessionId }) ui.selectedSessionId = null
-                            }.onFailure(::report)
+                            }.onFailure { report(it) }
                             runtimeUi.workspaceRevision += 1
                         }
                     },
@@ -153,7 +153,7 @@ internal fun WorkspaceDialogs(
                     onClick = {
                         val title = runtimeUi.renameSessionTitle
                         close()
-                        scope.launch { ops.renameSession(target.sessionId, target.title, title).onFailure(::report) }
+                        scope.launch { ops.renameSession(target.sessionId, target.title, title).onFailure { report(it) } }
                     },
                 )
             },

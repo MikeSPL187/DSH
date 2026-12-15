@@ -13,7 +13,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -42,41 +44,45 @@ fun rememberSheetDismissNestedScroll(
     heightProvider: () -> Int,
     onDismiss: () -> Unit,
     scope: CoroutineScope,
-): NestedScrollConnection = remember(scrollState, drag, onDismiss, scope) {
-    object : NestedScrollConnection {
-        override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-            val current = drag.value
-            if (current > 0f && available.y < 0f) {
-                val next = (current + available.y).coerceAtLeast(0f)
-                val consumedY = next - current
-                scope.launch { drag.snapTo(next) }
-                return Offset(0f, consumedY)
+): NestedScrollConnection {
+    val latestHeightProvider by rememberUpdatedState(heightProvider)
+    val latestOnDismiss by rememberUpdatedState(onDismiss)
+    return remember(scrollState, drag, scope) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                val current = drag.value
+                if (current > 0f && available.y < 0f) {
+                    val next = (current + available.y).coerceAtLeast(0f)
+                    val consumedY = next - current
+                    scope.launch { drag.snapTo(next) }
+                    return Offset(0f, consumedY)
+                }
+                return Offset.Zero
             }
-            return Offset.Zero
-        }
 
-        override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-            if (source == NestedScrollSource.UserInput && available.y > 0f && scrollState.value == 0) {
-                val next = (drag.value + available.y).coerceAtLeast(0f)
-                scope.launch { drag.snapTo(next) }
-                return Offset(0f, available.y)
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && available.y > 0f && scrollState.value == 0) {
+                    val next = (drag.value + available.y).coerceAtLeast(0f)
+                    scope.launch { drag.snapTo(next) }
+                    return Offset(0f, available.y)
+                }
+                return Offset.Zero
             }
-            return Offset.Zero
-        }
 
-        override suspend fun onPreFling(available: Velocity): Velocity {
-            if (drag.value > 0f) {
-                settleSheetDrag(drag, heightProvider(), available.y, onDismiss)
-                return available
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (drag.value > 0f) {
+                    settleSheetDrag(drag, latestHeightProvider(), available.y, latestOnDismiss)
+                    return available
+                }
+                return Velocity.Zero
             }
-            return Velocity.Zero
-        }
 
-        override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
-            if (drag.value > 0f) {
-                settleSheetDrag(drag, heightProvider(), available.y, onDismiss)
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                if (drag.value > 0f) {
+                    settleSheetDrag(drag, latestHeightProvider(), available.y, latestOnDismiss)
+                }
+                return Velocity.Zero
             }
-            return Velocity.Zero
         }
     }
 }
@@ -105,6 +111,8 @@ fun SheetGrabHandle(
     closeLabel: String? = null,
 ) {
     val label = closeLabel?.takeIf { it.isNotBlank() }
+    val latestHeightProvider by rememberUpdatedState(heightProvider)
+    val latestOnDismiss by rememberUpdatedState(onDismiss)
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -114,7 +122,7 @@ fun SheetGrabHandle(
                     Modifier.semantics {
                         contentDescription = label
                         role = Role.Button
-                        onClick(label = label) { onDismiss(); true }
+                        onClick(label = label) { latestOnDismiss(); true }
                     }
                 } else {
                     Modifier
@@ -126,7 +134,7 @@ fun SheetGrabHandle(
                     scope.launch { drag.snapTo((drag.value + d).coerceAtLeast(0f)) }
                 },
                 onDragStopped = { v ->
-                    settleSheetDrag(drag, heightProvider(), v, onDismiss)
+                    settleSheetDrag(drag, latestHeightProvider(), v, latestOnDismiss)
                 },
             ),
         contentAlignment = Alignment.Center,

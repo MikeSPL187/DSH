@@ -131,7 +131,7 @@ fun AutomationHomeScreen(
                     raw.startsWith("edit:") -> AuPage.Edit(raw.removePrefix("edit:"))
                     else -> AuPage.List
                 }
-                val pages = encoded.map(::decode).ifEmpty { listOf(AuPage.List) }
+                val pages = encoded.map { decode(it) }.ifEmpty { listOf(AuPage.List) }
                 PageStack(pages.first()).also { st -> pages.drop(1).forEach(st::push) }
             },
         ),
