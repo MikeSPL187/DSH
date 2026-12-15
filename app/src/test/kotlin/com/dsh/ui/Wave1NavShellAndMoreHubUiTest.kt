@@ -38,8 +38,10 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
-import java.io.File
+import android.os.Looper
+import kotlin.io.path.createTempDirectory
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "ru-w390dp-h844dp-xxhdpi")
@@ -53,158 +55,210 @@ class Wave1NavShellAndMoreHubUiTest {
         ScreenLockState.locked = false
     }
 
+    private fun advanceAndIdle(millis: Long = 500L) {
+        compose.mainClock.advanceTimeBy(millis)
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+    }
+
+    private fun withManualClock(block: () -> Unit) {
+        compose.mainClock.autoAdvance = false
+        try {
+            block()
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+    }
+
     @Test
     fun moreHubRendersLiveWorkspaceAndDispatchesAllActions() {
         val clicks = mutableListOf<String>()
-        compose.setContent {
-            DshTheme {
-                MoreHubContent(
-                    workspaceLabel = "Atlas",
-                    gitBranch = "feat/search",
-                    hostStatusText = "Host подключён",
-                    enabledPluginsCount = 3,
-                    memoryFactCount = 12,
-                    bookmarkCount = 7,
-                    versionName = "2.1.2",
-                    onOpenDrawer = { clicks += "drawer" },
-                    onOpenExtensions = { clicks += "ext" },
-                    onOpenCommands = { clicks += "cmd" },
-                    onOpenMemory = { clicks += "mem" },
-                    onOpenBookmarks = { clicks += "bm" },
-                    onOpenSettings = { clicks += "set" },
-                )
+        withManualClock {
+            compose.setContent {
+                DshTheme {
+                    MoreHubContent(
+                        workspaceLabel = "Atlas",
+                        gitBranch = "feat/search",
+                        hostStatusText = "Host подключён",
+                        enabledPluginsCount = 3,
+                        memoryFactCount = 12,
+                        bookmarkCount = 7,
+                        versionName = "2.1.2",
+                        onOpenDrawer = { clicks += "drawer" },
+                        onOpenExtensions = { clicks += "ext" },
+                        onOpenCommands = { clicks += "cmd" },
+                        onOpenMemory = { clicks += "mem" },
+                        onOpenBookmarks = { clicks += "bm" },
+                        onOpenSettings = { clicks += "set" },
+                    )
+                }
             }
+            advanceAndIdle()
+            compose.onNodeWithText("Ещё").assertIsDisplayed()
+            compose.onNodeWithText("feat/search   /   Host подключён").assertIsDisplayed()
+            compose.onNodeWithText("2.1.2").assertExists()
+
+            compose.onNodeWithText("Расширения").performScrollTo().performClick()
+            advanceAndIdle(200L)
+            compose.onNodeWithText("Команды").performScrollTo().performClick()
+            advanceAndIdle(200L)
+            compose.onNodeWithText("Память").performScrollTo().performClick()
+            advanceAndIdle(200L)
+            compose.onNodeWithText("Закладки").performScrollTo().performClick()
+            advanceAndIdle(200L)
+            compose.onNodeWithText("Настройки").performScrollTo().performClick()
+            advanceAndIdle(200L)
+
+            assertEquals(listOf("ext", "cmd", "mem", "bm", "set"), clicks)
         }
-        compose.onNodeWithText("Ещё").assertIsDisplayed()
-        compose.onNodeWithText("feat/search   /   Host подключён").assertIsDisplayed()
-        compose.onNodeWithText("2.1.2").assertExists()
-
-        compose.onNodeWithText("Расширения").performScrollTo().performClick()
-        compose.onNodeWithText("Команды").performScrollTo().performClick()
-        compose.onNodeWithText("Память").performScrollTo().performClick()
-        compose.onNodeWithText("Закладки").performScrollTo().performClick()
-        compose.onNodeWithText("Настройки").performScrollTo().performClick()
-
-        assertEquals(listOf("ext", "cmd", "mem", "bm", "set"), clicks)
     }
 
     @Test
     fun commandPaletteShowsEmptyStateAndClearsSearch() {
-        val ui = AppUiState(AppSettings(showCodingView = true), File("/tmp"), true)
-        compose.setContent {
-            DshTheme(darkTheme = true) {
-                IdeCommandPaletteDialog(
-                    ui = ui,
-                    sessions = emptyList(),
-                    directSessions = emptyList(),
-                    terminalSupported = true,
-                    onDismiss = {},
-                )
+        val dir = createTempDirectory("dsh_wave1_palette").toFile()
+        try {
+            val ui = AppUiState(AppSettings(showCodingView = true), dir, true)
+            withManualClock {
+                compose.setContent {
+                    DshTheme(darkTheme = true) {
+                        IdeCommandPaletteDialog(
+                            ui = ui,
+                            sessions = emptyList(),
+                            directSessions = emptyList(),
+                            terminalSupported = true,
+                            onDismiss = {},
+                        )
+                    }
+                }
+                advanceAndIdle(600L)
+                compose.onNode(hasSetTextAction()).performTextInput("несуществующая-команда-xyz")
+                advanceAndIdle(400L)
+                compose.onNodeWithText("Попробуйте часть названия.").assertIsDisplayed()
+                compose.onNodeWithText("Очистить поиск").performClick()
+                advanceAndIdle(400L)
+                compose.onNodeWithText("Настройки").assertIsDisplayed()
             }
+        } finally {
+            dir.deleteRecursively()
         }
-        compose.onNode(hasSetTextAction()).performTextInput("несуществующая-команда-xyz")
-        compose.onNodeWithText("Попробуйте часть названия.").assertIsDisplayed()
-        compose.onNodeWithText("Очистить поиск").performClick()
-        compose.onNodeWithText("Настройки").assertIsDisplayed()
     }
 
     @Test
     fun bridgeUpdateAndAccountBonusAndIdeTopBarRenderInDS20() {
         var updated = false
-        compose.setContent {
-            DshTheme {
-                BridgeUpdateDialogContent(
-                    installedVersion = "7",
-                    latestVersion = "8",
-                    busy = false,
-                    status = null,
-                    error = null,
-                    onDismiss = {},
-                    onUpdate = { updated = true },
-                )
+        withManualClock {
+            compose.setContent {
+                DshTheme {
+                    BridgeUpdateDialogContent(
+                        installedVersion = "7",
+                        latestVersion = "8",
+                        busy = false,
+                        status = null,
+                        error = null,
+                        onDismiss = {},
+                        onUpdate = { updated = true },
+                    )
+                }
             }
+            advanceAndIdle(600L)
+            compose.onNodeWithText("Клиент Host").assertIsDisplayed()
+            compose.onNodeWithText("Обновить").performClick()
+            advanceAndIdle(200L)
+            assertTrue(updated)
         }
-        compose.onNodeWithText("Клиент Host").assertIsDisplayed()
-        compose.onNodeWithText("Обновить").performClick()
-        assertTrue(updated)
     }
 
     @Test
     fun accountBonusDialogAcknowledgesCleanly() {
         var acked = false
-        compose.setContent {
-            DshTheme {
-                AccountBonusDialogContent(
-                    bonuses = listOf(AccountBonusInfo("ord-1", "Бонус зачислен", "Баланс обновится в разделе «Модели и ключи».")),
-                    onAcknowledge = { acked = true },
-                )
+        withManualClock {
+            compose.setContent {
+                DshTheme {
+                    AccountBonusDialogContent(
+                        bonuses = listOf(AccountBonusInfo("ord-1", "Бонус зачислен", "Баланс обновится в разделе «Модели и ключи».")),
+                        onAcknowledge = { acked = true },
+                    )
+                }
             }
+            advanceAndIdle(600L)
+            compose.onNodeWithText("Бонус зачислен").assertIsDisplayed()
+            compose.onNodeWithText("Понятно").performClick()
+            advanceAndIdle(200L)
+            assertTrue(acked)
         }
-        compose.onNodeWithText("Бонус зачислен").assertIsDisplayed()
-        compose.onNodeWithText("Понятно").performClick()
-        assertTrue(acked)
     }
 
     @Test
     @Config(qualifiers = "ru-w1280dp-h800dp-xxhdpi")
     fun ideTopWorkspaceBarShowsBranchCtrlKAndLocalHost() {
         var paletteOpened = false
-        compose.setContent {
-            DshTheme {
-                IdeTopWorkspaceBar(
-                    workspaceLabel = "Atlas",
-                    gitBranch = "main",
-                    hostLive = true,
-                    onOpenDrawer = {},
-                    onOpenCommandPalette = { paletteOpened = true },
-                    onOpenSettings = {},
-                )
+        withManualClock {
+            compose.setContent {
+                DshTheme {
+                    IdeTopWorkspaceBar(
+                        workspaceLabel = "Atlas",
+                        gitBranch = "main",
+                        hostLive = true,
+                        onOpenDrawer = {},
+                        onOpenCommandPalette = { paletteOpened = true },
+                        onOpenSettings = {},
+                    )
+                }
             }
+            advanceAndIdle()
+            compose.onNodeWithText("main").assertIsDisplayed()
+            compose.onNodeWithText("Локальный Host").assertIsDisplayed()
+            compose.onNodeWithText("Ctrl + K").performClick()
+            advanceAndIdle(200L)
+            assertTrue(paletteOpened)
         }
-        compose.onNodeWithText("main").assertIsDisplayed()
-        compose.onNodeWithText("Локальный Host").assertIsDisplayed()
-        compose.onNodeWithText("Ctrl + K").performClick()
-        assertTrue(paletteOpened)
     }
 
     @Test
     fun mainAppShellPreservesChildStateAcrossCompactToRailRotation() {
-        val dir = File("/tmp")
-        val ui = AppUiState(AppSettings(), dir, true).apply { activePage = ActivePage.MORE }
-        val runtimeUi = AppRuntimeUiState(false, 0f to "")
-        var landscape by mutableStateOf(false)
-        compose.setContent {
-            DshTheme {
-                Box(Modifier.requiredSize(if (landscape) 800.dp else 390.dp, if (landscape) 412.dp else 800.dp)) {
-                    MainAppShell(
-                        ui = ui,
-                        runtimeUi = runtimeUi,
-                        activeWorkspace = dir,
-                        activeWorkspaceFolderPath = dir.absolutePath,
-                        workspaceLabel = "Atlas",
-                        hostLive = true,
-                        hasActiveMessages = false,
-                        unreadChatsCount = 0,
-                        activeTasksCount = 0,
-                        moreBadgeCount = 0,
-                        drawerOrSheetOpen = false,
-                        onOpenDrawer = {},
-                        onBottomNavVisibleChanged = {},
-                    ) { _, _ ->
-                        var counter by remember { mutableIntStateOf(0) }
-                        Text("state-$counter")
-                        androidx.compose.material3.TextButton(onClick = { counter += 1 }) {
-                            Text("inc")
+        val dir = createTempDirectory("dsh_wave1_shell").toFile()
+        try {
+            val ui = AppUiState(AppSettings(), dir, true).apply { activePage = ActivePage.MORE }
+            val runtimeUi = AppRuntimeUiState(false, 0f to "")
+            var landscape by mutableStateOf(false)
+            withManualClock {
+                compose.setContent {
+                    DshTheme {
+                        Box(Modifier.requiredSize(if (landscape) 800.dp else 390.dp, if (landscape) 412.dp else 800.dp)) {
+                            MainAppShell(
+                                ui = ui,
+                                runtimeUi = runtimeUi,
+                                activeWorkspace = dir,
+                                activeWorkspaceFolderPath = dir.absolutePath,
+                                workspaceLabel = "Atlas",
+                                hostLive = true,
+                                hasActiveMessages = false,
+                                unreadChatsCount = 0,
+                                activeTasksCount = 0,
+                                moreBadgeCount = 0,
+                                drawerOrSheetOpen = false,
+                                onOpenDrawer = {},
+                                onBottomNavVisibleChanged = {},
+                            ) { _, _ ->
+                                var counter by remember { mutableIntStateOf(0) }
+                                Text("state-$counter")
+                                androidx.compose.material3.TextButton(onClick = { counter += 1 }) {
+                                    Text("inc")
+                                }
+                            }
                         }
                     }
                 }
-            }
-        }
-        compose.onNodeWithText("inc").performClick()
-        compose.onNodeWithText("state-1").assertIsDisplayed()
+                advanceAndIdle()
+                compose.onNodeWithText("inc").performClick()
+                advanceAndIdle(200L)
+                compose.onNodeWithText("state-1").assertIsDisplayed()
 
-        compose.runOnIdle { landscape = true }
-        compose.waitForIdle()
-        compose.onNodeWithText("state-1").assertIsDisplayed()
+                compose.runOnUiThread { landscape = true }
+                advanceAndIdle()
+                compose.onNodeWithText("state-1").assertIsDisplayed()
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 }

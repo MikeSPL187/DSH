@@ -138,6 +138,10 @@ android {
             }
             test.maxHeapSize = "3g"
             test.testLogging {
+                events(
+                    org.gradle.api.tasks.testing.logging.TestLogEvent.STARTED,
+                    org.gradle.api.tasks.testing.logging.TestLogEvent.FAILED,
+                )
                 exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
                 showExceptions = true
                 showCauses = true
