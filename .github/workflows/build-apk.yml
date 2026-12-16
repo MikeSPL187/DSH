@@ -48,6 +48,9 @@ jobs:
           python3 scripts/check-module-boundaries.py
           PYTHONPATH=infra/qa python3 -m unittest scripts/tests/*-test.py infra/qa/*-test.py
 
+      - name: Zero-Legacy Design System 2.0 guard
+        run: python3 -m unittest -v scripts/tests/zero-legacy-design-test.py
+
       - name: Verify bridge-plugin digest and run bridge-plugin tests
         run: |
           sh infra/rootfs/prepare-bridge.sh

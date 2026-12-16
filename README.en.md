@@ -4,7 +4,7 @@
 
 DSH is a single-APK Android application (`app.dsh.mobile`) built for **both instant everyday conversation and full-scale software engineering on your phone or tablet**. Chat in 0 ms via direct SSE without booting Linux, or switch seamlessly into a local Debian 13 + Node 24 `proot` runtime running the full DeepSeek Harness agent (`MikeSPL187/DSH-agent`) and remote HTTPS/SSH workspaces.
 
-> Status: DSH 2.0 + Wave 6 shipped in a single APK (`app.dsh.mobile`), Porcelain / Graphite design system, `:browser` process isolation for WebView / Live Canvas / DevTools Mini, and strict IPC Bound Service isolation for native APK plugins.
+> Status: DSH 2.0 shipped in a single APK (`app.dsh.mobile`), DSH 2.0 Design System (Light / Dark / System, Noto Sans / Liberation Serif / Noto Sans Mono, Lucide icons), `:browser` process isolation for WebView / Live Canvas / DevTools Mini, and strict IPC Bound Service isolation for native APK plugins.
 
 ## What makes DSH different
 

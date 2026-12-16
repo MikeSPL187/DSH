@@ -3,7 +3,7 @@
 Единый APK (`app.dsh.mobile`) для повседневного общения и программирования с прямым 0ms SSE-чатом
 (без запуска Linux), локальным агентом DeepSeek Harness (`MikeSPL187/DSH-agent`, Debian 13 + Node 24 под `proot`)
 и удалёнными хостами (HTTPS с обязательным TLS SHA-256 пиннингом / SSH с Ed25519-ключами в Keystore и пробросом портов).
-Интерфейс — Jetpack Compose («Фарфор / Графит»), данные — через мультиплексор `/api/remote.mux`
+Интерфейс — Jetpack Compose (Дизайн-система DSH 2.0: Светлая / Тёмная / Системная), данные — через мультиплексор `/api/remote.mux`
 (HTTP/WS на `127.0.0.1` или удалённый Host), прямые провайдеры (`DirectChatClient`) и Room v6
 (с FTS4 `unicode61`, закладками, папками и ветвлением `< 1 / N >`).
 
@@ -25,7 +25,7 @@ app                      сборка приложения: MainActivity, MainAp
  ├─ core:data            DshRepository и области (плагины, аккаунт, задачи…), Room v6 (FTS4, ветки, папки), настройки
  ├─ core:protocol        RemoteClient (`/api/remote.mux`) + DirectChatClient / WebSearch / DeepResearch / ImageGen / LanCleartextBridge
  ├─ core:bridge          bridge/v1: каталог плагинов, слоты
- ├─ core:designsystem    токены «Фарфор»/«Графит», иконки, компоненты, листы, kit (каркас экранов)
+ ├─ core:designsystem    токены DSH 2.0 (`DshLight`/`DshDark`/HighContrast), шрифты Noto/Liberation, иконки Lucide, компоненты, листы, kit
  └─ core:model           модели данных, PublicNetGuard, SecretScrubber, BranchTreeResolver, ChameleonPolicy, Tr
 tooling:*                проверка контракта с Host и генерация — не входят в APK
 ```

@@ -171,10 +171,6 @@ val DshDarkHighContrast = DshDark.copy(
     accent = Color(0xFFADC2FF),
 )
 
-/** Временные алиасы совместимости для промежуточных волн (удаляются в Wave 7). */
-val DshPorcelain: DshColors = DshLight
-val DshGraphite: DshColors = DshDark
-
 val LocalDshColors = staticCompositionLocalOf { DshLight }
 
 /** Настройка доступности «Уменьшить движение» (`69-2`). */
