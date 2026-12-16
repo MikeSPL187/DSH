@@ -429,24 +429,6 @@ fun Gic(icon: ImageVector, tone: Tone = Tone.Plain) {
     Icon(icon, null, tint = fg, modifier = Modifier.size(21.dp))
 }
 
-/** Временные константы совместимости (удаляются в Wave 7). */
-object Si {
-    val c1 = Color(0xFF1D4BFA)
-    val c2 = Color(0xFF1D4BFA)
-    val c3 = Color(0xFF06704D)
-    val c4 = Color(0xFF996013)
-    val c5 = Color(0xFFC63532)
-    val c6 = Color(0xFF656B79)
-    val c7 = Color(0xFF06704D)
-    val c8 = Color(0xFF1D4BFA)
-}
-
-/** Временная обёртка совместимости (удаляется в Wave 7): монохромная Lucide-иконка `21dp` без цветной плитки. */
-@Composable
-fun SiTile(icon: ImageVector, @Suppress("UNUSED_PARAMETER") color: Color) {
-    Icon(icon, null, tint = Dsh.colors.soft, modifier = Modifier.size(21.dp))
-}
-
 /** One labelled accessibility action for a composite control. Place before its touch modifier. */
 fun Modifier.actionSemantics(
     label: String,
@@ -545,7 +527,6 @@ fun StRow(
     title: String,
     modifier: Modifier = Modifier,
     icon: ImageVector? = null,
-    @Suppress("UNUSED_PARAMETER") tile: Color = Si.c6,
     sub: String? = null,
     subColor: Color = Dsh.colors.muted,
     value: String? = null,
@@ -633,12 +614,11 @@ private fun TitleWithBadge(title: String, badge: String, color: Color) {
 
 /** Плоская строка с переключателем `.switch`. */
 @Composable
-fun StToggle(title: String, checked: Boolean, onChange: (Boolean) -> Unit, icon: ImageVector, tile: Color = Si.c6, sub: String? = null) {
+fun StToggle(title: String, checked: Boolean, onChange: (Boolean) -> Unit, icon: ImageVector, sub: String? = null) {
     StRow(
         title,
         modifier = Modifier.actionSemantics(title, description = sub, role = Role.Switch, checked = checked) { onChange(!checked) },
         icon = icon,
-        tile = tile,
         sub = sub,
         onClick = { onChange(!checked) },
     ) {

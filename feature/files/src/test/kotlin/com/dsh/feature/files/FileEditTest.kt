@@ -114,7 +114,7 @@ class FileEditorHistoryTest {
         assertEquals(afterFirst, e.matchComputations)
 
         val cache = SyntaxHighlightCache()
-        val colors = com.dsh.core.designsystem.DshPorcelain
+        val colors = com.dsh.core.designsystem.DshLight
         val annotated = androidx.compose.ui.text.AnnotatedString(e.value.text)
         EditorLook("kt", colors, "alpha", e.matches, 0, cache).filter(annotated)
         EditorLook("kt", colors, "alpha", e.matches, 1, cache).filter(annotated)
@@ -181,7 +181,7 @@ class EditorHighlightTest {
     @Test
     fun `syntax highlight keeps the text so offsets stay valid`() {
         val text = "[versions]\nkotlin = \"2.0.21\" # comment\n// note\nfun main() {}\n"
-        val colors = com.dsh.core.designsystem.DshPorcelain
+        val colors = com.dsh.core.designsystem.DshLight
         val out = highlight(text.split('\n'), "toml", colors)
         assertEquals(text, out.text)
         assertTrue(out.spanStyles.isNotEmpty())

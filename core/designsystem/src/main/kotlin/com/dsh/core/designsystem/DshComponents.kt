@@ -144,45 +144,10 @@ fun DshSectionLabel(text: String, modifier: Modifier = Modifier, trailing: Strin
     }
 }
 
-/**
- * Плоский контейнер строк 2.0 (заменяет старую карточку-группу; временное имя `DshGroup` удаляется в Wave 7).
- */
-@Composable
-fun DshGroup(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
-    Column(
-        modifier = modifier.fillMaxWidth().background(Dsh.colors.bg),
-        content = content,
-    )
-}
-
 /** Тонкий `1dp line` разделитель между строками. */
 @Composable
 fun DshDivider(inset: Dp = 0.dp) {
     Box(Modifier.fillMaxWidth().padding(start = inset).height(1.dp).background(Dsh.colors.line))
-}
-
-/**
- * Временная обёртка совместимости (удаляется в Wave 7): рендерит чистую монохромную Lucide-иконку 21 dp без цветной плитки.
- */
-@Composable
-fun DshIconTile(icon: ImageVector, @Suppress("UNUSED_PARAMETER") color: Color, modifier: Modifier = Modifier, size: Dp = 21.dp) {
-    Icon(
-        imageVector = icon,
-        contentDescription = null,
-        tint = Dsh.colors.soft,
-        modifier = modifier.size(size.coerceAtMost(24.dp)),
-    )
-}
-
-/** Временные константы совместимости (удаляются в Wave 7). */
-object DshTileColors {
-    val indigo = Color(0xFF1D4BFA)
-    val blue = Color(0xFF1D4BFA)
-    val green = Color(0xFF06704D)
-    val orange = Color(0xFF996013)
-    val red = Color(0xFFC63532)
-    val gray = Color(0xFF656B79)
-    val violet = Color(0xFF1D4BFA)
 }
 
 /**

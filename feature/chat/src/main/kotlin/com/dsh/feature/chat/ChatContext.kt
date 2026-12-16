@@ -105,7 +105,7 @@ internal fun tokens(n: Long): String {
     }
 }
 
-/** Цвета состава контекста DS 2.0 (без legacy Si.*): инструкции, инструменты, разговор. */
+/** Цвета состава контекста DS 2.0: инструкции, инструменты, разговор. */
 @Composable
 private fun partColors(): List<Color> {
     val c = Dsh.colors

@@ -2,10 +2,12 @@
 
 Основная ветка: `main`. Сначала прочитать `CLAUDE.md` в корне — там все правила.
 
-## Главное правило
-Каждый экран делается ТОЧЬ-В-ТОЧЬ как в `docs/design/dsh-prototype.html`. Старый дизайн экрана
-удаляется полностью (компоненты, строки, картинки). Логика приложения подключается к экранам
-прототипа; выдумывать данные нельзя (если правды нет — честная формулировка, сказать владельцу).
+## Главное правило (Дизайн-система DSH 2.0 — Waves 0–7 завершены)
+Каждый экран выполнен по канонической спецификации `docs/design/DSH2.html`, `docs/design/DSH2-System.html`,
+`docs/design/DSH2-Tokens.json` и `docs/design/DSH2-Map.csv` (темы Светлая / Тёмная / Системная, без AMOLED;
+Noto Sans / Liberation Serif / Noto Sans Mono; монохромные иконки Lucide). Старый дизайн 1.0 и устаревший HTML-прототип
+удалены полностью; соблюдение нулевого legacy гарантируется CI-стражем `scripts/tests/zero-legacy-design-test.py`.
+Логика приложения подключается к экранам 2.0; выдумывать данные нельзя (если правды нет — честная формулировка, сказать владельцу).
 
 ## Готово
 | Экран | Где | Примечание |
@@ -211,9 +213,9 @@ ANDROID_HOME=/opt/android-sdk bash ./gradlew --offline -q --no-daemon -Dorg.grad
 - Снимки экранов: `app/src/test/.../ui/ScreensGalleryTest.kt` (Robolectric) → `app/build/ui-screens/*.png`.
   На каждый экран: светлая/тёмная, 360/390/412 dp (`@Config(qualifiers = "ru-w360dp-h740dp-xxhdpi")`),
   все состояния; сценарий проходить нажатиями (`hasText(...)`, `performClick`, `performTextInput`).
-- Снимки прототипа той же ширины — Playwright (Node): открыть `docs/design/dsh-prototype.html`,
-  `document.querySelector('[data-go="files"]').click()` и т. п.; пример полного обхода — `docs/design/tools/sweep.js`.
-  Склеивать «прототип | приложение» попарно и смотреть глазами.
+- Снимки эталона той же ширины — Playwright (Node): открыть `docs/design/DSH2.html`,
+  выбрать нужный экран по коду в `#catalog button[data-id]` (например, `01-3`, `28-2`, `70-1`); пример обхода — `docs/design/tools/sweep.js`.
+  Склеивать «эталон 2.0 | приложение» попарно и смотреть глазами.
 - Эмулятор: `dsh26` (Android 8) без KVM — работает; `dsh30` не держит system_server.
   `emulator -avd dsh26 -no-window -no-audio -no-boot-anim -accel off -cores 4 -gpu swiftshader_indirect -no-snapshot-save`,
   пакет `app.dsh.mobile.debug`. Скачать rootfs в песочнице нельзя (TLS прокси) — это ограничение среды.

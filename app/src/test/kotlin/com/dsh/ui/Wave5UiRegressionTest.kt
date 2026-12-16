@@ -58,7 +58,7 @@ import java.io.File
 /**
  * UI-регрессия Wave 5: GFM Alerts, TeX Unicode fallback, Live Canvas кнопка, Subagents/Hooks/Skills/MCP Inspector,
  * Multi-File Diff Review с intra-line LCS и `/btw` эфемерный оверлей на 360/390/412dp, fontScale 1.3,
- * в темах «Фарфор» и «Графит».
+ * в Светлой и Тёмной темах Дизайн-системы 2.0.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "ru-w360dp-h740dp-xxhdpi")
