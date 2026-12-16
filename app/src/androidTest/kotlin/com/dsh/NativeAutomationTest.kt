@@ -162,6 +162,9 @@ class NativeAutomationTest {
             compose.onAllNodes(hasText(a.name) and hasClickAction()).onFirst().performScrollTo().performClick()
             val history = hasClickAction() and hasText(run.result, substring = true) and hasText("Today", substring = true)
             compose.onNode(history).performScrollTo().performClick()
+            val openSession = app.getString(com.dsh.feature.settings.R.string.au_run_open_session)
+            compose.waitUntil(15_000) { compose.onAllNodesWithText(openSession).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText(openSession).performClick()
             compose.waitUntil(60_000) { compose.onAllNodesWithTag("chat-thread").fetchSemanticsNodes().isNotEmpty() }
             val answer = hasText("ping") and hasAnyAncestor(hasTestTag("chat-thread"))
             compose.waitUntil(60_000) { compose.onAllNodes(answer).fetchSemanticsNodes().isNotEmpty() }

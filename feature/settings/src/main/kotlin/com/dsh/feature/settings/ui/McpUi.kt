@@ -1,13 +1,10 @@
 package com.dsh.feature.settings.ui
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -18,8 +15,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -33,16 +28,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -54,9 +39,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -70,8 +52,6 @@ import com.dsh.core.designsystem.kit.GLabel
 import com.dsh.core.designsystem.kit.Gl
 import com.dsh.core.designsystem.kit.KBtn
 import com.dsh.core.designsystem.kit.SheetTitle
-import com.dsh.core.designsystem.kit.Si
-import com.dsh.core.designsystem.kit.SiTile
 import com.dsh.core.designsystem.kit.StChips
 import com.dsh.core.designsystem.kit.StRow
 import com.dsh.core.designsystem.kit.SubNote
@@ -250,7 +230,7 @@ internal fun McpPage(ui: McpUi, a: SettingsActions, toast: ToastState, onOpen: (
         if (ui.pendingSecretSyncs > 0) {
             SubNote(stringResource(R.string.st_mcp_pending_secrets, ui.pendingSecretSyncs))
         }
-        Gl(Modifier.padding(top = 12.dp)) { row { StRow(stringResource(R.string.st_mcp_add), icon = DshGlyphs.Plus, tile = Si.c1, chevron = true, onClick = onAdd) } }
+        Gl(Modifier.padding(top = 12.dp)) { row { StRow(stringResource(R.string.st_mcp_add), icon = DshGlyphs.Plus, chevron = true, onClick = onAdd) } }
         SubNote(stringResource(R.string.st_mcp_note))
     }
 }
@@ -266,7 +246,12 @@ private fun McpServerRow(s: McpRow, onClick: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        SiTile(if (s.http) DshGlyphs.Globe else DshGlyphs.Term, if (s.http) Si.c7 else Si.c6)
+        Icon(
+            imageVector = if (s.http) DshGlyphs.Globe else DshGlyphs.Term,
+            contentDescription = null,
+            tint = if (s.status == McpStatus.OK) c.ok else c.soft,
+            modifier = Modifier.size(21.dp),
+        )
         Column(Modifier.weight(1f)) {
             Text(s.name, style = body(15.sp), color = c.t1, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(s.where, style = TextStyle(fontFamily = DshFonts.mono, fontSize = 12.sp, lineHeight = 16.sp), color = c.t3, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -445,25 +430,6 @@ internal fun ColumnScope.McpSheet(
     }
 }
 
-@Composable
-internal fun Line() = Box(Modifier.fillMaxWidth().height(1.dp).background(Dsh.colors.line))
-
-/** Строка `.mcp-kv div`: подпись t2 слева, значение 500 справа (ошибка — красным, обычным начертанием). */
-@Composable
-internal fun KvRow(label: String, value: String, error: Boolean = false) {
-    val c = Dsh.colors
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val labelMax = maxWidth * 0.52f
-        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(label, style = body(14.sp, 19.6.sp), color = c.t2, modifier = Modifier.widthIn(max = labelMax))
-            Text(
-                value, style = body(14.sp, 19.6.sp, if (error) FontWeight.Normal else FontWeight.Medium), color = if (error) c.danger else c.t1,
-                textAlign = TextAlign.End, modifier = Modifier.weight(1f),
-            )
-        }
-    }
-}
-
 /** Страница добавления/редактирования MCP-сервера (`mcpadd`). */
 @Composable
 internal fun McpAddPage(
@@ -611,50 +577,3 @@ private fun Modifier.layoutUp(dp: Int): Modifier = this.then(
         layout(p.width, (p.height - up).coerceAtLeast(0)) { p.place(0, -up) }
     },
 )
-
-/** Поле ввода `.ob-field` (54 dp, рамка и кольцо фокуса, опциональный `secret` и `trailing`). */
-@Composable
-internal fun ObField(
-    label: String,
-    value: String,
-    onChange: (String) -> Unit,
-    placeholder: String,
-    mono: Boolean = false,
-    icon: ImageVector? = null,
-    secret: Boolean = false,
-    keyboard: KeyboardType = KeyboardType.Text,
-    /** Итог проверки (`.ob-field.ok` / `.bad`): рамка зелёная или красная, пока поле не в фокусе; null — обычная. */
-    verdict: Boolean? = null,
-    trailing: (@Composable () -> Unit)? = null,
-) {
-    val c = Dsh.colors
-    var focused by remember { mutableStateOf(false) }
-    val rest = when (verdict) { true -> lerp(c.line, c.ok, 0.6f); false -> lerp(c.line, c.danger, 0.6f); null -> c.line }
-    val edge by animateColorAsState(if (focused) c.accent else rest, tween(250), label = "mcp-edge")
-    val ring by animateColorAsState(if (focused) c.accentSoft else Color.Transparent, tween(250), label = "mcp-ring")
-    val shape = RoundedCornerShape(16.dp)
-    Column {
-        Text(label, style = body(13.sp, 17.sp), color = c.t2, modifier = Modifier.padding(start = 2.dp, end = 2.dp, bottom = 6.dp))
-        Row(
-            Modifier.fillMaxWidth().drawBehind {
-                val w = 4.dp.toPx()
-                drawRoundRect(ring, Offset(-w / 2, -w / 2), Size(size.width + w, size.height + w), CornerRadius(16.dp.toPx() + w / 2), style = Stroke(w))
-            }.height(54.dp).clip(shape).background(c.s1).border(1.5.dp, edge, shape).padding(start = 14.dp, end = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            if (icon != null) Icon(icon, null, tint = c.t3, modifier = Modifier.size(18.dp))
-            Box(Modifier.weight(1f).padding(end = if (trailing == null) 8.dp else 0.dp), contentAlignment = Alignment.CenterStart) {
-                val style = if (mono) TextStyle(fontFamily = DshFonts.mono, fontSize = 14.sp, color = c.t1) else body(15.sp).copy(color = c.t1)
-                if (value.isEmpty()) Text(placeholder, style = style.copy(color = c.t3), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                com.dsh.core.designsystem.ProtectedTextField(
-                    value, onChange, singleLine = true, textStyle = style, cursorBrush = SolidColor(c.accent),
-                    secret = secret || keyboard == KeyboardType.Password, revealed = !secret && keyboard == KeyboardType.Password, label = label,
-                    keyboardOptions = KeyboardOptions(keyboardType = keyboard, autoCorrectEnabled = false),
-                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = label }.onFocusChanged { focused = it.isFocused },
-                )
-            }
-            trailing?.invoke()
-        }
-    }
-}

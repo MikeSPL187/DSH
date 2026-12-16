@@ -1,37 +1,32 @@
 package com.dsh.feature.settings.ui
 
-import com.dsh.core.designsystem.kit.*
-import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.clickable
-import androidx.compose.material3.ripple
-import com.dsh.core.designsystem.pressScale
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,16 +36,13 @@ import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.pluralStringResource
-import androidx.compose.ui.res.stringArrayResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -59,13 +51,42 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dsh.core.designsystem.Dsh
+import com.dsh.core.designsystem.DshCobaltPanel
 import com.dsh.core.designsystem.DshGlyphs
-import com.dsh.core.designsystem.DshSwitch
+import com.dsh.core.designsystem.DshNote
+import com.dsh.core.designsystem.DshNoteKind
+import com.dsh.core.designsystem.DshSpace
+import com.dsh.core.designsystem.DshTabs
+import com.dsh.core.designsystem.kit.BtnKind
+import com.dsh.core.designsystem.kit.DshStackScreen
+import com.dsh.core.designsystem.kit.FsEmpty
+import com.dsh.core.designsystem.kit.FsSec
+import com.dsh.core.designsystem.kit.FsView
+import com.dsh.core.designsystem.kit.Gic
+import com.dsh.core.designsystem.kit.Gl
+import com.dsh.core.designsystem.kit.Gr
+import com.dsh.core.designsystem.kit.IconBtn
+import com.dsh.core.designsystem.kit.KBtn
+import com.dsh.core.designsystem.kit.KSheet
+import com.dsh.core.designsystem.kit.LocalRise
+import com.dsh.core.designsystem.kit.PageStack
+import com.dsh.core.designsystem.kit.SBar
+import com.dsh.core.designsystem.kit.SubNote
+import com.dsh.core.designsystem.kit.ToastHost
+import com.dsh.core.designsystem.kit.ToastState
+import com.dsh.core.designsystem.kit.Tsw
+import com.dsh.core.designsystem.kit.body
+import com.dsh.core.designsystem.kit.rememberToast
+import com.dsh.core.designsystem.kit.rise
+import com.dsh.core.designsystem.kit.rowClick
+import com.dsh.core.designsystem.kit.small
+import com.dsh.core.designsystem.pressScale
 import com.dsh.feature.settings.R
-import com.dsh.feature.settings.logic.AutoFreq
+import com.dsh.feature.settings.logic.AutoRun
 import com.dsh.feature.settings.logic.Automation
 import com.dsh.feature.settings.logic.AutomationStore
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** Действия «Автоматизации». */
 interface AutomationActions {
@@ -75,7 +96,6 @@ interface AutomationActions {
     fun delete(id: String) {}
     fun runNow(id: String) {}
     fun openSession(sessionId: String) {}
-    /** Отменить задачу, которую агент сам поставил в расписание Host; возвращает реальный ответ Host (DSH-131). */
     suspend fun cancelAgentTask(id: String): Boolean = false
 }
 
@@ -94,9 +114,9 @@ private sealed interface AuPage {
 data class AutoProject(val name: String, val path: String)
 
 /**
- * «Автоматизация» по `#screen-automation` прототипа: ближайший запуск с обратным отсчётом,
- * список с переключателями, шаблоны, редактор (когда, условия, права, уведомления,
- * проект и модель), «Запустить сейчас», история, «Дублировать» и «Удалить».
+ * «Автоматизация» Дизайн-системы 2.0 (`24-1..25-4`, `63-1`, `63-2`, `73-4`):
+ * вкладки «Расписание / История», кобальтовая hero-панель ближайшего запуска,
+ * единый поднятый `activeEditDraft` для сохранения проекта/модели при смене расписания и времени.
  */
 @Composable
 fun AutomationHomeScreen(
@@ -126,16 +146,18 @@ fun AutomationHomeScreen(
                 }
             },
             restore = { encoded ->
-                fun decode(raw: String): AuPage = when {
-                    raw == "new" -> AuPage.New
-                    raw.startsWith("edit:") -> AuPage.Edit(raw.removePrefix("edit:"))
-                    else -> AuPage.List
-                }
-                val pages = encoded.map { decode(it) }.ifEmpty { listOf(AuPage.List) }
+                val pages = encoded.map { raw ->
+                    when {
+                        raw == "new" -> AuPage.New
+                        raw.startsWith("edit:") -> AuPage.Edit(raw.removePrefix("edit:"))
+                        else -> AuPage.List
+                    }
+                }.ifEmpty { listOf(AuPage.List) }
                 PageStack(pages.first()).also { st -> pages.drop(1).forEach(st::push) }
             },
         ),
     ) { PageStack<AuPage>(AuPage.List).also { if (initialEdit != null) it.push(AuPage.Edit(initialEdit)) } }
+
     val draftSaver = remember {
         Saver<MutableState<Automation?>, String>(
             save = { st -> st.value?.let { item -> AutomationStore.encode(listOf(item)).toString() } ?: "" },
@@ -148,6 +170,12 @@ fun AutomationHomeScreen(
         )
     }
     var draft by rememberSaveable(saver = draftSaver) { mutableStateOf<Automation?>(null) }
+    var activeEditDraft by rememberSaveable(saver = draftSaver) {
+        mutableStateOf(initialEdit?.let { id -> items.find { it.id == id } })
+    }
+    var activeEditPersisted by remember { mutableStateOf(activeEditDraft) }
+    var activeEditDeleted by remember { mutableStateOf(false) }
+
     LaunchedEffect(initialTemplate) {
         if (initialTemplate != null && draft == null && stack.top == AuPage.List) {
             templates.getOrNull(initialTemplate)?.let { tpl ->
@@ -156,51 +184,138 @@ fun AutomationHomeScreen(
             }
         }
     }
-    // Автоматизацию удалили извне — уходим со страницы редактирования, которой больше нет.
-    LaunchedEffect(items.map { it.id }) {
-        val top = stack.top
-        if (top is AuPage.Edit && items.none { it.id == top.id }) {
+
+    // Синхронизируем поднятый черновик с открытой страницей редактирования и внешними обновлениями (history/on).
+    var sheet by rememberSaveable { mutableStateOf<String?>(null) }
+    val editTop = stack.top as? AuPage.Edit
+    LaunchedEffect(editTop?.id, items) {
+        if (editTop == null) return@LaunchedEffect
+        val external = items.find { it.id == editTop.id }
+        if (external == null) {
+            activeEditDraft = null
+            activeEditPersisted = null
+            sheet = null
             stack.resetTo(AuPage.List)
+            return@LaunchedEffect
+        }
+        val cur = activeEditDraft
+        if (cur == null || cur.id != external.id) {
+            activeEditDraft = external
+            activeEditPersisted = external
+            activeEditDeleted = false
+        } else if (external != activeEditPersisted) {
+            // Подтягиваем только внешние history/on, не затирая редактируемые name/prompt/project/model/freq/time.
+            activeEditDraft = cur.copy(history = external.history, on = external.on)
+            activeEditPersisted = external
         }
     }
+
+    fun flushEdit(target: Automation? = activeEditDraft) {
+        val t = target ?: return
+        if (activeEditDeleted) return
+        val trimmedName = t.name.trim()
+        if (trimmedName.isEmpty()) return
+        val normalized = t.copy(name = trimmedName)
+        if (normalized != activeEditPersisted) {
+            if (actions.updateExisting(normalized)) {
+                activeEditPersisted = normalized
+            }
+        }
+    }
+
+    LaunchedEffect(activeEditDraft?.id, activeEditDraft?.name, activeEditDraft?.prompt) {
+        val cur = activeEditDraft ?: return@LaunchedEffect
+        val persisted = activeEditPersisted ?: return@LaunchedEffect
+        if (cur.id != persisted.id || (cur.name == persisted.name && cur.prompt == persisted.prompt)) return@LaunchedEffect
+        delay(500)
+        flushEdit(activeEditDraft)
+    }
+
+    val latestEditDraft by rememberUpdatedState(activeEditDraft)
+    val latestEditPersisted by rememberUpdatedState(activeEditPersisted)
+    val latestEditDeleted by rememberUpdatedState(activeEditDeleted)
+    DisposableEffect(editTop?.id) {
+        onDispose {
+            if (editTop == null || latestEditDeleted) return@onDispose
+            val cur = latestEditDraft ?: return@onDispose
+            if (cur.id != editTop.id) return@onDispose
+            val trimmed = cur.name.trim()
+            if (trimmed.isNotEmpty()) {
+                val normalized = cur.copy(name = trimmed)
+                if (normalized != latestEditPersisted) actions.updateExisting(normalized)
+            }
+        }
+    }
+
     var clock by remember { mutableLongStateOf(now ?: System.currentTimeMillis()) }
     LaunchedEffect(now) { if (now == null) while (true) { delay(30_000); clock = System.currentTimeMillis() } }
-    var sheet by rememberSaveable { mutableStateOf<String?>(null) }
+    var inspectedRun by remember { mutableStateOf<Pair<String, AutoRun>?>(null) }
+    var inspectedAutoId by remember { mutableStateOf<String?>(null) }
     var rise by remember { mutableStateOf(true) }
     var fresh by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) { delay(900); rise = false }
+
     val active = items.count { it.on }
     val savedMsg = stringResource(R.string.au_saved)
     val whenFmt = whenText()
 
-    fun current(): Automation? = when (val t = stack.top) { AuPage.New -> draft; is AuPage.Edit -> items.find { it.id == t.id }; else -> null }
-    fun update(a: Automation) { if (stack.top == AuPage.New) draft = a else actions.updateExisting(a) }
+    fun current(): Automation? = when (stack.top) {
+        AuPage.New -> draft
+        is AuPage.Edit -> activeEditDraft
+        else -> null
+    }
+
+    fun applyChange(transform: (Automation) -> Automation, immediate: Boolean) {
+        when (stack.top) {
+            AuPage.New -> draft = draft?.let(transform)
+            is AuPage.Edit -> {
+                val cur = activeEditDraft ?: return
+                val next = transform(cur)
+                activeEditDraft = next
+                if (immediate) flushEdit(next)
+            }
+            else -> Unit
+        }
+    }
 
     DshStackScreen(
         stack = stack,
         onClose = onClose,
-        sheetOpen = sheet != null,
+        sheetOpen = (sheet in setOf("schedule", "time", "model", "project") && current() != null) || inspectedRun != null,
         bar = { p, back ->
             val a = current()
             val (title, sub) = when (p) {
                 AuPage.List -> stringResource(R.string.au_title) to (pluralStringResource(R.plurals.au_active, active, active) + " · " + stringResource(R.string.au_without_you))
                 AuPage.New -> stringResource(R.string.au_new) to (projects.firstOrNull { it.path == a?.project }?.name ?: projects.firstOrNull()?.name)
-                is AuPage.Edit -> (a?.name ?: "") to a?.let { x -> AutomationStore.nextRun(x, clock)?.let { stringResource(R.string.au_next_at, nextLabel(it, clock)) } ?: stringResource(R.string.au_off) }
+                is AuPage.Edit -> (a?.name ?: "") to a?.let { x ->
+                    AutomationStore.nextRun(x, clock)?.let { stringResource(R.string.au_next_at, nextLabel(it, clock)) } ?: stringResource(R.string.au_off)
+                }
             }
             SBar(title, sub, back, backDescription = stringResource(R.string.st_back)) {
                 when (p) {
-                    AuPage.List -> IconBtn(DshGlyphs.Plus, stringResource(R.string.au_new)) { draft = fromTemplate(templates.last(), templates.lastIndex, projects, defaultModel); stack.push(AuPage.New) }
+                    AuPage.List -> IconBtn(DshGlyphs.Plus, stringResource(R.string.au_new)) {
+                        draft = fromTemplate(templates.last(), templates.lastIndex, projects, defaultModel)
+                        stack.push(AuPage.New)
+                    }
                     AuPage.New -> {
                         val ok = draft?.let { it.name.isNotBlank() && it.prompt.isNotBlank() } == true
                         KBtn(
-                            stringResource(R.string.au_done), {
+                            text = stringResource(R.string.au_done),
+                            onClick = {
                                 val d = draft ?: return@KBtn
                                 if (!actions.save(d)) return@KBtn
-                                fresh = d.id; draft = null
+                                fresh = d.id
+                                draft = null
                                 stack.resetTo(AuPage.List)
                                 toast.show(savedMsg.format(d.name, whenFmt(d).lowercase()))
                             },
-                            Modifier.padding(end = 6.dp), kind = BtnKind.Primary, height = 40.dp, radius = 12.dp, fontSize = 14.5.sp, horizontal = 14.dp, enabled = ok,
+                            modifier = Modifier.padding(end = 6.dp),
+                            kind = BtnKind.Primary,
+                            height = 40.dp,
+                            radius = 12.dp,
+                            fontSize = 14.5.sp,
+                            horizontal = 14.dp,
+                            enabled = ok,
                         )
                     }
                     else -> Spacer(Modifier.size(44.dp))
@@ -209,96 +324,127 @@ fun AutomationHomeScreen(
         },
         overlay = {
             ToastHost(toast)
+            KSheet(sheet == "schedule", onDismiss = { sheet = null }) {
+                val a = current()
+                if (a != null) {
+                    AutoScheduleSheet(a.freq, a.days) { freq, days ->
+                        applyChange({ it.copy(freq = freq, days = days) }, immediate = true)
+                        sheet = null
+                    }
+                }
+            }
+            KSheet(sheet == "time", onDismiss = { sheet = null }) {
+                val a = current()
+                if (a != null) {
+                    AutoTimePickerSheet(a.time) { picked ->
+                        applyChange({ it.copy(time = picked) }, immediate = true)
+                        sheet = null
+                    }
+                }
+            }
             KSheet(sheet == "model", onDismiss = { sheet = null }) {
                 val a = current()
-                if (a != null) ModelPickSheet(stringResource(R.string.au_model), models, a.model, reasoningLevels, a.reasoning) { m, r -> update(a.copy(model = m, reasoning = r, modelId = null, providerId = null, reasoningEffort = null)); sheet = null }
+                if (a != null) {
+                    ModelPickSheet(stringResource(R.string.au_model), models, a.model, reasoningLevels, a.reasoning) { m, r ->
+                        applyChange({ it.copy(model = m, reasoning = r, modelId = null, providerId = null, reasoningEffort = null) }, immediate = true)
+                        sheet = null
+                    }
+                }
             }
             KSheet(sheet == "project", onDismiss = { sheet = null }) {
                 val a = current()
-                SheetTitle(stringResource(R.string.au_project))
-                Gl(Modifier.selectableGroup()) { projects.forEach { pr -> row { Rad(pr.name, pr.path, a?.project == pr.path) { a?.let { update(it.copy(project = pr.path)) }; sheet = null } } } }
+                if (a != null) {
+                    AutoProjectSheet(projects, a.project) { path ->
+                        applyChange({ it.copy(project = path) }, immediate = true)
+                        sheet = null
+                    }
+                }
+            }
+            KSheet(inspectedRun != null, onDismiss = { inspectedRun = null }) {
+                inspectedRun?.let { (autoName, run) ->
+                    AutoRunDetailSheet(
+                        automationName = autoName,
+                        run = run,
+                        now = clock,
+                        onOpenSession = { sid -> actions.openSession(sid) },
+                        onRetry = inspectedAutoId?.let { id -> { actions.runNow(id) } },
+                        onClose = { inspectedRun = null },
+                    )
+                }
             }
         },
     ) { p ->
         CompositionLocalProvider(LocalRise provides (rise && p == AuPage.List)) {
             when (p) {
-                AuPage.List -> AutoList(items, agentTasks, clock, templates, actions, toast, fresh,
-                    open = { stack.push(AuPage.Edit(it)) },
-                    newFrom = { i -> draft = fromTemplate(templates[i], i, projects, defaultModel); stack.push(AuPage.New) })
-                AuPage.New -> draft?.let { d -> AutoEdit(d, true, projects, clock, actions, toast, onChange = { draft = it }, onSheet = { sheet = it }, onDuplicate = {}, onDeleted = {}) }
-                is AuPage.Edit -> items.find { it.id == p.id }?.let { a ->
-                    var editDraft by remember(a.id) { mutableStateOf(a) }
-                    var lastPersisted by remember(a.id) { mutableStateOf(a) }
-                    var deleted by remember(a.id) { mutableStateOf(false) }
-                    LaunchedEffect(a) {
-                        // Подтягиваем внешние обновления (история запусков, переключатель on, модель/проект из шита),
-                        // сохраняя несохранённый локальный ввод имени/промпта.
-                        if (a != lastPersisted) {
-                            val nameDirty = editDraft.name != lastPersisted.name
-                            val promptDirty = editDraft.prompt != lastPersisted.prompt
-                            editDraft = a.copy(
-                                name = if (nameDirty) editDraft.name else a.name,
-                                prompt = if (promptDirty) editDraft.prompt else a.prompt,
-                            )
-                            lastPersisted = a
-                        }
-                    }
-                    fun flushPending(target: Automation = editDraft) {
-                        if (deleted) return
-                        val trimmedName = target.name.trim()
-                        if (trimmedName.isEmpty()) return
-                        val normalized = target.copy(name = trimmedName)
-                        if (normalized != lastPersisted) {
-                            if (actions.updateExisting(normalized)) lastPersisted = normalized
-                        }
-                    }
-                    val latestDraft by rememberUpdatedState(editDraft)
-                    val latestPersisted by rememberUpdatedState(lastPersisted)
-                    val latestDeleted by rememberUpdatedState(deleted)
-                    LaunchedEffect(editDraft.name, editDraft.prompt) {
-                        if (editDraft.name == lastPersisted.name && editDraft.prompt == lastPersisted.prompt) return@LaunchedEffect
-                        delay(500)
-                        flushPending(editDraft)
-                    }
-                    DisposableEffect(a.id) {
-                        onDispose {
-                            if (latestDeleted) return@onDispose
-                            val trimmed = latestDraft.name.trim()
-                            if (trimmed.isNotEmpty()) {
-                                val normalized = latestDraft.copy(name = trimmed)
-                                if (normalized != latestPersisted) actions.updateExisting(normalized)
-                            }
-                        }
-                    }
+                AuPage.List -> AutoList(
+                    items = items,
+                    agentTasks = agentTasks,
+                    now = clock,
+                    templates = templates,
+                    a = actions,
+                    toast = toast,
+                    fresh = fresh,
+                    open = { id ->
+                        val found = items.find { it.id == id }
+                        activeEditDraft = found
+                        activeEditPersisted = found
+                        activeEditDeleted = false
+                        stack.push(AuPage.Edit(id))
+                    },
+                    openRun = { autoId, name, run ->
+                        inspectedAutoId = autoId
+                        inspectedRun = name to run
+                    },
+                    newFrom = { i ->
+                        draft = fromTemplate(templates[i], i, projects, defaultModel)
+                        stack.push(AuPage.New)
+                    },
+                )
+                AuPage.New -> draft?.let { d ->
                     AutoEdit(
-                        editDraft,
-                        false,
-                        projects,
-                        clock,
-                        actions,
-                        toast,
-                        onChange = { next ->
-                            val textOnly = next.copy(name = editDraft.name, prompt = editDraft.prompt) == editDraft
-                            editDraft = next
-                            if (!textOnly) {
-                                // Мгновенно сохраняем переключатели/расписание (вместе с накопленным текстом),
-                                // а ввод символов в текстовые поля уходит с задержкой, не дёргая диск на каждый символ.
-                                flushPending(next)
-                            }
+                        x = d,
+                        isNew = true,
+                        projects = projects,
+                        now = clock,
+                        a = actions,
+                        toast = toast,
+                        onTextChange = { tf -> applyChange(tf, immediate = false) },
+                        onImmediateChange = { tf -> applyChange(tf, immediate = true) },
+                        onSheet = { sheet = it },
+                        onOpenRun = {},
+                        onDuplicate = {},
+                        onDeleted = {},
+                    )
+                }
+                is AuPage.Edit -> activeEditDraft?.takeIf { it.id == p.id }?.let { editItem ->
+                    AutoEdit(
+                        x = editItem,
+                        isNew = false,
+                        projects = projects,
+                        now = clock,
+                        a = actions,
+                        toast = toast,
+                        onTextChange = { tf -> applyChange(tf, immediate = false) },
+                        onImmediateChange = { tf -> applyChange(tf, immediate = true) },
+                        onSheet = { flushEdit(); sheet = it },
+                        onOpenRun = { run ->
+                            inspectedAutoId = editItem.id
+                            inspectedRun = editItem.name to run
                         },
-                        onSheet = { flushPending(); sheet = it },
-                        onDuplicate = { copy -> flushPending(); draft = copy; stack.replaceTop(AuPage.New) },
+                        onDuplicate = { copy ->
+                            flushEdit()
+                            draft = copy
+                            stack.replaceTop(AuPage.New)
+                        },
                         onDeleted = { stack.pop() },
-                        onBeforeRun = { flushPending() },
-                        onBeforeDelete = { deleted = true },
+                        onBeforeRun = { flushEdit() },
+                        onBeforeDelete = { activeEditDeleted = true },
                     )
                 }
             }
         }
     }
 }
-
-// ---------- Список ----------
 
 @Composable
 private fun AutoList(
@@ -310,35 +456,78 @@ private fun AutoList(
     toast: ToastState,
     fresh: String?,
     open: (String) -> Unit,
+    openRun: (String, String, AutoRun) -> Unit,
     newFrom: (Int) -> Unit,
 ) {
     val c = Dsh.colors
+    var listTab by rememberSaveable { mutableIntStateOf(0) }
     val next = items.mapNotNull { x -> AutomationStore.nextRun(x, now)?.let { x to it } }.minByOrNull { it.second }
+    val allHistory = remember(items) {
+        items.flatMap { auto -> auto.history.map { Triple(auto.id, auto.name, it) } }
+            .sortedByDescending { it.third.at }
+    }
+
     FsView {
+        DshTabs(
+            tabs = listOf(stringResource(R.string.au_tab_schedule), stringResource(R.string.au_tab_history)),
+            selectedIndex = listTab,
+            onSelect = { listTab = it },
+            scrollable = false,
+        )
+        Spacer(Modifier.height(14.dp))
+
+        if (listTab == 1) {
+            if (allHistory.isEmpty()) {
+                FsEmpty(stringResource(R.string.au_history_all_empty), stringResource(R.string.au_history_all_empty_hint))
+            } else {
+                Gl {
+                    allHistory.forEach { (autoId, autoName, run) ->
+                        row { HistoryRow(run, now, titlePrefix = autoName) { openRun(autoId, autoName, run) } }
+                    }
+                }
+            }
+            return@FsView
+        }
+
         if (next != null) {
             val (x, at) = next
-            val shape = RoundedCornerShape(22.dp)
-            Row(
-                Modifier.fillMaxWidth().rise(0).clip(shape).background(accentCardBrush(0.35f)).border(1.dp, mix(c.accent, 0.22f, c.line), shape)
-                    .rowClick { open(x.id) }.padding(17.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
+            DshCobaltPanel(
+                modifier = Modifier.rise(0).rowClick { open(x.id) },
             ) {
-                Box(Modifier.size(48.dp).clip(RoundedCornerShape(16.dp)).background(c.accent), contentAlignment = Alignment.Center) {
-                    Icon(DshGlyphs.Clock, null, tint = c.onAccent, modifier = Modifier.size(22.dp))
-                }
-                Column(Modifier.weight(1f)) {
-                    Text(stringResource(R.string.au_next), style = small(12.5.sp, 16.sp), color = c.t2)
-                    Text(x.name, style = display(18.sp, 23.sp), color = c.t1, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(vertical = 1.dp))
-                    Text(nextLabel(at, now) + " · " + leftLabel(at, now), style = small(13.sp, 17.sp, FontWeight.Medium), color = mix(c.accent, 0.8f, c.t1))
-                }
-                Icon(DshGlyphs.Right, null, tint = c.t3, modifier = Modifier.size(18.dp))
+                Text(
+                    text = stringResource(R.string.au_next).uppercase(),
+                    style = Dsh.type.sectionLabel,
+                    color = Color.White.copy(alpha = 0.78f),
+                )
+                Text(
+                    text = x.name,
+                    style = Dsh.type.title,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = nextLabel(at, now) + " · " + leftLabel(at, now),
+                    style = Dsh.type.footnote,
+                    color = Color.White.copy(alpha = 0.88f),
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+        }
+        DshNote(
+            text = stringResource(R.string.au_host_note),
+            kind = DshNoteKind.Neutral,
+            icon = DshGlyphs.Shield,
+            modifier = Modifier.rise(1),
+        )
+        FsSec(stringResource(R.string.au_mine), Modifier.rise(2), count = items.size.toString())
+        if (items.isEmpty()) {
+            FsEmpty(stringResource(R.string.au_empty))
+        } else {
+            Gl(Modifier.rise(3)) {
+                items.forEach { x -> row { AutoRow(x, now, x.id == fresh, a, toast) { open(x.id) } } }
             }
         }
-        IconNote(DshGlyphs.Shield, stringResource(R.string.au_host_note), Modifier.padding(start = 4.dp, end = 4.dp, top = 10.dp).rise(1))
-        FsSec(stringResource(R.string.au_mine), Modifier.rise(2), count = items.size.toString())
-        if (items.isEmpty()) FsEmpty(stringResource(R.string.au_empty))
-        else Gl(Modifier.rise(3)) { items.forEach { x -> row { AutoRow(x, now, x.id == fresh, a, toast) { open(x.id) } } } }
         if (agentTasks.isNotEmpty()) {
             FsSec(stringResource(R.string.au_agent_tasks), count = agentTasks.size.toString())
             val cancelled = stringResource(R.string.au_cancelled)
@@ -349,10 +538,15 @@ private fun AutoList(
                 agentTasks.forEach { t ->
                     val busy = t.id in cancellingIds
                     row {
-                        Gr(t.title.ifBlank { "—" }, sub = t.whenText, leading = { Gic(DshGlyphs.Clock) }, onClick = t.sessionId?.let { sid -> { a.openSession(sid) } }) {
+                        Gr(
+                            title = t.title.ifBlank { "—" },
+                            sub = t.whenText,
+                            leading = { Gic(DshGlyphs.Clock) },
+                            onClick = t.sessionId?.let { sid -> { a.openSession(sid) } },
+                        ) {
                             KBtn(
-                                stringResource(R.string.au_cancel),
-                                {
+                                text = stringResource(R.string.au_cancel),
+                                onClick = {
                                     if (busy) return@KBtn
                                     cancellingIds = cancellingIds + t.id
                                     cancelScope.launch {
@@ -364,7 +558,13 @@ private fun AutoList(
                                         toast.show(if (ok) cancelled else cancelFailed)
                                     }
                                 },
-                                height = 40.dp, radius = 10.dp, fontSize = 13.5.sp, horizontal = 12.dp, ink = c.danger, enabled = !busy, busy = busy,
+                                height = 40.dp,
+                                radius = 10.dp,
+                                fontSize = 13.5.sp,
+                                horizontal = 12.dp,
+                                ink = c.danger,
+                                enabled = !busy,
+                                busy = busy,
                             )
                         }
                     }
@@ -373,22 +573,28 @@ private fun AutoList(
             SubNote(stringResource(R.string.au_agent_tasks_note))
         }
         FsSec(stringResource(R.string.au_from_tpl), Modifier.rise(4))
-        Column(Modifier.rise(5), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.rise(5), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             templates.chunked(2).forEachIndexed { row, pair ->
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.height(androidx.compose.foundation.layout.IntrinsicSize.Max)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.height(IntrinsicSize.Max)) {
                     pair.forEachIndexed { k, t ->
-                        val shape = RoundedCornerShape(18.dp)
-                        val interaction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+                        val shape = RoundedCornerShape(DshSpace.cardRadius)
+                        val interaction = remember { MutableInteractionSource() }
                         Column(
-                            Modifier.weight(1f).fillMaxHeight().heightIn(min = 104.dp)
+                            Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .heightIn(min = 104.dp)
                                 .pressScale(interaction, 0.97f)
-                                .clip(shape).background(c.s1).border(1.dp, c.line, shape)
-                                .clickable(interaction, ripple(), role = Role.Button) { newFrom(row * 2 + k) }.padding(14.dp),
+                                .clip(shape)
+                                .background(c.s1)
+                                .border(1.dp, c.line, shape)
+                                .clickable(interaction, ripple(), role = Role.Button) { newFrom(row * 2 + k) }
+                                .padding(14.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             AutoIc(t.icon, t.tone)
-                            Text(t.name, style = body(14.5.sp, 19.sp, FontWeight.Medium), color = c.t1)
-                            Text(t.sub, style = small(12.sp, 16.sp), color = c.t3)
+                            Text(t.name, style = body(14.5.sp, 19.sp, FontWeight.Medium), color = c.ink)
+                            Text(t.sub, style = small(12.sp, 16.sp), color = c.muted)
                         }
                     }
                 }
@@ -400,202 +606,41 @@ private fun AutoList(
 @Composable
 private fun AutoRow(x: Automation, now: Long, fresh: Boolean, a: AutomationActions, toast: ToastState, onClick: () -> Unit) {
     val c = Dsh.colors
-    val bg = remember { androidx.compose.animation.Animatable(if (fresh) c.accentSoft else Color.Transparent) }
-    LaunchedEffect(fresh) { if (fresh) { bg.snapTo(c.accentSoft); bg.animateTo(Color.Transparent, tween(1_600)) } }
+    val bg = remember { Animatable(if (fresh) c.blueSoft else Color.Transparent) }
+    LaunchedEffect(fresh) { if (fresh) { bg.snapTo(c.blueSoft); bg.animateTo(Color.Transparent, tween(1_600)) } }
     val onMsg = stringResource(R.string.au_turned_on, x.name)
     val offMsg = stringResource(R.string.au_turned_off, x.name)
     val last = x.history.firstOrNull { it.status != "run" }
     val next = AutomationStore.nextRun(x, now)
     Row(
-        Modifier.fillMaxWidth().background(bg.value).heightIn(min = 72.dp).rowClick(onClick = onClick).padding(12.dp),
+        Modifier.fillMaxWidth().background(bg.value).heightIn(min = 72.dp).rowClick(onClick = onClick).padding(vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         AutoIc(x.icon, x.tone, off = !x.on)
-        Column(Modifier.weight(1f)) {
-            Text(x.name, style = body(15.sp, 19.5.sp, FontWeight.Medium), color = c.t1, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            a.scheduleStatus(x.id).takeIf { it.isNotBlank() }?.let { Text(it, style = small(12.5.sp, 16.sp), color = c.t2) }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(x.name, style = Dsh.type.rowTitle, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            a.scheduleStatus(x.id).takeIf { it.isNotBlank() }?.let { Text(it, style = Dsh.type.footnote, color = c.soft) }
             val cs = conds(x, short = true)
-            Text(whenShort(x) + if (cs.isNotEmpty()) " · $cs" else "", style = small(12.5.sp, 16.sp), color = c.t3)
+            Text(whenShort(x) + if (cs.isNotEmpty()) " · $cs" else "", style = Dsh.type.footnote, color = c.muted)
             val nextText = if (next != null) stringResource(R.string.au_then, nextLabel(next, now, short = true)) else stringResource(R.string.au_off_lc)
             Text(
                 buildAnnotatedString {
                     if (last != null) {
-                        val (mark, col) = when (last.status) { "ok" -> "✓" to c.ok; "err" -> "✕" to c.danger; else -> "↷" to c.warn }
+                        val (mark, col) = when (last.status) {
+                            "ok" -> "✓" to c.ok
+                            "err" -> "✕" to c.danger
+                            else -> "↷" to c.warn
+                        }
                         withStyle(SpanStyle(color = col)) { append("$mark " + runDay(last.at, now, false).lowercase()) }
                         append(" · ")
                     }
                     append(nextText)
                 },
-                style = small(12.5.sp, 16.sp), color = c.t3,
+                style = Dsh.type.footnote,
+                color = c.muted,
             )
         }
         Tsw(x.on, { on -> if (a.updateExisting(x.copy(on = on))) toast.show(if (on) onMsg else offMsg) }, stringResource(R.string.au_enable, x.name))
-    }
-}
-
-// ---------- Редактор ----------
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun AutoEdit(
-    x: Automation,
-    isNew: Boolean,
-    projects: List<AutoProject>,
-    now: Long,
-    a: AutomationActions,
-    toast: ToastState,
-    onChange: (Automation) -> Unit,
-    onSheet: (String) -> Unit,
-    onDuplicate: (Automation) -> Unit,
-    onDeleted: () -> Unit,
-    onBeforeRun: () -> Unit = {},
-    onBeforeDelete: () -> Unit = {},
-) {
-    val c = Dsh.colors
-    val arm = rememberArm()
-    val whenFmt = whenText()
-    val running = x.history.firstOrNull()?.status == "run"
-    val doneMsg = stringResource(R.string.au_deleted, x.name)
-    val copySuffix = stringResource(R.string.au_copy_suffix)
-    FsView {
-        var nameDraft by remember(x.id) { mutableStateOf(x.name) }
-        LaunchedEffect(x.name) {
-            if (x.name != nameDraft.trim() && x.name.isNotBlank()) nameDraft = x.name
-        }
-        val shownName = if (isNew) x.name else nameDraft
-        if ((isNew && (x.name.isBlank() || x.prompt.isBlank())) || (!isNew && nameDraft.isBlank())) {
-            Text(stringResource(R.string.au_required_fields), style = small(), color = c.t2, modifier = Modifier.padding(bottom = 12.dp))
-        }
-        Input(
-            shownName,
-            { raw ->
-                val clipped = raw.take(40)
-                if (isNew) {
-                    onChange(x.copy(name = clipped))
-                } else {
-                    nameDraft = clipped
-                    val trimmed = clipped.trim()
-                    if (trimmed.isNotEmpty()) onChange(x.copy(name = trimmed))
-                }
-            },
-            stringResource(R.string.au_name_ph),
-            single = true,
-            Modifier.padding(bottom = 0.dp),
-        )
-        GLabel(stringResource(R.string.au_what))
-        Input(x.prompt, { onChange(x.copy(prompt = it)) }, stringResource(R.string.au_prompt_ph), single = false)
-        val hints = stringArrayResource(R.array.au_hints)
-        val adds = stringArrayResource(R.array.au_hint_adds)
-        FlowRow(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            hints.forEachIndexed { i, h ->
-                Box(
-                    Modifier.height(40.dp).clip(RoundedCornerShape(10.dp)).background(c.s2).rowClick { onChange(x.copy(prompt = (x.prompt.trimEnd() + adds[i]).trim())) }.padding(horizontal = 11.dp),
-                    contentAlignment = Alignment.Center,
-                ) { Text(h, style = body(13.sp, 17.sp), color = c.t2) }
-            }
-        }
-        GLabel(stringResource(R.string.au_when))
-        val freqs = listOf(AutoFreq.Daily, AutoFreq.Work, AutoFreq.Week, AutoFreq.Hour)
-        val freqLabels = stringArrayResource(R.array.au_freqs).toList()
-        val selectFreq: (Int) -> Unit = { i ->
-            val f = freqs[i]
-            onChange(x.copy(freq = f, days = when (f) { AutoFreq.Work -> listOf(0, 1, 2, 3, 4); AutoFreq.Week -> if (x.days.size == 1) x.days else listOf(0); else -> x.days }))
-        }
-        if (androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.2f) {
-            FlowRow(
-                Modifier.fillMaxWidth().selectableGroup(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                freqLabels.forEachIndexed { i, label ->
-                    val on = freqs[i] == x.freq
-                    Box(
-                        Modifier
-                            .heightIn(min = 40.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (on) c.s1 else c.s2)
-                            .border(1.dp, if (on) c.accent.copy(alpha = 0.45f) else c.line, RoundedCornerShape(12.dp))
-                            .selectable(on, role = Role.RadioButton) { selectFreq(i) }
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(label, style = body(13.5.sp, 18.sp, if (on) FontWeight.Medium else FontWeight.Normal), color = if (on) c.t1 else c.t2)
-                    }
-                }
-            }
-        } else {
-            Segm(freqLabels, freqs.indexOf(x.freq), selectFreq, fontSize = 12.5.sp)
-        }
-        if (x.freq == AutoFreq.Week) {
-            val days = stringArrayResource(R.array.au_days)
-            Row(Modifier.fillMaxWidth().padding(top = 8.dp).selectableGroup(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                days.forEachIndexed { i, d ->
-                    val on = x.days.firstOrNull() == i
-                    val bg by animateColorAsState(if (on) c.accent else c.s2, tween(200), label = "day")
-                    Box(
-                        Modifier.weight(1f).height(40.dp).clip(RoundedCornerShape(11.dp)).background(bg).selectable(on, role = Role.RadioButton) { onChange(x.copy(days = listOf(i))) },
-                        contentAlignment = Alignment.Center,
-                    ) { Text(d, style = small(12.5.sp, 16.sp, FontWeight.Medium), color = if (on) c.onAccent else c.t2) }
-                }
-            }
-        }
-        if (x.freq != AutoFreq.Hour) {
-            Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(stringResource(R.string.au_time), style = body(14.5.sp, 19.sp), color = c.t2, modifier = Modifier.weight(1f))
-                TimePill(x.time) { onChange(x.copy(time = it)) }
-            }
-        }
-        if (!isNew) a.scheduleStatus(x.id).takeIf { it.isNotBlank() }?.let { Text(it, style = small(13.sp, 18.sp), color = c.t2) }
-        val cs = conds(x, short = false)
-        Text(
-            buildAnnotatedString {
-                withStyle(SpanStyle(color = c.t1, fontWeight = FontWeight.Medium)) { append(whenFmt(x)) }
-                if (cs.isNotEmpty()) append(", $cs")
-            },
-            style = small(13.sp, 18.sp), color = c.t2, modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 10.dp),
-        )
-        Gl(Modifier.padding(top = 12.dp)) {
-            row { Gr(stringResource(R.string.au_charge), sub = stringResource(R.string.au_charge_sub), leading = { Gic(DshGlyphs.Bolt) }, onClick = { onChange(x.copy(charge = !x.charge)) }) { DshSwitch(x.charge, { onChange(x.copy(charge = it)) }, Modifier.padding(start = 0.dp), contentDescription = stringResource(R.string.au_charge)) } }
-            row { Gr(stringResource(R.string.au_wifi), sub = stringResource(R.string.au_wifi_sub), leading = { Gic(DshGlyphs.Globe) }, onClick = { onChange(x.copy(wifi = !x.wifi)) }) { DshSwitch(x.wifi, { onChange(x.copy(wifi = it)) }, contentDescription = stringResource(R.string.au_wifi)) } }
-        }
-        GLabel(stringResource(R.string.au_may))
-        Gl(Modifier.selectableGroup()) {
-            row { Rad(stringResource(R.string.au_p_read), stringResource(R.string.au_p_read_sub), x.perm == "read") { onChange(x.copy(perm = "read")) } }
-            row { Rad(stringResource(R.string.au_p_edit), stringResource(R.string.au_p_edit_sub), x.perm == "edit") { onChange(x.copy(perm = "edit")) } }
-            row { RadNever(stringResource(R.string.au_p_never), stringResource(R.string.au_p_never_sub)) }
-        }
-        GLabel(stringResource(R.string.au_notify))
-        val notes = listOf("always", "err", "changes")
-        Segm(stringArrayResource(R.array.au_notify).toList(), notes.indexOf(x.notify), { onChange(x.copy(notify = notes[it])) })
-        GLabel(stringResource(R.string.au_where))
-        Gl {
-            row { Gr(stringResource(R.string.au_project), leading = { Gic(DshGlyphs.Folder) }, value = projects.firstOrNull { it.path == x.project }?.name ?: x.project.substringAfterLast('/').ifBlank { "—" }, chevron = true, onClick = { onSheet("project") }) }
-            row { Gr(stringResource(R.string.au_model), leading = { Gic(DshGlyphs.Cpu) }, value = x.model.ifBlank { stringResource(R.string.au_model_unset) }, chevron = true, onClick = { onSheet("model") }) }
-        }
-        if (!isNew) {
-            KBtn(
-                stringResource(if (running) R.string.au_running else R.string.au_run_now), { onBeforeRun(); a.runNow(x.id) },
-                Modifier.fillMaxWidth().padding(top = 20.dp), kind = BtnKind.Primary, icon = DshGlyphs.Play, height = 50.dp, radius = 16.dp, busy = running,
-            )
-            FsSec(stringResource(R.string.au_history), count = x.history.size.toString())
-            if (x.history.isEmpty()) {
-                Gl { row { Gr(stringResource(R.string.au_history_empty), sub = stringResource(R.string.au_history_empty_sub)) } }
-            } else {
-                Gl {
-                    x.history.forEach { r ->
-                        row { HistoryRow(r, now) { r.sessionId?.let(a::openSession) } }
-                    }
-                }
-            }
-            Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                KBtn(stringResource(R.string.au_duplicate), { onDuplicate(x.copy(id = "au" + System.currentTimeMillis(), name = (x.name + copySuffix).take(40), history = emptyList(), createdAt = System.currentTimeMillis())) }, Modifier.weight(1f), kind = BtnKind.Surface, icon = DshGlyphs.Copy, height = 46.dp, fontSize = 14.sp, horizontal = 6.dp)
-                KBtn(
-                    stringResource(if (arm.armed) R.string.au_delete_arm else R.string.au_delete),
-                    { arm.tap { onBeforeDelete(); a.delete(x.id); toast.show(doneMsg); onDeleted() } },
-                    Modifier.weight(1f), kind = BtnKind.Surface, icon = DshGlyphs.Trash, height = 46.dp, fontSize = 14.sp, ink = c.danger, horizontal = 6.dp,
-                )
-            }
-        }
     }
 }

@@ -55,7 +55,6 @@ import com.dsh.core.designsystem.kit.GLabel
 import com.dsh.core.designsystem.kit.Gl
 import com.dsh.core.designsystem.kit.KBtn
 import com.dsh.core.designsystem.kit.SheetTitle
-import com.dsh.core.designsystem.kit.Si
 import com.dsh.core.designsystem.kit.StChips
 import com.dsh.core.designsystem.kit.StRow
 import com.dsh.core.designsystem.kit.SubNote
@@ -132,7 +131,6 @@ internal fun SubagentsPage(
                         StRow(
                             title = item.name,
                             icon = DshGlyphs.Spark,
-                            tile = Si.c2,
                             sub = if (meta.isNotBlank()) "$desc\n$meta" else desc,
                             chevron = true,
                             onClick = { onEdit(item) },
@@ -153,7 +151,6 @@ internal fun SubagentsPage(
                         StRow(
                             title = item.name,
                             icon = DshGlyphs.Cpu,
-                            tile = Si.c6,
                             sub = if (meta.isNotBlank()) "$desc\n$meta" else desc,
                             chevron = true,
                             onClick = { onEdit(item) },
@@ -167,7 +164,6 @@ internal fun SubagentsPage(
                 StRow(
                     stringResource(R.string.st_subagents_add),
                     icon = DshGlyphs.Plus,
-                    tile = Si.c1,
                     chevron = true,
                     onClick = onAdd,
                 )

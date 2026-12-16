@@ -346,6 +346,11 @@ internal fun buildSettingsActions(
     override fun setLanguage(tag: String) { setLanguageTag(tag) }
     override fun setCodeSize(size: Int) { DshUserPrefs.codeSize = size }
     override fun setHaptics(on: Boolean) { DshUserPrefs.haptics = on }
+    override fun setTextScalePercent(percent: Int) { DshUserPrefs.textScalePercent = percent }
+    override fun setHighContrast(on: Boolean) { DshUserPrefs.highContrast = on }
+    override fun setReducedMotion(on: Boolean) { DshUserPrefs.reducedMotion = on }
+    override fun setAnnounceSummaries(on: Boolean) { DshUserPrefs.announceSummaries = on }
+    override fun setDeveloperMode(on: Boolean) { DshUserPrefs.developerMode = on }
     override suspend fun setShowCodingView(on: Boolean): Boolean {
         val prev = d.ui.currentAppSettings
         val next = prev.copy(showCodingView = on)

@@ -138,4 +138,20 @@
         <item quantity="many">вызовов за неделю</item>
         <item quantity="other">вызова за неделю</item>
     </plurals>
+    <!-- Wave 6: Дизайн-система 2.0 — вкладки и листы Расширений -->
+    <string name="pl_tab_installed">Установлены</string>
+    <string name="pl_tab_catalog">Каталог</string>
+    <string name="pl_tab_log">Журнал</string>
+    <string name="pl_catalog_empty">Все расширения из каталога уже установлены</string>
+    <string name="pl_catalog_empty_hint">Вы также можете установить расширение из файла, по ссылке или создать с агентом.</string>
+    <string name="pl_update_sheet_title">Обновить расширение?</string>
+    <string name="pl_update_versions">%1$s → %2$s</string>
+    <string name="pl_update_perms_title">Запрошенные права</string>
+    <string name="pl_call_detail_title">Подробности вызова</string>
+    <string name="pl_call_output_label">Результат / данные</string>
+    <string name="pl_blocked_sheet_title">Расширение заблокировано</string>
+    <string name="pl_blocked_incompat">Несовместимо с текущей версией Host API.</string>
+    <string name="pl_status_active">Активен</string>
+    <string name="pl_status_update">Обновление</string>
+    <string name="pl_status_blocked">Заблокирован</string>
 </resources>

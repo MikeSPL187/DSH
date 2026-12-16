@@ -185,6 +185,7 @@ class Device:
 
     def mcp_lifecycle(self, methods):
         self.open_settings()
+        self.click('Tools', scroll=True)
         self.click('MCP servers', scroll=True)
         self.click('Add server', scroll=True)
         for label, value in [('Name', 'qa_lifecycle'), ('Address', 'http://127.0.0.1:38889/mcp')]:
@@ -206,6 +207,8 @@ class Device:
         try:
             self.shell('settings put global http_proxy 127.0.0.1:9')
             self.click('Stop', scroll=True)
+            self.wait(lambda n: self.has('Stop Host', n))
+            self.click('Stop Host')
             self.wait(lambda n: self.has('Start', n))
             self.click('Start')
             self.wait(lambda n: self.has('Stop', n), seconds=120)
@@ -218,6 +221,7 @@ class Device:
                 self.shell('settings put global http_proxy ' + shlex.quote(previous_proxy))
         self.check('native-host-stop-start-with-user-proxy')
         self.open_settings()
+        self.click('Tools', scroll=True)
         self.click('MCP servers', scroll=True)
         self.wait(lambda n: any('qa_lifecycle, running' in x.get('content-desc', '') for x in n), seconds=120)
         assert methods.count('initialize') >= 2, 'MCP peer did not reconnect after Host restart'
@@ -384,8 +388,8 @@ class Device:
         self.click('Settings')
         self.audit_actions('settings-root')
         self.click('Appearance', scroll=True)
-        self.wait(lambda n: self.has('Graphite · Dark', n))
-        self.click('Graphite · Dark')
+        self.wait(lambda n: self.has('Dark', n))
+        self.click('Dark')
         for _ in range(20):
             raw = self.private('cat shared_prefs/dsh_theme.xml', check=False)
             try:
@@ -402,14 +406,14 @@ class Device:
                 break
             time.sleep(.5)
         else:
-            raise AssertionError('Graphite or system bars did not render dark')
-        self.screenshot('graphite')
+            raise AssertionError('Dark theme or system bars did not render dark')
+        self.screenshot('dark')
         self.check('theme-and-system-bars-apply-locally')
-        self.click('Porcelain · Light')
-        self.wait(lambda n: self.has('Porcelain · Light', n))
+        self.click('Light')
+        self.wait(lambda n: self.has('Light', n))
         time.sleep(1)
-        assert not self.dark_pixels(), 'Porcelain did not become light'
-        self.screenshot('porcelain')
+        assert not self.dark_pixels(), 'Light theme did not become light'
+        self.screenshot('light')
         self.click('System')
         self.shell('cmd uimode night yes')
         self.wait(lambda n: self.has('Appearance', n))
@@ -424,18 +428,16 @@ class Device:
             time.sleep(.5)
         else: raise AssertionError('System day theme did not become light')
         self.audit_actions('appearance-en')
-        self.check('porcelain-and-system-day-night')
-        self.click('Graphite · Dark')
+        self.check('light-and-system-day-night')
+        self.click('Dark', scroll=True)
         for cycle in range(2):
-            self.wait(lambda n: self.has('Русский', n))
-            self.click('Русский')
+            self.click('Русский', scroll=True)
             self.wait(lambda n: self.has('Оформление', n))
             assert self.foreground(), 'MainActivity lost foreground after Russian locale'
             self.screenshot('appearance-ru-' + str(cycle))
             self.audit_actions('appearance-ru-' + str(cycle))
-            self.wait(lambda n: self.has('English', n))
-            self.click('English')
-            self.wait(lambda n: self.has('Appearance', n) and self.has('Graphite · Dark', n))
+            self.click('English', scroll=True)
+            self.wait(lambda n: self.has('Appearance', n) and (self.has('Dark', n) or self.has('English', n)))
             assert self.foreground(), 'MainActivity lost foreground after English locale'
         self.check('appearance-retained-through-two-locale-cycles')
         self.check('native-settings-and-appearance-actions-have-accessible-names')
@@ -454,10 +456,14 @@ class Device:
         self.check('appearance-landscape-stays-in-app')
         self.adb('shell', 'input', 'keyevent', '4')
         self.wait(lambda n: self.has('Settings', n))
+        self.click('Tools', scroll=True)
         self.click('Plugins', scroll=True)
         self.wait(lambda n: any(self.label(x).startswith('All') for x in n) and any(self.label(x).startswith('Native') for x in n))
         self.adb('shell', 'input', 'keyevent', '4')
-        self.wait(lambda n: self.has('Settings', n))
+        self.wait(lambda n: self.has('Settings', n) or self.has('Tools', n))
+        if not self.has('Settings', self.dump()):
+            self.adb('shell', 'input', 'keyevent', '4')
+            self.wait(lambda n: self.has('Settings', n))
         self.check('plugins-back-returns-to-settings')
         self.click('Host', scroll=True)
         self.click('Open terminal', scroll=True)

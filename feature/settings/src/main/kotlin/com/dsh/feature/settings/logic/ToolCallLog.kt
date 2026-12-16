@@ -1,10 +1,10 @@
 package com.dsh.feature.settings.logic
 
-import com.dsh.core.designsystem.kit.*
 import com.dsh.core.model.ChatMessage
 import com.dsh.core.model.MessageBlock
 import com.dsh.core.model.MessageBlocksCodec
 import com.dsh.core.model.MessageRole
+import com.dsh.core.model.SecretScrubber
 import com.dsh.core.model.resolvedBlocks
 import android.content.Context
 import androidx.compose.runtime.getValue
@@ -119,7 +119,8 @@ object ToolCallLog {
         }
     }
 
-    private fun summarize(body: String): String = body.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }.orEmpty().take(140)
+    private fun summarize(body: String): String =
+        SecretScrubber.scrub(body).lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }.orEmpty().take(140)
 
     private fun addLocked(e: Entry) {
         val next = (listOf(e) + entries).take(MAX)

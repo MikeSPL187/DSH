@@ -1,29 +1,34 @@
 package com.dsh.feature.settings.ui
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -33,10 +38,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringArrayResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -45,8 +50,31 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dsh.core.designsystem.Dsh
+import com.dsh.core.designsystem.DshBox
+import com.dsh.core.designsystem.DshCircleBadge
 import com.dsh.core.designsystem.DshGlyphs
-import com.dsh.core.designsystem.kit.*
+import com.dsh.core.designsystem.DshMotion
+import com.dsh.core.designsystem.DshNote
+import com.dsh.core.designsystem.DshNoteKind
+import com.dsh.core.designsystem.DshSpace
+import com.dsh.core.designsystem.DshTag
+import com.dsh.core.designsystem.kit.BtnKind
+import com.dsh.core.designsystem.kit.FsEmpty
+import com.dsh.core.designsystem.kit.FsSearch
+import com.dsh.core.designsystem.kit.GLabel
+import com.dsh.core.designsystem.kit.Gic
+import com.dsh.core.designsystem.kit.Gl
+import com.dsh.core.designsystem.kit.KBtn
+import com.dsh.core.designsystem.kit.Rad
+import com.dsh.core.designsystem.kit.Segm
+import com.dsh.core.designsystem.kit.SheetTitle
+import com.dsh.core.designsystem.kit.Tone
+import com.dsh.core.designsystem.kit.body
+import com.dsh.core.designsystem.kit.display
+import com.dsh.core.designsystem.kit.mono
+import com.dsh.core.designsystem.kit.rowClick
+import com.dsh.core.designsystem.kit.small
+import com.dsh.core.designsystem.rememberAnimationsReduced
 import com.dsh.feature.settings.R
 import com.dsh.feature.settings.logic.AutoFreq
 import com.dsh.feature.settings.logic.AutoRun
@@ -75,81 +103,275 @@ internal fun duration(ms: Long?): String = when {
 }
 
 @Composable
-internal fun HistoryRow(r: AutoRun, now: Long, onClick: () -> Unit) {
+internal fun HistoryRow(r: AutoRun, now: Long, titlePrefix: String? = null, onClick: () -> Unit) {
     val c = Dsh.colors
-    val (ic, tone) = when (r.status) { "ok" -> DshGlyphs.Check to Tone.Ok; "err" -> DshGlyphs.X to Tone.Red; "skip" -> DshGlyphs.Redo to Tone.Warn; else -> DshGlyphs.Clock to Tone.Plain }
+    val (ic, tone) = when (r.status) {
+        "ok" -> DshGlyphs.Check to Tone.Ok
+        "err" -> DshGlyphs.X to Tone.Red
+        "skip" -> DshGlyphs.Redo to Tone.Warn
+        else -> DshGlyphs.Clock to Tone.Plain
+    }
+    val heading = if (r.status == "run") stringResource(R.string.au_now) else runDay(r.at, now, true)
+    val fullHeading = if (!titlePrefix.isNullOrBlank()) "$titlePrefix · $heading" else heading
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 56.dp).rowClick(enabled = r.sessionId != null, onClick = onClick).padding(horizontal = 14.dp, vertical = 11.dp),
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = DshSpace.rowMin)
+            .rowClick(onClick = onClick)
+            .padding(vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Gic(ic, tone)
-        Column(Modifier.weight(1f)) {
-            Text(if (r.status == "run") stringResource(R.string.au_now) else runDay(r.at, now, true), style = body(14.5.sp, 19.sp), color = c.t1)
-            Text(r.result, style = small(), color = if (r.status == "err") c.danger else c.t3, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(fullHeading, style = Dsh.type.rowTitle, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(r.result, style = Dsh.type.footnote, color = if (r.status == "err") c.danger else c.muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
-        Text(if (r.status == "run") "…" else duration(r.durationMs), style = small(12.5.sp, 16.sp), color = c.t3)
+        Text(if (r.status == "run") "…" else duration(r.durationMs), style = mono(12.sp), color = c.muted)
     }
 }
 
-/** Поле `.au-name` / `.au-prompt`: рамка 1,5, при фокусе — акцент и мягкое кольцо. */
+/** Поле `.au-name` / `.au-prompt` 2.0 (`low`, радиус `13dp`, кобальт при фокусе). */
 @Composable
 internal fun Input(value: String, onChange: (String) -> Unit, placeholder: String, single: Boolean, modifier: Modifier = Modifier) {
     val c = Dsh.colors
+    val reduced = rememberAnimationsReduced()
     var focused by remember { mutableStateOf(false) }
-    val border by animateColorAsState(if (focused) c.accent else c.line, tween(150), label = "in")
-    val shape = RoundedCornerShape(16.dp)
-    val style = if (single) display(19.sp, 24.sp) else body(15.sp, 22.5.sp)
+    val border by animateColorAsState(if (focused) c.accent else c.line, DshMotion.swapSpec(reduced), label = "in")
+    val shape = RoundedCornerShape(DshSpace.inputRadius)
+    val style = if (single) display(18.sp, 23.sp) else Dsh.type.body
     Box(
-        modifier.fillMaxWidth()
-            .then(if (focused) Modifier.border(4.dp, c.accentSoft, RoundedCornerShape(19.dp)).padding(0.dp) else Modifier)
-            .clip(shape).background(c.s1).border(1.5.dp, border, shape)
-            .heightIn(min = if (single) 52.dp else 104.dp)
-            .padding(horizontal = 14.dp, vertical = if (single) 0.dp else 12.dp),
+        modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(c.low)
+            .border(if (focused) 1.5.dp else 1.dp, border, shape)
+            .heightIn(min = if (single) DshSpace.inputHeight else 104.dp)
+            .padding(horizontal = 15.dp, vertical = if (single) 0.dp else 12.dp),
         contentAlignment = if (single) Alignment.CenterStart else Alignment.TopStart,
     ) {
-        if (value.isEmpty()) Text(placeholder, style = style, color = c.t3)
+        if (value.isEmpty()) Text(placeholder, style = style, color = c.muted)
         BasicTextField(
-            value, onChange, singleLine = single, textStyle = style.copy(color = c.t1), cursorBrush = SolidColor(c.accent),
+            value = value,
+            onValueChange = onChange,
+            singleLine = single,
+            textStyle = style.copy(color = c.ink),
+            cursorBrush = SolidColor(c.accent),
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-            modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused }.semantics { contentDescription = placeholder },
+            modifier = Modifier
+                .fillMaxWidth()
+                .onFocusChanged { focused = it.isFocused }
+                .semantics { contentDescription = placeholder },
         )
     }
 }
 
-/** Время `.au-tp`: часы и минуты (шаг 15) — нажатие открывает список. */
+/** Кнопка времени запуска — открывает DS 2.0 лист выбора времени `73-4`. */
 @Composable
-internal fun TimePill(time: String, onChange: (String) -> Unit) {
+internal fun TimePillButton(time: String, onClick: () -> Unit) {
     val c = Dsh.colors
-    val h = time.take(2).toIntOrNull() ?: 9
-    val m = time.takeLast(2).toIntOrNull() ?: 0
-    Row(Modifier.height(44.dp).clip(RoundedCornerShape(12.dp)).background(c.s2).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-        TimePart("%02d".format(java.util.Locale.ROOT, h), (0..23).map { "%02d".format(java.util.Locale.ROOT, it) }, stringResource(R.string.au_hours)) { onChange("$it:%02d".format(java.util.Locale.ROOT, m)) }
-        Text(":", style = body(17.sp, 22.sp, FontWeight.SemiBold), color = c.t3)
-        TimePart("%02d".format(java.util.Locale.ROOT, m), listOf("00", "15", "30", "45"), stringResource(R.string.au_minutes)) { onChange("%02d:$it".format(java.util.Locale.ROOT, h)) }
+    val shape = RoundedCornerShape(DshSpace.inputRadius)
+    Row(
+        modifier = Modifier
+            .heightIn(min = DshSpace.touch)
+            .clip(shape)
+            .background(c.low)
+            .border(1.dp, c.line, shape)
+            .rowClick(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Icon(DshGlyphs.Clock, null, tint = c.accent, modifier = Modifier.size(16.dp))
+        Text(time, style = mono(15.sp, FontWeight.SemiBold), color = c.ink)
     }
 }
 
+/** Лист выбора времени запуска (`73-4`) в Дизайн-системе 2.0. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun TimePart(value: String, options: List<String>, description: String, onPick: (String) -> Unit) {
-    var open by remember { mutableStateOf(false) }
-    Box {
-        Box(
-            Modifier.height(40.dp).widthIn(min = 40.dp).clip(RoundedCornerShape(9.dp)).rowClick { open = true }.semantics { contentDescription = "$description $value" }.padding(horizontal = 6.dp),
-            contentAlignment = Alignment.Center,
-        ) { Text(value, style = body(17.sp, 22.sp, FontWeight.SemiBold), color = Dsh.colors.t1) }
-        DropdownMenu(open, { open = false }, Modifier.heightIn(max = 280.dp).background(Dsh.colors.s1)) {
-            options.forEach { o ->
-                DropdownMenuItem(
-                    text = { Text(o, style = body(16.sp, 20.sp, if (o == value) FontWeight.SemiBold else FontWeight.Normal), color = if (o == value) Dsh.colors.accent else Dsh.colors.t1) },
-                    onClick = { open = false; onPick(o) },
-                )
+internal fun AutoTimePickerSheet(
+    current: String,
+    onPick: (String) -> Unit,
+) {
+    val c = Dsh.colors
+    var hour by remember(current) { mutableIntStateOf(current.take(2).toIntOrNull()?.coerceIn(0, 23) ?: 9) }
+    var minute by remember(current) { mutableIntStateOf(current.takeLast(2).toIntOrNull()?.coerceIn(0, 59) ?: 0) }
+    val formatted = "%02d:%02d".format(java.util.Locale.ROOT, hour, minute)
+    val presets = listOf("08:00", "09:00", "12:00", "18:00", "22:00")
+    val minutes = listOf(0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55)
+
+    SheetTitle(stringResource(R.string.au_time_sheet_title))
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(formatted, style = Dsh.type.bigNumber, color = c.ink)
+    }
+
+    GLabel(stringResource(R.string.au_time_presets), top = 8.dp)
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        presets.forEach { preset ->
+            val on = preset == formatted
+            TimeChip(label = preset, selected = on) {
+                hour = preset.take(2).toInt()
+                minute = preset.takeLast(2).toInt()
+            }
+        }
+    }
+
+    GLabel(stringResource(R.string.au_hours), top = 12.dp)
+    Row(
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        (0..23).forEach { h ->
+            TimeChip(label = "%02d".format(java.util.Locale.ROOT, h), selected = hour == h) { hour = h }
+        }
+    }
+
+    GLabel(stringResource(R.string.au_minutes), top = 12.dp)
+    Row(
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        minutes.forEach { m ->
+            TimeChip(label = "%02d".format(java.util.Locale.ROOT, m), selected = minute == m) { minute = m }
+        }
+    }
+
+    KBtn(
+        text = stringResource(R.string.st_done),
+        onClick = { onPick(formatted) },
+        modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
+        kind = BtnKind.Primary,
+    )
+}
+
+@Composable
+private fun TimeChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    val c = Dsh.colors
+    val shape = RoundedCornerShape(DshSpace.chipRadius)
+    Box(
+        modifier = Modifier
+            .heightIn(min = DshSpace.touch)
+            .widthIn(min = DshSpace.touch)
+            .clip(shape)
+            .background(if (selected) c.primaryBtn else c.low)
+            .border(1.dp, if (selected) c.primaryBtn else c.line, shape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            style = mono(14.sp, if (selected) FontWeight.SemiBold else FontWeight.Medium),
+            color = if (selected) Color.White else c.ink,
+        )
+    }
+}
+
+/** Лист выбора расписания (`24-4` «Повторять»). */
+@Composable
+internal fun AutoScheduleSheet(
+    currentFreq: AutoFreq,
+    currentDays: List<Int>,
+    onPick: (AutoFreq, List<Int>) -> Unit,
+) {
+    val c = Dsh.colors
+    val reduced = rememberAnimationsReduced()
+    val freqs = listOf(AutoFreq.Daily, AutoFreq.Work, AutoFreq.Week, AutoFreq.Hour)
+    val labels = stringArrayResource(R.array.au_freqs).toList()
+    var selectedFreq by remember(currentFreq) { mutableStateOf(currentFreq) }
+    var selectedDay by remember(currentDays) { mutableIntStateOf(currentDays.firstOrNull()?.coerceIn(0, 6) ?: 0) }
+
+    SheetTitle(stringResource(R.string.au_schedule_sheet_title))
+    Gl(Modifier.selectableGroup()) {
+        freqs.forEachIndexed { idx, freq ->
+            row {
+                Rad(labels.getOrElse(idx) { freq.name }, null, selectedFreq == freq) {
+                    selectedFreq = freq
+                }
+            }
+        }
+    }
+    if (selectedFreq == AutoFreq.Week) {
+        val days = stringArrayResource(R.array.au_days)
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(top = 12.dp).selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            days.forEachIndexed { i, dayLabel ->
+                val on = selectedDay == i
+                val bg by animateColorAsState(if (on) c.primaryBtn else c.low, DshMotion.swapSpec(reduced), label = "day")
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = DshSpace.touch)
+                        .clip(RoundedCornerShape(DshSpace.chipRadius))
+                        .background(bg)
+                        .selectable(on, role = Role.RadioButton) { selectedDay = i },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(dayLabel, style = small(12.5.sp, 16.sp, FontWeight.Medium), color = if (on) Color.White else c.ink)
+                }
+            }
+        }
+    }
+    KBtn(
+        text = stringResource(R.string.st_done),
+        onClick = {
+            val nextDays = when (selectedFreq) {
+                AutoFreq.Work -> listOf(0, 1, 2, 3, 4)
+                AutoFreq.Week -> listOf(selectedDay)
+                else -> currentDays
+            }
+            onPick(selectedFreq, nextDays)
+        },
+        modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
+        kind = BtnKind.Primary,
+    )
+}
+
+/** Лист выбора проекта с поиском (`63-1`). */
+@Composable
+internal fun AutoProjectSheet(
+    projects: List<AutoProject>,
+    selectedPath: String,
+    onPick: (String) -> Unit,
+) {
+    var query by remember { mutableStateOf("") }
+    val filtered = remember(projects, query) {
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) projects
+        else projects.filter { it.name.lowercase().contains(q) || it.path.lowercase().contains(q) }
+    }
+    SheetTitle(stringResource(R.string.au_project))
+    if (projects.size > 3) {
+        FsSearch(
+            value = query,
+            onValueChange = { query = it },
+            placeholder = stringResource(R.string.au_project_search),
+            modifier = Modifier.padding(bottom = 10.dp),
+        )
+    }
+    if (filtered.isEmpty()) {
+        FsEmpty(stringResource(R.string.au_project_empty))
+    } else {
+        Gl(Modifier.selectableGroup()) {
+            filtered.forEach { pr ->
+                row { Rad(pr.name, pr.path, selectedPath == pr.path) { onPick(pr.path) } }
             }
         }
     }
 }
 
-/** Лист выбора модели (как «Модель по умолчанию» в «Настройках»). */
+/** Лист выбора модели (`63-2`). */
 @Composable
 internal fun ModelPickSheet(title: String, models: List<String>, current: String, levels: List<String>, level: Int, onPick: (String, Int) -> Unit) {
     var m by remember(current) { mutableStateOf(current) }
@@ -161,7 +383,64 @@ internal fun ModelPickSheet(title: String, models: List<String>, current: String
         GLabel(stringResource(R.string.st_reasoning))
         Segm(levels, r, { r = it })
     }
-    KBtn(stringResource(R.string.st_done), { onPick(m, r) }, Modifier.fillMaxWidth().padding(top = 16.dp), kind = BtnKind.Primary, height = 50.dp, radius = 16.dp, enabled = m.isNotBlank())
+    KBtn(stringResource(R.string.st_done), { onPick(m, r) }, Modifier.fillMaxWidth().padding(top = 16.dp), kind = BtnKind.Primary, enabled = m.isNotBlank())
+}
+
+/** Лист подробностей или ошибки запуска автоматизации (`25-3`, `25-4`). */
+@Composable
+internal fun AutoRunDetailSheet(
+    automationName: String,
+    run: AutoRun,
+    now: Long,
+    onOpenSession: ((String) -> Unit)?,
+    onRetry: (() -> Unit)?,
+    onClose: () -> Unit,
+) {
+    val c = Dsh.colors
+    val isError = run.status == "err"
+    val (statusLabel, tagBg, tagInk) = when (run.status) {
+        "ok" -> Triple(stringResource(R.string.au_run_status_ok), c.greenSoft, c.ok)
+        "err" -> Triple(stringResource(R.string.au_run_status_err), c.redSoft, c.danger)
+        "skip" -> Triple(stringResource(R.string.au_run_status_skip), c.amberSoft, c.warn)
+        else -> Triple(stringResource(R.string.au_run_status_run), c.blueSoft, c.accent)
+    }
+    SheetTitle(stringResource(if (isError) R.string.au_run_error_title else R.string.au_run_detail_title))
+    DshBox {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(automationName, style = Dsh.type.itemTitle, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            DshTag(statusLabel, bg = tagBg, ink = tagInk)
+        }
+        Text(
+            text = "${runDay(run.at, now, true)} · ${duration(run.durationMs)}",
+            style = mono(12.5.sp),
+            color = c.muted,
+        )
+    }
+    Spacer(Modifier.height(10.dp))
+    if (run.result.isNotBlank()) {
+        DshNote(
+            text = run.result,
+            kind = if (isError) DshNoteKind.Danger else DshNoteKind.Neutral,
+        )
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        if (onRetry != null && isError) {
+            KBtn(stringResource(R.string.au_run_retry), { onRetry(); onClose() }, Modifier.weight(1f), kind = BtnKind.Primary)
+        }
+        val sid = run.sessionId
+        if (sid != null && onOpenSession != null) {
+            KBtn(stringResource(R.string.au_run_open_session), { onOpenSession(sid); onClose() }, Modifier.weight(1f), kind = if (isError) BtnKind.Surface else BtnKind.Primary)
+        } else if (!isError) {
+            KBtn(stringResource(R.string.st_done), onClose, Modifier.fillMaxWidth(), kind = BtnKind.Primary)
+        }
+    }
 }
 
 // ---------- Шаблоны и подписи ----------
@@ -193,12 +472,22 @@ internal fun templates(): List<Tpl> {
 }
 
 internal fun fromTemplate(t: Tpl, index: Int, projects: List<AutoProject>, model: Pair<String, Int>) = Automation(
-    id = "au" + System.currentTimeMillis(), name = if (index == 3) "" else t.name, icon = t.icon, tone = t.tone, freq = t.freq, time = t.time,
-    days = if (t.freq == AutoFreq.Work) listOf(0, 1, 2, 3, 4) else listOf(0), charge = t.charge, perm = t.perm, notify = t.notify,
-    project = projects.firstOrNull()?.path.orEmpty(), model = model.first, reasoning = model.second, prompt = t.prompt,
+    id = "au" + System.currentTimeMillis(),
+    name = if (index == 3) "" else t.name,
+    icon = t.icon,
+    tone = t.tone,
+    freq = t.freq,
+    time = t.time,
+    days = if (t.freq == AutoFreq.Work) listOf(0, 1, 2, 3, 4) else listOf(0),
+    charge = t.charge,
+    perm = t.perm,
+    notify = t.notify,
+    project = projects.firstOrNull()?.path.orEmpty(),
+    model = model.first,
+    reasoning = model.second,
+    prompt = t.prompt,
 )
 
-/** «Каждый день в 03:00», «По будням в 08:45», «По понедельникам в 09:00», «Каждый час». */
 @Composable
 internal fun whenText(): (Automation) -> String {
     val hour = stringResource(R.string.au_when_hour)
@@ -232,7 +521,6 @@ internal fun conds(a: Automation, short: Boolean): String = listOfNotNull(
     if (a.wifi) stringResource(if (short) R.string.au_c_wifi_s else R.string.au_c_wifi) else null,
 ).joinToString(", ")
 
-/** «завтра в 03:00», «пн в 08:45», «сегодня в 15:00». */
 @Composable
 internal fun nextLabel(at: Long, now: Long, short: Boolean = false): String {
     val zone = ZoneId.systemDefault()
@@ -253,19 +541,22 @@ internal fun leftLabel(at: Long, now: Long): String {
     return if (m >= 60) stringResource(R.string.au_in_hm, m / 60, m % 60) else stringResource(R.string.au_in_m, m)
 }
 
+/** Круглый значок автоматизации `.circ` 2.0 (без зашитых 1.0 hex). */
 @Composable
 internal fun AutoIc(icon: String, tone: String, off: Boolean = false) {
     val c = Dsh.colors
-    val blue = Color(0xFF2F7DE1)
-    val (bg, fg) = when (tone) {
-        "g" -> c.okSoft.compositeOver(c.s1) to c.ok
-        "o" -> c.warnSoft.compositeOver(c.s1) to c.warn
-        "b" -> mix(blue, 0.14f, c.s1) to mix(blue, 0.65f, c.t1)
-        else -> c.accentSoft.compositeOver(c.s1) to c.accent
+    val (bg, fg) = when {
+        off -> c.low to c.muted
+        tone == "g" -> c.greenSoft to c.ok
+        tone == "o" -> c.amberSoft to c.warn
+        else -> c.blueSoft to c.accent
     }
-    val gray = { x: Color -> val l = 0.2126f * x.red + 0.7152f * x.green + 0.0722f * x.blue; Color(l, l, l, x.alpha) }
-    Box(
-        Modifier.size(40.dp).graphicsLayer { alpha = if (off) 0.55f else 1f }.clip(RoundedCornerShape(12.dp)).background(if (off) gray(bg) else bg),
-        contentAlignment = Alignment.Center,
-    ) { Icon(DshGlyphs.get(icon), null, tint = if (off) gray(fg) else fg, modifier = Modifier.size(18.dp)) }
+    DshCircleBadge(
+        size = 38.dp,
+        bg = bg,
+        ink = fg,
+        modifier = Modifier.graphicsLayer { alpha = if (off) 0.65f else 1f },
+    ) {
+        Icon(DshGlyphs.get(icon), null, modifier = Modifier.size(18.dp))
+    }
 }

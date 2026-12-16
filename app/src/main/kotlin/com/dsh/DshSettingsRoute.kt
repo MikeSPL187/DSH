@@ -22,9 +22,10 @@ import com.dsh.feature.settings.logic.DshUserPrefs
 import com.dsh.feature.settings.logic.HostStats
 import com.dsh.feature.settings.logic.ProviderCatalog
 import com.dsh.feature.settings.logic.StorageScanner
+import com.dsh.feature.settings.logic.ToolCallLog
+import com.dsh.feature.settings.logic.UsageLedger
 import com.dsh.feature.settings.ui.KeyState
 import com.dsh.feature.settings.ui.ProviderRow
-import com.dsh.feature.settings.ui.RemoteHostRow
 import com.dsh.feature.settings.ui.SettingsHomeScreen
 import com.dsh.feature.settings.ui.SettingsUi
 import com.dsh.feature.settings.ui.StPage
@@ -160,11 +161,24 @@ internal fun DshSettingsRoute(
         balance = snap.balanceResult?.second
     }
     val usageDayTick = rememberDayBoundaryTick()
+    var usageBreakdowns by remember { mutableStateOf<Map<UsageLedger.Period, UsageLedger.Breakdown>>(emptyMap()) }
     LaunchedEffect(usageDayTick) {
-        com.dsh.feature.settings.logic.UsageLedger.changes.collect {
-            usage = withContext(Dispatchers.IO) { com.dsh.feature.settings.logic.UsageLedger.peek(context) }
+        UsageLedger.changes.collect {
+            val (snap, allPeriods) = withContext(Dispatchers.IO) {
+                UsageLedger.peek(context) to UsageLedger.peekAllBreakdowns(context)
+            }
+            usage = snap
+            usageBreakdowns = allPeriods
         }
     }
+    val hostJobs by d.repository.tasks.jobsFlow.collectAsState()
+    val hostSessions by d.repository.getSessions(hostId).collectAsState(initial = emptyList())
+    val expensesUi = remember(usageBreakdowns, hostSessions) {
+        buildExpensesUi(context, usageBreakdowns, hostSessions)
+    }
+    val runningHostJobs = remember(hostJobs) { buildRunningHostJobs(hostJobs) }
+    val toolEntries = ToolCallLog.entries
+    val recentToolCalls = remember(toolEntries) { buildRecentToolCalls(toolEntries) }
     val money = { v: Double -> balance?.let { String.format(Locale.getDefault(), "%.2f %s", v, it.second) } }
 
     // Провайдеры Host: свой ключ DeepSeek и OpenAI-совместимые.
@@ -249,27 +263,7 @@ internal fun DshSettingsRoute(
         d.activeProjectDir,
         subagentModelIds,
     ) {
-        value = withContext(Dispatchers.IO) {
-            val rows = com.dsh.feature.settings.logic.SubagentsStore.list(d.layout.dshHomeDir, d.activeProjectDir).map {
-                com.dsh.feature.settings.ui.SubagentRow(
-                    id = it.id,
-                    scope = it.scope,
-                    name = it.name,
-                    description = it.description,
-                    tools = it.tools,
-                    disallowedTools = it.disallowedTools,
-                    prompt = it.prompt,
-                    fileName = it.fileName,
-                    extraFrontmatter = it.extraFrontmatter,
-                    model = it.model,
-                )
-            }
-            com.dsh.feature.settings.ui.SubagentsUi(
-                projectName = d.activeProjectDir.name,
-                items = rows,
-                availableModels = subagentModelIds,
-            )
-        }
+        value = withContext(Dispatchers.IO) { loadSubagentsUi(d.layout.dshHomeDir, d.activeProjectDir, subagentModelIds) }
     }
     val hooksProjectTrust = remember { com.dsh.runtime.host.HooksProjectTrust(d.layout) }
     val hooksRuntime = remember { com.dsh.runtime.host.HooksRuntime(d.layout, hooksProjectTrust) }
@@ -281,68 +275,17 @@ internal fun DshSettingsRoute(
         status?.phase,
         status?.pid,
     ) {
-        value = withContext(Dispatchers.IO) {
-            val globalSnap = com.dsh.feature.settings.logic.HooksStore.readScopeSnapshot(d.layout.dshHomeDir, d.activeProjectDir, com.dsh.feature.settings.logic.ConfigScope.GLOBAL)
-            val projSnap = com.dsh.feature.settings.logic.HooksStore.readScopeSnapshot(d.layout.dshHomeDir, d.activeProjectDir, com.dsh.feature.settings.logic.ConfigScope.PROJECT)
-            fun toRows(snap: com.dsh.feature.settings.logic.HookScopeSnapshot): List<com.dsh.feature.settings.ui.HookRow> {
-                val counts = HashMap<String, Int>()
-                return snap.rules.mapIndexed { idx, r ->
-                    val fp = com.dsh.feature.settings.logic.HooksStore.ruleFingerprint(r)
-                    val occ = counts[fp] ?: 0
-                    counts[fp] = occ + 1
-                    com.dsh.feature.settings.ui.HookRow(idx, r.event, r.scope, r.matcher, r.command, r.timeoutSeconds, fp, occ, snap.revision)
-                }
-            }
-            val rows = toRows(projSnap) + toRows(globalSnap)
-            val projTrust = hooksProjectTrust.inspectProject(d.activeProjectDir)
-                ?.takeIf { it.commandCount > 0 }
-                ?.let {
-                    com.dsh.feature.settings.ui.ProjectHooksTrustUi(
-                        sha256 = it.sha256,
-                        trusted = it.trusted,
-                        commandCount = it.commandCount,
-                        previewCommands = it.previewCommands,
-                    )
-                }
-            com.dsh.feature.settings.ui.HooksUi(
-                projectName = d.activeProjectDir.name,
-                rules = rows,
-                projectTrust = projTrust,
-                restartNeeded = hooksRuntime.restartNeeded(d.activeProjectDir),
-            )
-        }
+        value = withContext(Dispatchers.IO) { loadHooksUi(d.layout.dshHomeDir, d.activeProjectDir, hooksProjectTrust, hooksRuntime) }
     }
     var skillsTick by remember { mutableIntStateOf(0) }
     val skillsUi by androidx.compose.runtime.produceState(com.dsh.feature.settings.ui.SkillsUi(projectName = d.activeProjectDir.name), skillsTick, d.activeProjectDir) {
-        value = withContext(Dispatchers.IO) {
-            val rows = com.dsh.feature.settings.logic.SkillsStore.list(d.layout.dshHomeDir, d.activeProjectDir).map {
-                com.dsh.feature.settings.ui.SkillRow(
-                    it.id, it.scope, it.name, it.description, it.whenToUse, it.modelInvocable, it.body,
-                    fileName = it.fileName, extraFrontmatter = it.extraFrontmatter,
-                )
-            }
-            com.dsh.feature.settings.ui.SkillsUi(projectName = d.activeProjectDir.name, items = rows)
-        }
+        value = withContext(Dispatchers.IO) { loadSkillsUi(d.layout.dshHomeDir, d.activeProjectDir) }
     }
     val lspServers = remember { com.dsh.runtime.host.LspServers(d.layout) }
     val installingLspIds by app.lspServerInstaller.installingIdsFlow.collectAsState()
     var lspTick by remember { mutableIntStateOf(0) }
     val lspBaseUi by androidx.compose.runtime.produceState(com.dsh.feature.settings.ui.LspUi(), lspTick, status?.phase, status?.pid) {
-        value = withContext(Dispatchers.IO) {
-            val rows = lspServers.list().map { s ->
-                com.dsh.feature.settings.ui.LspRow(
-                    id = s.id, name = s.name, command = s.command, args = s.args,
-                    extensions = s.extensions, enabled = s.enabled,
-                    installed = lspServers.isCommandInstalled(s.command), builtin = s.builtin,
-                    installable = com.dsh.runtime.host.LspServerInstaller.isInstallable(s.id),
-                )
-            }
-            com.dsh.feature.settings.ui.LspUi(
-                servers = rows,
-                restartNeeded = lspServers.restartNeeded(),
-                rootfsReady = app.lspServerInstaller.isRootfsReady(),
-            )
-        }
+        value = withContext(Dispatchers.IO) { loadLspBaseUi(lspServers, app.lspServerInstaller.isRootfsReady()) }
     }
     val lspUi = remember(lspBaseUi, installingLspIds, DshUserPrefs.lspAutoFeedErrors) {
         lspBaseUi.copy(
@@ -542,34 +485,29 @@ internal fun DshSettingsRoute(
         subagents = subagentsUi,
         hooks = hooksUi,
         skills = skillsUi,
-        memory = com.dsh.feature.settings.ui.MemoryUi(
-            on = memory.on, auto = memory.auto, projectName = memProject?.let { java.io.File(it).name },
-            rows = memory.facts.map { com.dsh.feature.settings.ui.MemoryRow(it.id, it.text, shortDate(it.addedAt), it.fromChat, it.project?.let { p -> java.io.File(p).name }, here = it.project != null && it.project == memProject) },
-        ),
+        memory = buildMemoryUi(memory, memProject),
         github = com.dsh.feature.settings.ui.GitHubUi(
             login = ghInfo.first,
             signedAt = ghInfo.second?.let { java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneId.systemDefault()).toLocalDate().format(DateTimeFormatter.ofPattern("d MMM", Locale.getDefault())) },
         ),
-        instructions = instFiles.map { f ->
-            com.dsh.feature.settings.ui.InstructionRow(
-                f.scope, f.file.name,
-                when (f.scope) {
-                    com.dsh.feature.settings.logic.InstructionScope.GLOBAL -> "~/.dsh/${f.file.name}"
-                    com.dsh.feature.settings.logic.InstructionScope.PROJECT -> "${d.activeProjectDir.name}/${f.file.name}"
-                    com.dsh.feature.settings.logic.InstructionScope.LOCAL -> context.getString(com.dsh.feature.settings.R.string.st_inst_local_path, f.file.name)
-                },
-                f.bytes,
-                f.memoryBytes,
-            )
-        },
+        instructions = buildInstructionRows(context, instFiles, d.activeProjectDir.name),
         theme = HostTheme.preference,
         language = language.takeIf { it in setOf("ru", "en") } ?: if (Locale.getDefault().language == "ru") "ru" else "en",
         codeSize = DshUserPrefs.codeSize,
         haptics = DshUserPrefs.haptics,
         showCodingView = settings.showCodingView,
+        textScalePercent = DshUserPrefs.textScalePercent,
+        highContrast = DshUserPrefs.highContrast,
+        reducedMotion = DshUserPrefs.reducedMotion,
+        announceSummaries = DshUserPrefs.announceSummaries,
+        developerMode = DshUserPrefs.developerMode,
         directSearchProvider = settings.directSearchProvider,
         directSearchCustomUrl = settings.directSearchCustomUrl,
         imageGenProvider = settings.imageGenProvider,
+        expenses = expensesUi,
+        activeProjectName = d.activeProjectDir.name,
+        toolLogCount = toolEntries.size,
+        recentToolCalls = recentToolCalls,
         hostRunning = localHostRunning,
         hostStopReason = when (status?.stopReason) {
             com.dsh.runtime.host.HostStopReason.IDLE -> context.getString(R.string.settings_host_stop_idle)
@@ -585,27 +523,17 @@ internal fun DshSettingsRoute(
         sleepMinutes = settings.idleStopMinutes,
         keepBg = settings.keepAliveOnTask,
         activeHostId = hostId,
-        remotes = hostRegistryState.hosts.map { rec ->
-            val active = rec.id == hostId
-            val fpText = rec.tlsFingerprint?.let(::shortFingerprint) ?: rec.baseUrl.removePrefix("https://").ifBlank { rec.sshHost }
-            val hostTunnels = sshTunnels.filter { it.hostId == rec.id }.map {
-                com.dsh.feature.settings.ui.SshTunnelUi(id = it.id, hostId = it.hostId, localPort = it.localPort, remotePort = it.remotePort)
-            }
-            RemoteHostRow(
-                id = rec.id, name = rec.name, fingerprint = fpText, online = active && !d.runtimeUi.hostAuthFailed,
-                transport = rec.transport, active = active, authRequired = active && d.runtimeUi.hostAuthFailed,
-                tokenLast4 = remoteTokenLast4[rec.id],
-                subtitle = when (rec.transport) {
-                    com.dsh.core.model.RemoteHostTransport.SSH -> "SSH · ${rec.sshHost} · ${rec.sshWorkspace}"
-                    com.dsh.core.model.RemoteHostTransport.CLOUD -> context.getString(com.dsh.feature.settings.R.string.st_host_sub_cloud, fpText)
-                    com.dsh.core.model.RemoteHostTransport.GATEWAY_HTTPS -> "HTTPS · $fpText"
-                },
-                sshHost = rec.sshHost, sshWorkspace = rec.sshWorkspace,
-                sshKey = sshKeysByHost[rec.id],
-                sshTunnels = hostTunnels,
-            )
-        },
+        remotes = buildRemoteHostRows(
+            context = context,
+            hostId = hostId,
+            hosts = hostRegistryState.hosts,
+            hostAuthFailed = d.runtimeUi.hostAuthFailed,
+            remoteTokenLast4 = remoteTokenLast4,
+            sshKeysByHost = sshKeysByHost,
+            sshTunnels = sshTunnels,
+        ),
         remoteHostsSupported = true,
+        runningHostJobs = runningHostJobs,
         allowLanLocalModels = DshUserPrefs.allowLanLocalModels,
         rootfsUpdated = rootfsUpdated,
         storage = storage,

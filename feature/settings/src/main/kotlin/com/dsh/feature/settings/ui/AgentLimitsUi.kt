@@ -44,7 +44,6 @@ import com.dsh.core.designsystem.kit.GLabel
 import com.dsh.core.designsystem.kit.Gl
 import com.dsh.core.designsystem.kit.KBtn
 import com.dsh.core.designsystem.kit.SheetTitle
-import com.dsh.core.designsystem.kit.Si
 import com.dsh.core.designsystem.kit.StRow
 import com.dsh.core.designsystem.kit.SubNote
 import com.dsh.core.designsystem.kit.ToastState
@@ -55,17 +54,17 @@ import com.dsh.feature.settings.R
 import com.dsh.feature.settings.logic.AgentLimitSteps
 import kotlinx.coroutines.launch
 
-/** Тексты и плитка одного предела — по `LIM` прототипа. */
-private data class LimitFace(val title: Int, val hint: Int, val unit: Int, val icon: ImageVector, val tile: androidx.compose.ui.graphics.Color)
+/** Тексты и иконка одного предела агента. */
+private data class LimitFace(val title: Int, val hint: Int, val unit: Int, val icon: ImageVector)
 
 private fun face(limit: AgentLimit): LimitFace = when (limit) {
-    AgentLimit.COMMAND_TIME -> LimitFace(R.string.st_lim_time, R.string.st_lim_time_hint, R.string.st_lim_time_unit, DshGlyphs.Term, Si.c6)
-    AgentLimit.COMMAND_OUTPUT -> LimitFace(R.string.st_lim_out, R.string.st_lim_out_hint, R.string.st_lim_out_unit, DshGlyphs.Box, Si.c2)
-    AgentLimit.SUBAGENT_DEPTH -> LimitFace(R.string.st_lim_depth, R.string.st_lim_depth_hint, R.string.st_lim_depth_unit, DshGlyphs.Flow, Si.c1)
-    AgentLimit.SUBAGENT_ACTIVE -> LimitFace(R.string.st_lim_active, R.string.st_lim_active_hint, R.string.st_lim_active_unit, DshGlyphs.Spark, Si.c8)
-    AgentLimit.PARALLEL_CALLS -> LimitFace(R.string.st_lim_parallel, R.string.st_lim_parallel_hint, R.string.st_lim_parallel_unit, DshGlyphs.Bolt, Si.c3)
-    AgentLimit.WEB_RESULTS -> LimitFace(R.string.st_lim_web_results, R.string.st_lim_web_results_hint, R.string.st_lim_web_results_unit, DshGlyphs.Search, Si.c2)
-    AgentLimit.WEB_SEARCHES -> LimitFace(R.string.st_lim_web_searches, R.string.st_lim_web_searches_hint, R.string.st_lim_web_searches_unit, DshGlyphs.Search, Si.c2)
+    AgentLimit.COMMAND_TIME -> LimitFace(R.string.st_lim_time, R.string.st_lim_time_hint, R.string.st_lim_time_unit, DshGlyphs.Term)
+    AgentLimit.COMMAND_OUTPUT -> LimitFace(R.string.st_lim_out, R.string.st_lim_out_hint, R.string.st_lim_out_unit, DshGlyphs.Box)
+    AgentLimit.SUBAGENT_DEPTH -> LimitFace(R.string.st_lim_depth, R.string.st_lim_depth_hint, R.string.st_lim_depth_unit, DshGlyphs.Flow)
+    AgentLimit.SUBAGENT_ACTIVE -> LimitFace(R.string.st_lim_active, R.string.st_lim_active_hint, R.string.st_lim_active_unit, DshGlyphs.Spark)
+    AgentLimit.PARALLEL_CALLS -> LimitFace(R.string.st_lim_parallel, R.string.st_lim_parallel_hint, R.string.st_lim_parallel_unit, DshGlyphs.Bolt)
+    AgentLimit.WEB_RESULTS -> LimitFace(R.string.st_lim_web_results, R.string.st_lim_web_results_hint, R.string.st_lim_web_results_unit, DshGlyphs.Search)
+    AgentLimit.WEB_SEARCHES -> LimitFace(R.string.st_lim_web_searches, R.string.st_lim_web_searches_hint, R.string.st_lim_web_searches_unit, DshGlyphs.Search)
 }
 
 /** Значение предела словами: «2 мин», «1 мин 30 с», «64 КБ», «1 МБ», «8». */
@@ -107,7 +106,7 @@ internal fun AgentLimitsGroup(limits: List<AgentLimitValue>, onOpen: (AgentLimit
 private fun LimitRow(v: AgentLimitValue, onOpen: (AgentLimit) -> Unit) {
     val f = face(v.limit)
     StRow(
-        stringResource(f.title), icon = f.icon, tile = f.tile, value = limitText(v.limit, v.value), chevron = true,
+        stringResource(f.title), icon = f.icon, value = limitText(v.limit, v.value), chevron = true,
         badge = if (v.user && v.value != v.base) stringResource(R.string.st_limit_modified) else null, onClick = { onOpen(v.limit) },
     )
 }
@@ -136,7 +135,7 @@ internal fun WebSearchGroup(
     Gl {
         if (state.apiAvailable) row {
             com.dsh.core.designsystem.kit.StToggle(
-                stringResource(R.string.st_web_api), state.useApi, onApi, DshGlyphs.Globe, Si.c7,
+                stringResource(R.string.st_web_api), state.useApi, onApi, DshGlyphs.Globe,
                 sub = stringResource(if (state.useApi) R.string.st_web_api_on else R.string.st_web_api_off),
             )
         }
@@ -145,13 +144,13 @@ internal fun WebSearchGroup(
         val send = state.sendQuestion
         if (state.useApi && send != null) row {
             com.dsh.core.designsystem.kit.StToggle(
-                stringResource(R.string.st_web_send), send, onSend, DshGlyphs.Eye, Si.c5,
+                stringResource(R.string.st_web_send), send, onSend, DshGlyphs.Eye,
                 sub = stringResource(if (send) R.string.st_web_send_on else R.string.st_web_send_off),
             )
         }
         row {
             StRow(
-                stringResource(R.string.st_web_key), icon = DshGlyphs.Key, tile = Si.c1, chevron = true, onClick = onKey,
+                stringResource(R.string.st_web_key), icon = DshGlyphs.Key, chevron = true, onClick = onKey,
                 value = keyLast4?.let { stringResource(R.string.st_web_key_value, it) } ?: stringResource(R.string.st_web_key_none),
             )
         }

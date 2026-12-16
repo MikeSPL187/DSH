@@ -45,7 +45,6 @@ import com.dsh.core.designsystem.kit.GLabel
 import com.dsh.core.designsystem.kit.Gl
 import com.dsh.core.designsystem.kit.KBtn
 import com.dsh.core.designsystem.kit.SheetTitle
-import com.dsh.core.designsystem.kit.Si
 import com.dsh.core.designsystem.kit.StChips
 import com.dsh.core.designsystem.kit.StRow
 import com.dsh.core.designsystem.kit.StToggle
@@ -106,7 +105,6 @@ internal fun SkillsPage(
                         StRow(
                             title = item.name,
                             icon = DshGlyphs.Book,
-                            tile = Si.c3,
                             sub = item.description.ifBlank { ".dsh/skills/${item.id}/SKILL.md" },
                             value = "/${item.id}",
                             chevron = true,
@@ -126,7 +124,6 @@ internal fun SkillsPage(
                         StRow(
                             title = item.name,
                             icon = DshGlyphs.Book,
-                            tile = Si.c6,
                             sub = item.description.ifBlank { "\$DSH_HOME/skills/${item.id}/SKILL.md" },
                             value = "/${item.id}",
                             chevron = true,
@@ -141,7 +138,6 @@ internal fun SkillsPage(
                 StRow(
                     stringResource(R.string.st_skills_add),
                     icon = DshGlyphs.Plus,
-                    tile = Si.c1,
                     chevron = true,
                     onClick = onAdd,
                 )
@@ -230,7 +226,6 @@ internal fun ColumnScope.SkillEditorSheet(
                     modelInvocable,
                     { modelInvocable = it },
                     DshGlyphs.Spark,
-                    Si.c2,
                 )
             }
         }

@@ -139,4 +139,22 @@
     </string-array>
     <string name="au_required_fields">Enter a name and instructions to enable Done.</string>
 <string name="au_model_unset">Choose a model</string>
+    <!-- Wave 6: Design System 2.0 Automation tabs & sheets -->
+    <string name="au_tab_schedule">Schedule</string>
+    <string name="au_tab_history">History</string>
+    <string name="au_history_all_empty">No automation runs yet</string>
+    <string name="au_history_all_empty_hint">Runs appear here after scheduled or manual launches.</string>
+    <string name="au_schedule_sheet_title">Repeat</string>
+    <string name="au_time_sheet_title">Run time</string>
+    <string name="au_time_presets">Quick times</string>
+    <string name="au_project_search">Search projects</string>
+    <string name="au_project_empty">No projects found</string>
+    <string name="au_run_detail_title">Run details</string>
+    <string name="au_run_error_title">Run failed</string>
+    <string name="au_run_open_session">Open session</string>
+    <string name="au_run_retry">Run again</string>
+    <string name="au_run_status_ok">Completed</string>
+    <string name="au_run_status_err">Error</string>
+    <string name="au_run_status_skip">Skipped</string>
+    <string name="au_run_status_run">Running</string>
 </resources>

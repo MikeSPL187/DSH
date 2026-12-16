@@ -48,8 +48,6 @@ import com.dsh.core.designsystem.kit.GLabel
 import com.dsh.core.designsystem.kit.Gl
 import com.dsh.core.designsystem.kit.KBtn
 import com.dsh.core.designsystem.kit.SheetTitle
-import com.dsh.core.designsystem.kit.Si
-import com.dsh.core.designsystem.kit.SiTile
 import com.dsh.core.designsystem.kit.StRow
 import com.dsh.core.designsystem.kit.StToggle
 import com.dsh.core.designsystem.kit.SubNote
@@ -189,7 +187,6 @@ internal fun LspPage(
                     checked = ui.autoFeedErrors,
                     onChange = { on -> a.setLspAutoFeedErrors(on) },
                     icon = DshGlyphs.Bug,
-                    tile = Si.c4,
                     sub = stringResource(R.string.w6_st_lsp_autofeed_sub),
                 )
             }
@@ -242,7 +239,6 @@ internal fun LspPage(
                 StRow(
                     stringResource(R.string.st_lsp_add),
                     icon = DshGlyphs.Plus,
-                    tile = Si.c1,
                     chevron = true,
                     onClick = onAdd,
                 )
@@ -273,7 +269,12 @@ private fun LspServerRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        SiTile(DshGlyphs.Code, if (row.enabled && row.installed) Si.c3 else Si.c6)
+        Icon(
+            imageVector = DshGlyphs.Code,
+            contentDescription = null,
+            tint = if (row.enabled && row.installed) c.ok else c.soft,
+            modifier = Modifier.size(21.dp),
+        )
         Column(Modifier.weight(1f)) {
             Text(row.name, style = body(15.sp), color = c.t1, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(

@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- «Настройки» по прототипу docs/design/dsh-prototype.html (#screen-settings). -->
+<!-- «Настройки» — Дизайн-система 2.0 (docs/design/DSH2.html). -->
 <resources>
     <string name="st_back">Назад</string>
     <string name="st_title">Настройки</string>
@@ -60,9 +60,9 @@
     </plurals>
     <string name="st_host_running">работает</string>
     <string name="st_host_stopped">остановлен</string>
-    <string name="st_theme_light">Фарфор · Светлая</string>
-    <string name="st_theme_dark">Графит · Тёмная</string>
-    <string name="st_theme_system">Как в системе</string>
+    <string name="st_theme_light">Светлая</string>
+    <string name="st_theme_dark">Тёмная</string>
+    <string name="st_theme_system">Системная</string>
     <string name="st_appr_ask_short">Спрашивать</string>
     <string name="st_appr_auto_short">Сам в папке</string>
 
@@ -702,4 +702,107 @@
     <string name="st_update_http_error">GitHub вернул HTTP %1$d</string>
     <string name="st_update_check_failed">Не удалось проверить обновления</string>
     <string name="st_update_too_large">Слишком большой ответ метаданных обновления</string>
+
+    <!-- Wave 6: Дизайн-система 2.0 — Настройки, Доступность, Инструменты, Расходы, Поиск, Остановка Host -->
+    <string name="st_g_workspace">Рабочая среда</string>
+    <string name="st_search_cd">Поиск по настройкам</string>
+    <string name="st_search_clear">Очистить поиск</string>
+    <string name="st_search_hint">Попробуйте короткое слово или название раздела.</string>
+    <string name="st_accessibility">Доступность</string>
+    <string name="st_accessibility_sub">Размер текста, контраст, движение</string>
+    <string name="st_tools">Инструменты</string>
+    <string name="st_tools_sub">MCP, LSP, расширения, диагностика</string>
+    <string name="st_expenses">Расходы</string>
+    <string name="st_expenses_sub">Расход по провайдерам и сессиям</string>
+    <string name="st_open_expenses">Подробные расходы</string>
+    <string name="st_look_preview_title">Типографика и контраст</string>
+    <string name="st_look_preview_serif">Образец чтения интерфейса</string>
+    <string name="st_look_preview_body">Основной текст плавно масштабируется в соответствии с настройкой доступности.</string>
+    <string name="st_look_text_scale">Размер текста</string>
+    <string name="st_look_dev_mode">Режим разработчика</string>
+    <string name="st_look_dev_mode_sub">Дополнительная диагностика и технические детали</string>
+    <string name="st_a11y_preview_label">Предпросмотр</string>
+    <string name="st_a11y_preview_heading">Читаемо в любом масштабе</string>
+    <string name="st_a11y_preview_body">DSH подстраивает раскладку, границы и элементы под выбранный размер текста и контраст.</string>
+    <string name="st_a11y_preview_action">Основное действие</string>
+    <string name="st_a11y_text_scale">Масштаб текста</string>
+    <string name="st_a11y_text_decrease">Уменьшить масштаб текста</string>
+    <string name="st_a11y_text_increase">Увеличить масштаб текста</string>
+    <string name="st_a11y_high_contrast">Высокий контраст</string>
+    <string name="st_a11y_high_contrast_sub">Усиленный контраст текста и границ в светлой и тёмной темах</string>
+    <string name="st_a11y_reduced_motion">Уменьшить движение</string>
+    <string name="st_a11y_reduced_motion_sub">Отключить выезд листов и переходы (0 мс)</string>
+    <string name="st_a11y_announce">Озвучивать сводки</string>
+    <string name="st_a11y_announce_sub">Озвучивать завершённые сводки агента для скринридеров</string>
+    <string name="st_a11y_keyboard">Навигация с клавиатуры</string>
+    <string name="st_a11y_keyboard_sub">Горячие клавиши и переходы фокуса с физической клавиатуры</string>
+    <string name="st_a11y_kb_title">Горячие клавиши</string>
+    <string name="st_a11y_kb_desc">Подключите Bluetooth- или USB-клавиатуру, чтобы управлять DSH без касаний.</string>
+    <string name="st_a11y_kb_tab">Переход к следующему / предыдущему элементу</string>
+    <string name="st_a11y_kb_enter">Нажать выбранную кнопку или строку</string>
+    <string name="st_a11y_kb_esc">Закрыть лист или вернуться назад</string>
+    <string name="st_a11y_kb_palette">Открыть быструю палитру команд</string>
+    <string name="st_a11y_kb_new_chat">Начать новый чат</string>
+    <string name="st_a11y_kb_settings">Открыть настройки</string>
+    <string name="st_a11y_summary_hc">Высокий контраст</string>
+    <string name="st_a11y_summary_rm">Без анимаций</string>
+    <string name="st_a11y_summary_default">Стандартно</string>
+    <string name="st_tools_connections">Подключения</string>
+    <string name="st_tools_diagnostics">Диагностика</string>
+    <string name="st_host_term">Терминал</string>
+    <string name="st_tools_terminal_sub">Локальная оболочка Linux в активной папке</string>
+    <string name="st_tools_health">Состояние сервисов</string>
+    <string name="st_tools_health_ok">Активные сервисы работают</string>
+    <string name="st_tools_health_host_off">Host остановлен</string>
+    <string name="st_tools_log">Журнал вызовов инструментов</string>
+    <string name="st_tools_log_sub">Последние очищенные вызовы MCP, Host и плагинов</string>
+    <string name="st_tools_log_empty">Вызовов инструментов пока нет</string>
+    <string name="st_tools_log_empty_hint">Записи появятся здесь после работы агента с инструментами.</string>
+    <string name="st_tools_mcp_summary">%1$d / %2$d активно</string>
+    <string name="st_tools_lsp_summary">%1$d включено</string>
+    <string name="st_exp_today">Сегодня</string>
+    <string name="st_exp_week">Неделя</string>
+    <string name="st_exp_month">Месяц</string>
+    <string name="st_exp_by_provider">По провайдерам</string>
+    <string name="st_exp_by_session">По сессиям</string>
+    <string name="st_exp_other_provider">Другие</string>
+    <string name="st_exp_empty">За этот период расходов ещё нет</string>
+    <string name="st_exp_empty_hint">Расходы учитываются локально на устройстве после ответов моделей.</string>
+    <string name="st_exp_no_sessions">Нет записей по сессиям за этот период</string>
+    <string name="st_exp_requests_tokens">%1$d запросов · %2$s токенов</string>
+    <string name="st_host_stop_title">Остановить Host?</string>
+    <string name="st_host_stop_desc">Остановка локального Linux Host приостановит инструменты кода, вкладки терминала и фоновые задачи до следующего запуска.</string>
+    <string name="st_host_stop_jobs_label">Активные задачи</string>
+    <string name="st_host_stop_auto_warn">Запланированные автоматизации (%1$d) будут приостановлены до перезапуска Host.</string>
+    <string name="st_host_stop_confirm">Остановить</string>
+    <string name="st_host_stop_action">Остановить Host</string>
+    <string name="st_host_start_action">Запустить Host</string>
+    <string name="st_host_cpu_label">ЦП</string>
+    <string name="st_host_ram_label">Память</string>
+    <string name="st_host_uptime_label">Время работы</string>
+    <string name="st_search_cat_workspace">Рабочая среда</string>
+    <string name="st_search_cat_app">Приложение</string>
+    <string name="st_search_cat_tools">Инструменты</string>
+    <string name="st_search_kw_models">api key deepseek провайдер баланс модель openai claude anthropic ollama lm studio ключ</string>
+    <string name="st_search_kw_expenses">расходы траты бюджет тариф токены сегодня неделя месяц expenses spend cost</string>
+    <string name="st_search_kw_tools">инструменты диагностика состояние журнал mcp lsp расширения терминал tools diagnostics</string>
+    <string name="st_search_kw_agent">одобрение правки разрешения буфер рассуждение пределы веб-поиск агент approval permissions</string>
+    <string name="st_search_kw_memory">память запомнить забыть факты предпочтения memory facts</string>
+    <string name="st_search_kw_instructions">инструкции agents.md claude.md правила проекта промпт instructions</string>
+    <string name="st_search_kw_subagents">субагенты агенты роли subagents roles</string>
+    <string name="st_search_kw_skills">навыки скиллы слэш команды skill.md skills</string>
+    <string name="st_search_kw_hooks">хуки pretooluse posttooluse триггеры события hooks</string>
+    <string name="st_search_kw_automation">автоматизация расписание таймер задачи cron automation schedule</string>
+    <string name="st_search_kw_plugins">плагины расширения каталог маркетплейс plugins extensions</string>
+    <string name="st_search_kw_mcp">mcp oauth сервер протокол инструменты</string>
+    <string name="st_search_kw_lsp">lsp языковые серверы typescript python kotlin rust go clangd</string>
+    <string name="st_search_kw_github">github гитхаб git push pull request oauth репозиторий</string>
+    <string name="st_search_kw_host">хост linux debian сон батарея ssh туннель проброс сервер host remote</string>
+    <string name="st_search_kw_terminal">терминал консоль оболочка bash terminal shell</string>
+    <string name="st_search_kw_look">оформление тема светлая тёмная системная язык шрифт кода режим разработчика appearance theme</string>
+    <string name="st_search_kw_a11y">доступность масштаб текста высокий контраст уменьшить движение вибрация клавиатура accessibility contrast</string>
+    <string name="st_search_kw_storage">хранилище кэш бэкап резервная копия экспорт очистить место rootfs storage backup</string>
+    <string name="st_search_kw_security">безопасность биометрия отпечаток блокировка шифрование keystore доверие security biometric</string>
+    <string name="st_search_kw_notif">уведомления оповещения задачи автоматизация notifications</string>
+    <string name="st_search_kw_about">о приложении версия обновления лицензии отчёт об ошибке about version</string>
 </resources>
