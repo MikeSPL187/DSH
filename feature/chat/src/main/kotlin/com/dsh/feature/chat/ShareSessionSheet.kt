@@ -140,13 +140,27 @@ fun ColumnScope.ShareSessionSheetBody(
         Icon(DshGlyphs.Lock, null, tint = c.ok, modifier = Modifier.size(18.dp))
         Text(stringResource(R.string.sh_secrets), style = TextStyle(fontFamily = DshFonts.body, fontSize = 13.sp, lineHeight = 18.2.sp), color = c.soft)
     }
-    Row(Modifier.padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        KBtn(stringResource(R.string.sh_copy), { onCopy(text) }, Modifier.weight(1f), kind = BtnKind.Ghost, height = 52.dp, radius = 16.dp, fontSize = 16.sp, enabled = counts.messages > 0, horizontal = 10.dp)
-        KBtn(
-            stringResource(R.string.sh_go), { onShare(text, fileName(title)) }, Modifier.weight(1.35f), kind = BtnKind.Primary, height = 52.dp, radius = 16.dp, fontSize = 16.sp, horizontal = 10.dp,
-            enabled = counts.messages > 0,
-        )
-    }
+    val copyLabel = stringResource(R.string.sh_copy)
+    val shareLabel = stringResource(R.string.sh_go)
+    com.dsh.core.designsystem.DshAdaptiveButtonPair(
+        firstLabel = copyLabel,
+        secondLabel = shareLabel,
+        modifier = Modifier.padding(top = 16.dp),
+        firstWeight = 1f,
+        secondWeight = 1.35f,
+        fontSize = 16.sp,
+        horizontalPadding = 10.dp,
+        spacing = 8.dp,
+        first = { mod ->
+            KBtn(copyLabel, { onCopy(text) }, mod, kind = BtnKind.Ghost, height = 52.dp, radius = 16.dp, fontSize = 16.sp, enabled = counts.messages > 0, horizontal = 10.dp)
+        },
+        second = { mod ->
+            KBtn(
+                shareLabel, { onShare(text, fileName(title)) }, mod, kind = BtnKind.Primary, height = 52.dp, radius = 16.dp, fontSize = 16.sp, horizontal = 10.dp,
+                enabled = counts.messages > 0,
+            )
+        },
+    )
 }
 
 /** Имя файла: буквы и цифры названия (остальное — «-»), `.md`. */

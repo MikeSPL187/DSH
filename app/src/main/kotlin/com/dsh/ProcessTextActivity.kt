@@ -8,6 +8,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.setContent
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
@@ -30,6 +31,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -116,6 +118,7 @@ class ProcessTextActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         AppLanguage.applySaved(this)
         applyRecentsProtection(this, DshUserPrefs.biometric)
 
@@ -138,6 +141,12 @@ class ProcessTextActivity : ComponentActivity() {
                 reducedMotion = DshUserPrefs.reducedMotion,
                 textScalePercent = DshUserPrefs.textScalePercent,
             ) {
+                androidx.compose.runtime.SideEffect {
+                    androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).apply {
+                        isAppearanceLightStatusBars = !effectiveDark
+                        isAppearanceLightNavigationBars = !effectiveDark
+                    }
+                }
                 val app = applicationContext as DshApplication
                 val locked = biometricGateActive()
                 if (locked) {
@@ -340,6 +349,7 @@ private fun ProcessTextCard(
                     .clip(sheetShape)
                     .background(c.bg)
                     .navigationBarsPadding()
+                    .imePadding()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = DshSpace.screenMargin, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -460,25 +470,36 @@ private fun ProcessTextResultActions(
     onReplace: () -> Unit,
     onOpenInDsh: () -> Unit,
 ) {
+    val copyLabel = stringResource(R.string.process_text_copy)
+    val replaceLabel = stringResource(R.string.process_text_replace)
+    val openLabel = stringResource(R.string.process_text_open_dsh)
     if (answer.isNotBlank() && !readOnly) {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                DshButton(stringResource(R.string.process_text_copy), onCopy, Modifier.weight(1f), DshButtonKind.Ghost)
-                DshButton(stringResource(R.string.process_text_replace), onReplace, Modifier.weight(1f), DshButtonKind.Ghost)
-            }
-            DshButton(stringResource(R.string.process_text_open_dsh), onOpenInDsh, Modifier.fillMaxWidth(), DshButtonKind.Primary)
+            com.dsh.core.designsystem.DshAdaptiveButtonPair(
+                firstLabel = copyLabel,
+                secondLabel = replaceLabel,
+                first = { mod -> DshButton(copyLabel, onCopy, mod, DshButtonKind.Ghost) },
+                second = { mod -> DshButton(replaceLabel, onReplace, mod, DshButtonKind.Ghost) },
+            )
+            DshButton(openLabel, onOpenInDsh, Modifier.fillMaxWidth(), DshButtonKind.Primary)
         }
-    } else if (answer.isNotBlank() && stackButtons) {
-        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            DshButton(stringResource(R.string.process_text_copy), onCopy, Modifier.fillMaxWidth(), DshButtonKind.Ghost)
-            DshButton(stringResource(R.string.process_text_open_dsh), onOpenInDsh, Modifier.fillMaxWidth(), DshButtonKind.Primary)
+    } else if (answer.isNotBlank()) {
+        if (stackButtons) {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                DshButton(copyLabel, onCopy, Modifier.fillMaxWidth(), DshButtonKind.Ghost)
+                DshButton(openLabel, onOpenInDsh, Modifier.fillMaxWidth(), DshButtonKind.Primary)
+            }
+        } else {
+            com.dsh.core.designsystem.DshAdaptiveButtonPair(
+                firstLabel = copyLabel,
+                secondLabel = openLabel,
+                firstWeight = 1f,
+                secondWeight = 1.25f,
+                first = { mod -> DshButton(copyLabel, onCopy, mod, DshButtonKind.Ghost) },
+                second = { mod -> DshButton(openLabel, onOpenInDsh, mod, DshButtonKind.Primary) },
+            )
         }
     } else {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (answer.isNotBlank()) {
-                DshButton(stringResource(R.string.process_text_copy), onCopy, Modifier.weight(1f), DshButtonKind.Ghost)
-            }
-            DshButton(stringResource(R.string.process_text_open_dsh), onOpenInDsh, Modifier.weight(1.25f), DshButtonKind.Primary)
-        }
+        DshButton(openLabel, onOpenInDsh, Modifier.fillMaxWidth(), DshButtonKind.Primary)
     }
 }

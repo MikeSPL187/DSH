@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -346,12 +347,12 @@ internal fun TermWideIdeFooter(
     rows: Int,
 ) {
     val c = Dsh.colors
-    Column(Modifier.fillMaxWidth()) {
+    Column(Modifier.fillMaxWidth().navigationBarsPadding()) {
         Box(Modifier.fillMaxWidth().height(1.dp).background(c.line))
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -370,6 +371,8 @@ internal fun TermWideIdeFooter(
                 color = c.muted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                modifier = Modifier.weight(1f),
             )
         }
     }
@@ -392,8 +395,8 @@ internal fun KeyCap(
     val fg = if (on) c.accent else c.soft
     Box(
         Modifier
-            .heightIn(min = 42.dp)
-            .widthIn(min = 46.dp)
+            .heightIn(min = 48.dp)
+            .widthIn(min = 48.dp)
             .pressScale(ia)
             .clip(RoundedCornerShape(DshSpace.chipRadius))
             .background(bg)

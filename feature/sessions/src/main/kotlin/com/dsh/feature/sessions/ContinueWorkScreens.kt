@@ -84,8 +84,8 @@ fun ContinueWorkScreen(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = DshSpace.screenMargin, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(DshSpace.gap),
         ) {
@@ -282,8 +282,8 @@ fun ReviewResultScreen(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = DshSpace.screenMargin, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(DshSpace.gap),
         ) {
@@ -294,7 +294,7 @@ fun ReviewResultScreen(
                     Text(
                         text = headerLabel.uppercase(),
                         style = Dsh.type.sectionLabel,
-                        color = Color(0xFFDEE7FF),
+                        color = Color.White.copy(alpha = 0.85f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -310,7 +310,7 @@ fun ReviewResultScreen(
                 Text(
                     text = "+${summary.totalAdded}   −${summary.totalDeleted}",
                     style = Dsh.type.footnote,
-                    color = Color(0xFFDEE7FF),
+                    color = Color.White.copy(alpha = 0.85f),
                     maxLines = 1,
                 )
             }

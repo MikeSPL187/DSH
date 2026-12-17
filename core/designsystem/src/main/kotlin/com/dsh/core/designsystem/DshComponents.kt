@@ -48,6 +48,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -392,8 +395,9 @@ fun DshButton(
                 text = text,
                 style = Dsh.type.bodyMedium.copy(fontWeight = FontWeight.SemiBold, fontSize = 15.sp),
                 color = ink,
-                maxLines = 1,
+                maxLines = if (kind == DshButtonKind.Text) 2 else 1,
                 overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
             )
         }
         if (busy) {
@@ -415,4 +419,50 @@ fun DshCard(modifier: Modifier = Modifier, padding: Dp = 16.dp, content: @Compos
             .padding(padding),
         content = content,
     )
+}
+
+/**
+ * Адаптивная пара кнопок Дизайн-системы 2.0:
+ * если обе подписи помещаются в один ряд с заданными весами — идут горизонтально,
+ * иначе (320–360dp или увеличенный шрифт) складываются в столбец на полную ширину без усечения.
+ */
+@Composable
+fun DshAdaptiveButtonPair(
+    firstLabel: String,
+    secondLabel: String,
+    modifier: Modifier = Modifier,
+    firstWeight: Float = 1f,
+    secondWeight: Float = 1f,
+    fontSize: TextUnit = 15.sp,
+    horizontalPadding: Dp = 16.dp,
+    firstHasIcon: Boolean = false,
+    secondHasIcon: Boolean = false,
+    spacing: Dp = 10.dp,
+    first: @Composable (Modifier) -> Unit,
+    second: @Composable (Modifier) -> Unit,
+) {
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val style = Dsh.type.bodyMedium.copy(fontWeight = FontWeight.SemiBold, fontSize = fontSize)
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val totalWeight = (firstWeight + secondWeight).coerceAtLeast(0.01f)
+        val availPx = with(density) { (maxWidth - spacing).coerceAtLeast(0.dp).toPx() }
+        val firstSlotPx = availPx * (firstWeight / totalWeight)
+        val secondSlotPx = availPx * (secondWeight / totalWeight)
+        val padPx = with(density) { (horizontalPadding * 2 + 4.dp).toPx() }
+        val iconExtraPx = with(density) { 28.dp.toPx() }
+        val firstNeedPx = measurer.measure(firstLabel, style, softWrap = false).size.width + padPx + if (firstHasIcon) iconExtraPx else 0f
+        val secondNeedPx = measurer.measure(secondLabel, style, softWrap = false).size.width + padPx + if (secondHasIcon) iconExtraPx else 0f
+        if (firstNeedPx > firstSlotPx || secondNeedPx > secondSlotPx) {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(spacing)) {
+                first(Modifier.fillMaxWidth())
+                second(Modifier.fillMaxWidth())
+            }
+        } else {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(spacing)) {
+                first(Modifier.weight(firstWeight))
+                second(Modifier.weight(secondWeight))
+            }
+        }
+    }
 }

@@ -316,29 +316,45 @@ internal fun PluginDetail(
             }
         }
         if (!p.native && !p.blocked && p.hasSource) {
-            Row(Modifier.fillMaxWidth().padding(top = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                KBtn(
-                    stringResource(R.string.pl_sources),
-                    { a.openSource(p.id) },
-                    Modifier.weight(0.9f),
-                    kind = BtnKind.Surface,
-                    icon = DshGlyphs.Folder,
-                    height = 46.dp,
-                    fontSize = 13.5.sp,
-                    horizontal = 8.dp,
-                )
-                KBtn(
-                    stringResource(if (restarting) R.string.pl_restarting else R.string.pl_restart),
-                    { restarting = true; scope.launch { val ok = a.restart(p.id); restarting = false; toast.show(if (ok) restartedMsg else failedMsg) } },
-                    Modifier.weight(1.2f),
-                    kind = BtnKind.Surface,
-                    icon = DshGlyphs.Redo,
-                    height = 46.dp,
-                    fontSize = 13.5.sp,
-                    busy = restarting,
-                    horizontal = 8.dp,
-                )
-            }
+            val sourcesLabel = stringResource(R.string.pl_sources)
+            val restartLabel = stringResource(if (restarting) R.string.pl_restarting else R.string.pl_restart)
+            AdaptiveButtonPair(
+                firstLabel = sourcesLabel,
+                secondLabel = restartLabel,
+                modifier = Modifier.padding(top = 20.dp),
+                firstWeight = 0.9f,
+                secondWeight = 1.2f,
+                fontSize = 13.5.sp,
+                horizontalPadding = 8.dp,
+                firstHasIcon = true,
+                secondHasIcon = true,
+                spacing = 8.dp,
+                first = { mod ->
+                    KBtn(
+                        sourcesLabel,
+                        { a.openSource(p.id) },
+                        mod,
+                        kind = BtnKind.Surface,
+                        icon = DshGlyphs.Folder,
+                        height = 46.dp,
+                        fontSize = 13.5.sp,
+                        horizontal = 8.dp,
+                    )
+                },
+                second = { mod ->
+                    KBtn(
+                        restartLabel,
+                        { restarting = true; scope.launch { val ok = a.restart(p.id); restarting = false; toast.show(if (ok) restartedMsg else failedMsg) } },
+                        mod,
+                        kind = BtnKind.Surface,
+                        icon = DshGlyphs.Redo,
+                        height = 46.dp,
+                        fontSize = 13.5.sp,
+                        busy = restarting,
+                        horizontal = 8.dp,
+                    )
+                },
+            )
         }
         if (p.removable) {
             KBtn(

@@ -125,7 +125,7 @@ internal fun BlockView(
         Row(
             Modifier
                 .fillMaxWidth()
-                .heightIn(min = 42.dp)
+                .heightIn(min = 48.dp)
                 .semantics { stateDescription = foldStateDesc }
                 .clickable(interactionSource = null, indication = null, role = Role.Button) { b.folded = !b.folded },
             verticalAlignment = Alignment.CenterVertically,
@@ -450,8 +450,8 @@ internal fun Mini(
     val fg = if (ai) c.accent else c.ink
     Row(
         Modifier
-            .height(40.dp)
-            .then(if (iconOnly) Modifier.size(40.dp) else Modifier)
+            .heightIn(min = 48.dp)
+            .then(if (iconOnly) Modifier.size(48.dp) else Modifier)
             .pressScale(ia)
             .clip(RoundedCornerShape(DshSpace.chipRadius))
             .background(if (ai) c.blueSoft else c.low)

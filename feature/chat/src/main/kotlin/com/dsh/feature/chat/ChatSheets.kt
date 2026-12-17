@@ -162,7 +162,7 @@ fun ColumnScope.ModelSheetBody(
     }
     if (reasoningOptions.isNotEmpty()) {
         Spacer(Modifier.height(18.dp))
-        DshSheetTitle(stringResource(R.string.ck_reasoning))
+        DshSheetTitle(stringResource(R.string.ck_reasoning), onClose = null)
         val sel = reasoningOptions.indexOfFirst { it.id == selectedReasoningId }.coerceAtLeast(0)
         if (reasoningOptions.size <= 3) EffortSegm(reasoningOptions, sel, onReasoning)
         else Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -440,10 +440,17 @@ fun ColumnScope.RiskSheetBody(preset: PermissionPreset, onCancel: () -> Unit, on
         }
         Text(stringResource(preset.confirmAckResId ?: preset.titleResId), style = Dsh.type.callout, color = c.ink, modifier = Modifier.weight(1f))
     }
-    Row(Modifier.padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        DshButton(stringResource(R.string.action_cancel), onClick = onCancel, kind = DshButtonKind.Ghost, modifier = Modifier.weight(1f))
-        DshButton(stringResource(preset.confirmEnableResId ?: preset.titleResId), onClick = onConfirm, kind = DshButtonKind.Danger, enabled = ack, modifier = Modifier.weight(1.35f))
-    }
+    val cancelLabel = stringResource(R.string.action_cancel)
+    val confirmLabel = stringResource(preset.confirmEnableResId ?: preset.titleResId)
+    com.dsh.core.designsystem.DshAdaptiveButtonPair(
+        firstLabel = cancelLabel,
+        secondLabel = confirmLabel,
+        modifier = Modifier.padding(top = 14.dp),
+        firstWeight = 1f,
+        secondWeight = 1.35f,
+        first = { mod -> DshButton(cancelLabel, onClick = onCancel, kind = DshButtonKind.Ghost, modifier = mod) },
+        second = { mod -> DshButton(confirmLabel, onClick = onConfirm, kind = DshButtonKind.Danger, enabled = ack, modifier = mod) },
+    )
 }
 
 /** Строка множественного выбора: чекбокс 20 dp + `toggleable(Role.Checkbox)`. */

@@ -30,6 +30,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -143,14 +144,21 @@ fun TerminalScreen(
     }
     val view = LocalView.current
     val latestIsDark by rememberUpdatedState(outer.isDark)
-    DisposableEffect(view, applyStatusBarPadding) {
-        if (applyStatusBarPadding) {
+    val screenLocked = com.dsh.core.designsystem.LocalScreenLocked.current
+    DisposableEffect(view, applyStatusBarPadding, outer.isDark, screenLocked) {
+        if (applyStatusBarPadding && !screenLocked) {
             val controller = runCatching {
                 findHostActivity(view.context)?.window?.let { WindowCompat.getInsetsController(it, view) }
             }.getOrNull()
-            runCatching { controller?.isAppearanceLightStatusBars = false }
+            runCatching {
+                controller?.isAppearanceLightStatusBars = false
+                controller?.isAppearanceLightNavigationBars = false
+            }
             onDispose {
-                runCatching { controller?.isAppearanceLightStatusBars = !latestIsDark }
+                runCatching {
+                    controller?.isAppearanceLightStatusBars = !latestIsDark
+                    controller?.isAppearanceLightNavigationBars = !latestIsDark
+                }
             }
         } else {
             onDispose { }
@@ -368,12 +376,12 @@ fun TerminalScreen(
                         termRows = rows
                         onResize(cols, rows)
                     },
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).clipToBounds(),
                 )
                 Column(
                     Modifier
                         .fillMaxWidth()
-                        .navigationBarsPadding()
+                        .then(if (!wideIdeMode) Modifier.navigationBarsPadding() else Modifier)
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                 ) {
                     val liveBlock = model?.live
@@ -392,7 +400,7 @@ fun TerminalScreen(
                             sugg.forEach { s ->
                                 Box(
                                     Modifier
-                                        .heightIn(min = 38.dp)
+                                        .heightIn(min = 48.dp)
                                         .widthIn(max = 220.dp)
                                         .clip(RoundedCornerShape(DshSpace.chipRadius))
                                         .background(c.low)

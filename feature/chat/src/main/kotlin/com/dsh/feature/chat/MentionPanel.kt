@@ -347,22 +347,20 @@ private fun CandidateRow(item: ReferenceCandidate, query: MentionQuery, onPick: 
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        val (icon, tile, tint) = when (item.kind) {
-            ReferenceCandidate.Kind.SESSION -> Triple(DshGlyphs.Msg, c.ok.copy(alpha = 0.14f), c.ok)
-            ReferenceCandidate.Kind.DIRECTORY -> Triple(DshGlyphs.Folder, c.accentSoft, c.accent)
-            ReferenceCandidate.Kind.FILE -> Triple(DshGlyphs.File, c.low, c.soft)
-            ReferenceCandidate.Kind.DIFF -> Triple(DshGlyphs.Git, c.accentSoft, c.accent)
-            ReferenceCandidate.Kind.COMMIT -> Triple(DshGlyphs.Flow, c.accentSoft, c.accent)
-            ReferenceCandidate.Kind.TERMINAL -> Triple(DshGlyphs.Term, c.low, c.ink)
-            ReferenceCandidate.Kind.PROBLEMS -> Triple(DshGlyphs.Bug, c.dangerSoft, c.danger)
-            ReferenceCandidate.Kind.WEB -> Triple(DshGlyphs.Globe, c.accentSoft, c.accent)
-            ReferenceCandidate.Kind.DOCS -> Triple(DshGlyphs.Book, c.low, c.ink)
-            ReferenceCandidate.Kind.CLIPBOARD -> Triple(DshGlyphs.Copy, c.low, c.ink)
-            ReferenceCandidate.Kind.SYMBOL -> Triple(DshGlyphs.Code, c.accentSoft, c.accent)
+        val (icon, tint) = when (item.kind) {
+            ReferenceCandidate.Kind.SESSION -> DshGlyphs.Msg to c.ok
+            ReferenceCandidate.Kind.DIRECTORY -> DshGlyphs.Folder to c.accent
+            ReferenceCandidate.Kind.FILE -> DshGlyphs.File to c.soft
+            ReferenceCandidate.Kind.DIFF -> DshGlyphs.Git to c.accent
+            ReferenceCandidate.Kind.COMMIT -> DshGlyphs.Flow to c.accent
+            ReferenceCandidate.Kind.TERMINAL -> DshGlyphs.Term to c.ink
+            ReferenceCandidate.Kind.PROBLEMS -> DshGlyphs.Bug to c.danger
+            ReferenceCandidate.Kind.WEB -> DshGlyphs.Globe to c.accent
+            ReferenceCandidate.Kind.DOCS -> DshGlyphs.Book to c.ink
+            ReferenceCandidate.Kind.CLIPBOARD -> DshGlyphs.Copy to c.ink
+            ReferenceCandidate.Kind.SYMBOL -> DshGlyphs.Code to c.accent
         }
-        Box(Modifier.size(32.dp).clip(RoundedCornerShape(10.dp)).background(tile), contentAlignment = Alignment.Center) {
-            Icon(icon, null, tint = tint, modifier = Modifier.size(18.dp))
-        }
+        Icon(icon, null, tint = tint, modifier = Modifier.size(21.dp))
         Column(Modifier.weight(1f)) {
             Text(highlight(name, needle, c.accent), style = ckBody(14.5.sp, 19.sp, FontWeight.Medium), color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (detail.isNotEmpty()) Text(detail, style = ckBody(12.5.sp, 16.sp), color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)

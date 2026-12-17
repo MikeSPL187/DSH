@@ -171,11 +171,20 @@ internal fun ChangesView(
                 val review = stringResource(R.string.fs_review_prompt)
                 Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     DshButton(stringResource(R.string.fs_review), { onReview(review) }, Modifier.fillMaxWidth(), kind = DshButtonKind.Primary, icon = DshGlyphs.Spark)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        DshButton(stringResource(R.string.fs_diff_review_btn), onOpenDiffReview, Modifier.weight(1f), kind = DshButtonKind.Ghost, icon = DshGlyphs.Eye)
-                        if (gitReady) {
-                            DshButton(stringResource(R.string.fs_cm_go), { onCommit(info) }, Modifier.weight(1f), kind = DshButtonKind.Ghost, icon = DshGlyphs.GitCommit)
-                        }
+                    if (gitReady) {
+                        val diffLabel = stringResource(R.string.fs_diff_review_btn)
+                        val commitLabel = stringResource(R.string.fs_cm_go)
+                        com.dsh.core.designsystem.DshAdaptiveButtonPair(
+                            firstLabel = diffLabel,
+                            secondLabel = commitLabel,
+                            firstHasIcon = true,
+                            secondHasIcon = true,
+                            spacing = 8.dp,
+                            first = { mod -> DshButton(diffLabel, onOpenDiffReview, mod, kind = DshButtonKind.Ghost, icon = DshGlyphs.Eye) },
+                            second = { mod -> DshButton(commitLabel, { onCommit(info) }, mod, kind = DshButtonKind.Ghost, icon = DshGlyphs.GitCommit) },
+                        )
+                    } else {
+                        DshButton(stringResource(R.string.fs_diff_review_btn), onOpenDiffReview, Modifier.fillMaxWidth(), kind = DshButtonKind.Ghost, icon = DshGlyphs.Eye)
                     }
                 }
                 Section(stringResource(R.string.fs_files), "${files.size}")

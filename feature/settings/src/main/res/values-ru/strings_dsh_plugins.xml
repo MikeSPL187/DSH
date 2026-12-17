@@ -56,9 +56,9 @@
     <string name="pl_tools">Инструменты для агента</string>
     <string name="pl_tools_none">Инструменты появятся после первого вызова</string>
     <string name="pl_tools_none_sub">Агент ещё не пользовался этим плагином</string>
-    <string name="pl_modes_note">Нажмите на режим, чтобы сменить: «Сразу» — без вопросов, «Спросит» — агент попросит разрешения, «Выкл.» — недоступен.</string>
+    <string name="pl_modes_note">Нажмите на режим, чтобы сменить: «Сразу» — без вопросов, «Спросить» — агент попросит разрешения, «Выкл.» — недоступен.</string>
     <string name="pl_mode_auto">Сразу</string>
-    <string name="pl_mode_ask">Спросит</string>
+    <string name="pl_mode_ask">Спросить</string>
     <string name="pl_mode_off">Выкл.</string>
     <string name="pl_mode_desc">Режим %1$s: %2$s</string>
     <string name="pl_settings">Настройки</string>

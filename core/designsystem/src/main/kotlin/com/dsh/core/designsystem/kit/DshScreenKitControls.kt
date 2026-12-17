@@ -24,12 +24,16 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -37,6 +41,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -329,18 +334,43 @@ fun KBtn(
 @Composable
 fun Spinner(color: Color, size: Dp = 16.dp, stroke: Dp = 2.dp) { DshSpinner(color, size, stroke) }
 
-// ---------- Буквенная иконка плагина ----------
+// ---------- Контурная иконка / круглый бейдж плагина (`26-1`, `26-4` DSH2.html) ----------
 
 @Composable
-fun PlIc(letter: String, hue: Float, big: Boolean = false, off: Boolean = false, size: Dp = if (big) 52.dp else 42.dp, radius: Dp = if (big) 16.dp else 12.dp, fontSize: TextUnit = if (big) 22.sp else 16.sp) {
+fun PlIc(
+    @Suppress("UNUSED_PARAMETER") letter: String,
+    @Suppress("UNUSED_PARAMETER") hue: Float,
+    big: Boolean = false,
+    off: Boolean = false,
+    size: Dp = if (big) 42.dp else 21.dp,
+    @Suppress("UNUSED_PARAMETER") radius: Dp = 21.dp,
+    @Suppress("UNUSED_PARAMETER") fontSize: TextUnit = 16.sp,
+    icon: ImageVector = DshGlyphs.Puzzle,
+) {
     val c = Dsh.colors
-    var bg = if (c.isDark) Color.hsl(hue, 0.36f, 0.20f) else Color.hsl(hue, 0.65f, 0.93f)
-    var fg = if (c.isDark) Color.hsl(hue, 0.78f, 0.78f) else Color.hsl(hue, 0.58f, 0.28f)
-    if (off) { bg = c.low; fg = c.muted }
-    Box(
-        Modifier.size(size).graphicsLayer { alpha = if (off) 0.65f else 1f }.clip(RoundedCornerShape(radius)).background(bg),
-        contentAlignment = Alignment.Center,
-    ) { Text(letter, style = display(fontSize, fontSize * 1.2f), color = fg) }
+    if (big) {
+        val bg = if (off) c.low else c.blueSoft
+        val fg = if (off) c.muted else c.accent
+        Box(
+            modifier = Modifier
+                .size(size)
+                .graphicsLayer { alpha = if (off) 0.65f else 1f }
+                .clip(CircleShape)
+                .background(bg),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(21.dp))
+        }
+    } else {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (off) c.muted else c.soft,
+            modifier = Modifier
+                .size(21.dp)
+                .graphicsLayer { alpha = if (off) 0.65f else 1f },
+        )
+    }
 }
 
 /** Мягкий фон акцентной карточки 2.0 (`blueSoft` -> `bg`). */
@@ -458,11 +488,11 @@ fun KSheet(visible: Boolean, onDismiss: () -> Unit, content: @Composable ColumnS
                     .shadow(16.dp, sheetShape, ambientColor = Color.Black.copy(alpha = 0.12f), spotColor = Color.Black.copy(alpha = 0.12f))
                     .clip(sheetShape)
                     .background(c.bg)
+                    .windowInsetsPadding(WindowInsets.navigationBars.exclude(WindowInsets.ime))
                     .semantics { isTraversalGroup = true }
                     .pointerInput(Unit) { detectTapGestures { } }
                     .nestedScroll(nested)
                     .verticalScroll(scrollState)
-                    .navigationBarsPadding()
                     .padding(start = DshSpace.screenMargin, end = DshSpace.screenMargin, top = 8.dp, bottom = 20.dp),
             ) {
                 SheetGrabHandle(drag, { height }, onDismiss, scope, Modifier.padding(bottom = 4.dp))

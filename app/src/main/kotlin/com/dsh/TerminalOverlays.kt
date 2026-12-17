@@ -270,23 +270,29 @@ internal fun TerminalPasteConfirmSheet(
                 )
             }
         }
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            DshButton(
-                text = stringResource(R.string.tm_paste_cancel),
-                onClick = onDismiss,
-                kind = DshButtonKind.Ghost,
-                modifier = Modifier.weight(1f),
-            )
-            DshButton(
-                text = stringResource(R.string.tm_paste_run),
-                onClick = onConfirm,
-                kind = DshButtonKind.Primary,
-                modifier = Modifier.weight(1f),
-            )
-        }
+        val cancelLabel = stringResource(R.string.tm_paste_cancel)
+        val runLabel = stringResource(R.string.tm_paste_run)
+        com.dsh.core.designsystem.DshAdaptiveButtonPair(
+            firstLabel = cancelLabel,
+            secondLabel = runLabel,
+            modifier = Modifier.padding(top = 16.dp),
+            first = { mod ->
+                DshButton(
+                    text = cancelLabel,
+                    onClick = onDismiss,
+                    kind = DshButtonKind.Ghost,
+                    modifier = mod,
+                )
+            },
+            second = { mod ->
+                DshButton(
+                    text = runLabel,
+                    onClick = onConfirm,
+                    kind = DshButtonKind.Primary,
+                    modifier = mod,
+                )
+            },
+        )
     }
 }
 
@@ -500,23 +506,28 @@ internal fun TerminalCloseTabSheet(
             color = c.soft,
             modifier = Modifier.padding(top = 12.dp, bottom = 16.dp),
         )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            DshButton(
-                text = stringResource(R.string.tm_tab_keep),
-                onClick = onDismiss,
-                kind = DshButtonKind.Ghost,
-                modifier = Modifier.weight(1f),
-            )
-            DshButton(
-                text = stringResource(R.string.tm_tab_close),
-                onClick = onConfirmClose,
-                kind = DshButtonKind.Danger,
-                modifier = Modifier.weight(1f),
-            )
-        }
+        val keepLabel = stringResource(R.string.tm_tab_keep)
+        val closeLabel = stringResource(R.string.tm_tab_close)
+        com.dsh.core.designsystem.DshAdaptiveButtonPair(
+            firstLabel = keepLabel,
+            secondLabel = closeLabel,
+            first = { mod ->
+                DshButton(
+                    text = keepLabel,
+                    onClick = onDismiss,
+                    kind = DshButtonKind.Ghost,
+                    modifier = mod,
+                )
+            },
+            second = { mod ->
+                DshButton(
+                    text = closeLabel,
+                    onClick = onConfirmClose,
+                    kind = DshButtonKind.Danger,
+                    modifier = mod,
+                )
+            },
+        )
     }
 }
 

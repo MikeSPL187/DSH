@@ -56,7 +56,7 @@ private fun mapExpensesPeriod(
     if (b == null) return ExpensesPeriodUi()
     val tokensStr = formatCompactTokens(b.totalTokens)
     val costDisplay = b.totalCost.display()
-    val totalLabel = costDisplay ?: if (b.totalTokens > 0L) "$tokensStr tok" else "—"
+    val totalLabel = costDisplay ?: if (b.totalTokens > 0L) "$tokensStr tok" else "0"
     return ExpensesPeriodUi(
         totalLabel = totalLabel,
         tokensLabel = tokensStr,

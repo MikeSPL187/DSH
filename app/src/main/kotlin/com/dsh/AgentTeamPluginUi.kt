@@ -63,7 +63,7 @@ internal object AgentTeamPluginUi {
         val c = Dsh.colors
         val title = stringResource(R.string.official_agent_team_title)
         Box(
-            Modifier.height(44.dp).clip(CircleShape).clickable(role = Role.Button, onClick = onClick).semantics { contentDescription = title },
+            Modifier.heightIn(min = 48.dp).clip(CircleShape).clickable(role = Role.Button, onClick = onClick).semantics { contentDescription = title },
             contentAlignment = Alignment.Center,
         ) {
             Row(

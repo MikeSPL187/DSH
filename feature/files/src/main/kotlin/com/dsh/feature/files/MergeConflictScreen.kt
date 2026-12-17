@@ -120,7 +120,14 @@ internal fun MergeConflictScreen(
         }
         val docAndParsed = state.getOrNull()
         if (docAndParsed == null) {
-            Column(Modifier.weight(1f).fillMaxWidth().padding(ViewPadding), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Column(
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(ViewPadding),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
                 DshScreenTitle(title = stringResource(R.string.fs_mc_title))
                 DshNote(text = stringResource(R.string.fe_unreadable), kind = DshNoteKind.Danger)
                 DshButton(text = stringResource(R.string.fs_mc_later), onClick = onClose, kind = DshButtonKind.Ghost, modifier = Modifier.fillMaxWidth())

@@ -377,7 +377,7 @@ private fun AccountProfileCard(ui: SettingsUi, modifier: Modifier, onClick: () -
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(name, style = Dsh.type.itemTitle, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(sub, style = Dsh.type.footnote, color = if (!hasAnyProvider) c.warn else c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(sub, style = Dsh.type.footnote, color = if (!hasAnyProvider) c.warn else c.muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
             statusBadge?.let { (label, bg, fg) -> DshTag(label, bg = bg, ink = fg) }
             Icon(DshGlyphs.Right, null, tint = c.muted, modifier = Modifier.size(18.dp))

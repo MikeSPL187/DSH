@@ -103,7 +103,7 @@ data class ExpensesSessionUi(
 /** Сводка расходов за один период (`Сегодня` / `Неделя` / `Месяц`, `50-1`). */
 @Immutable
 data class ExpensesPeriodUi(
-    val totalLabel: String = "—",
+    val totalLabel: String = "0",
     val tokensLabel: String = "0",
     val requests: Int = 0,
     val incomplete: Boolean = false,

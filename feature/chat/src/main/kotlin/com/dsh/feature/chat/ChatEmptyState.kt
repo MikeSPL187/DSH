@@ -181,15 +181,15 @@ fun ChatHome(
 
     var idx = 0
     Column(
-        modifier = modifier.fillMaxWidth().padding(top = 6.dp),
+        modifier = modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         if (resume == null) {
             DshRibbonArt(
-                size = 68.dp,
+                size = 52.dp,
                 modifier = rememberRiseModifier(idx++),
             )
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(2.dp))
         }
         DshHeroHeading(
             primaryLine = headingPrimary,
