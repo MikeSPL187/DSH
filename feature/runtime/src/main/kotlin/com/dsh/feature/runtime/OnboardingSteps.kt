@@ -448,7 +448,7 @@ internal fun WorkspaceOptions(
             Text(
                 text = freeSpaceLabel,
                 style = Dsh.type.footnote,
-                color = Color(0xFFDEE7FF),
+                color = Color.White.copy(alpha = 0.85f),
             )
         }
     }

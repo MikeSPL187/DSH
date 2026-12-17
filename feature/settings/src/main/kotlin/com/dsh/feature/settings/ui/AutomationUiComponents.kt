@@ -427,19 +427,24 @@ internal fun AutoRunDetailSheet(
             kind = if (isError) DshNoteKind.Danger else DshNoteKind.Neutral,
         )
     }
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        if (onRetry != null && isError) {
-            KBtn(stringResource(R.string.au_run_retry), { onRetry(); onClose() }, Modifier.weight(1f), kind = BtnKind.Primary)
-        }
-        val sid = run.sessionId
-        if (sid != null && onOpenSession != null) {
-            KBtn(stringResource(R.string.au_run_open_session), { onOpenSession(sid); onClose() }, Modifier.weight(1f), kind = if (isError) BtnKind.Surface else BtnKind.Primary)
-        } else if (!isError) {
-            KBtn(stringResource(R.string.st_done), onClose, Modifier.fillMaxWidth(), kind = BtnKind.Primary)
-        }
+    val sid = run.sessionId
+    if (onRetry != null && isError && sid != null && onOpenSession != null) {
+        val retryLabel = stringResource(R.string.au_run_retry)
+        val openSessionLabel = stringResource(R.string.au_run_open_session)
+        AdaptiveButtonPair(
+            firstLabel = retryLabel,
+            secondLabel = openSessionLabel,
+            modifier = Modifier.padding(top = 16.dp),
+            spacing = 10.dp,
+            first = { mod -> KBtn(retryLabel, { onRetry(); onClose() }, mod, kind = BtnKind.Primary) },
+            second = { mod -> KBtn(openSessionLabel, { onOpenSession(sid); onClose() }, mod, kind = BtnKind.Surface) },
+        )
+    } else if (onRetry != null && isError) {
+        KBtn(stringResource(R.string.au_run_retry), { onRetry(); onClose() }, Modifier.fillMaxWidth().padding(top = 16.dp), kind = BtnKind.Primary)
+    } else if (sid != null && onOpenSession != null) {
+        KBtn(stringResource(R.string.au_run_open_session), { onOpenSession(sid); onClose() }, Modifier.fillMaxWidth().padding(top = 16.dp), kind = BtnKind.Primary)
+    } else if (!isError) {
+        KBtn(stringResource(R.string.st_done), onClose, Modifier.fillMaxWidth().padding(top = 16.dp), kind = BtnKind.Primary)
     }
 }
 

@@ -206,7 +206,12 @@ fun ImageMarkupSheet(
     val ctx = LocalContext.current
     val parentConfig = LocalConfiguration.current
     val parentDensity = LocalDensity.current
-    val parentNavBottom = with(parentDensity) { WindowInsets.navigationBars.getBottom(this).toDp() }
+    val parentView = androidx.compose.ui.platform.LocalView.current
+    val rootNavBottomPx = androidx.core.view.ViewCompat.getRootWindowInsets(parentView)
+        ?.getInsets(androidx.core.view.WindowInsetsCompat.Type.navigationBars())?.bottom ?: 0
+    val parentNavBottom = with(parentDensity) {
+        maxOf(WindowInsets.navigationBars.getBottom(this), rootNavBottomPx).toDp()
+    }
     val exportFailedMsg = stringResource(R.string.w6_markup_export_failed)
     val scope = rememberCoroutineScope()
     val bitmapGuard = remember(sourcePath, sourceBytes) { BitmapExportGuard() }
@@ -247,8 +252,12 @@ fun ImageMarkupSheet(
             LocalContext provides ctx,
             LocalConfiguration provides parentConfig,
         ) {
+            val dialogView = androidx.compose.ui.platform.LocalView.current
+            val dialogRootNavPx = androidx.core.view.ViewCompat.getRootWindowInsets(dialogView)
+                ?.getInsets(androidx.core.view.WindowInsetsCompat.Type.navigationBars())?.bottom ?: 0
             val dialogNavBottom = with(LocalDensity.current) { WindowInsets.navigationBars.getBottom(this).toDp() }
-            val extraNavBottom = (parentNavBottom - dialogNavBottom).coerceAtLeast(0.dp)
+            val targetNavBottom = maxOf(parentNavBottom, with(LocalDensity.current) { dialogRootNavPx.toDp() }, 20.dp)
+            val extraNavBottom = (targetNavBottom - dialogNavBottom).coerceAtLeast(0.dp)
             Column(
                 modifier = Modifier
                     .fillMaxSize()

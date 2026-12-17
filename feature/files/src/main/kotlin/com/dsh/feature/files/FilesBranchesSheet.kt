@@ -330,10 +330,17 @@ private fun LocalBranchesTab(
             }
         }
         DshButton(stringResource(R.string.fs_br_title), onNewBranch, Modifier.fillMaxWidth(), kind = DshButtonKind.Primary, icon = DshGlyphs.Plus, enabled = !busy)
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            DshButton(stringResource(R.string.fs_pull_btn), onPull, Modifier.weight(1f), kind = DshButtonKind.Ghost, icon = DshGlyphs.Down, enabled = !busy, busy = pulling)
-            DshButton(stringResource(R.string.fs_wt_add_btn), onAddWorktree, Modifier.weight(1f), kind = DshButtonKind.Ghost, icon = DshGlyphs.FolderGit, enabled = !busy)
-        }
+        val pullLabel = stringResource(R.string.fs_pull_btn)
+        val wtAddLabel = stringResource(R.string.fs_wt_add_btn)
+        com.dsh.core.designsystem.DshAdaptiveButtonPair(
+            firstLabel = pullLabel,
+            secondLabel = wtAddLabel,
+            firstHasIcon = true,
+            secondHasIcon = true,
+            spacing = 8.dp,
+            first = { mod -> DshButton(pullLabel, onPull, mod, kind = DshButtonKind.Ghost, icon = DshGlyphs.Down, enabled = !busy, busy = pulling) },
+            second = { mod -> DshButton(wtAddLabel, onAddWorktree, mod, kind = DshButtonKind.Ghost, icon = DshGlyphs.FolderGit, enabled = !busy) },
+        )
     }
 }
 

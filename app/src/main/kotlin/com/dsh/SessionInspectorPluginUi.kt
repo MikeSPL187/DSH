@@ -322,6 +322,7 @@ fun SessionInspectorOverlayDialog(
             decorFitsSystemWindows = false,
         ),
     ) {
+        com.dsh.core.designsystem.NoWindowDim()
         SessionInspectorPluginUi.Overlay(
             frames = frames,
             sessionId = sessionId,

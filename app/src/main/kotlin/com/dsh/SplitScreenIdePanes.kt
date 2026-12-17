@@ -104,7 +104,7 @@ internal fun IdeTopWorkspaceBar(
                 Text("/", style = Dsh.type.body, color = c.muted)
                 Row(
                     modifier = Modifier
-                        .heightIn(min = 38.dp)
+                        .heightIn(min = 48.dp)
                         .widthIn(max = 160.dp)
                         .clip(RoundedCornerShape(DshSpace.chipRadius))
                         .clickable(role = Role.Button, onClick = onOpenDrawer)
@@ -146,7 +146,7 @@ internal fun IdeTopWorkspaceBar(
 
             Row(
                 modifier = Modifier
-                    .heightIn(min = 40.dp)
+                    .heightIn(min = 48.dp)
                     .clip(RoundedCornerShape(DshSpace.inputRadius))
                     .background(c.low)
                     .border(1.dp, c.line, RoundedCornerShape(DshSpace.inputRadius))

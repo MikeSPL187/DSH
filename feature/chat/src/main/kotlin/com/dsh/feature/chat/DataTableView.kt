@@ -152,7 +152,7 @@ fun DataTableView(
                 text = payload.title.ifBlank { stringResource(R.string.w6_table_tab_table) },
                 style = ckDisplay(16.sp, 21.sp),
                 color = c.ink,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )

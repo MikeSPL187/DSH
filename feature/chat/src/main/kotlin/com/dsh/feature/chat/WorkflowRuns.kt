@@ -39,8 +39,8 @@ fun WorkflowRunCard(run: WorkflowRunInfo, modifier: Modifier = Modifier) {
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Box(Modifier.size(28.dp).clip(RoundedCornerShape(9.dp)).background(c.accentSoft), contentAlignment = Alignment.Center) {
-                Icon(com.dsh.core.designsystem.DshGlyphs.Flow, null, tint = c.accent, modifier = Modifier.size(18.dp))
+            com.dsh.core.designsystem.DshCircleBadge(size = 30.dp, bg = c.accentSoft, ink = c.accent) {
+                Icon(com.dsh.core.designsystem.DshGlyphs.Flow, null, modifier = Modifier.size(16.dp))
             }
             Column(Modifier.weight(1f)) {
                 Text(run.name.ifBlank { run.runId }, style = ckBody(14.5.sp, 18.sp, FontWeight.Medium), color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)

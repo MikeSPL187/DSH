@@ -67,9 +67,7 @@ fun PresentedFilesRow(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Box(Modifier.size(32.dp).clip(RoundedCornerShape(10.dp)).background(c.accentSoft), contentAlignment = Alignment.Center) {
-                    Icon(DshGlyphs.File, null, tint = c.accent, modifier = Modifier.size(18.dp))
-                }
+                Icon(DshGlyphs.File, null, tint = c.soft, modifier = Modifier.size(21.dp))
                 Column(Modifier.weight(1f)) {
                     Text(name, style = ckMono(13.sp, 17.sp), color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(description, style = ckBody(12.5.sp, 16.sp), color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)

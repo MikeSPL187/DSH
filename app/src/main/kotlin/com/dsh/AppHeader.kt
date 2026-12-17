@@ -243,7 +243,7 @@ fun ModernTopAppBar(
                 val badgeCount = if (liveCount > 0) liveCount else hostJobs.size
                 Box(
                     Modifier
-                        .heightIn(min = 44.dp)
+                        .heightIn(min = 48.dp)
                         .clip(CircleShape)
                         .clickable(role = Role.Button) { jobsPanelOpen = !jobsPanelOpen }
                         .semantics { contentDescription = label },

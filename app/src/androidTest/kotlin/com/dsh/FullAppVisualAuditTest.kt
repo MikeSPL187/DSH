@@ -103,6 +103,15 @@ class FullAppVisualAuditTest {
                 LocalDensity provides Density(LocalDensity.current.density, s.fontScale),
             ) {
                 DshTheme(darkTheme = s.dark) {
+                    androidx.compose.runtime.SideEffect {
+                        androidx.core.view.WindowCompat.getInsetsController(
+                            compose.activity.window,
+                            compose.activity.window.decorView,
+                        ).apply {
+                            isAppearanceLightStatusBars = !s.dark
+                            isAppearanceLightNavigationBars = !s.dark
+                        }
+                    }
                     Box(Modifier.width(360.dp).fillMaxSize().background(Dsh.colors.bg)) {
                         key(s.name, s.dark, s.fontScale) { s.content() }
                     }
@@ -114,7 +123,9 @@ class FullAppVisualAuditTest {
             compose.runOnIdle { current = screen }
             compose.waitForIdle()
             instrumentation.waitForIdleSync()
-            android.os.SystemClock.sleep(320)
+            compose.activityRule.scenario.onActivity { it.window.decorView.postInvalidateOnAnimation() }
+            compose.waitForIdle()
+            android.os.SystemClock.sleep(500)
             val bitmap = requireNotNull(instrumentation.uiAutomation.takeScreenshot()) {
                 "Failed to capture screenshot for ${screen.name}"
             }

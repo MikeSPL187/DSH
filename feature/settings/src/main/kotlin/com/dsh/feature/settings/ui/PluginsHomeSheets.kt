@@ -277,7 +277,7 @@ internal fun PluginUpdateConfirmSheet(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            PlIc(plugin.letter, plugin.hue)
+            PlIc(plugin.letter, plugin.hue, big = true)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(plugin.name, style = Dsh.type.itemTitle, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(stringResource(R.string.pl_update_versions, plugin.version, nextVersion), style = mono(13.sp), color = c.accent)
@@ -363,11 +363,20 @@ internal fun PluginCallDetailSheet(
         title = stringResource(R.string.pl_call_output_label),
         language = "json",
     )
-    Row(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        if (isErr) {
-            KBtn(stringResource(R.string.pl_fix), { a.fixWithAgent(pluginId, call); onClose() }, Modifier.weight(1f), kind = BtnKind.Primary, icon = DshGlyphs.Spark)
-        }
-        KBtn(stringResource(R.string.st_done), onClose, Modifier.weight(1f), kind = if (isErr) BtnKind.Surface else BtnKind.Primary)
+    if (isErr) {
+        val fixLabel = stringResource(R.string.pl_fix)
+        val doneLabel = stringResource(R.string.st_done)
+        AdaptiveButtonPair(
+            firstLabel = fixLabel,
+            secondLabel = doneLabel,
+            modifier = Modifier.padding(top = 16.dp),
+            firstHasIcon = true,
+            spacing = 10.dp,
+            first = { mod -> KBtn(fixLabel, { a.fixWithAgent(pluginId, call); onClose() }, mod, kind = BtnKind.Primary, icon = DshGlyphs.Spark) },
+            second = { mod -> KBtn(doneLabel, onClose, mod, kind = BtnKind.Surface) },
+        )
+    } else {
+        KBtn(stringResource(R.string.st_done), onClose, Modifier.fillMaxWidth().padding(top = 16.dp), kind = BtnKind.Primary)
     }
 }
 

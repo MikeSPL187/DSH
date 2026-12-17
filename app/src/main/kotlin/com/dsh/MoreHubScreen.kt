@@ -209,7 +209,7 @@ fun MoreHubContent(
                 Text(
                     text = stringResource(R.string.more_workspace_label).uppercase(),
                     style = Dsh.type.sectionLabel,
-                    color = Color(0xFFDEE7FF),
+                    color = Color.White.copy(alpha = 0.85f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -225,7 +225,7 @@ fun MoreHubContent(
                     Text(
                         text = statusLine,
                         style = Dsh.type.footnote,
-                        color = Color(0xFFDEE7FF),
+                        color = Color.White.copy(alpha = 0.85f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )

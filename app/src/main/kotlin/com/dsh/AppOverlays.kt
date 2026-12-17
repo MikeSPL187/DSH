@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -100,20 +102,28 @@ internal fun CompanionAvailableCard(
             color = c.soft,
         )
         Spacer(Modifier.height(14.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            DshButton(
-                text = stringResource(R.string.companion_ignore),
-                onClick = onIgnore,
-                kind = DshButtonKind.Ghost,
-                modifier = Modifier.weight(1f),
-            )
-            DshButton(
-                text = stringResource(R.string.companion_go_install),
-                onClick = onGoInstall,
-                kind = DshButtonKind.Primary,
-                modifier = Modifier.weight(1f),
-            )
-        }
+        val ignoreLabel = stringResource(R.string.companion_ignore)
+        val installLabel = stringResource(R.string.companion_go_install)
+        com.dsh.core.designsystem.DshAdaptiveButtonPair(
+            firstLabel = ignoreLabel,
+            secondLabel = installLabel,
+            first = { mod ->
+                DshButton(
+                    text = ignoreLabel,
+                    onClick = onIgnore,
+                    kind = DshButtonKind.Ghost,
+                    modifier = mod,
+                )
+            },
+            second = { mod ->
+                DshButton(
+                    text = installLabel,
+                    onClick = onGoInstall,
+                    kind = DshButtonKind.Primary,
+                    modifier = mod,
+                )
+            },
+        )
     }
 }
 
@@ -125,7 +135,13 @@ internal fun PluginIslandOverlays() {
             .resolve(com.deepseek.dsh.plugin.nativesdk.slots.NativeSlot.WEB_ISLAND_FULL)
             .isNotEmpty()
     ) {
-        Box(modifier = Modifier.fillMaxSize()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding(),
+        ) {
             com.dsh.plugin.nativehost.NativeSlot(
                 slot = com.deepseek.dsh.plugin.nativesdk.slots.NativeSlot.WEB_ISLAND_FULL,
                 spec = JsonObject(emptyMap()),
@@ -136,7 +152,9 @@ internal fun PluginIslandOverlays() {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .statusBarsPadding(),
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding(),
     ) {
         com.dsh.plugin.nativehost.NativeSlot(
             slot = com.deepseek.dsh.plugin.nativesdk.slots.NativeSlot.PLUGIN_OVERLAY,

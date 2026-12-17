@@ -440,6 +440,7 @@ fun BrowserScreen(
                     onSendToChat = onSendToChat,
                     onClose = { devTools.panelOpen = false },
                     sideDocked = false,
+                    applyNavBarPadding = false,
                 )
             }
         }

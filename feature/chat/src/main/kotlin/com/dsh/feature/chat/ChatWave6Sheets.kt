@@ -277,25 +277,34 @@ private fun ColumnScope.EditUserBranchSheetBody(
         placeholder = hint,
     )
     Spacer(Modifier.height(14.dp))
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        DshButton(
-            text = stringResource(R.string.action_cancel),
-            onClick = onCancel,
-            kind = DshButtonKind.Ghost,
-            modifier = Modifier.weight(1f),
-        )
-        DshButton(
-            text = stringResource(R.string.w6_edit_branch_submit),
-            onClick = { val clean = edited.trim(); if (clean.isNotEmpty()) onSubmit(clean) },
-            kind = DshButtonKind.Primary,
-            enabled = edited.isNotBlank(),
-            icon = DshGlyphs.Up,
-            modifier = Modifier.weight(1.2f),
-        )
-    }
+    val cancelLabel = stringResource(R.string.action_cancel)
+    val submitLabel = stringResource(R.string.w6_edit_branch_submit)
+    com.dsh.core.designsystem.DshAdaptiveButtonPair(
+        firstLabel = cancelLabel,
+        secondLabel = submitLabel,
+        firstWeight = 1f,
+        secondWeight = 1.2f,
+        secondHasIcon = true,
+        spacing = 8.dp,
+        first = { mod ->
+            DshButton(
+                text = cancelLabel,
+                onClick = onCancel,
+                kind = DshButtonKind.Ghost,
+                modifier = mod,
+            )
+        },
+        second = { mod ->
+            DshButton(
+                text = submitLabel,
+                onClick = { val clean = edited.trim(); if (clean.isNotEmpty()) onSubmit(clean) },
+                kind = DshButtonKind.Primary,
+                enabled = edited.isNotBlank(),
+                icon = DshGlyphs.Up,
+                modifier = mod,
+            )
+        },
+    )
 }
 
 @Composable

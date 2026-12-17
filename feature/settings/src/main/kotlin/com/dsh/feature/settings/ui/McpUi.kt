@@ -361,44 +361,70 @@ internal fun ColumnScope.McpSheet(
         Text(stringResource(R.string.st_mcp_inspecting), style = small(12.5.sp, 16.sp), color = c.t3, modifier = Modifier.padding(bottom = 10.dp))
     } else Unit
 
-    Row(Modifier.padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        KBtn(
-            stringResource(R.string.st_mcp_reconnect),
-            {
-                reconnecting = true
-                scope.launch {
-                    val res = a.mcpReconnect(row.name)
-                    if (res != null) {
-                        inspection = a.mcpInspect(row.name)
-                        toast.show(reconnectedMsg)
-                    } else {
-                        toast.show(reconnectFailedMsg)
-                    }
-                    reconnecting = false
-                }
+    val reconnectLabel = stringResource(R.string.st_mcp_reconnect)
+    val onReconnectClick: () -> Unit = {
+        reconnecting = true
+        scope.launch {
+            val res = a.mcpReconnect(row.name)
+            if (res != null) {
+                inspection = a.mcpInspect(row.name)
+                toast.show(reconnectedMsg)
+            } else {
+                toast.show(reconnectFailedMsg)
+            }
+            reconnecting = false
+        }
+    }
+    if (onEdit != null) {
+        val editLabel = stringResource(R.string.st_mcp_edit)
+        AdaptiveButtonPair(
+            firstLabel = reconnectLabel,
+            secondLabel = editLabel,
+            modifier = Modifier.padding(bottom = 8.dp),
+            fontSize = 14.sp,
+            horizontalPadding = 10.dp,
+            spacing = 8.dp,
+            first = { mod ->
+                KBtn(
+                    reconnectLabel,
+                    onReconnectClick,
+                    mod,
+                    kind = BtnKind.Ghost,
+                    height = 48.dp,
+                    radius = 14.dp,
+                    fontSize = 14.sp,
+                    horizontal = 10.dp,
+                    enabled = !reconnecting && !busy,
+                    busy = reconnecting,
+                )
             },
-            Modifier.weight(1f),
+            second = { mod ->
+                KBtn(
+                    editLabel,
+                    { close(); onEdit(row) },
+                    mod,
+                    kind = BtnKind.Ghost,
+                    height = 48.dp,
+                    radius = 14.dp,
+                    fontSize = 14.sp,
+                    horizontal = 10.dp,
+                    enabled = !busy,
+                )
+            },
+        )
+    } else {
+        KBtn(
+            reconnectLabel,
+            onReconnectClick,
+            Modifier.fillMaxWidth().padding(bottom = 8.dp),
             kind = BtnKind.Ghost,
-            height = 44.dp,
+            height = 48.dp,
             radius = 14.dp,
             fontSize = 14.sp,
             horizontal = 10.dp,
             enabled = !reconnecting && !busy,
             busy = reconnecting,
         )
-        if (onEdit != null) {
-            KBtn(
-                stringResource(R.string.st_mcp_edit),
-                { close(); onEdit(row) },
-                Modifier.weight(1f),
-                kind = BtnKind.Ghost,
-                height = 44.dp,
-                radius = 14.dp,
-                fontSize = 14.sp,
-                horizontal = 10.dp,
-                enabled = !busy,
-            )
-        }
     }
     if (row.http && onOAuth != null) {
         KBtn(

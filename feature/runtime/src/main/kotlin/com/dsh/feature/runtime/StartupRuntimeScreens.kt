@@ -139,8 +139,8 @@ fun HostStartScreen(
                 .weight(1f)
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = DshSpace.screenMargin, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+                .padding(horizontal = DshSpace.screenMargin, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             DshCircleBadge(size = 42.dp, bg = c.redSoft, ink = c.danger) {
                 Icon(DshGlyphs.Alert, contentDescription = null, modifier = Modifier.size(20.dp))
@@ -165,6 +165,7 @@ fun HostStartScreen(
                         DshRow2(
                             title = stringResource(R.string.st_copy),
                             icon = DshGlyphs.Copy,
+                            dense = true,
                             onClick = onCopyReport,
                         )
                     }

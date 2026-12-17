@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -134,6 +135,7 @@ internal fun DevToolsMiniPanel(
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
     sideDocked: Boolean = false,
+    applyNavBarPadding: Boolean = true,
 ) {
     val c = Dsh.colors
     val inspected = state.inspectedElement
@@ -157,10 +159,11 @@ internal fun DevToolsMiniPanel(
         val panelShape = RoundedCornerShape(topStart = DshSpace.cardRadius, topEnd = DshSpace.cardRadius)
         modifier
             .fillMaxWidth()
-            .heightIn(max = 320.dp)
+            .heightIn(max = 360.dp)
             .clip(panelShape)
             .background(c.bg)
             .border(1.dp, c.line, panelShape)
+            .then(if (applyNavBarPadding) Modifier.navigationBarsPadding() else Modifier)
             .padding(horizontal = 16.dp, vertical = 10.dp)
     }
 
